@@ -308,11 +308,12 @@ pub struct WorkflowConfig {
 pub const DEFAULT_MODEL_CALLS_PER_STEP: u32 = 1;
 
 /// Experimental, opt-in agent capabilities.
+///
+/// eve removed the `tasks` and `subagentPersistentSessions` flags (delegated work always runs as
+/// tasks), so neither is accepted here (`Unknown key "tasks"`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Experimental {
-    /// Runs delegated subagent calls as durable background tasks. Root agents only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tasks: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<WorkflowConfig>,
 }
@@ -392,6 +393,42 @@ impl AgentDefinition {
         {
             return Err(AgentDefinitionError::InvalidModelCallsPerStep);
         }
+        if let Some(world) = self
+            .experimental
+            .as_ref()
+            .and_then(|e| e.workflow.as_ref())
+            .and_then(|w| w.world.as_deref())
+            && world.trim().is_empty()
+        {
+            return Err(AgentDefinitionError::EmptyWorkflowWorld);
+        }
+        if let Some(limits) = &self.limits {
+            let positive_integers = [
+                ("sessionTimeoutMs", limits.session_timeout_ms),
+                (
+                    "maxInputTokensPerSession",
+                    limits.max_input_tokens_per_session,
+                ),
+                (
+                    "maxOutputTokensPerSession",
+                    limits.max_output_tokens_per_session,
+                ),
+            ];
+            for (key, limit) in positive_integers {
+                if limit.and_then(|l| l.value()) == Some(0) {
+                    return Err(AgentDefinitionError::InvalidLimit(key));
+                }
+            }
+            if let Some(cost) = limits
+                .max_token_cost_usd_per_session
+                .and_then(|l| l.value())
+                && !(cost.is_finite() && cost > 0.0)
+            {
+                return Err(AgentDefinitionError::InvalidLimit(
+                    "maxTokenCostUsdPerSession",
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -404,6 +441,11 @@ pub enum AgentDefinitionError {
     InvalidCompactionThreshold(f64),
     #[error("experimental.workflow.modelCallsPerStep must be at least 1")]
     InvalidModelCallsPerStep,
+    #[error("\"experimental.workflow.world\" must be a non-empty package name.")]
+    EmptyWorkflowWorld,
+    /// Session limits are positive (finite, for the USD cost) numbers or `false`.
+    #[error("\"limits.{0}\" must be a positive number or false.")]
+    InvalidLimit(&'static str),
 }
 
 /// Well-known model helpers and their id prefixes (`shared/model-helper.ts`).
@@ -477,6 +519,264 @@ pub fn parse_model_helper(selection: &str) -> Option<(ModelHelper, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dynamic::DynamicEvent;
+
+    // --- `internal/authored-definition/core.test.ts` (`normalizeAgentDefinition`) ---
+
+    fn dynamic_model() -> AgentModel {
+        let mut events: BTreeMap<DynamicEvent, crate::dynamic::DynamicResolver<ModelSelection>> =
+            BTreeMap::new();
+        events.insert(
+            DynamicEvent::SessionStarted,
+            Arc::new(|_event, _ctx| {
+                Box::pin(async {
+                    Ok(ModelSelection::from(StaticModel::from(
+                        "openai/gpt-5.5-mini",
+                    )))
+                })
+            }),
+        );
+        AgentModel::Dynamic(Arc::new(DynamicDefinition::new(events)))
+    }
+
+    /// eve: "accepts dynamic model definitions".
+    #[test]
+    fn accepts_dynamic_model_definitions() {
+        let definition = AgentDefinition::new(dynamic_model());
+        assert_eq!(definition.validate(), Ok(()));
+        let AgentModel::Dynamic(dynamic) = &definition.model else {
+            panic!("expected a dynamic model");
+        };
+        assert!(dynamic.handler(DynamicEvent::SessionStarted).is_some());
+    }
+
+    /// eve: "rejects definition-level model metadata for dynamic models".
+    #[test]
+    fn rejects_definition_level_model_metadata_for_dynamic_models() {
+        let mut definition = AgentDefinition::new(dynamic_model());
+        definition.model_context_window_tokens = Some(128_000);
+        let error = definition.validate().unwrap_err();
+        assert_eq!(
+            error,
+            AgentDefinitionError::DynamicModelMetadata("modelContextWindowTokens")
+        );
+        assert!(error.to_string().contains("dynamic model"), "{error}");
+    }
+
+    /// eve: "rejects a dynamic compaction model". `Compaction::model` is a [`StaticModel`], so a
+    /// dynamic definition cannot be assigned there at all; the serialized form also refuses one.
+    #[test]
+    fn rejects_a_dynamic_compaction_model() {
+        let dynamic = serde_json::json!({
+            "model": { "kind": "eve:dynamic", "events": ["session.started"] }
+        });
+        assert!(serde_json::from_value::<Compaction>(dynamic).is_err());
+    }
+
+    /// eve: "accepts positive agent limits".
+    #[test]
+    fn accepts_positive_agent_limits() {
+        let mut definition = AgentDefinition::new("openai/gpt-5.5");
+        definition.limits = Some(Limits {
+            max_input_tokens_per_session: Some(Limit::Value(200_000)),
+            max_output_tokens_per_session: Some(Limit::Value(20_000)),
+            max_token_cost_usd_per_session: Some(Limit::Value(1.5)),
+            session_timeout_ms: Some(Limit::Value(86_400_000)),
+        });
+        assert_eq!(definition.validate(), Ok(()));
+        assert_eq!(
+            serde_json::to_value(definition.limits).unwrap(),
+            serde_json::json!({
+                "maxInputTokensPerSession": 200_000,
+                "maxOutputTokensPerSession": 20_000,
+                "maxTokenCostUsdPerSession": 1.5,
+                "sessionTimeoutMs": 86_400_000,
+            })
+        );
+    }
+
+    /// eve: "accepts false to uncap session token limits".
+    #[test]
+    fn accepts_false_to_uncap_session_token_limits() {
+        let off = Some(Limit::Off(adam_protocol::False));
+        let mut definition = AgentDefinition::new("openai/gpt-5.5");
+        definition.limits = Some(Limits {
+            max_input_tokens_per_session: off,
+            max_output_tokens_per_session: off,
+            max_token_cost_usd_per_session: Some(Limit::Off(adam_protocol::False)),
+            session_timeout_ms: off,
+        });
+        assert_eq!(definition.validate(), Ok(()));
+        assert_eq!(
+            serde_json::to_value(definition.limits).unwrap(),
+            serde_json::json!({
+                "maxInputTokensPerSession": false,
+                "maxOutputTokensPerSession": false,
+                "maxTokenCostUsdPerSession": false,
+                "sessionTimeoutMs": false,
+            })
+        );
+    }
+
+    /// eve: "rejects invalid session runtime limit %s=%j". The representable invalid values are
+    /// zero for every limit and a non-positive or non-finite USD cost; fractional, negative and
+    /// string token counts are type errors for `u64`.
+    #[test]
+    fn rejects_invalid_session_runtime_limit() {
+        let cases: [(&str, Limits); 6] = [
+            (
+                "maxInputTokensPerSession",
+                Limits {
+                    max_input_tokens_per_session: Some(Limit::Value(0)),
+                    ..Limits::default()
+                },
+            ),
+            (
+                "maxOutputTokensPerSession",
+                Limits {
+                    max_output_tokens_per_session: Some(Limit::Value(0)),
+                    ..Limits::default()
+                },
+            ),
+            (
+                "sessionTimeoutMs",
+                Limits {
+                    session_timeout_ms: Some(Limit::Value(0)),
+                    ..Limits::default()
+                },
+            ),
+            (
+                "maxTokenCostUsdPerSession",
+                Limits {
+                    max_token_cost_usd_per_session: Some(Limit::Value(0.0)),
+                    ..Limits::default()
+                },
+            ),
+            (
+                "maxTokenCostUsdPerSession",
+                Limits {
+                    max_token_cost_usd_per_session: Some(Limit::Value(-0.01)),
+                    ..Limits::default()
+                },
+            ),
+            (
+                "maxTokenCostUsdPerSession",
+                Limits {
+                    max_token_cost_usd_per_session: Some(Limit::Value(f64::INFINITY)),
+                    ..Limits::default()
+                },
+            ),
+        ];
+        for (key, limits) in cases {
+            let mut definition = AgentDefinition::new("openai/gpt-5.5");
+            definition.limits = Some(limits);
+            assert_eq!(
+                definition.validate(),
+                Err(AgentDefinitionError::InvalidLimit(key)),
+                "{key}"
+            );
+        }
+        for invalid in [
+            serde_json::json!({ "maxInputTokensPerSession": 1.5 }),
+            serde_json::json!({ "maxOutputTokensPerSession": -1 }),
+            serde_json::json!({ "sessionTimeoutMs": "30d" }),
+            serde_json::json!({ "maxTokenCostUsdPerSession": "1.50" }),
+        ] {
+            assert!(
+                serde_json::from_value::<Limits>(invalid.clone()).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    /// eve: "accepts a workflow world package name" / "accepts a positive model-call batch size".
+    #[test]
+    fn accepts_a_workflow_world_package_name_and_a_positive_model_call_batch_size() {
+        let mut definition = AgentDefinition::new("openai/gpt-5.5");
+        definition.experimental = Some(Experimental {
+            workflow: Some(WorkflowConfig {
+                model_calls_per_step: Some(4),
+                retention: None,
+                world: Some("@workflow/world-postgres".into()),
+            }),
+        });
+        assert_eq!(definition.validate(), Ok(()));
+    }
+
+    /// eve: "rejects invalid model-call batch size %j".
+    #[test]
+    fn rejects_invalid_model_call_batch_size() {
+        let mut definition = AgentDefinition::new("openai/gpt-5.5");
+        definition.experimental = Some(Experimental {
+            workflow: Some(WorkflowConfig {
+                model_calls_per_step: Some(0),
+                ..WorkflowConfig::default()
+            }),
+        });
+        assert_eq!(
+            definition.validate(),
+            Err(AgentDefinitionError::InvalidModelCallsPerStep)
+        );
+    }
+
+    /// eve: "rejects empty workflow world package names".
+    #[test]
+    fn rejects_empty_workflow_world_package_names() {
+        let mut definition = AgentDefinition::new("openai/gpt-5.5");
+        definition.experimental = Some(Experimental {
+            workflow: Some(WorkflowConfig {
+                world: Some(" ".into()),
+                ..WorkflowConfig::default()
+            }),
+        });
+        let error = definition.validate().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "\"experimental.workflow.world\" must be a non-empty package name."
+        );
+    }
+
+    /// eve: "accepts workflow retention %j" / "rejects invalid workflow retention %j".
+    #[test]
+    fn accepts_and_rejects_workflow_retention_values() {
+        for value in [serde_json::json!(0), serde_json::json!("default")] {
+            assert!(
+                serde_json::from_value::<WorkflowRetention>(value.clone()).is_ok(),
+                "{value}"
+            );
+        }
+        for value in [
+            serde_json::json!("none"),
+            serde_json::json!("0"),
+            serde_json::json!(1),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                serde_json::from_value::<WorkflowRetention>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    /// eve: "rejects the removed subagentPersistentSessions flag" / "rejects the removed tasks
+    /// flag".
+    #[test]
+    fn rejects_the_removed_experimental_flags() {
+        for value in [
+            serde_json::json!({ "subagentPersistentSessions": true }),
+            serde_json::json!({ "subagentPersistentSessions": false }),
+            serde_json::json!({ "tasks": true }),
+            serde_json::json!({ "tasks": false }),
+            serde_json::json!({ "tasks": "yes" }),
+        ] {
+            let error = serde_json::from_value::<Experimental>(value.clone()).unwrap_err();
+            assert!(
+                error.to_string().contains("unknown field"),
+                "{value}: {error}"
+            );
+        }
+    }
 
     #[test]
     fn parses_model_helpers() {
