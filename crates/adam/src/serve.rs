@@ -442,6 +442,7 @@ pub fn spawn_sandbox_prewarm(source: RuntimeCompiledArtifactsSource, app_root: S
             compiled_artifacts_source: source,
             resolve_backend,
             log: Some(Arc::new(|message: &str| tracing::info!("{message}"))),
+            dispatch: None,
             clock: Arc::new(adam_sandbox::template_prewarm_lock::TokioPrewarmLockClock),
         })
         .await;
@@ -751,7 +752,25 @@ pub async fn run_serve(
         deployment.app_root,
         deployment.sandbox_backend.as_deref().unwrap_or("none")
     );
-    adam_host::serve(deployment.host).await
+    let served = adam_host::serve(deployment.host).await;
+    shutdown_sandboxes().await;
+    served
+}
+
+/// Shuts down every sandbox this process opened, once the host has drained
+/// (`execution/sandbox/active-handles.ts`, `shutdownActiveSandboxHandles`). Each backend decides
+/// what that means: a Docker session container is stopped (kept, so the durable session can
+/// reattach) and parked off any egress network, and a process session's egress proxy stops.
+/// Bounded, so a hung daemon cannot hold the process open.
+async fn shutdown_sandboxes() {
+    let log = |message: &str| tracing::warn!("{message}");
+    let shutdown = adam_sandbox::shutdown_active_sandbox_handles(Some(&log));
+    if tokio::time::timeout(std::time::Duration::from_secs(30), shutdown)
+        .await
+        .is_err()
+    {
+        tracing::warn!("timed out shutting down sandboxes after 30s");
+    }
 }
 
 /// `<bin> adam-worker`: the durable worker and the sweeper, with no HTTP listener.
@@ -767,6 +786,7 @@ pub async fn run_worker(
     let worker = deployment.engine.spawn_worker();
     adam_host::drain::shutdown_signal().await;
     worker.shutdown().await;
+    shutdown_sandboxes().await;
     Ok(())
 }
 
@@ -816,6 +836,7 @@ pub async fn run_invoke(
         }
     }
     worker.shutdown().await;
+    shutdown_sandboxes().await;
     Ok(())
 }
 

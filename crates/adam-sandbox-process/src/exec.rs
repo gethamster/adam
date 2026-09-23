@@ -14,6 +14,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin};
 use tokio_util::io::ReaderStream;
 
+use crate::session_network::Launch;
+
 /// Environment variables preserved from the host process by default; everything else is
 /// scrubbed before applying the caller's `options.env` overrides, so an authored command sees a
 /// small, predictable environment rather than the full host process environment (which may
@@ -26,9 +28,27 @@ pub async fn spawn_in_jail(
     root_path: &Path,
     options: SandboxSpawnOptions,
 ) -> Result<Box<dyn SandboxProcess>, BoxError> {
-    let mut command = tokio::process::Command::new(&options.cmd);
+    spawn_in_jail_with(root_path, options, None).await
+}
+
+/// [`spawn_in_jail`] under a network [`Launch`]: its program and arguments replace
+/// `options.cmd`/`options.args` (they wrap them), and its environment is applied last.
+pub async fn spawn_in_jail_with(
+    root_path: &Path,
+    options: SandboxSpawnOptions,
+    launch: Option<Launch>,
+) -> Result<Box<dyn SandboxProcess>, BoxError> {
+    let (program, args, launch_env) = match launch {
+        Some(launch) => (launch.program, launch.args, launch.env),
+        None => (
+            options.cmd.clone(),
+            options.args.clone(),
+            Default::default(),
+        ),
+    };
+    let mut command = tokio::process::Command::new(&program);
     command
-        .args(&options.args)
+        .args(&args)
         .current_dir(root_path)
         .env_clear()
         .stdin(Stdio::piped())
@@ -41,6 +61,9 @@ pub async fn spawn_in_jail(
         }
     }
     for (key, value) in &options.env {
+        command.env(key, value);
+    }
+    for (key, value) in &launch_env {
         command.env(key, value);
     }
     if let Some(cwd) = &options.cwd {

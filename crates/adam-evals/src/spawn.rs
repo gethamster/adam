@@ -92,6 +92,9 @@ impl SpawnTargetOptions {
     }
 }
 
+/// How long [`SpawnedTarget::shutdown`] lets the server drain after `SIGTERM` before killing it.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
+
 /// A running local target. Dropping it kills the child process.
 pub struct SpawnedTarget {
     child: Option<Child>,
@@ -121,14 +124,23 @@ impl SpawnedTarget {
     }
 
     /// Stops the server (and every process in its group) and waits for it to exit.
+    ///
+    /// The server first gets `SIGTERM` and up to [`SHUTDOWN_GRACE`] to drain, so its shutdown
+    /// path runs: that is what stops the sandbox sessions (Docker containers) it opened. Whatever
+    /// is left of the group is then `SIGKILL`ed.
     pub async fn shutdown(mut self) -> Result<(), String> {
         let Some(mut child) = self.child.take() else {
             return Ok(());
         };
-        // `id()` turns `None` once the child is reaped; its group id could then be reused.
-        if child.id().is_some() {
-            self.kill_group();
+        #[cfg(unix)]
+        if let Some(pid) = child.id() {
+            teardown::terminate(pid as i32);
+            let _ = tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await;
         }
+        // `id()` turns `None` once the child is reaped; its group id could then be reused. The
+        // leader may have exited in the grace period, so kill the group by its registered id
+        // while it is still registered, not by the (possibly reaped) child's pid.
+        self.kill_group();
         let killed = child.start_kill().map_err(|error| error.to_string());
         let waited = child.wait().await.map_err(|error| error.to_string());
         self.release_group();
@@ -473,6 +485,16 @@ pub(crate) mod teardown {
         GROUPS
             .iter()
             .any(|slot| slot.load(Ordering::SeqCst) == group)
+    }
+
+    /// Asks the process `pid` (not its group) to shut down gracefully.
+    pub(crate) fn terminate(pid: i32) {
+        if pid > 0 {
+            // SAFETY: `kill` only sends a signal; no memory is shared.
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        }
     }
 
     pub(crate) fn kill_group(group: i32) {

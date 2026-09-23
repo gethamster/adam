@@ -1191,6 +1191,7 @@ version = "0.1.0"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
+ "base64 0.22.1",
  "bytes",
  "futures",
  "http-body-util",
@@ -1242,6 +1243,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-sandbox-prewarm-scenario"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-compiler",
+ "adam-definitions",
+ "adam-sandbox",
+ "bytes",
+ "futures",
+ "parking_lot",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "adam-sandbox-process"
 version = "0.1.0"
 dependencies = [
@@ -1249,6 +1266,7 @@ dependencies = [
  "adam-definitions",
  "adam-protocol",
  "adam-sandbox",
+ "adam-sandbox-egress",
  "bytes",
  "cap-std",
  "futures",

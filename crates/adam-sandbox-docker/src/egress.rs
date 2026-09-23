@@ -295,6 +295,7 @@ impl DockerEgress {
             None,
             EgressProxyOptions {
                 connection_token: Some(token.clone()),
+                ..Default::default()
             },
         )
         .await?;
