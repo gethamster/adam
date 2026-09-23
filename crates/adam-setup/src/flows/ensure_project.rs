@@ -132,6 +132,62 @@ mod tests {
         }
     }
 
+    fn unresolved_deps() -> EnsureProjectDeps {
+        let unresolved = || -> Arc<
+            dyn Fn(PathBuf) -> futures::future::BoxFuture<'static, SetupResult<DeployResolution>>
+                + Send
+                + Sync,
+        > { Arc::new(|_path| Box::pin(async { Ok(DeployResolution::Unresolved) })) };
+        EnsureProjectDeps {
+            resolve_provisioning: ResolveProvisioningDeps {
+                detect_deploy_resolution: unresolved(),
+                target_ready: Arc::new(|_target, _root| Box::pin(async { true })),
+            },
+            ..EnsureProjectDeps::default()
+        }
+    }
+
+    /// eve (`setup/vercel-project.test.ts`): "links interactively and reads the resulting project link".
+    #[tokio::test]
+    async fn links_interactively_and_reads_the_resulting_project_link() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (prompter, out) =
+            crate::prompter::PlainPrompter::scripted(["docker", "agent", "", "", ""]);
+        let result = ensure_project(
+            EnsureProjectOptions::new(dir.path(), Arc::new(prompter)).with_deps(unresolved_deps()),
+        )
+        .await;
+        let linked = result.unwrap_or_else(|error| panic!("{error}\n{}", out.contents()));
+        assert_eq!(linked.target, DeployTargetKind::Docker);
+        assert_eq!(
+            read_deploy_link(dir.path()).expect("read"),
+            Some(linked.clone())
+        );
+    }
+
+    /// eve (`setup/vercel-project.test.ts`): "fails when the interactive link does not complete".
+    #[tokio::test]
+    async fn fails_when_the_interactive_link_does_not_complete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (prompter, out) =
+            crate::prompter::PlainPrompter::scripted(["docker", "agent", "", "", ""]);
+        let mut deps = unresolved_deps();
+        // The link step "runs" but never writes the link.
+        deps.link_project.write_deploy_link = Arc::new(|_root, _link| Ok(()));
+        let error = ensure_project(
+            EnsureProjectOptions::new(dir.path(), Arc::new(prompter)).with_deps(deps),
+        )
+        .await
+        .expect_err("link never landed");
+        assert!(
+            error.to_string().contains("linking failed")
+                || error.to_string().contains("could not resolve"),
+            "{error}\n{}",
+            out.contents()
+        );
+    }
+
+    /// eve (`setup/vercel-project.test.ts`): "returns the existing project link without invoking the CLI".
     #[tokio::test]
     async fn returns_an_existing_link_without_prompting() {
         let deps = EnsureProjectDeps {
