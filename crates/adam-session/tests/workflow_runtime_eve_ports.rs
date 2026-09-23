@@ -15,18 +15,16 @@
 //! - `session owner starts` (2 cases: "rejects non-exact deployment selectors", "starts a
 //!   successor on the accepted deployment with the original stream"): the `session/handoff*`
 //!   family is intentionally absent from adam (see the crate docs).
-//! - `waitForCommandHookOwner` (2 cases): adam has no metadata-free owner lookup; command owners
-//!   are resolved through `resume_session_inbox` / `wait_for_task_command_owner`.
-//! - The activity-collector `createSession` cases (5: "starts one collector and injects its opaque
-//!   sink…", "uses independent collector retention…", "starts the root without activity when
-//!   collector launch fails", "cancels the collector when root workflow startup fails", "does not
-//!   inspect continuation ownership after accepting a root candidate"): adam starts the collector
-//!   from inside the session entry workflow (`session::entry`), not from `createSession`.
 //! - `createSession trace seed allocation` (6 cases): adam allocates the session trace seed in
 //!   `adam-instrumentation-runtime`'s session init inside the run, not at ingress.
 //! - "maps missing and terminal targets to 'no_active_turn'" covers adam's
 //!   `HookNotFound`/`RunNotFound`/`RunExpired` mapping through a missing hook and a completed
 //!   owner; `EntityConflictError` has no adam counterpart on the resume path.
+//!
+//! The `waitForCommandHookOwner` cases are ported in `wait_for_command_hook_owner.rs` (adam's
+//! owner lookup runs as a journaled step of the parent). The five activity-collector
+//! `createSession` cases are ported at the end of this file; porting them found that
+//! `createSession` never started the root collector, now fixed.
 //!
 //! Adapted: eve's workflow input carries `kind: "initial"` (the handoff discriminant, absent in
 //! adam) and omits `sessionTimeoutMs` when unset; adam's `WorkflowEntryInput` always materializes
@@ -1038,5 +1036,206 @@ async fn normalizes_persisted_v24_appends_before_exposing_a_current_event_stream
             "meta": legacy["meta"],
             "type": "message.appended",
         })
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// createWorkflowRuntime#createSession: the root activity collector
+// ---------------------------------------------------------------------------------------------
+
+struct StatusRenderer;
+
+impl adam_channel::activity_renderer::ChannelActivityRenderer for StatusRenderer {
+    fn id(&self) -> &str {
+        "status"
+    }
+    fn render(
+        &self,
+        _input: adam_channel::activity_renderer::ActivityRenderInput,
+    ) -> adam_definitions::BoxFuture<'_, Result<JsonValue, adam_channel::BoxError>> {
+        Box::pin(async { Ok(JsonValue::Null) })
+    }
+}
+
+/// eve's `activityAdapter()`: a Slack-kind adapter carrying one activity renderer.
+fn activity_input(message: &str) -> RunInput {
+    let mut adapter = ChannelAdapter::bare("slack");
+    adam_channel::activity_renderer::attach_channel_activity_presentation(
+        &mut adapter,
+        adam_channel::activity_renderer::ChannelActivityPresentation {
+            destination: Arc::new(|_| serde_json::Map::new()),
+            renderers: vec![Arc::new(StatusRenderer)],
+        },
+    );
+    RunInput::new(
+        adapter,
+        None,
+        RunInputMessage {
+            message: Some(UserContent::text(message)),
+            ..Default::default()
+        },
+        RunMode::Conversation,
+    )
+}
+
+async fn runs_of(h: &Harness, workflow_name: String) -> Vec<adam_workflow::WorkflowRun> {
+    h.engine
+        .store()
+        .list_runs(adam_workflow::store::ListRunsParams {
+            workflow_name: Some(workflow_name),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .data
+}
+
+/// Fails the `nth` (0-based) run creation the store sees.
+fn fail_run_creation(h: &Harness, nth: usize, message: &str) {
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    h.store.fail_when(message, move |observed| {
+        observed.kind == "run_created"
+            && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == nth
+    });
+}
+
+/// "starts one collector and injects its opaque sink for a root channel with renderers"
+#[tokio::test]
+async fn starts_one_collector_and_injects_its_opaque_sink_for_a_root_channel_with_renderers() {
+    install_bundle().await;
+    let h = harness();
+
+    h.runtime
+        .create_session(activity_input("hello"))
+        .await
+        .unwrap();
+
+    let collectors = runs_of(&h, activity_collector_workflow_id()).await;
+    assert_eq!(collectors.len(), 1);
+    let collector = &collectors[0];
+    let token = collector.input["token"].as_str().expect("a token");
+    assert_eq!(token.len(), 43);
+    assert!(collector.input["serializedContext"].is_object());
+
+    let entry = started_entry(&h).await;
+    assert_eq!(
+        entry.input["activityCollectorRunId"],
+        json!(collector.run_id)
+    );
+    let sink_url = entry.input["serializedContext"]["eve.activityObserver"]["sink"]["url"]
+        .as_str()
+        .expect("an activity sink")
+        .to_string();
+    assert!(
+        sink_url.ends_with(&format!("/eve/v1/activity/{token}")),
+        "{sink_url}"
+    );
+    assert_eq!(
+        entry.input["serializedContext"]["eve.activityObserver"]["sink"]["version"],
+        1
+    );
+}
+
+/// "uses independent collector retention when session timeout is disabled"
+#[tokio::test]
+async fn uses_independent_collector_retention_when_session_timeout_is_disabled() {
+    install_bundle().await;
+    let h = harness();
+    let runtime = SessionRuntime::new(
+        h.engine.clone(),
+        SessionRuntimeConfig {
+            session_timeout_ms: Some(None),
+            ..SessionRuntimeConfig::default()
+        },
+    );
+
+    runtime
+        .create_session(activity_input("hello"))
+        .await
+        .unwrap();
+
+    let collectors = runs_of(&h, activity_collector_workflow_id()).await;
+    assert_eq!(collectors.len(), 1);
+    let expires_at: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(collectors[0].input["expiresAt"].clone()).unwrap();
+    let retention = expires_at - collectors[0].created_at;
+    assert!(
+        (retention - chrono::Duration::hours(24))
+            .num_seconds()
+            .abs()
+            < 60,
+        "{retention}"
+    );
+    let entry = started_entry(&h).await;
+    assert!(entry.input["sessionTimeoutMs"].is_null(), "{}", entry.input);
+}
+
+/// "starts the root without activity when collector launch fails"
+#[tokio::test]
+async fn starts_the_root_without_activity_when_collector_launch_fails() {
+    install_bundle().await;
+    let h = harness();
+    fail_run_creation(&h, 0, "collector failed");
+
+    h.runtime
+        .create_session(activity_input("hello"))
+        .await
+        .unwrap();
+
+    let entry = started_entry(&h).await;
+    assert!(
+        entry.input["serializedContext"]
+            .get("eve.activityObserver")
+            .is_none()
+    );
+    assert!(
+        entry
+            .input
+            .get("activityCollectorRunId")
+            .is_none_or(JsonValue::is_null)
+    );
+}
+
+/// "cancels the collector when root workflow startup fails"
+#[tokio::test]
+async fn cancels_the_collector_when_root_workflow_startup_fails() {
+    install_bundle().await;
+    let h = harness();
+    fail_run_creation(&h, 1, "root start failed");
+
+    let error = h
+        .runtime
+        .create_session(activity_input("hello"))
+        .await
+        .err()
+        .expect("root start fails");
+    assert!(error.to_string().contains("root start failed"), "{error}");
+
+    let collectors = runs_of(&h, activity_collector_workflow_id()).await;
+    assert_eq!(collectors.len(), 1);
+    let cancellations = h.store.cancellations_of(&collectors[0].run_id);
+    assert_eq!(cancellations.len(), 1, "{cancellations:?}");
+    assert_eq!(
+        cancellations[0].payload,
+        Some(json!("Root session creation did not complete"))
+    );
+}
+
+/// "does not inspect continuation ownership after accepting a root candidate"
+#[tokio::test]
+async fn does_not_inspect_continuation_ownership_after_accepting_a_root_candidate() {
+    install_bundle().await;
+    let h = harness();
+    let mut input = activity_input("hello");
+    input.continuation_token = Some("slack:thread".into());
+
+    let handle = h.runtime.create_session(input).await.unwrap();
+
+    assert_eq!(handle.session_id, started_entry(&h).await.run_id);
+    let log = h.store.log();
+    assert!(
+        log.iter().all(|observed| observed.kind != "run_cancelled"),
+        "{log:?}"
     );
 }
