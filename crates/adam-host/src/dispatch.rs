@@ -252,7 +252,14 @@ async fn dispatch_group(
         };
         let args =
             build_route_handler_args(&state, entry, params, request_ip, channel_kind(entry), None);
-        return match handle_websocket_upgrade(handler, channel_request, args, upgrade).await {
+        let scope = local_dev_request_scope(&state, &channel_request);
+        let upgraded = scope.run(handle_websocket_upgrade(
+            handler,
+            channel_request,
+            args,
+            upgrade,
+        ));
+        return match upgraded.await {
             Ok(response) => response,
             Err(response) => to_axum_response(response),
         };
@@ -325,7 +332,8 @@ async fn dispatch_http(
         channel_kind,
         request_trace_context,
     );
-    let response = match handler(channel_request.clone(), args).await {
+    let scope = local_dev_request_scope(&state, &channel_request);
+    let response = match scope.run(handler(channel_request.clone(), args)).await {
         Ok(response) => response,
         Err(error) => {
             // eve's `logError(log, "channel handler threw", …)`: the details stay in the log,
@@ -364,6 +372,51 @@ async fn dispatch_http(
     // racing against. A no-op for buffered (non-streaming) responses.
     let response = crate::bridge::cancel_stream_on_drop(response, channel_request.abort.clone());
     to_axum_response(response)
+}
+
+/// The local-dev request scope a channel handler runs in (`withDevelopmentVercelOidcContext`'s
+/// `withLocalDevRequestScope`): only a development host seeds one, from the client address the
+/// `adam dev` host stamped and signed. A production host runs handlers in the caller's scope,
+/// so forged dev headers there reach nothing.
+struct LocalDevRequestScope {
+    /// `Some` in development: the address/signature/interactive headers and the secret.
+    development: Option<(HashMap<&'static str, String>, Option<String>)>,
+}
+
+fn local_dev_request_scope(
+    state: &AppState,
+    request: &adam_channel::http::ChannelRequest,
+) -> LocalDevRequestScope {
+    if !state.config.mode.is_development() {
+        return LocalDevRequestScope { development: None };
+    }
+    let headers = [
+        adam_runtime::DEVELOPMENT_CLIENT_ADDRESS_HEADER,
+        adam_runtime::DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
+        adam_runtime::LOCAL_DEV_INTERACTIVE_CLIENT_HEADER,
+    ]
+    .into_iter()
+    .filter_map(|name| Some((name, request.header(name)?.to_string())))
+    .collect();
+    LocalDevRequestScope {
+        development: Some((headers, state.config.local_dev_transport_secret.clone())),
+    }
+}
+
+impl LocalDevRequestScope {
+    async fn run<F: std::future::Future>(self, callback: F) -> F::Output {
+        match self.development {
+            None => callback.await,
+            Some((headers, secret)) => {
+                adam_runtime::with_local_dev_request_scope(
+                    |name| headers.get(name).cloned(),
+                    secret.as_deref(),
+                    callback,
+                )
+                .await
+            }
+        }
+    }
 }
 
 /// The channel kind stamped on spans and delivery metadata: the instrumentation kind, else the

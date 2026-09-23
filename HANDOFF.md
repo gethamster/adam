@@ -253,10 +253,7 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
      eve would fail there. Explicit `EvaluationModel::Id`s outside `adam dev` still resolve as language models.
    - The gateway's per-request `ai-o11y-request-id` (from Vercel's request context) and the SDK's
      `ai-sdk/gateway/<version>` user-agent suffix are not sent.
-2. **Local-dev capability (#105).** `with_local_dev_request_scope` and `install_local_dev_capability_environment`
-   exist but nothing calls them: neither the HTTP ingress nor `adam dev` uses them, and no HTTP
-   `DevRuntimeArtifactsControl` is installed, so `get_local_dev_capability` never returns a value at runtime.
-3. **Managed channel credentials (#82, #75).** Stored credentials resolve on each use (the vault is re-read when
+2. **Managed channel credentials (#82, #75).** Stored credentials resolve on each use (the vault is re-read when
    its files change), including Slack's signing secret and Photon's webhook secret, which now take a lazy
    `adam::channels::credential(..).secret(..)` handle as well as a plain string (claude/secrets-and-prune). When the
    deploy target already has a public URL, the Photon setup registers the webhook through Spectrum's API
@@ -271,7 +268,7 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
      `/api/projects/{id}/regenerate-secret`, and Spectrum `/projects/{id}/users/` and `/projects/{id}/lines/route`
      with basic auth. The new webhook registration follows Photon's published API reference (basic auth), not
      `management.rs`.
-4. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
+3. **Sandbox housekeeping (#51, #71, #101).** Dev-run cleanup is ported: `adam dev` mints a run id
    (`EVE_DEVELOPMENT_SANDBOX_RUN_ID`), stops that run's containers on exit, and reconciles crashed runs' intents
    (`.adam/dev-cleanup-intent.<runId>.json`) at startup (`adam-cli/src/dev/sandbox_cleanup.rs`,
    `adam-sandbox-docker/src/development.rs`). `adam dev` also prunes stale Docker template images in the background,
@@ -285,11 +282,11 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
    - Stopped session containers still accumulate. eve has no retention policy either and removes a container only on
      an explicit session delete.
    - The Linux deny-all (`unshare`) paths have only run in CI.
-5. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
+4. **Registry (#68, #81, #59).** 27 eve items are skipped because they wrap vendor npm packages with no Rust crate
    (`channel/blooio`, 16 Chat SDK adapters, 7 extensions, 3 memory providers). The broker connection items were
    never run against live vendor MCP servers. pnpm build policy and install-rollback reporting have no cargo
    equivalent.
-6. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
+5. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
     - `tool-loop.test.ts`: about 70 titles with no same-named adam test (#89).
     - `workflow-runtime.test.ts` (16, #79; #108 ports part of it).
     - `cli/commands/init.integration` (32, mostly npm/pnpm/yarn specifics) and `cli/run` (21, mostly Vercel/OIDC).
@@ -299,7 +296,7 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
       the session trace boundary before instrumenting a first-turn delivery" (adam's turn step has no
       `preparePreamble`/`instrumentChannelDelivery` calls).
     - The package-level `eve/test` suite (64 files missing).
-7. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
+6. **Small items.** `adam-setup/src/scaffold/update/connections.rs`'s module doc still calls `render_connection` "a
     placeholder", which is stale. On macOS a SIGKILLed `adam dev` supervisor can orphan its worker, since there is
     no `PDEATHSIG` (#73). eve's `link --team` and post-link `vercel env pull`, and `integration connect`, stay
     **adapted** (self-host targets; `adam::connections::broker_authorization`).

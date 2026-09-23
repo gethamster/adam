@@ -7,6 +7,10 @@
 //! generation gets `EVE_DEV=1`, the control-plane origin and a per-session transport secret, and
 //! reads the current credential over loopback per model request — so `/login` or a team switch
 //! takes effect without restarting a worker. Tokens never reach the supervisor's logs.
+//!
+//! The same loopback origin is the worker's `EVE_DEV_CONTROL_URL` for the local-dev capability,
+//! so it also answers the parent-owned runtime-artifacts suspend/resume routes
+//! ([`crate::dev::runtime_artifacts`]) when the supervisor hands it a control.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -35,6 +39,8 @@ use adam_setup::model_auth_store::{
 use adam_setup::provider_settings::model_connection_environment;
 use bytes::Bytes;
 use http_body_util::Full;
+
+use crate::dev::runtime_artifacts::RuntimeArtifactsControl;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 
@@ -69,9 +75,15 @@ impl DevModelAuthBroker {
         ]
     }
 
+    /// The per-session transport secret workers authenticate with, which also signs the client
+    /// addresses the public proxy stamps.
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+
     /// Installs this process's model-auth stores for `app_root` and starts the broker on an
-    /// ephemeral loopback port.
-    pub async fn start(app_root: &Path) -> anyhow::Result<Self> {
+    /// ephemeral loopback port, answering the runtime-artifacts routes through `control`.
+    pub async fn start(app_root: &Path, control: RuntimeArtifactsControl) -> anyhow::Result<Self> {
         let keyring: Arc<dyn CredentialKeyring> = Arc::new(OsKeyring);
         install_model_secret_store(Arc::new(KeyringModelSecretStore::new(
             keyring.clone(),
@@ -92,13 +104,22 @@ impl DevModelAuthBroker {
             base,
             chatgpt,
         });
-        Self::serve(sources, adam_oauth::pkce::random_token(32)).await
+        Self::serve_with_control(sources, adam_oauth::pkce::random_token(32), Some(control)).await
     }
 
     /// Serves `sources` behind `secret` on an ephemeral loopback port.
     pub async fn serve(
         sources: Arc<dyn DevelopmentCredentialSources>,
         secret: String,
+    ) -> anyhow::Result<Self> {
+        Self::serve_with_control(sources, secret, None).await
+    }
+
+    /// [`Self::serve`], also answering the runtime-artifacts routes through `control`.
+    pub async fn serve_with_control(
+        sources: Arc<dyn DevelopmentCredentialSources>,
+        secret: String,
+        control: Option<RuntimeArtifactsControl>,
     ) -> anyhow::Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -110,9 +131,11 @@ impl DevModelAuthBroker {
                 };
                 let sources = sources.clone();
                 let secret = route_secret.clone();
+                let control = control.clone();
                 tokio::spawn(async move {
-                    let service =
-                        service_fn(move |request| handle(request, sources.clone(), secret.clone()));
+                    let service = service_fn(move |request| {
+                        handle(request, sources.clone(), secret.clone(), control.clone())
+                    });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
@@ -163,9 +186,17 @@ async fn handle(
     request: hyper::Request<hyper::body::Incoming>,
     sources: Arc<dyn DevelopmentCredentialSources>,
     secret: String,
+    control: Option<RuntimeArtifactsControl>,
 ) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
     let path = request.uri().path().to_string();
     let query = request.uri().query().map(str::to_string);
+    if let Some(control) = &control
+        && let Some((status, body)) = control
+            .handle(request.method().as_str(), &path, query.as_deref())
+            .await
+    {
+        return Ok(json_response(status, body.to_string()));
+    }
     let headers = request.headers().clone();
     let header = move |name: &str| {
         headers
@@ -185,12 +216,16 @@ async fn handle(
             Some(response) => (response.status, response.body.to_string()),
             None => (404, r#"{"error":"Not found"}"#.to_string()),
         };
-    Ok(hyper::Response::builder()
+    Ok(json_response(status, body))
+}
+
+fn json_response(status: u16, body: String) -> hyper::Response<Full<Bytes>> {
+    hyper::Response::builder()
         .status(status)
         .header("content-type", "application/json")
         .header("cache-control", "no-store")
         .body(Full::new(Bytes::from(body)))
-        .unwrap_or_else(|_| hyper::Response::new(Full::new(Bytes::new()))))
+        .unwrap_or_else(|_| hyper::Response::new(Full::new(Bytes::new())))
 }
 
 #[cfg(test)]
@@ -331,6 +366,47 @@ mod tests {
             )
             .await
             .is_err()
+        );
+    }
+
+    /// The worker's `EVE_DEV_CONTROL_URL` also carries the runtime-artifacts routes the
+    /// local-dev capability suspends and resumes the watcher through.
+    #[tokio::test]
+    async fn the_control_plane_answers_runtime_artifacts_suspension() {
+        use crate::dev::runtime_artifacts::ControlCommand;
+        let (control, mut commands) = RuntimeArtifactsControl::channel();
+        let broker =
+            DevModelAuthBroker::serve_with_control(Arc::new(Fixed), "secret".into(), Some(control))
+                .await
+                .unwrap();
+        tokio::spawn(async move {
+            while let Some(command) = commands.recv().await {
+                match command {
+                    ControlCommand::Suspend { reply, .. } => {
+                        let _ = reply.send(());
+                    }
+                    ControlCommand::Resume { reply, .. } => {
+                        let _ = reply.send("generation-0".into());
+                    }
+                }
+            }
+        });
+        let client = reqwest::Client::new();
+        let post = |path: &str| {
+            client
+                .post(format!("{}{path}?lease=l1", broker.control_url()))
+                .send()
+        };
+        let suspended = post(adam_protocol::routes::EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH)
+            .await
+            .unwrap();
+        assert_eq!(suspended.status(), 200);
+        let resumed = post(adam_protocol::routes::EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH)
+            .await
+            .unwrap();
+        assert_eq!(
+            resumed.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({ "revision": "generation-0" })
         );
     }
 }

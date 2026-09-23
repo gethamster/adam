@@ -49,8 +49,15 @@ pub trait LocalDevCapability: Send + Sync {
     fn app_root(&self) -> PathBuf;
     /// Whether the client can open a setup panel itself.
     fn interactive_client(&self) -> bool;
-    /// Suspends the authored-source watcher; the returned guard resumes it when dropped.
-    fn suspend_source(&self) -> BoxFuture<'_, Box<dyn Send>>;
+    /// Suspends the authored-source watcher (`withSuspendedSource`'s acquisition). An error
+    /// means the watcher could not be paused and the authored tree must not be touched.
+    fn suspend_source(&self) -> BoxFuture<'_, Result<Box<dyn SourceSuspension>, String>>;
+}
+
+/// One held suspension of the authored-source watcher.
+pub trait SourceSuspension: Send {
+    /// Releases the suspension. An error means the watcher could not be resumed.
+    fn resume(self: Box<Self>) -> BoxFuture<'static, Result<(), String>>;
 }
 
 /// What local registry installation reports back.
@@ -327,7 +334,10 @@ pub async fn add_local_registry_item(
     let app_root = capability.app_root();
     let lock_key = format!("local:{}", app_root.display());
     let outcome = with_self_modification_workspace_lock(&lock_key, || async {
-        let guard = capability.suspend_source().await;
+        let suspension = capability
+            .suspend_source()
+            .await
+            .map_err(SelfModificationError::new)?;
         let outcome = run_adam_add(RunAdamAddInput {
             address,
             app_root: &app_root,
@@ -335,10 +345,13 @@ pub async fn add_local_registry_item(
             runner: dependencies.runner,
         })
         .await;
-        drop(guard);
-        outcome
+        suspension
+            .resume()
+            .await
+            .map_err(SelfModificationError::new)?;
+        Ok::<_, SelfModificationError>(outcome)
     })
-    .await;
+    .await?;
 
     Ok(match outcome {
         AdamAddOutcome::Blocked { message } => {
@@ -662,9 +675,10 @@ mod tests {
 
     struct SuspensionGuard(StdArc<Mutex<Vec<&'static str>>>);
 
-    impl Drop for SuspensionGuard {
-        fn drop(&mut self) {
+    impl SourceSuspension for SuspensionGuard {
+        fn resume(self: Box<Self>) -> BoxFuture<'static, Result<(), String>> {
             self.0.lock().push("resume");
+            Box::pin(async { Ok(()) })
         }
     }
 
@@ -675,10 +689,12 @@ mod tests {
         fn interactive_client(&self) -> bool {
             self.interactive_client
         }
-        fn suspend_source(&self) -> BoxFuture<'_, Box<dyn Send>> {
+        fn suspend_source(&self) -> BoxFuture<'_, Result<Box<dyn SourceSuspension>, String>> {
             self.events.lock().push("suspend");
             let events = self.events.clone();
-            Box::pin(async move { Box::new(SuspensionGuard(events)) as Box<dyn Send> })
+            Box::pin(
+                async move { Ok(Box::new(SuspensionGuard(events)) as Box<dyn SourceSuspension>) },
+            )
         }
     }
 

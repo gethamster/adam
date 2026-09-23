@@ -6,8 +6,9 @@
 //! secret differs from the one that signed the request. eve stubs `fetch` for the dev host's
 //! suspend/resume endpoints; adam reaches them through the installed
 //! [`DevRuntimeArtifactsControl`], so [`RecordingControl`] records the endpoint each call stands for
-//! (`/eve/v1/dev/runtime-artifacts/{suspend,resume}`) with its lease. The control is
-//! process-wide, so the `withSuspendedSource` cases run one at a time. No case is adapted.
+//! (`/eve/v1/dev/runtime-artifacts/{suspend,resume}`) with its lease. The default HTTP control is
+//! exercised against a real listener in `crates/adam/tests/local_dev_capability.rs`. The control
+//! is process-wide, so the `withSuspendedSource` cases run one at a time. No case is adapted.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -34,25 +35,34 @@ fn environment() -> LocalDevEnvironment {
     }
 }
 
-/// eve's `withClient(address, callback, interactiveClient)`.
+/// eve's `withClient(address, callback, interactiveClient)`: the dev host stamps `address`
+/// (`stampDevelopmentClientAddress`) and the request runs in its ingress scope.
 async fn with_client<F: std::future::Future>(
     address: &str,
     interactive_client: bool,
     callback: F,
 ) -> F::Output {
-    let mut headers = HashMap::new();
-    headers.insert(
-        DEVELOPMENT_CLIENT_ADDRESS_HEADER.to_string(),
-        address.to_string(),
-    );
-    headers.insert(
-        DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER.to_string(),
-        sign_client_address(address, SECRET),
-    );
+    let mut headers: HashMap<String, String> =
+        adam_protocol::dev_client_address::development_client_address_headers(
+            Some(address),
+            Some(SECRET),
+        )
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| (name.to_string(), value))
+        .collect();
     if interactive_client {
         headers.insert(LOCAL_DEV_INTERACTIVE_CLIENT_HEADER.to_string(), "1".into());
     }
     with_local_dev_request_scope(|name| headers.get(name).cloned(), Some(SECRET), callback).await
+}
+
+fn app_root_and_hint(capability: Option<LocalDevCapability>) -> Option<(String, bool)> {
+    capability.map(|capability| (capability.app_root, capability.interactive_client))
+}
+
+fn available(interactive_client: bool) -> Option<(String, bool)> {
+    Some((APP_ROOT.to_string(), interactive_client))
 }
 
 /// eve: "publishes the authored app root and control origin, and restores them".
@@ -78,59 +88,65 @@ fn publishes_the_authored_app_root_and_control_origin_and_restores_them() {
     assert!(std::env::var(LOCAL_DEV_CONTROL_URL_ENV).is_err());
 }
 
-/// eve: "is absent without both the dev environment and a local request".
-#[tokio::test]
-async fn is_absent_without_both_the_dev_environment_and_a_local_request() {
-    assert!(get_local_dev_capability(&environment()).is_none());
-    with_client("127.0.0.1", false, async {
-        let secret_only = LocalDevEnvironment {
-            secret: Some(SECRET.into()),
-            ..Default::default()
-        };
-        assert!(get_local_dev_capability(&secret_only).is_none());
-        assert!(
-            get_local_dev_capability(&LocalDevEnvironment {
-                app_root: Some(APP_ROOT.into()),
-                ..secret_only.clone()
-            })
-            .is_none()
-        );
-        assert!(
-            get_local_dev_capability(&LocalDevEnvironment {
-                control_url: Some(SERVER_URL.into()),
-                ..secret_only
-            })
-            .is_none()
-        );
-    })
-    .await;
+/// eve: "is absent without both host facilities".
+#[test]
+fn is_absent_without_both_host_facilities() {
+    let with = |app_root: Option<&str>, control_url: Option<&str>| LocalDevEnvironment {
+        app_root: app_root.map(str::to_string),
+        control_url: control_url.map(str::to_string),
+        secret: None,
+    };
+    assert!(get_local_dev_capability(&with(None, None)).is_none());
+    assert!(get_local_dev_capability(&with(Some(APP_ROOT), None)).is_none());
+    assert!(get_local_dev_capability(&with(None, Some(SERVER_URL))).is_none());
+    assert!(get_local_dev_capability(&with(Some(""), Some(SERVER_URL))).is_none());
+    assert!(get_local_dev_capability(&with(Some(APP_ROOT), Some(""))).is_none());
 }
 
-/// eve: "is scoped to a parent-verified loopback client".
+/// eve: "is available on a host with both facilities without a request scope".
+#[test]
+fn is_available_on_a_host_with_both_facilities_without_a_request_scope() {
+    assert_eq!(
+        app_root_and_hint(get_local_dev_capability(&environment())),
+        available(false)
+    );
+}
+
+/// eve: "does not make source access depend on the peer address or provenance".
 #[tokio::test]
-async fn is_scoped_to_a_parent_verified_loopback_client() {
+async fn does_not_make_source_access_depend_on_the_peer_address_or_provenance() {
     with_client("127.0.0.1", false, async {
         assert_eq!(
-            get_local_dev_capability(&environment()).map(|c| c.app_root),
-            Some(APP_ROOT.to_string())
+            app_root_and_hint(get_local_dev_capability(&environment())),
+            available(false)
         );
     })
     .await;
     with_client("203.0.113.7", false, async {
-        assert!(get_local_dev_capability(&environment()).is_none());
+        assert_eq!(
+            app_root_and_hint(get_local_dev_capability(&environment())),
+            available(false)
+        );
+    })
+    .await;
+    with_local_dev_request_scope(|_| None, Some(SECRET), async {
+        assert_eq!(
+            app_root_and_hint(get_local_dev_capability(&environment())),
+            available(false)
+        );
     })
     .await;
 }
 
-/// eve: "follows the request into nested authored execution contexts".
+/// eve: "inherits a verified dev-TUI hint into nested authored execution contexts".
 #[tokio::test]
-async fn follows_the_request_into_nested_authored_execution_contexts() {
-    with_client("127.0.0.1", false, async {
+async fn inherits_a_verified_dev_tui_hint_into_nested_authored_execution_contexts() {
+    with_client("127.0.0.1", true, async {
         let nested = share(ContextContainer::new());
         scoped(nested, async {
             assert_eq!(
-                get_local_dev_capability(&environment()).map(|c| c.app_root),
-                Some(APP_ROOT.to_string())
+                app_root_and_hint(get_local_dev_capability(&environment())),
+                available(true)
             );
         })
         .await;
@@ -138,6 +154,30 @@ async fn follows_the_request_into_nested_authored_execution_contexts() {
     .await;
 }
 
+/// eve: "keeps source access while a direct remote request clears the dev-TUI hint".
+#[tokio::test]
+async fn keeps_source_access_while_a_direct_remote_request_clears_the_dev_tui_hint() {
+    with_client("127.0.0.1", true, async {
+        assert_eq!(
+            app_root_and_hint(get_local_dev_capability(&environment())),
+            available(true)
+        );
+        with_client("203.0.113.7", false, async {
+            assert_eq!(
+                app_root_and_hint(get_local_dev_capability(&environment())),
+                available(false)
+            );
+        })
+        .await;
+        assert_eq!(
+            app_root_and_hint(get_local_dev_capability(&environment())),
+            available(true)
+        );
+    })
+    .await;
+}
+
+/// The active request context, round-tripped through durable serialization after `tamper`.
 async fn restored_active_context(
     tamper: impl FnOnce(&mut adam_protocol::JsonObject),
 ) -> adam_context::SharedContext {
@@ -147,43 +187,40 @@ async fn restored_active_context(
     share(deserialize_context(serialized).await.unwrap())
 }
 
-/// eve: "survives durable workflow context serialization".
+/// eve: "preserves a verified dev-TUI hint through durable context serialization".
 #[tokio::test]
-async fn survives_durable_workflow_context_serialization() {
+async fn preserves_a_verified_dev_tui_hint_through_durable_context_serialization() {
     with_client("127.0.0.1", true, async {
         let restored = restored_active_context(|_| {}).await;
         scoped(restored, async {
-            let capability = get_local_dev_capability(&environment()).expect("capability");
-            assert_eq!(capability.app_root, APP_ROOT);
-            assert!(capability.interactive_client);
+            assert_eq!(
+                app_root_and_hint(get_local_dev_capability(&environment())),
+                available(true)
+            );
         })
         .await;
     })
     .await;
 }
 
-/// eve: "invalidates durable provenance when the dev host secret rotates".
+/// eve: "invalidates a rotated or tampered dev-TUI hint without revoking source access".
 #[tokio::test]
-async fn invalidates_durable_provenance_when_the_dev_host_secret_rotates() {
-    with_client("127.0.0.1", false, async {
+async fn invalidates_a_rotated_or_tampered_dev_tui_hint_without_revoking_source_access() {
+    with_client("127.0.0.1", true, async {
         let restored = restored_active_context(|_| {}).await;
         let rotated = LocalDevEnvironment {
             secret: Some("replacement-secret".into()),
             ..environment()
         };
         scoped(restored, async {
-            assert!(get_local_dev_capability(&rotated).is_none());
+            assert_eq!(
+                app_root_and_hint(get_local_dev_capability(&rotated)),
+                available(false)
+            );
         })
         .await;
-    })
-    .await;
-}
 
-/// eve: "rejects tampered durable local provenance".
-#[tokio::test]
-async fn rejects_tampered_durable_local_provenance() {
-    with_client("127.0.0.1", false, async {
-        let restored = restored_active_context(|serialized| {
+        let tampered = restored_active_context(|serialized| {
             serialized.insert(
                 "eve.internal.localDevRequest".into(),
                 json!({
@@ -194,17 +231,20 @@ async fn rejects_tampered_durable_local_provenance() {
             );
         })
         .await;
-        scoped(restored, async {
-            assert!(get_local_dev_capability(&environment()).is_none());
+        scoped(tampered, async {
+            assert_eq!(
+                app_root_and_hint(get_local_dev_capability(&environment())),
+                available(false)
+            );
         })
         .await;
     })
     .await;
 }
 
-/// eve: "reports whether the requesting local client is interactive".
+/// eve: "reports whether a verified originating local client is interactive".
 #[tokio::test]
-async fn reports_whether_the_requesting_local_client_is_interactive() {
+async fn reports_whether_a_verified_originating_local_client_is_interactive() {
     with_client("::1", false, async {
         assert_eq!(
             get_local_dev_capability(&environment()).map(|c| c.interactive_client),
@@ -278,9 +318,9 @@ fn install(control: RecordingControl) -> Arc<RecordingControl> {
     control
 }
 
-/// eve: "suspends the watcher around the task and resumes it afterwards".
+/// eve: "suspends the watcher around host-side work and resumes it afterwards".
 #[tokio::test]
-async fn suspends_the_watcher_around_the_task_and_resumes_it_afterwards() {
+async fn suspends_the_watcher_around_host_side_work_and_resumes_it_afterwards() {
     let _turn = CONTROL_LOCK.lock().await;
     let control = install(RecordingControl::default());
     let observed = control.clone();

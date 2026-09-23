@@ -16,6 +16,8 @@ thiserror.workspace = true
 rand = "0.9"
 percent-encoding = "2"
 base64 = "0.22"
+hmac = "0.12"
+sha2.workspace = true
 url = { version = "2", features = ["serde"] }
 ipnet = "2"
 

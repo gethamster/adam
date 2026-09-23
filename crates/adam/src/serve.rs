@@ -561,7 +561,18 @@ pub async fn build_deployment(
     );
 
     let public_url = resolve_public_url(options);
-    crate::self_modification::install_dev_capability(&app_root, options.development);
+    // `adam dev` hands each worker its control-plane origin; publishing the authored root beside
+    // it makes the local-dev capability resolvable before the first request is served.
+    let dev_env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    crate::self_modification::install_dev_capability(
+        &app_root,
+        options.development,
+        dev_env(adam_runtime::LOCAL_DEV_CONTROL_URL_ENV).as_deref(),
+    );
+    let local_dev_transport_secret = options
+        .development
+        .then(|| dev_env(adam_runtime::DEVELOPMENT_WORKFLOW_SECRET_ENV))
+        .flatten();
     let subagent_routing = crate::subagents::install_subagents(
         engine.clone(),
         source.clone(),
@@ -611,6 +622,7 @@ pub async fn build_deployment(
     .with_framework_route_handlers(framework_route_handlers)
     .with_remote_agent_stream_headers_resolver(subagent_routing.stream_headers_resolver)
     .with_sweeper_interval(sweep_interval())
+    .with_local_dev_transport_secret(local_dev_transport_secret)
     .with_mode(if options.development {
         HostMode::Development
     } else {
