@@ -12,7 +12,10 @@
 //! app root, store, globals and `EVE_PUBLIC_ROUTE_PREFIX`), and this gateway is the Vercel
 //! routing layer in front of them — the same two rewrites per member, the landing page at `/`,
 //! and a 404 for everything else. Bodies stream in both directions, so NDJSON session streams
-//! pass through unbuffered.
+//! pass through unbuffered, and a WebSocket upgrade (a channel's `ws()` route under `/eve/v1`)
+//! is relayed: when the member answers `101 Switching Protocols`, the gateway splices the two
+//! upgraded connections together byte for byte, the way Vercel's edge proxies an upgrade to the
+//! member's service.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -25,7 +28,7 @@ use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, Method, StatusCode, Uri, header};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 
 use crate::BoxError;
 use crate::home::build_home_page_html;
@@ -179,8 +182,45 @@ async fn forward(
         headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
     }
     *request.uri_mut() = uri;
-    let response = client.request(request).await?;
+    // An upgrade keeps its hop-by-hop `Connection`/`Upgrade` headers so the member can accept it;
+    // the client side of the upgrade is claimed before the request moves upstream.
+    let client_upgrade =
+        is_upgrade_request(request.headers()).then(|| hyper::upgrade::on(&mut request));
+    let mut response = client.request(request).await?;
+    if let Some(client_upgrade) = client_upgrade
+        && response.status() == StatusCode::SWITCHING_PROTOCOLS
+    {
+        let upstream_upgrade = hyper::upgrade::on(&mut response);
+        let agent = mount.name.clone();
+        tokio::spawn(async move {
+            match tokio::try_join!(client_upgrade, upstream_upgrade) {
+                Ok((client, upstream)) => {
+                    let mut client = TokioIo::new(client);
+                    let mut upstream = TokioIo::new(upstream);
+                    if let Err(error) =
+                        tokio::io::copy_bidirectional(&mut client, &mut upstream).await
+                    {
+                        tracing::debug!(%agent, %error, "workspace gateway upgrade relay ended");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%agent, %error, "workspace gateway upgrade failed");
+                }
+            }
+        });
+    }
     Ok(response.map(Body::new))
+}
+
+/// Whether `headers` ask to switch protocols (`Connection: upgrade` plus an `Upgrade` token).
+fn is_upgrade_request(headers: &http::HeaderMap) -> bool {
+    headers.contains_key(header::UPGRADE)
+        && headers
+            .get_all(header::CONNECTION)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
 }
 
 /// Serves the gateway on `listener` until `shutdown` resolves.
@@ -330,5 +370,80 @@ mod tests {
         assert!(body.contains("1 agent is up and accepting messages."));
         let (status, _) = get("/eve/b/v1/health").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn relays_websocket_upgrades_to_the_member() {
+        use axum::extract::ws::{Message, WebSocketUpgrade};
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite;
+
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let echo = Router::new().route(
+            "/eve/v1/voice",
+            axum::routing::get(|ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(|mut socket| async move {
+                    while let Some(Ok(message)) = socket.recv().await {
+                        if let Message::Text(text) = message {
+                            let reply = format!("echo: {}", text.as_str());
+                            if socket.send(Message::Text(reply.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                })
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(upstream, echo).await.unwrap();
+        });
+        let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_addr = gateway.local_addr().unwrap();
+        tokio::spawn(serve_workspace_gateway(
+            gateway,
+            vec![WorkspaceMount {
+                name: "a".to_string(),
+                upstream: upstream_addr,
+            }],
+            std::future::pending(),
+        ));
+
+        let stream = tokio::net::TcpStream::connect(gateway_addr).await.unwrap();
+        let (mut socket, response) =
+            tokio_tungstenite::client_async(format!("ws://{gateway_addr}/eve/a/v1/voice"), stream)
+                .await
+                .expect("the upgrade is relayed");
+        assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+        for text in ["hello", "again"] {
+            socket.send(tungstenite::Message::text(text)).await.unwrap();
+            let reply = socket.next().await.unwrap().unwrap();
+            assert_eq!(reply.into_text().unwrap().as_str(), format!("echo: {text}"));
+        }
+        socket.close(None).await.unwrap();
+
+        // Only the member's `/eve/<name>/v1/*` routes are reachable, upgrades included.
+        let stream = tokio::net::TcpStream::connect(gateway_addr).await.unwrap();
+        match tokio_tungstenite::client_async(format!("ws://{gateway_addr}/eve/v1/voice"), stream)
+            .await
+        {
+            Err(tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            }
+            other => panic!("expected a 404 handshake, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn detects_upgrade_requests() {
+        let mut headers = http::HeaderMap::new();
+        assert!(!is_upgrade_request(&headers));
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        assert!(!is_upgrade_request(&headers));
+        headers.insert(
+            header::CONNECTION,
+            HeaderValue::from_static("keep-alive, Upgrade"),
+        );
+        assert!(is_upgrade_request(&headers));
     }
 }

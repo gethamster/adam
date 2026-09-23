@@ -104,6 +104,9 @@ adam-channel-mcp.workspace = true
 # `tests/concurrent_session_boot.rs` drives the real host router (`adam-host`) over the real
 # session runtime (`adam-session`); only the facade may depend on both.
 axum = "0.8"
-tower = { version = "0.5", features = ["util"] }
+# `tests/multi_agent_callback_routing.rs` posts callbacks through the real subagent HTTP client
+# into the workspace gateway (`adam-host`); only the facade may depend on both.
+reqwest.workspace = true
+tower ={ version = "0.5", features = ["util"] }
 tokio-util.workspace = true
 tokio = { workspace = true, features = ["full"] }
