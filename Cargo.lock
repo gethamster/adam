@@ -1339,6 +1339,7 @@ dependencies = [
  "adam-protocol",
  "adam-runtime",
  "adam-sandbox",
+ "adam-session",
  "adam-tasks",
  "adam-tools",
  "adam-workflow",

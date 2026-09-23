@@ -414,6 +414,9 @@ struct Step {
     abort: Option<adam_definitions::context::CancelToken>,
     model_calls_per_step: u32,
     harness_step: HarnessStepRunner,
+    /// eve's per-test `vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue(bundle)`
+    /// (`TurnStepDependencies::bundle_override`, the `test-seams` feature).
+    bundle_override: Option<CompiledBundle>,
 }
 
 impl Step {
@@ -429,6 +432,7 @@ impl Step {
             abort: None,
             model_calls_per_step: 1,
             harness_step,
+            bundle_override: None,
         }
     }
 }
@@ -457,6 +461,7 @@ async fn turn_step_with_events(step: Step) -> (SessionResult<DurableStepResult>,
                     let mut deps = TurnStepDependencies::new(ctx.writable(None));
                     deps.model_calls_per_step = step.model_calls_per_step;
                     deps.harness_step = Some(step.harness_step.clone());
+                    deps.bundle_override = step.bundle_override.clone();
                     let input = TurnStepInput {
                         abort: step.abort.clone(),
                         steering: None,
@@ -1661,5 +1666,72 @@ async fn carries_session_total_usage_on_the_done_result_not_the_final_turn_s() {
     assert_eq!(
         serde_json::to_value(usage).unwrap(),
         json!({ "cacheReadTokens": 10, "cacheWriteTokens": 5, "inputTokens": 100, "outputTokens": 50 })
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// turnStep cases with a per-test compiled bundle (`TurnStepDependencies::bundle_override`)
+// ---------------------------------------------------------------------------------------------
+
+/// The shared bundle with its root turn agent's instructions replaced: eve's per-test
+/// `compiledBundle` whose `turnAgent` is `{ ...TestTurnAgent, instructions }`.
+async fn bundle_with_instructions(instructions: &[&str]) -> CompiledBundle {
+    let base = bundle().await;
+    let root = &base.node;
+    let mut turn_agent = root.turn_agent.read().clone();
+    turn_agent.instructions = instructions.iter().map(|line| line.to_string()).collect();
+    let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
+        agent: root.agent.clone(),
+        channels: root.channels.clone(),
+        hook_registry: root.hook_registry.clone(),
+        node_id: root.node_id.clone(),
+        sandbox_registry: parking_lot::RwLock::new(root.sandbox_registry.read().clone()),
+        source_id: root.source_id.clone(),
+        subagent_registry: root.subagent_registry.clone(),
+        tool_registry: root.tool_registry.clone(),
+        turn_agent: parking_lot::RwLock::new(turn_agent),
+    });
+    let mut graph = base.graph.clone();
+    graph.root = node.clone();
+    Arc::new(
+        adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle {
+            adapter_registry: base.adapter_registry.clone(),
+            compiled_artifacts_source: base.compiled_artifacts_source.clone(),
+            graph,
+            module_map: base.module_map.clone(),
+            node_id: base.node_id.clone(),
+            node,
+        },
+    )
+}
+
+/// eve: "refreshes the system prompt from the current bundled deployment".
+#[tokio::test]
+async fn refreshes_the_system_prompt_from_the_current_bundled_deployment() {
+    let mut session = stub_session();
+    session.agent.system = "Original instructions.".into();
+    let observed = Arc::new(Mutex::new(None));
+    let seen = observed.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&session),
+        script(move |session, _| {
+            *seen.lock() = Some(session.agent.system.clone());
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("ok")),
+                session,
+            ))
+        }),
+    );
+    step.bundle_override = Some(
+        bundle_with_instructions(&["Updated instructions.", "Updated runtime context."]).await,
+    );
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "follow up" }] })));
+    let result = turn_step(step).await.expect("turn step");
+    let expected = "Updated instructions.\n\nUpdated runtime context.";
+    assert_eq!(observed.lock().as_deref(), Some(expected));
+    assert_eq!(
+        result.fields.session_state.snapshot.session.agent.system,
+        expected
     );
 }
