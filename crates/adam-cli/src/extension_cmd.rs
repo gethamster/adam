@@ -1,5 +1,10 @@
 //! `adam extension init|build` (`cli/commands/extension-{init,build}.ts`), wired to
 //! `adam-extension`.
+//!
+//! `build`'s CLI wiring ports `extension-build.integration.test.ts`'s two cases end to end
+//! (`crates/adam-cli/tests/extension_build_integration.rs`), driving the real `adam` binary the
+//! way eve's test drives `runExtensionBuildCommand` directly; `adam-extension`'s own
+//! `build_extension` tests cover the same rejection/success behavior at the library level only.
 
 use std::path::{Path, PathBuf};
 
@@ -110,7 +115,8 @@ pub fn build(root: &str) -> anyhow::Result<i32> {
                     "extension",
                     Tone::Success,
                     &format!(
-                        "built extension distribution at {}",
+                        "built extension {} distribution at {}",
+                        outcome.package_name,
                         outcome.dist_root.display()
                     )
                 )
