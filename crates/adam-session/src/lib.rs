@@ -25,6 +25,7 @@
 
 pub mod activity_cohort;
 pub mod activity_collector;
+pub mod activity_route;
 pub mod agent_handle_errors;
 pub mod authorization_callback_match;
 pub mod cancel_indexed_session_tasks_step;
@@ -59,6 +60,7 @@ pub mod scheduled_launch_delivery;
 pub mod session;
 pub mod session_activity;
 pub mod session_activity_projection;
+pub mod session_activity_renderer_step;
 pub mod session_inbox;
 pub mod session_workflow_tool_run;
 pub mod settle_cancelled_turn_step;
