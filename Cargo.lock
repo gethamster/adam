@@ -1162,6 +1162,7 @@ dependencies = [
  "adam-sandbox",
  "adam-sandbox-shell",
  "adam-tools",
+ "adam-workflow",
  "base64 0.22.1",
  "bytes",
  "filetime",

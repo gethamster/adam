@@ -27,7 +27,9 @@ use adam_definitions::instrumentation::InstrumentationExport;
 use adam_definitions::memory::{MemoryDefinition, MemoryProvider, MemoryScopeDefinition};
 use adam_definitions::schedule::ScheduleDefinition;
 use adam_definitions::skill::SkillDefinition;
-use adam_definitions::tool::{ToolDefinition, ToolExecution, WebSearchProvider};
+use adam_definitions::tool::{
+    ToolDefinition, ToolExecution, WebSearchProvider, WorkflowProgramOptions,
+};
 use adam_discover::manifest::{
     CreateAgentSourceManifestInput, CreateLocalSubagentSourceRefInput, ResolvedExtensionMount,
     create_agent_source_manifest, create_local_subagent_source_ref, create_module_source_ref,
@@ -305,6 +307,27 @@ fn compiles_a_workflow_tool_with_programmatic_executor_metadata() {
             "handling": {"kind": "workflow-tool", "workflowId": "workflow//example/tool//execute"},
             "shape": {"lifetime": "step", "suspend": "workflow"}
         })
+    );
+}
+
+#[test]
+fn preserves_the_trusted_budget_in_the_compiled_definition() {
+    let test = TestEnvironment::eve();
+    let mut tool = ToolDefinition::new("Runs a workflow program.", object_schema(), noop_execute());
+    tool.workflow_program = Some(WorkflowProgramOptions { max_subagents: 4 });
+    let source_registry = registry(vec![module(
+        "tools/workflow.ts",
+        Export::Tool(Arc::new(tool)),
+    )]);
+    let compiled = compile(&test, vec![&source_registry], &manifest()).unwrap();
+    let workflow = compiled
+        .tools
+        .iter()
+        .find(|t| t.name == "workflow")
+        .unwrap();
+    assert_eq!(
+        workflow.workflow_program,
+        Some(WorkflowProgramOptions { max_subagents: 4 })
     );
 }
 

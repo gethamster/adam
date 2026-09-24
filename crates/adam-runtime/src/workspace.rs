@@ -164,6 +164,19 @@ mod tests {
         assert!(section.contains("  - README.md\n  - data/\n"));
     }
 
+    /// `runtime/workspace/spec.test.ts`: "tells the model not to answer from the overview when
+    /// bash verification fails".
+    #[test]
+    fn tells_the_model_not_to_answer_from_the_overview_when_bash_verification_fails() {
+        let section = create_workspace_prompt_section(&WorkspaceRuntimeSpec {
+            root_entries: vec!["weather-codes.md".into()],
+        })
+        .unwrap();
+        assert!(section.contains(
+            "If the required `bash` verification fails, report that failure directly instead of answering from this overview."
+        ));
+    }
+
     #[test]
     fn materializes_directories_with_and_without_layout() {
         let dir = std::env::temp_dir().join(format!("adam-workspace-{}", uuid::Uuid::new_v4()));

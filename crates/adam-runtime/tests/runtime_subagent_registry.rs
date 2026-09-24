@@ -1,4 +1,5 @@
-//! Port of eve's `test/runtime-subagent-registry.test.ts` ("createRuntimeSubagentRegistry").
+//! Port of eve's `test/runtime-subagent-registry.test.ts` and `src/runtime/subagents/registry.ts`'s
+//! own `registry.test.ts` (both describe `createRuntimeSubagentRegistry`).
 //!
 //! Prepared descriptors are compared through their JSON form, as eve's `toMatchObject` observes
 //! them. eve's zod `SUBAGENT_TOOL_INPUT_SCHEMA.parse` is validation against the JSON Schema adam's
@@ -15,13 +16,22 @@ use serde_json::{Value, json};
 
 /// eve's `createResolvedRuntimeSubagentNode`: a module-backed local subagent.
 fn subagent(name: &str, description: &str) -> ResolvedRuntimeDelegationNode {
+    subagent_with_tool(name, description, None)
+}
+
+/// eve's `subagent(tool?: boolean)` helper from `registry.test.ts`.
+fn subagent_with_tool(
+    name: &str,
+    description: &str,
+    tool: Option<bool>,
+) -> ResolvedRuntimeDelegationNode {
     let path = format!("subagents/{name}");
     ResolvedRuntimeDelegationNode::Subagent(ResolvedRuntimeSubagentNode {
         name: name.into(),
         node_id: path.clone(),
         description: Some(description.into()),
         dynamic: None,
-        tool: None,
+        tool,
         source: ModuleSourceRef::new(path.clone(), path),
     })
 }
@@ -129,6 +139,83 @@ fn rejects_subagent_names_that_collide_with_another_runtime_visible_tool() {
             .to_string()
             .contains("Subagent \"researcher\" collides with another runtime-visible tool name."),
         "{error}"
+    );
+}
+
+/// `runtime/subagents/registry.test.ts`: "registers a tool-disabled subagent without preparing a
+/// model tool".
+#[test]
+fn registers_a_tool_disabled_subagent_without_preparing_a_model_tool() {
+    let registry = create_runtime_subagent_registry(CreateSubagentRegistryInput {
+        disabled_tool_names: &[],
+        reserved_tool_names: &[],
+        subagents: vec![subagent_with_tool(
+            "researcher",
+            "Research difficult questions.",
+            Some(false),
+        )],
+    })
+    .unwrap();
+
+    assert!(registry.prepared_tools.is_empty());
+    assert!(registry.subagents_by_name.contains_key("researcher"));
+    assert!(
+        registry
+            .subagents_by_node_id
+            .contains_key("subagents/researcher")
+    );
+}
+
+/// `runtime/subagents/registry.test.ts`: "applies a same-named disabled tool without removing
+/// the subagent".
+#[test]
+fn applies_a_same_named_disabled_tool_without_removing_the_subagent() {
+    let registry = create_runtime_subagent_registry(CreateSubagentRegistryInput {
+        disabled_tool_names: &["researcher".to_string()],
+        reserved_tool_names: &[],
+        subagents: vec![subagent("researcher", "Research difficult questions.")],
+    })
+    .unwrap();
+
+    assert!(registry.prepared_tools.is_empty());
+    assert!(registry.subagents_by_name.contains_key("researcher"));
+}
+
+/// `runtime/subagents/registry.test.ts`: "allows an authored wrapper to use a tool-disabled
+/// subagent name".
+#[test]
+fn allows_an_authored_wrapper_to_use_a_tool_disabled_subagent_name() {
+    let registry = create_runtime_subagent_registry(CreateSubagentRegistryInput {
+        disabled_tool_names: &[],
+        reserved_tool_names: &["researcher".to_string()],
+        subagents: vec![subagent_with_tool(
+            "researcher",
+            "Research difficult questions.",
+            Some(false),
+        )],
+    })
+    .unwrap();
+
+    assert!(registry.prepared_tools.is_empty());
+    assert!(registry.subagents_by_name.contains_key("researcher"));
+}
+
+/// `runtime/subagents/registry.test.ts`: "rejects an authored tool that collides with a
+/// model-visible subagent" — the same scenario as
+/// `rejects_subagent_names_that_collide_with_another_runtime_visible_tool` above, kept as its
+/// own case since it names a specific error message eve's `toThrow` regex pins.
+#[test]
+fn rejects_an_authored_tool_that_collides_with_a_model_visible_subagent() {
+    let Err(error) = create_runtime_subagent_registry(CreateSubagentRegistryInput {
+        disabled_tool_names: &[],
+        reserved_tool_names: &["researcher".to_string()],
+        subagents: vec![subagent("researcher", "Research difficult questions.")],
+    }) else {
+        panic!("a model-visible subagent collides with a reserved tool name");
+    };
+    assert_eq!(
+        error.to_string(),
+        "Subagent \"researcher\" collides with another runtime-visible tool name."
     );
 }
 

@@ -108,3 +108,16 @@ pub fn task_cancel() -> ToolDefinition {
     });
     definition
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_the_broad_task_control_output_contract() {
+        assert_eq!(
+            task_cancel().output_schema,
+            Some(task_views_output_schema())
+        );
+    }
+}

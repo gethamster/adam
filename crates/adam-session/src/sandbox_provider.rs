@@ -173,7 +173,7 @@ fn build_ensure_input(
                 registry.sandbox.workspace_resource_root.clone(),
             ),
         };
-    let owns_sandbox = registry.sandbox.inheritance.is_none();
+    let owns_sandbox = resolve_owns_sandbox(&registry);
 
     let backend = resolve_sandbox_backend(definition.backend.as_ref())?;
     let plan = create_runtime_sandbox_template_plan(&definition, &workspace_resource_root)?;
@@ -236,6 +236,13 @@ fn build_ensure_input(
         before_templated_create,
         run_on_session_step: None,
     }))
+}
+
+/// Whether the active node owns its sandbox, as opposed to sharing a parent's
+/// (`context/providers/sandbox.ts`'s `ownsSandbox`, derived here from whether the compiled
+/// registry resolved a `parent.sandbox` inheritance for this node).
+fn resolve_owns_sandbox(registry: &RuntimeSandboxRegistry) -> bool {
+    registry.sandbox.inheritance.is_none()
 }
 
 /// The agent name eve stamps on sandbox tags (`resolveTagAgentName`).
@@ -401,8 +408,66 @@ pub fn clear_default_sandbox_backend_for_test() {
 #[cfg(test)]
 mod tests {
     use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+    use adam_runtime::sandbox_registry::{RuntimeRegisteredSandbox, RuntimeSandboxInheritance};
 
     use super::*;
+
+    fn sandbox_definition(inherits_parent: bool) -> ResolvedSandboxDefinition {
+        ResolvedSandboxDefinition {
+            backend: None,
+            bootstrap: None,
+            on_session: None,
+            description: None,
+            inherits_parent,
+            revalidation_key: None,
+            source_hash: None,
+            source: adam_definitions::source_ref::ModuleSourceRef::new("sandbox", "sandbox.ts"),
+        }
+    }
+
+    fn workspace_resource_root() -> CompiledWorkspaceResourceRoot {
+        CompiledWorkspaceResourceRoot {
+            content_hash: None,
+            logical_path: String::new(),
+            root_entries: Vec::new(),
+        }
+    }
+
+    /// `context/providers/sandbox.test.ts`: "passes the owning session identity to sandbox
+    /// access" — eve's non-subagent channel path resolves `ownsSandbox: true`. The full
+    /// `sandboxProvider.create` -> `ensureSandboxAccess` wiring for that flag is exercised end to
+    /// end by `a_parked_and_resumed_session_reattaches_the_same_sandbox_session_key` below (both
+    /// of its steps pass `owns_sandbox: true`); this isolates the registry-level computation
+    /// `build_ensure_input` derives it from.
+    #[test]
+    fn owns_the_sandbox_when_the_registry_has_no_inheritance() {
+        let registry = RuntimeSandboxRegistry {
+            sandbox: RuntimeRegisteredSandbox {
+                definition: sandbox_definition(false),
+                workspace_resource_root: workspace_resource_root(),
+                inheritance: None,
+            },
+        };
+        assert!(resolve_owns_sandbox(&registry));
+    }
+
+    /// `context/providers/sandbox.test.ts`: the self-delegation sharing case's counterpart —
+    /// a node that resolved a `parent.sandbox` inheritance does not own its sandbox.
+    #[test]
+    fn does_not_own_an_inherited_sandbox() {
+        let registry = RuntimeSandboxRegistry {
+            sandbox: RuntimeRegisteredSandbox {
+                definition: sandbox_definition(false),
+                workspace_resource_root: workspace_resource_root(),
+                inheritance: Some(RuntimeSandboxInheritance {
+                    definition: sandbox_definition(true),
+                    node_id: "__root__".to_string(),
+                    workspace_resource_root: workspace_resource_root(),
+                }),
+            },
+        };
+        assert!(!resolve_owns_sandbox(&registry));
+    }
 
     #[tokio::test]
     async fn install_and_read_the_process_wide_default_backend() {
