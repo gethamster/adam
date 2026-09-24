@@ -281,3 +281,52 @@ fn integration_setup_web_runs_headlessly_and_reports_completion() {
     );
     assert!(project.path().join("web/Cargo.toml").exists());
 }
+
+/// Ports eve `integration-setup.test.ts` "serializes structured missing input
+/// in headless JSON mode": a required question with no `--answer` blocks with
+/// exit 2 and names the question, instead of failing generically.
+#[test]
+fn integration_setup_blocks_with_the_missing_question_in_headless_json_mode() {
+    let project = agent_project();
+    let output = adam()
+        .current_dir(project.path())
+        .args(["integration", "setup", "github", "--non-interactive"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    let event = blocked_event(&output);
+    assert_eq!(event["type"], "blocked");
+    assert_eq!(event["status"], "input_required");
+    assert_eq!(event["question"]["key"], "github-events");
+}
+
+/// Ports eve `integration-setup.test.ts` "leaves blocked event ownership to
+/// the parent setup process": a parent that spawned this run as its own
+/// registry-setup child (`EVE_SETUP_PROTOCOL` set) gets the same blocked
+/// outcome as the registry-setup wire's `result` message on stdout, instead
+/// of the plain headless `blocked` event on stderr.
+#[test]
+fn integration_setup_hands_a_blocked_result_to_a_driving_parent_process() {
+    let project = agent_project();
+    let output = adam()
+        .current_dir(project.path())
+        .env("EVE_SETUP_PROTOCOL", "2")
+        .args(["integration", "setup", "github", "--non-interactive"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    let last = stdout(&output)
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .to_string();
+    let event: serde_json::Value = serde_json::from_str(&last).expect("result event");
+    assert_eq!(event["type"], "result");
+    assert_eq!(event["outcome"]["kind"], "blocked");
+    assert_eq!(event["outcome"]["blocker"]["status"], "input_required");
+    assert_eq!(
+        event["outcome"]["blocker"]["question"]["key"],
+        "github-events"
+    );
+}

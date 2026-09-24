@@ -62,6 +62,15 @@ impl AddLogger for StdioLogger {
     }
 }
 
+/// A failed install, with the rollback detail a headless caller reports in its `failed` event
+/// (eve `installRegistryItemTransaction`'s catch). adam has one failure code
+/// (`dependency_install`); eve's pnpm-specific `pnpm_build_policy` code has no adam equivalent.
+pub struct InstallFailure {
+    pub message: String,
+    pub rolled_back: bool,
+    pub changed: Vec<String>,
+}
+
 /// eve `AddCommandDependencies` + `RegistrySetupDependencies`: the registry, the setup runner and
 /// the terminal, injectable for tests.
 #[async_trait::async_trait(?Send)]
@@ -77,7 +86,7 @@ pub trait AddCommandDependencies {
     /// `resolveInstalledPackageInfo().version`).
     fn installed_adam_version(&self) -> String;
     /// Installs one item's files and dependencies (`addRegistryItems`).
-    async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, String>;
+    async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, InstallFailure>;
     /// Runs one declared setup with its effective arguments (`runRegistrySetupCommand`).
     async fn run_setup(
         &self,
@@ -229,7 +238,26 @@ async fn add(
     }
 
     let declared_setups = declared_setups.unwrap_or_default();
-    let outcome = deps.install(fetch, options.overwrite).await?;
+    let outcome = match deps.install(fetch, options.overwrite).await {
+        Ok(outcome) => outcome,
+        Err(failure) => {
+            // eve `installRegistryItemTransaction`'s catch: a headless caller gets the
+            // rollback-aware `failed` event on stdout before the plain error propagates
+            // (`runRegistryAction`'s own `logger.error`, below).
+            if options.non_interactive {
+                logger.log(
+                    &HeadlessSetupEvent::install_failed(
+                        item,
+                        failure.message.clone(),
+                        failure.rolled_back,
+                        failure.changed.clone(),
+                    )
+                    .to_line(),
+                );
+            }
+            return Err(failure.message);
+        }
+    };
     if !options.non_interactive {
         logger.log(&format!(
             "Installed {item} ({} file(s)).",
@@ -475,7 +503,7 @@ impl AddCommandDependencies for DefaultAddDependencies {
         env!("CARGO_PKG_VERSION").to_string()
     }
 
-    async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, String> {
+    async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, InstallFailure> {
         adam_registry::add_item(
             &self.io,
             &self.config,
@@ -488,7 +516,22 @@ impl AddCommandDependencies for DefaultAddDependencies {
             },
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| match error {
+            RegistryError::InstallFailed {
+                message,
+                rolled_back,
+                changed,
+            } => InstallFailure {
+                message,
+                rolled_back,
+                changed,
+            },
+            other => InstallFailure {
+                message: other.to_string(),
+                rolled_back: true,
+                changed: Vec::new(),
+            },
+        })
     }
 
     async fn run_setup(

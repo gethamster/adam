@@ -256,7 +256,11 @@ pub async fn add_item(
         Ok(())
     })
     .await
-    .map_err(|error| RegistryError::message(error.message))?;
+    .map_err(|error| RegistryError::InstallFailed {
+        message: error.message,
+        rolled_back: error.rollback.restored,
+        changed: error.rollback.changed,
+    })?;
 
     let declared_setups = adam_metadata
         .and_then(|metadata| metadata.setup)
@@ -374,6 +378,124 @@ mod tests {
         let cargo_toml =
             String::from_utf8(files.get(Path::new("/app/Cargo.toml")).unwrap().clone()).unwrap();
         assert!(cargo_toml.contains("adam-channel-slack"));
+    }
+
+    /// Ports eve `registry.test.ts` "rolls back project files and reports a sanitized headless
+    /// install failure"'s message-sanitization half (the pnpm-specific `failureCode`/message
+    /// text is not ported, per `registry_add/tests.rs`'s module doc): a failed install
+    /// transaction rolls back and, with nothing left for rollback to restore, reports
+    /// `rolled_back: true`/`changed: []`. The underlying failure's own text never reaches the
+    /// surfaced `message` — `install_registry_item_transaction` always substitutes the generic,
+    /// failure-code-derived message, regardless of what the real error said.
+    #[tokio::test]
+    async fn sanitizes_a_failed_installs_message_and_reports_a_full_rollback() {
+        let io = FakeIo::new();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
+        io.seed_json(
+            format!("{official_base}/channel/slack.json"),
+            json!({
+                "name": "channel/slack",
+                "type": "registry:channel",
+                "dependencies": ["adam-channel-slack@0.1"],
+                "files": [{"target": "channels/slack.rs", "content": "// slack channel"}],
+            }),
+        );
+        // `dependencies` is present but not a table, so `read_dependency_names` (before the
+        // transaction starts) treats it as no existing dependencies, and `add_dependencies`
+        // (inside the transaction) fails on it with `NotATable` — carrying this arbitrary text
+        // into the underlying error without it reaching the surfaced message.
+        io.seed_file(
+            Path::new("/app/Cargo.toml"),
+            b"dependencies = \"arbitrary secret stderr\"\n\n[package]\nname = \"agent\"\nversion = \"0.1.0\"\n"
+                .to_vec(),
+        );
+
+        let error = add_item(
+            &io,
+            &RegistryConfig::default(),
+            Path::new("/app"),
+            Path::new("/app/Cargo.toml"),
+            "channel/slack",
+            AddOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+        let RegistryError::InstallFailed {
+            message,
+            rolled_back,
+            changed,
+        } = error
+        else {
+            panic!("expected InstallFailed, got {error:?}");
+        };
+        assert_eq!(
+            message,
+            "Dependency installation failed. Retry the adam add command in a terminal for details."
+        );
+        assert!(!message.contains("arbitrary secret stderr"), "{message}");
+        assert!(rolled_back);
+        assert!(changed.is_empty());
+        assert!(!io.files().contains_key(Path::new("/app/channels/slack.rs")));
+    }
+
+    /// Ports eve `registry.test.ts` "reports only paths that rollback could not restore": when
+    /// rollback itself cannot restore every snapshotted path (eve's `writeFile.mockRejectedValueOnce`
+    /// simulating a disk-full write), the headless failure reports `rolled_back: false` and lists
+    /// only the paths that stayed changed — not the ones rollback did restore.
+    #[tokio::test]
+    async fn reports_only_paths_that_rollback_could_not_restore() {
+        let io = FakeIo::new();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
+        io.seed_json(
+            format!("{official_base}/channel/slack.json"),
+            json!({
+                "name": "channel/slack",
+                "type": "registry:channel",
+                "dependencies": ["adam-channel-slack@0.1"],
+                "files": [{"target": "channels/slack.rs", "content": "// slack channel"}],
+            }),
+        );
+        io.seed_file(
+            Path::new("/app/Cargo.toml"),
+            b"dependencies = \"arbitrary secret stderr\"\n\n[package]\nname = \"agent\"\nversion = \"0.1.0\"\n"
+                .to_vec(),
+        );
+        // The only `write_file` call against Cargo.toml happens during rollback (restoring its
+        // pre-install snapshot): `add_dependencies` fails on the malformed `dependencies` table
+        // before ever writing it during install. Failing that one write reproduces eve's disk-full
+        // rollback failure without touching `channels/slack.rs`'s own rollback (a `remove_file`,
+        // which still succeeds).
+        io.fail_next_write(Path::new("/app/Cargo.toml"));
+
+        let error = add_item(
+            &io,
+            &RegistryConfig::default(),
+            Path::new("/app"),
+            Path::new("/app/Cargo.toml"),
+            "channel/slack",
+            AddOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+        let RegistryError::InstallFailed {
+            message,
+            rolled_back,
+            changed,
+        } = error
+        else {
+            panic!("expected InstallFailed, got {error:?}");
+        };
+        assert_eq!(
+            message,
+            "Dependency installation failed. Retry the adam add command in a terminal for details."
+        );
+        assert!(!message.contains("arbitrary secret stderr"), "{message}");
+        assert!(!rolled_back);
+        assert_eq!(changed, vec!["Cargo.toml".to_string()]);
+        // Rollback still removed the file install wrote, even though restoring Cargo.toml failed.
+        assert!(!io.files().contains_key(Path::new("/app/channels/slack.rs")));
     }
 
     #[tokio::test]

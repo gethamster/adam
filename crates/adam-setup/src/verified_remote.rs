@@ -26,6 +26,28 @@
 //! type once that dependency is added (reported as a missing-dependency
 //! finding rather than added directly, per the port's rule against adding
 //! dependencies).
+//!
+//! `setup/verified-remote-client.test.ts`'s 6 cases all exercise
+//! `resolveVerifiedRemoteDevelopmentClient`'s per-request composition of a
+//! Vercel project/team OIDC token with dynamic `ClientOptions` headers/auth
+//! (`options.auth.vercelOidc`, `options.headers()` as a function, an explicit
+//! `authorization` header short-circuiting Vercel deployment discovery
+//! entirely). adam's [`resolve_verified_remote_client`] has no headers/auth
+//! output at all — it only classifies a `server_url` as
+//! [`RemoteAgentVerification::Verified`] or `Unverified` against this
+//! project's own recorded deploy link, so there is nothing in adam's model
+//! for these cases to port onto. All 6 are adapted (Vercel OIDC only):
+//! "resolves scoped credentials per request after exact deployment
+//! verification"; "exposes the token failure while preserving anonymous
+//! fallback"; "preserves explicit non-authorization headers with verified
+//! ambient credentials"; "lets explicit authorization bypass ambient
+//! credential discovery"; "exposes a missed deployment lookup to callers";
+//! "keeps an unverified remote anonymous". The last two look, by title alone,
+//! like they might match this module's `treats_an_unlinked_directory_as_unverified`
+//! and `treats_a_mismatched_origin_as_unverified` tests below, but eve's
+//! `deploymentResolution`/anonymous-headers assertions are about the same
+//! Vercel OIDC composition the other four exercise, not about the
+//! deploy-link matching this module actually performs.
 
 use std::path::Path;
 use std::sync::Arc;
