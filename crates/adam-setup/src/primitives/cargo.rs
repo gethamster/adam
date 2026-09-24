@@ -38,6 +38,11 @@ pub struct PackageManagerConfigurationOptions {
     /// from `project_root` only when a scaffold is staged in a temporary
     /// directory before being moved into place.
     pub workspace_probe_root: Option<PathBuf>,
+    /// Whether an ancestor cargo workspace's `members`/`exclude` globs claim
+    /// this project, including any membership pattern the caller has already
+    /// added on this project's behalf. Only meaningful when an ancestor
+    /// workspace exists at all.
+    pub workspace_member: bool,
 }
 
 /// Knobs for one setup-owned install.
@@ -129,9 +134,14 @@ impl PackageManagerStrategy for CargoStrategy {
             result.files_skipped.push("Cargo.toml".to_string());
             return Ok(result);
         };
-        // Only detach when an ancestor workspace exists but does not claim
-        // this crate; otherwise cargo's own workspace resolution is correct.
-        if !has_ancestor_workspace(&probe_root) || text.contains("[workspace]") {
+        // Only detach when an ancestor workspace exists but does not (still)
+        // claim this crate; otherwise cargo's own workspace resolution is
+        // correct, and a second `[workspace]` table here would conflict with
+        // the membership the caller just secured.
+        if !has_ancestor_workspace(&probe_root)
+            || options.workspace_member
+            || text.contains("[workspace]")
+        {
             result.files_skipped.push("Cargo.toml".to_string());
             return Ok(result);
         }

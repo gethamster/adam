@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23000'/%3E%3Cpath fill='%23fff' d='M9 24 15 8h2l6 16h-3.2l-1.2-3.4h-5.2L11.2 24H9Zm3.4-6h4.2L14.5 12l-2.1 6Z'/%3E%3C/svg%3E" type="image/svg+xml">
 <title>adam</title>
 <style>
   :root {
@@ -16,6 +17,7 @@
     --border: rgba(0, 0, 0, 0.09);
     --accent: #00c46a;
     --divider: rgba(0, 0, 0, 0.22);
+    --brand-opacity: 0.08;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -26,6 +28,7 @@
       --border: rgba(255, 255, 255, 0.14);
       --accent: #46d4a4;
       --divider: rgba(255, 255, 255, 0.22);
+      --brand-opacity: 0.12;
     }
   }
   * { box-sizing: border-box; }
@@ -56,6 +59,18 @@
     flex-direction: column;
     align-items: stretch;
     gap: 1.5rem;
+  }
+  .brand {
+    margin: 0;
+    display: flex;
+    justify-content: flex-start;
+    color: var(--fg);
+    opacity: var(--brand-opacity);
+  }
+  .logo {
+    display: block;
+    width: 4.875rem;
+    height: auto;
   }
   .panel {
     display: flex;
@@ -139,6 +154,10 @@
 </head>
 <body>
 <main>
+  <div class="brand" aria-label="adam"><svg aria-hidden="true" class="logo" fill="none" viewBox="0 0 96 32" xmlns="http://www.w3.org/2000/svg">
+    <path d="M8 28 20 4h8l12 24h-7.5L38 22H18l-2.5 6H8ZM21 16h6l-3-6.5L21 16Z" fill="currentColor"></path>
+    <path d="M54 4v24h7V14l6.5 9h1l6.5-9v18h7V4h-7l-7 10-7-10h-7Z" fill="currentColor"></path>
+  </svg></div>
   <section class="panel" aria-label="Agent status">
     <div class="agent-row">
       <strong class="agent-name">{{AGENT_NAME}}</strong>

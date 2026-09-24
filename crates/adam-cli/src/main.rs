@@ -669,6 +669,12 @@ fn track_dev_context(remote: bool, no_ui: bool) {
 }
 
 fn main() {
+    // eve's namespaced logger writes `[eve:<namespace>] <message>` to `console.log`/`warn`/`error`
+    // under `EVE_LOG_LEVEL`; the CLI binary's console is stdout, unfiltered here since
+    // `adam_tracing::logging`'s own threshold check already gates what reaches this sink.
+    adam_tracing::logging::set_console_sink(Some(std::sync::Arc::new(|_level, line, _fields| {
+        println!("{line}");
+    })));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = telemetry::canonical_command(&args);
     let mut cli_telemetry = telemetry::CliTelemetry::new(env!("CARGO_PKG_VERSION"));

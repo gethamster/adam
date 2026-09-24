@@ -68,6 +68,56 @@ impl SetupPresenter for SetupPresenterImpl {
     }
 }
 
+struct HeadlessExternalAction {
+    emit: Arc<dyn Fn(String) + Send + Sync>,
+    id: String,
+}
+
+impl SetupExternalAction for HeadlessExternalAction {
+    fn complete(&self) {
+        (self.emit)(
+            crate::setup_answers::HeadlessExternalActionEvent::ExternalActionResolved {
+                version: 1,
+                id: self.id.clone(),
+            }
+            .to_line(),
+        );
+    }
+}
+
+/// Builds a headless `beginExternalAction` (eve's non-interactive branch,
+/// inlined in `runIntegrationSetupCommand`): announces the action as a
+/// blocking NDJSON `external_action` line through `emit`, and its resolution
+/// as `external_action_resolved` when the driver calls `.complete()` on the
+/// returned handle. `emit` is the injected output sink (production: a line
+/// printed to stdout; tests: a line recorded in a `Vec`).
+pub fn headless_begin_external_action(
+    emit: Arc<dyn Fn(String) + Send + Sync>,
+) -> BeginExternalAction {
+    let next_id = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    Arc::new(move |input: ExternalActionInput| {
+        let id = format!(
+            "external-action-{}",
+            next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        emit(
+            crate::setup_answers::HeadlessExternalActionEvent::ExternalAction {
+                version: 1,
+                id: id.clone(),
+                blocking: true,
+                message: input.message,
+                url: input.url,
+                user_code: input.user_code,
+            }
+            .to_line(),
+        );
+        Box::new(HeadlessExternalAction {
+            emit: Arc::clone(&emit),
+            id,
+        }) as Box<dyn SetupExternalAction>
+    })
+}
+
 /// Builds a [`SetupPresenter`] over a [`Prompter`] (eve `createSetupPresenter`).
 pub fn create_setup_presenter(
     prompter: Arc<dyn Prompter>,
@@ -157,6 +207,41 @@ mod tests {
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].message, "Authorize Photon");
         assert_eq!(recorded[0].user_code.as_deref(), Some("ABCD"));
+    }
+
+    /// Ports eve `integration-setup.test.ts` "marks external actions as
+    /// blocking while the command keeps running": a headless run's
+    /// `beginExternalAction` used to be wired to nothing (`api::integration_add`
+    /// always passed `None`), so this pair was never emitted at all. See
+    /// [`crate::setup_answers::tests::external_action_events_pair_by_id`] for
+    /// the event-shape half.
+    #[test]
+    fn headless_begin_external_action_emits_a_blocking_pair() {
+        let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&lines);
+        let begin = headless_begin_external_action(Arc::new(move |line| {
+            recorded.lock().unwrap().push(line);
+        }));
+        let action = begin(ExternalActionInput {
+            message: "Authorize Photon".to_string(),
+            url: "https://example.com/device".to_string(),
+            user_code: Some("ABCD1234".to_string()),
+        });
+
+        let started: serde_json::Value = serde_json::from_str(&lines.lock().unwrap()[0]).unwrap();
+        assert_eq!(started["type"], "external_action");
+        assert_eq!(started["blocking"], true);
+        assert_eq!(started["message"], "Authorize Photon");
+        assert_eq!(started["url"], "https://example.com/device");
+        assert_eq!(started["userCode"], "ABCD1234");
+        let id = started["id"].as_str().unwrap().to_string();
+
+        action.complete();
+        let resolved: serde_json::Value = serde_json::from_str(&lines.lock().unwrap()[1]).unwrap();
+        assert_eq!(
+            resolved,
+            serde_json::json!({ "type": "external_action_resolved", "version": 1, "id": id })
+        );
     }
 
     #[test]

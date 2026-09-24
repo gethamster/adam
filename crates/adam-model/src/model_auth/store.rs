@@ -64,6 +64,10 @@ impl MemoryModelSecretStore {
     pub fn insert(&self, name: &str, value: &str) {
         self.values.lock().insert(name.into(), value.into());
     }
+    /// Removes a stored value, simulating the OS entry vanishing.
+    pub fn remove(&self, name: &str) -> Option<String> {
+        self.values.lock().remove(name)
+    }
 }
 
 impl ModelSecretStore for MemoryModelSecretStore {

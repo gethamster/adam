@@ -268,7 +268,10 @@ pub fn assert_safe_skill_package_name(name: &str) -> CompileResult<()> {
     Ok(())
 }
 
-fn assert_safe_skill_package_file_path(relative_path: &str) -> CompileResult<()> {
+/// Validates one skill package file's relative path (also used to validate a dynamic skill's
+/// files before it is written to a sandbox, since that path never goes through
+/// [`normalize_skill_package`]).
+pub fn assert_safe_skill_package_file_path(relative_path: &str) -> CompileResult<()> {
     if relative_path == "SKILL.md" {
         return Err(compile_err!(
             "Skill package files must not include \"SKILL.md\"; eve generates it."
@@ -353,7 +356,112 @@ fn list_workspace_resource_files(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+
+    fn skill_fixture(
+        name: &str,
+        description: &str,
+        markdown: &str,
+        files: Option<BTreeMap<String, SkillFileContent>>,
+    ) -> CompiledSkillDefinition {
+        CompiledSkillDefinition {
+            assets_path: None,
+            description: description.to_string(),
+            files,
+            license: None,
+            logical_path: format!("skills/{name}"),
+            owner: None,
+            markdown: markdown.to_string(),
+            metadata: None,
+            name: name.to_string(),
+            references_path: None,
+            root_path: None,
+            scripts_path: None,
+            skill_id: None,
+            skill_file_path: None,
+            source_id: format!("skill:{name}"),
+            source_kind: CompiledSkillSourceKind::Markdown,
+            export_name: None,
+        }
+    }
+
+    #[test]
+    fn generates_skill_md_and_sorts_package_files_deterministically() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "references/checklist.md".to_string(),
+            SkillFileContent::Text("# Checklist\n".to_string()),
+        );
+        files.insert(
+            "assets/query.json".to_string(),
+            SkillFileContent::Bytes(vec![1, 2, 3]),
+        );
+        let skill = skill_fixture(
+            "research",
+            "Research unfamiliar topics.",
+            "Use primary sources.\n",
+            Some(files),
+        );
+
+        let package = normalize_skill_package(&skill).expect("normalized package");
+
+        assert_eq!(
+            package
+                .files
+                .iter()
+                .map(|file| file.relative_path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["SKILL.md", "assets/query.json", "references/checklist.md"]
+        );
+        assert_eq!(package.files[0].content, b"Use primary sources.\n");
+        assert_eq!(package.files[1].content, vec![1, 2, 3]);
+        assert_eq!(package.files[2].content, b"# Checklist\n");
+    }
+
+    #[test]
+    fn rejects_unsafe_names_and_package_relative_paths() {
+        for name in [
+            "",
+            " skill",
+            "bad skill",
+            ".skill",
+            "../skill",
+            "a/b",
+            "a\\b",
+            "C:skill",
+            "skill;touch-x",
+            "$(touch x)",
+        ] {
+            let skill = skill_fixture(name, "Broken.", "Broken.", None);
+            let error =
+                normalize_skill_package(&skill).expect_err(&format!("{name:?} should be rejected"));
+            assert!(
+                error.to_string().contains("Expected skill name"),
+                "{name:?}: {error}"
+            );
+        }
+
+        for path in [
+            "",
+            "/asset.txt",
+            "references//x.md",
+            "../x.md",
+            "a\\b.md",
+            "SKILL.md",
+        ] {
+            let mut files = BTreeMap::new();
+            files.insert(path.to_string(), SkillFileContent::Text("nope".to_string()));
+            let skill = skill_fixture("safe", "Broken.", "Broken.", Some(files));
+            let error =
+                normalize_skill_package(&skill).expect_err(&format!("{path:?} should be rejected"));
+            assert!(
+                error.to_string().to_lowercase().contains("skill package"),
+                "{path:?}: {error}"
+            );
+        }
+    }
 
     fn build_staging(target: &str, marker: &str) -> String {
         let staging = unique_sibling(target, "staging");
