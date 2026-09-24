@@ -11,7 +11,7 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/ai | 2 | 0 | 0 | 2 | 0 | 7 | 0 |
 | eve/approval | 1 | 1 | 0 | 0 | 0 | 3 | 3 |
 | eve/channel | 14 | 10 | 3 | 1 | 0 | 117 | 109 |
-| eve/cli | 101 | 46 | 23 | 28 | 4 | 1341 | 1107 |
+| eve/cli | 101 | 48 | 22 | 27 | 4 | 1341 | 1119 |
 | eve/client | 18 | 18 | 0 | 0 | 0 | 201 | 197 |
 | eve/compiler | 16 | 11 | 0 | 4 | 1 | 117 | 98 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
@@ -29,7 +29,7 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
 | eve/runtime | 36 | 25 | 7 | 4 | 0 | 321 | 287 |
 | eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
-| eve/services | 7 | 3 | 3 | 0 | 1 | 61 | 30 |
+| eve/services | 7 | 5 | 1 | 0 | 1 | 61 | 41 |
 | eve/setup | 101 | 32 | 54 | 5 | 10 | 791 | 449 |
 | eve/shared | 31 | 13 | 6 | 10 | 2 | 184 | 112 |
 | eve/source-change | 3 | 2 | 0 | 1 | 0 | 28 | 22 |
@@ -40,4 +40,4 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/tools | 12 | 7 | 1 | 0 | 4 | 60 | 33 |
 | eve/tracing | 26 | 18 | 2 | 3 | 3 | 250 | 195 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1058 | 572 | 179 | 163 | 144 | 9568 | 7290 |
+| **all** | 1058 | 576 | 176 | 162 | 144 | 9568 | 7313 |
