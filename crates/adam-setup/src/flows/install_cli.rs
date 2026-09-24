@@ -6,6 +6,24 @@
 //! PATH. adam installs its own CLI with `cargo install adam-cli --locked`, and
 //! the same re-probe rule applies for the same reason: `~/.cargo/bin` is
 //! commonly missing from a fresh shell's PATH.
+//!
+//! Ports of eve `setup/flows/install-vercel-cli.test.ts`: 3 cases port onto
+//! this file's single install path (each test's doc comment quotes the eve
+//! title it ports). The following eve titles are **adapted**: eve chooses
+//! among the project's npm/pnpm/yarn package manager and the active Vercel
+//! CLI's own "native upgrade" path, distinctions adam's one
+//! `cargo install adam-cli --locked [--force]` path does not have.
+//!
+//! - "installs globally with the project's package manager, then re-probes"
+//!   (npm/pnpm/yarn package-manager selection; adam has one install command)
+//! - "uses the active Vercel CLI's native upgrader instead of the project's
+//!   manager" (no distinct native-upgrade code path; `upgrade` always runs
+//!   `cargo install --force`)
+//! - "reports the useful stderr line when the native upgrade exits non-zero"
+//!   ([`summarize_install_failure`] already covers "useful stderr line" for
+//!   adam's one install path, exercised by the 3 ported cases below)
+//! - "uses the npm global form for an npm project" (no package-manager-specific
+//!   argv; [`global_install_arguments`] is the same for every project)
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -304,6 +322,7 @@ mod tests {
         assert_eq!(summarize_install_failure(&[]), None);
     }
 
+    /// "short-circuits when the CLI already resolves and never installs"
     #[tokio::test]
     async fn short_circuits_when_the_cli_already_resolves() {
         let result = run_install_cli_flow(
@@ -332,6 +351,7 @@ mod tests {
         assert_eq!(result, InstallCliResult::Installed);
     }
 
+    /// "reports failed when the install exits clean but the CLI still isn't on PATH"
     #[tokio::test]
     async fn a_clean_exit_that_leaves_the_binary_off_path_is_a_failure() {
         let result = run_install_cli_flow(
@@ -346,6 +366,7 @@ mod tests {
         assert!(result.failure_message().expect("message").contains("PATH"));
     }
 
+    /// "reports failed when the install exits non-zero"
     #[tokio::test]
     async fn reports_the_install_failure_reason() {
         let result = run_install_cli_flow(
