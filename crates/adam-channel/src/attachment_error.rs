@@ -35,3 +35,56 @@ impl EveAttachmentError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `internal/attachments/errors.test.ts`: "carries the kind discriminator and message
+    /// through the Error base".
+    #[test]
+    fn carries_the_kind_discriminator_and_message() {
+        let error = EveAttachmentError::resolver_threw(
+            None,
+            "active adapter resolver threw while staging an attachment",
+        );
+
+        assert_eq!(error.kind, EveAttachmentErrorKind::ResolverThrew);
+        assert_eq!(
+            error.message,
+            "active adapter resolver threw while staging an attachment"
+        );
+        assert_eq!(
+            error.to_string(),
+            "active adapter resolver threw while staging an attachment"
+        );
+        assert!(error.adapter_kind.is_none());
+        assert!(error.cause.is_none());
+    }
+
+    /// `internal/attachments/errors.test.ts`: "preserves the adapterKind and cause when
+    /// provided".
+    #[test]
+    fn preserves_the_adapter_kind_and_cause_when_provided() {
+        let cause: BoxError = "upstream 503".into();
+        let error = EveAttachmentError {
+            kind: EveAttachmentErrorKind::ResolverThrew,
+            message: "slack attachment fetch failed".to_string(),
+            adapter_kind: Some("slack".to_string()),
+            cause: Some(cause),
+        };
+
+        assert_eq!(error.adapter_kind.as_deref(), Some("slack"));
+        assert_eq!(error.cause.unwrap().to_string(), "upstream 503");
+    }
+
+    /// `internal/attachments/errors.test.ts`: "is distinguishable from a plain Error via
+    /// instanceof" — Rust has no `instanceof`, so the equivalent is that a boxed
+    /// `EveAttachmentError` still downcasts back to itself rather than losing its identity.
+    #[test]
+    fn is_distinguishable_from_a_generic_error_via_downcast() {
+        let boxed: BoxError = Box::new(EveAttachmentError::resolver_threw(None, "x"));
+
+        assert!(boxed.downcast_ref::<EveAttachmentError>().is_some());
+    }
+}

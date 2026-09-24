@@ -14,7 +14,9 @@ use adam_definitions::subagent::DynamicSubagentResult;
 use adam_definitions::tool::ToolDefinition;
 use adam_protocol::{JsonObject, JsonValue};
 use adam_sandbox::env::{ProcessSandboxEnv, SandboxEnv};
-use adam_tools::schema::{boolean, described, optional, schema_object, strict_object, string};
+use adam_tools::schema::{
+    boolean, described, optional, schema_object, strict_object, string, string_enum,
+};
 use parking_lot::Mutex;
 
 use crate::SelfModificationError;
@@ -79,7 +81,15 @@ pub fn self_modification_config_schema() -> JsonObject {
         optional(
             "reasoning",
             described(
-                string(),
+                string_enum(&[
+                    "provider-default",
+                    "none",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                ]),
                 "Reasoning effort used by the self-modification subagent.",
             ),
         ),
@@ -382,6 +392,35 @@ mod tests {
         assert_eq!(mount.mode(), SelfModificationMode::Disabled);
         assert!(mount.tools().is_empty());
         assert!(mount.instructions(InvocationKind::Subagent, None).is_none());
+    }
+
+    #[test]
+    fn rejects_an_invalid_reasoning_value_in_the_published_schema() {
+        // eve's `it.each` "rejects invalid agent options: %j" also covers `{ model: 42 }`,
+        // `{ model: {...} }`, and `{ reasoning: {} }`; those are shape violations `zod` rejects
+        // at parse time but adam's typed `SelfModificationConfig` (plain `Option<String>` fields)
+        // already makes unrepresentable at compile time, so only the closed-enum case ports.
+        let schema = serde_json::to_value(self_modification_config_schema()).unwrap();
+        let reasoning_enum = schema["properties"]["reasoning"]["enum"]
+            .as_array()
+            .unwrap();
+        let values: Vec<&str> = reasoning_enum
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            values,
+            vec![
+                "provider-default",
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+            ]
+        );
+        assert!(!values.contains(&"maximum"));
     }
 
     #[test]

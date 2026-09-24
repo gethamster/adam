@@ -39,6 +39,9 @@ jsonschema = { version = "0.57.0", default-features = false }
 [dev-dependencies]
 # `tests/cross_channel_receive_scenario.rs` records runs through `adam_channel::testing`.
 adam-channel = { workspace = true, features = ["testing"] }
+# `src/attributes.rs`'s drift guard checks EVE_ATTRIBUTE_VALUE_MAX_BYTES against its source of
+# truth, adam-workflow's ATTRIBUTE_VALUE_MAX_BYTES.
+adam-workflow.workspace = true
 http.workspace = true
 # `tests/sandbox_workspace_folders_scenario.rs` seeds a materialized workspace into the shell backend.
 adam-sandbox-shell.workspace = true

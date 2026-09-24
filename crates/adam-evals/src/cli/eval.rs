@@ -19,6 +19,24 @@ use crate::types::{Eval, EvalConfig, EvalRunSummary, TargetKind};
 
 type Logger = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Writes one line to stdout, matching eve's `evals/cli/eval-json-report.scenario.test.ts`
+/// ("still exits when stdout $name"): a reader that closes the pipe early (or closes its
+/// descriptor outright) must not turn a completed eval run into a crash. `println!` panics on any
+/// write failure, so the default logger writes directly and swallows a broken pipe instead.
+fn write_line_ignoring_broken_pipe(line: &str) {
+    write_line_ignoring_broken_pipe_to(&mut std::io::stdout(), line);
+}
+
+/// The writer-generic form [`write_line_ignoring_broken_pipe`] delegates to, so a closed-pipe
+/// reader can be simulated in a test without touching the test process's own stdout.
+fn write_line_ignoring_broken_pipe_to(writer: &mut impl std::io::Write, line: &str) {
+    if let Err(error) = writeln!(writer, "{line}")
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("failed printing to stdout: {error}");
+    }
+}
+
 /// The options `adam eval` passes through (`EvalCliOptions`).
 pub struct RunOptions {
     /// Eval ids to run; empty runs everything discovered.
@@ -127,7 +145,7 @@ pub async fn run(options: RunOptions) -> RunOutcome {
     let log: Logger = options
         .log
         .clone()
-        .unwrap_or_else(|| Arc::new(|line: &str| println!("{line}")));
+        .unwrap_or_else(|| Arc::new(|line: &str| write_line_ignoring_broken_pipe(line)));
     let error: Logger = options
         .error
         .clone()
@@ -570,5 +588,23 @@ mod tests {
             serde_json::from_str(&lines.lock().unwrap()[0]).unwrap();
         assert_eq!(json[0]["id"], serde_json::json!("weather"));
         assert_eq!(json[0]["tags"], serde_json::json!([]));
+    }
+
+    /// `evals/cli/eval-json-report.scenario.test.ts`: "still exits when stdout $name" — writing
+    /// the report to a pipe whose reader is already gone must not panic. A real OS pipe with the
+    /// read end closed reproduces the broken-pipe error the closed/close-early stdout modes cause
+    /// in eve's fixture, without touching the test process's own stdout.
+    #[cfg(unix)]
+    #[test]
+    fn does_not_panic_when_the_report_s_reader_is_already_gone() {
+        use std::os::fd::FromRawFd;
+
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let [read_fd, write_fd] = fds;
+        assert_eq!(unsafe { libc::close(read_fd) }, 0);
+        let mut write_end = unsafe { std::fs::File::from_raw_fd(write_fd) };
+
+        write_line_ignoring_broken_pipe_to(&mut write_end, &"A".repeat(2_000_000));
     }
 }
