@@ -112,3 +112,5 @@ tower ={ version = "0.5", features = ["util"] }
 adam-channel = { workspace = true, features = ["testing"] }
 tokio-util.workspace = true
 tokio = { workspace = true, features = ["full"] }
+# `tests/mounted_extension_installed_scenario.rs` dispatches a composed extension channel route.
+http.workspace = true
