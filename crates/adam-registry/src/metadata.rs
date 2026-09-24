@@ -1,5 +1,11 @@
 //! Port of `cli/commands/registry-metadata.ts` (eve's `meta.eve` renamed `meta.adam`: adam's own
 //! extension metadata nested under a registry item's `meta` object).
+//!
+//! Ports `registry-metadata.test.ts`'s three cases: "parses official search metadata by item
+//! name" -> `tests::parses_official_catalog_search_metadata`; "rejects malformed official catalog
+//! items" -> `tests::rejects_malformed_official_catalog_items`; "returns undefined for values
+//! that cannot be presented as manifests" -> the `not-an-object` assertion inside
+//! `tests::parses_presentation_manifest_fields`.
 
 use serde::{Deserialize, Serialize};
 
@@ -99,18 +105,29 @@ pub fn adam_metadata_from_registry_item(
 }
 
 /// Extracts search metadata from the eve-owned official registry catalog
-/// (`parseOfficialRegistrySearchMetadata`).
+/// (`parseOfficialRegistrySearchMetadata`). Errors, rather than silently skipping the item, when a
+/// catalog item's `name` is missing, empty, or not a string — eve's zod schema (`z.string().min(1)`)
+/// throws in the same case, a real parity divergence from an earlier `continue`-past-it version of
+/// this function found while porting `registry-metadata.test.ts`'s "rejects malformed official
+/// catalog items".
 pub fn parse_official_registry_search_metadata(
     input: &serde_json::Value,
-) -> std::collections::BTreeMap<String, RegistrySearchMetadata> {
+) -> Result<std::collections::BTreeMap<String, RegistrySearchMetadata>, crate::error::RegistryError>
+{
     let mut out = std::collections::BTreeMap::new();
     let Some(items) = input.get("items").and_then(serde_json::Value::as_array) else {
-        return out;
+        return Ok(out);
     };
     for item in items {
-        let Some(name) = item.get("name").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
+        let name = item
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                crate::error::RegistryError::message(
+                    "official registry catalog item has a missing, empty, or non-string \"name\"",
+                )
+            })?;
         let Some(meta) = item.get("meta").and_then(parse_adam_metadata) else {
             continue;
         };
@@ -125,7 +142,7 @@ pub fn parse_official_registry_search_metadata(
             );
         }
     }
-    out
+    Ok(out)
 }
 
 /// The fields used by the human-readable registry item view (`RegistryPresentationManifestSchema`).
@@ -230,6 +247,7 @@ mod tests {
         assert_eq!(metadata.hidden, Some(true));
     }
 
+    /// Ports eve `registry-metadata.test.ts` "parses official search metadata by item name".
     #[test]
     fn parses_official_catalog_search_metadata() {
         let catalog = json!({
@@ -238,11 +256,22 @@ mod tests {
                 {"name": "no-metadata"},
             ]
         });
-        let metadata = parse_official_registry_search_metadata(&catalog);
+        let metadata = parse_official_registry_search_metadata(&catalog).unwrap();
         assert_eq!(metadata.len(), 1);
         assert_eq!(
             metadata.get("slack").unwrap().implementation,
             Some(Implementation::Native)
+        );
+    }
+
+    /// Ports eve `registry-metadata.test.ts` "rejects malformed official catalog items". Real
+    /// parity bug found while porting: an earlier version of `parse_official_registry_search_metadata`
+    /// silently `continue`d past an item with a non-string `name` instead of erroring like eve's
+    /// zod `.parse()`.
+    #[test]
+    fn rejects_malformed_official_catalog_items() {
+        assert!(
+            parse_official_registry_search_metadata(&json!({"items": [{"name": 42}]})).is_err()
         );
     }
 
@@ -258,6 +287,8 @@ mod tests {
         assert_eq!(manifest.title.as_deref(), Some("Slack"));
         assert_eq!(manifest.file_targets, vec!["channels/slack.rs"]);
 
+        // Ports eve `registry-metadata.test.ts` "returns undefined for values that cannot be
+        // presented as manifests".
         assert!(parse_registry_presentation_manifest(&json!("not-an-object")).is_none());
     }
 }

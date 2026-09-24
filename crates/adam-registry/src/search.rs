@@ -228,9 +228,8 @@ pub async fn search(
     if items_by_source.contains_key(&official_base) {
         let url = catalog_url(&official_base, config, &official_base)?;
         if let Ok(document) = io.fetch_json(&url).await {
-            metadata_by_address = parse_official_registry_search_metadata(&document)
-                .into_iter()
-                .collect();
+            metadata_by_address =
+                parse_official_registry_search_metadata(&document).unwrap_or_default();
         }
         if let Some(official_items) = items_by_source.get_mut(&official_base) {
             official_items.retain(|item| {
