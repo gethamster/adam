@@ -375,3 +375,135 @@ fn strip_markdown_extension(input: &str) -> String {
         input.to_string()
     }
 }
+
+/// Test-only port of `internal/testing/mocks/mock-skill.ts`: materializes a skill package
+/// (`SKILL.md` plus an optional `references/` subtree) under a real temp directory so
+/// filesystem-backed discovery tests can exercise it, with idempotent cleanup.
+#[cfg(test)]
+mod mock_skill {
+    use std::fs;
+
+    use crate::manifest::{
+        CreateSkillPackageSourceRefInput, SkillPackageSourceEntry, create_skill_package_source_ref,
+    };
+
+    pub struct MockSkillInput {
+        pub name: &'static str,
+        pub description: &'static str,
+        pub references: &'static [(&'static str, &'static str)],
+    }
+
+    pub struct MockSkill {
+        pub source: SkillPackageSourceEntry,
+        root_path: std::path::PathBuf,
+        cleaned_up: bool,
+    }
+
+    impl MockSkill {
+        /// Removes the materialized directory. Safe to call more than once.
+        pub fn cleanup(&mut self) {
+            if self.cleaned_up {
+                return;
+            }
+            self.cleaned_up = true;
+            let _ = fs::remove_dir_all(&self.root_path);
+        }
+    }
+
+    impl Drop for MockSkill {
+        fn drop(&mut self) {
+            self.cleanup();
+        }
+    }
+
+    pub fn mock_skill(input: MockSkillInput) -> MockSkill {
+        let root_path = tempfile::Builder::new()
+            .prefix(&format!("adam-mock-skill-{}-", input.name))
+            .tempdir()
+            .expect("create mock skill root")
+            .keep();
+        let skill_file_path = root_path.join("SKILL.md");
+        fs::write(&skill_file_path, input.description).expect("write SKILL.md");
+
+        let references_path = if input.references.is_empty() {
+            None
+        } else {
+            let path = root_path.join("references");
+            fs::create_dir_all(&path).expect("create references directory");
+            for (name, content) in input.references {
+                fs::write(path.join(name), content).expect("write reference file");
+            }
+            Some(path.to_string_lossy().into_owned())
+        };
+
+        let root_path_str = root_path.to_string_lossy().into_owned();
+        let source = create_skill_package_source_ref(CreateSkillPackageSourceRefInput {
+            description: input.description.to_string(),
+            logical_path: format!("skills/{}/SKILL.md", input.name),
+            markdown: input.description.to_string(),
+            name: input.name.to_string(),
+            references_path,
+            root_path: root_path_str.clone(),
+            skill_file_path: skill_file_path.to_string_lossy().into_owned(),
+            skill_id: input.name.to_string(),
+            source_id: format!("skills/{}/SKILL.md", input.name),
+            ..Default::default()
+        });
+
+        MockSkill {
+            source,
+            root_path,
+            cleaned_up: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod mock_skill_eve_port_tests {
+    //! Port of `internal/testing/mocks/mock-skill.integration.test.ts`.
+
+    use std::fs;
+
+    use super::mock_skill::{MockSkillInput, mock_skill};
+
+    #[test]
+    fn materializes_skill_package_files_and_cleans_them_after_the_test() {
+        let mut skill = mock_skill(MockSkillInput {
+            name: "weather",
+            description: "Weather guidance.",
+            references: &[("forecast.md", "Use the latest forecast.")],
+        });
+
+        let root_path = std::path::PathBuf::from(&skill.source.root_path);
+        let references_path = skill
+            .source
+            .references_path
+            .clone()
+            .expect("mock skill should materialize references");
+
+        assert!(fs::metadata(&root_path).is_ok());
+        assert!(fs::metadata(&skill.source.skill_file_path).is_ok());
+        assert!(fs::metadata(&references_path).is_ok());
+
+        skill.cleanup();
+
+        assert!(fs::metadata(&root_path).is_err());
+    }
+
+    #[test]
+    fn allows_explicit_cleanup_to_run_more_than_once() {
+        let mut skill = mock_skill(MockSkillInput {
+            name: "weather",
+            description: "Weather guidance.",
+            references: &[],
+        });
+
+        let root_path = std::path::PathBuf::from(&skill.source.root_path);
+        assert!(fs::metadata(&root_path).is_ok());
+
+        skill.cleanup();
+        skill.cleanup();
+
+        assert!(fs::metadata(&root_path).is_err());
+    }
+}

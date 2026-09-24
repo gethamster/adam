@@ -284,3 +284,27 @@ fn registers_a_route_declared_adapter_with_a_custom_kind() {
 fn rejects_a_route_declared_adapter_missing_a_kind_field() {
     assert!(create_registry(vec![test_channel(ChannelAdapter::bare(""))]).is_err());
 }
+
+/// Port of `channel/subagent-emitter.test.ts`: "round-trips durable delegation metadata through
+/// the ChannelKey codec". adam has no separate `ChannelKey` codec seam — a `ChannelAdapter`
+/// serializes and rehydrates through the framework registry directly, the same round-trip this
+/// file already exercises for the schedule and http adapter kinds above.
+#[test]
+fn round_trips_durable_delegation_metadata_through_the_channel_adapter_codec() {
+    let registry = create_registry(vec![]).unwrap();
+    let state = json!({
+        "callId": "call-9",
+        "parentContinuationToken": "subagent:parent",
+        "parentSessionId": "parent-session",
+        "subagentName": "summarizer",
+    });
+    let serialized = json!({ "kind": SUBAGENT_ADAPTER_KIND, "state": state });
+
+    let rehydrated = deserialize_runtime_adapter(&registry, &serialized).unwrap();
+
+    assert_eq!(
+        serde_json::to_value(rehydrated.serialize()).unwrap(),
+        serialized
+    );
+    assert_eq!(JsonValue::Object(rehydrated.state.expect("state")), state);
+}
