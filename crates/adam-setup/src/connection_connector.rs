@@ -27,6 +27,22 @@
 //! pair plus whatever waits for that callback; this module only presents the
 //! challenge and reports the outcome, exactly as
 //! [`crate::integrations::types::SetupExternalAction`] is meant to.
+//!
+//! Ported from `setup/connection-connector.integration.test.ts`: "attaches the canonical
+//! connector only after confirming user authorization" (`reuses_an_existing_credential_without_authorizing`);
+//! "removes a created connector when attach fails" and "recovers a partially created connector
+//! id from CLI progress and removes it" (both `evicts_a_half_finished_attempt_on_failure`,
+//! since adam's single eviction path covers both a failed attach and a partially created
+//! attempt); "surfaces the Vercel error when connector creation fails"
+//! (`surfaces_the_authorization_error_when_cleanup_also_fails`). Adapted, no adam equivalent
+//! (Vercel Connect's connector directory — JSON parsing, name lookup, app/user principal
+//! filtering, pagination, separate discovery/creation services — has nothing to search once a
+//! broker scope already *is* the canonical connector, see above): "selects created connectors by
+//! principal support"; "finds a canonical connector by name instead of assuming its UID
+//! namespace"; "does not attach an app-only canonical connector"; "attaches an app-only canonical
+//! connector when requested"; "creates an app-only connector when requested"; "paginates and
+//! offers only existing connectors that support user authorization"; "uses separate discovery and
+//! creation services when requested".
 
 use std::path::PathBuf;
 use std::sync::Arc;
