@@ -6,7 +6,26 @@
 //! eve's hidden `integration connect <slug> <service>` is Vercel Connect-specific
 //! (creation type/connection method/principal type for a Vercel-hosted OAuth broker) and has no
 //! adam equivalent: adam's OAuth broker (`adam-oauth`, decision 11) is a different, self-hosted
-//! design with no CLI-driven "connect" step yet. Not ported; see the crate's final report.
+//! design with no CLI-driven "connect" step yet. `integration-connect.test.ts`'s 8 cases are
+//! adapted, not ported (they all exercise `setupConnectionConnector`/`updateConnectionConnectorUid`
+//! against a Vercel-hosted connector and an `ensureVercelProject`/`readProjectLink` project link):
+//! - "provisions and patches an installed connection"
+//! - "passes connector creation options to setup"
+//! - "links an unlinked project before connector setup"
+//! - "requires a linked project without starting interactive resolution"
+//! - "keeps a cancelled project link as a clean setup cancellation"
+//! - "emits a structured linked-project prerequisite non-interactively"
+//! - "does not create an interactive prompter for a non-interactive command"
+//! - "cleans up a newly-created connector when the installed file cannot be patched"
+//!
+//! `integration-setup.test.ts`'s 8 cases are ported: `AdamSetupBridge::integration_setup`
+//! (`bridge.rs`) resolves a workspace member's shared project root, wires a headless
+//! `beginExternalAction` (`adam_setup::integrations::shared::ui::headless_begin_external_action`)
+//! and hands a driven run's terminal result to a parent registry-setup process
+//! (`adam_setup::registry_setup::is_driven_by_parent_setup_process`) instead of printing it —
+//! all three were real gaps this branch fixed, not just missing tests. See `bridge.rs`'s and
+//! `adam-setup/src/api.rs`'s test modules and `adam-cli/tests/setup_answers.rs` for where each
+//! case lives.
 
 use std::path::Path;
 

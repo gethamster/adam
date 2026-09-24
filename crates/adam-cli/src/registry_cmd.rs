@@ -12,11 +12,15 @@ use serde_json::json;
 use crate::project::resolve_project;
 use crate::registry_add::{AddLogger, StdioLogger};
 
+/// Reads registry configuration (namespace mappings) from the Cargo.toml of the crate that owns
+/// `app_root` (eve `resolveEveProjectContext(appRoot).environmentRoot`'s `package.json`): for an
+/// `agents/<name>` workspace member, which has no `Cargo.toml` of its own, that is the shared
+/// workspace root, not the member directory.
 async fn config_for(
     app_root: &Path,
 ) -> anyhow::Result<(RealIo, RegistryConfig, std::path::PathBuf)> {
     let io = RealIo::new();
-    let cargo_toml = app_root.join("Cargo.toml");
+    let cargo_toml = crate::project::package_root(app_root).join("Cargo.toml");
     let config = read_registry_config(&io, &cargo_toml)
         .await
         .unwrap_or_default();

@@ -17,6 +17,15 @@ pub enum RegistryError {
     Address(#[from] crate::address::AddressError),
     #[error(transparent)]
     DependencyEdit(#[from] crate::dependency_edit::DependencyEditError),
+    /// A registry item's install transaction failed and was rolled back (fully or partially);
+    /// carries the detail a headless caller reports in its `failed` event (eve
+    /// `installRegistryItemTransaction`'s catch).
+    #[error("{message}")]
+    InstallFailed {
+        message: String,
+        rolled_back: bool,
+        changed: Vec<String>,
+    },
 }
 
 impl RegistryError {

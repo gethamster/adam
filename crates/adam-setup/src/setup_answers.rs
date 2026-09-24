@@ -207,6 +207,35 @@ impl HeadlessIntegrationSetupEvent {
     }
 }
 
+/// eve's `beginExternalAction` pair, inlined in a non-interactive
+/// `runIntegrationSetupCommand` rather than in `HeadlessIntegrationSetupEvent`:
+/// a blocking notice when the action starts, and its resolution once the
+/// driver calls `.complete()` on the handle `begin_external_action` returned.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HeadlessExternalActionEvent {
+    ExternalAction {
+        version: u8,
+        id: String,
+        blocking: bool,
+        message: String,
+        url: String,
+        #[serde(rename = "userCode", skip_serializing_if = "Option::is_none")]
+        user_code: Option<String>,
+    },
+    ExternalActionResolved {
+        version: u8,
+        id: String,
+    },
+}
+
+impl HeadlessExternalActionEvent {
+    /// eve `serializeHeadlessSetupEvent`.
+    pub fn to_line(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
 impl From<RegistrySetupBlocker> for HeadlessBlocker {
     fn from(blocker: RegistrySetupBlocker) -> Self {
         match blocker {
@@ -296,6 +325,16 @@ pub enum HeadlessSetupEvent {
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         next: Option<HeadlessSetupCommand>,
+        /// Set only for an install (not a declared-setup) failure (eve
+        /// `installRegistryItemTransaction`'s `failureCode`); adam has one code
+        /// (`dependency_install`), since eve's pnpm-specific `pnpm_build_policy` has no adam
+        /// equivalent.
+        #[serde(rename = "failureCode", skip_serializing_if = "Option::is_none")]
+        failure_code: Option<&'static str>,
+        #[serde(rename = "rolledBack", skip_serializing_if = "Option::is_none")]
+        rolled_back: Option<bool>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<String>,
     },
 }
 
@@ -353,6 +392,31 @@ impl HeadlessSetupEvent {
             completed_items: Vec::new(),
             message: message.into(),
             next: Some(headless_setup_continuation(item, true, answers, None)),
+            failure_code: None,
+            rolled_back: None,
+            changed: Vec::new(),
+        }
+    }
+
+    /// An item's install transaction failed and was rolled back (fully or partially), before any
+    /// declared setup ran (eve `installRegistryItemTransaction`'s catch). Unlike [`Self::failed`]
+    /// (a declared setup's own failure), there is no resume command: nothing installed, so
+    /// nothing to resume setup for.
+    pub fn install_failed(
+        item: &str,
+        message: impl Into<String>,
+        rolled_back: bool,
+        changed: Vec<String>,
+    ) -> Self {
+        Self::Failed {
+            version: 1,
+            item: item.to_string(),
+            completed_items: Vec::new(),
+            message: message.into(),
+            next: None,
+            failure_code: Some("dependency_install"),
+            rolled_back: Some(rolled_back),
+            changed,
         }
     }
 
@@ -594,6 +658,41 @@ mod tests {
         assert_eq!(
             HeadlessIntegrationSetupEvent::completed("slack").to_line(),
             r#"{"type":"completed","version":1,"item":"slack"}"#
+        );
+    }
+
+    /// Ports eve `integration-setup.test.ts` "marks external actions as
+    /// blocking while the command keeps running"'s event-shape half; the
+    /// wiring half is [`crate::integrations::shared::ui::tests::headless_begin_external_action_emits_a_blocking_pair`].
+    #[test]
+    fn external_action_events_pair_by_id() {
+        let started: Value = serde_json::from_str(
+            &HeadlessExternalActionEvent::ExternalAction {
+                version: 1,
+                id: "external-action-1".to_string(),
+                blocking: true,
+                message: "Authorize Photon".to_string(),
+                url: "https://example.com/device".to_string(),
+                user_code: Some("ABCD1234".to_string()),
+            }
+            .to_line(),
+        )
+        .expect("json");
+        assert_eq!(started["type"], json!("external_action"));
+        assert_eq!(started["blocking"], json!(true));
+        assert_eq!(started["userCode"], json!("ABCD1234"));
+
+        let resolved: Value = serde_json::from_str(
+            &HeadlessExternalActionEvent::ExternalActionResolved {
+                version: 1,
+                id: "external-action-1".to_string(),
+            }
+            .to_line(),
+        )
+        .expect("json");
+        assert_eq!(
+            resolved,
+            json!({ "type": "external_action_resolved", "version": 1, "id": "external-action-1" })
         );
     }
 

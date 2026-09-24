@@ -3,6 +3,31 @@
 //! install-transaction rollback and pnpm build policy cases are covered where adam implements
 //! them (`adam-registry`). eve's fake `resolveInstalledPackageInfo` reports eve 0.27.8; the fake
 //! here reports the same adam version.
+//!
+//! Adapted (no adam/Rust equivalent), titles as in eve's `cli/commands/registry.test.ts`:
+//! - "installs official items through the registry SDK": asserts the shadcn `getRegistryItems`/
+//!   `addRegistryItems` SDK call shape; adam fetches catalogs itself (`adam-registry`), with no
+//!   SDK dependency to assert a call shape against.
+//! - "prepares declared pnpm build policy before installing" and "propagates an interactive
+//!   build-policy abort without reporting an install": pnpm's build-script approval gate
+//!   (`prepareDeclaredPnpmBuildPolicy`) has no Cargo equivalent; `RegistryInstallFailureCode` has
+//!   no `pnpm_build_policy`-analog variant, since Cargo has no comparable build-script gate.
+//! - "rolls back project files and reports a sanitized headless install failure": this specific
+//!   failure is pnpm's `ERR_PNPM_IGNORED_BUILDS`/`pnpm_build_policy` failure code, which is
+//!   npm-specific; adam's own general rollback-reporting case is ported as
+//!   `reports_only_paths_that_rollback_could_not_restore`, below.
+//! - "installs the official %s item before running its declared setup" (`web`/`slack`/`photon`):
+//!   asserts `prepareWebRegistryProject` runs before the item install only for `web`.
+//!   `prepareWebRegistryProject`/`assertCanInstallWebChat` scaffold a Next.js `tsconfig.json` for
+//!   eve's Web Chat channel and are already N/A per `adam_registry::config`'s module doc (adam
+//!   channels are native Rust/axum). The ordering/argument-translation behavior these cases also
+//!   exercise for every kind (item install before declared setup; `--yes`/`--force` forwarded,
+//!   `--force` only to adam's own `integration setup`) is independently ported by
+//!   `runs_declared_setups_in_order_after_installation` and
+//!   `overwrite_forwards_force_only_to_adams_own_integration_setup`, below.
+//! - "rejects Web Chat at an unselected workspace root before mutation" and "installs Web Chat at
+//!   the workspace root and sets up the selected member": both gate on `assertCanInstallWebChat`/
+//!   `prepareWebRegistryProject`, the same Next.js-specific pieces above.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -116,6 +141,7 @@ struct FakeDeps {
     interactive: bool,
     prompter: Arc<FakePrompter>,
     installs: Mutex<Vec<(String, bool)>>,
+    install_failure: Option<InstallFailure>,
     shows: Mutex<Vec<String>>,
     setup_calls: Mutex<Vec<(RegistrySetupCommand, String)>>,
     prompters: Mutex<Vec<usize>>,
@@ -136,10 +162,27 @@ impl FakeDeps {
                 log: NullLog,
             }),
             installs: Mutex::new(Vec::new()),
+            install_failure: None,
             shows: Mutex::new(Vec::new()),
             setup_calls: Mutex::new(Vec::new()),
             prompters: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Ports eve `registry.test.ts` "reports only paths that rollback could not restore": the
+    /// install transaction failed and rollback could not fully restore `changed`.
+    fn install_failing(
+        mut self,
+        message: &'static str,
+        rolled_back: bool,
+        changed: &[&str],
+    ) -> Self {
+        self.install_failure = Some(InstallFailure {
+            message: message.to_string(),
+            rolled_back,
+            changed: changed.iter().map(|path| path.to_string()).collect(),
+        });
+        self
     }
 
     fn responding(mut self, response: SetupResponse) -> Self {
@@ -206,11 +249,18 @@ impl AddCommandDependencies for FakeDeps {
         "0.27.8".to_string()
     }
 
-    async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, String> {
+    async fn install(&self, item: &str, overwrite: bool) -> Result<AddOutcome, InstallFailure> {
         self.installs
             .lock()
             .unwrap()
             .push((item.to_string(), overwrite));
+        if let Some(failure) = &self.install_failure {
+            return Err(InstallFailure {
+                message: failure.message.clone(),
+                rolled_back: failure.rolled_back,
+                changed: failure.changed.clone(),
+            });
+        }
         let declared_setups = adam_metadata_from_registry_item(&self.item())
             .and_then(|metadata| metadata.setup)
             .unwrap_or_default();
@@ -302,6 +352,49 @@ async fn reports_completion_after_installing_an_item_without_setup_headlessly() 
             "completedItems": ["extension/browser"],
         })]
     );
+}
+
+/// Ports eve `registry.test.ts` "reports only paths that rollback could not restore": a failed
+/// install transaction's `changed` paths (what rollback could not put back) reach a headless
+/// caller in the `failed` event. `adam_registry::add::add_item`'s own sanitization (the surfaced
+/// message is always the generic failure-code text, never the underlying error) and its genuine
+/// (not faked) rollback-restore-failure case are ported at
+/// `adam_registry::add::tests::sanitizes_a_failed_installs_message_and_reports_a_full_rollback`
+/// and `adam_registry::add::tests::reports_only_paths_that_rollback_could_not_restore`; this test
+/// is the CLI wiring on top: the gap this branch found and fixed was upstream of `add_item`'s
+/// existing snapshot/rollback — the transaction's rollback detail (`rolled_back`/`changed`) was
+/// discarded into a plain string before it ever reached `adam add`'s headless event.
+#[tokio::test]
+async fn reports_only_paths_that_rollback_could_not_restore() {
+    let message =
+        "Dependency installation failed. Retry the adam add command in a terminal for details.";
+    let deps = FakeDeps::new(json!({"name": "extension/browser", "type": "registry:item"}))
+        .install_failing(message, false, &["Cargo.toml"]);
+    let (logger, code) = run(
+        "extension/browser",
+        AddCommandOptions {
+            non_interactive: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 1);
+    let event: Value = serde_json::from_str(&logger.logs()[0]).unwrap();
+    assert_eq!(
+        event,
+        json!({
+            "version": 1,
+            "type": "failed",
+            "item": "extension/browser",
+            "completedItems": [],
+            "message": message,
+            "failureCode": "dependency_install",
+            "rolledBack": false,
+            "changed": ["Cargo.toml"],
+        })
+    );
+    assert_eq!(logger.errors(), vec![message.to_string()]);
 }
 
 #[tokio::test]

@@ -123,6 +123,7 @@ pub async fn read_text_file(io: &dyn Io, path: &Path) -> io::Result<Option<Strin
 pub struct FakeIo {
     files: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<u8>>>,
     json_responses: std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>,
+    fail_writes_once: std::sync::Mutex<std::collections::BTreeSet<PathBuf>>,
 }
 
 impl FakeIo {
@@ -150,6 +151,13 @@ impl FakeIo {
     pub fn files(&self) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
         self.files.lock().unwrap().clone()
     }
+
+    /// Makes the next `write_file` call for `path` fail (as if the disk were full), then succeed
+    /// normally after — one-shot, like eve's `writeFile.mockRejectedValueOnce`. Used to test
+    /// rollback restoration that cannot fully complete.
+    pub fn fail_next_write(&self, path: impl Into<PathBuf>) {
+        self.fail_writes_once.lock().unwrap().insert(path.into());
+    }
 }
 
 #[async_trait]
@@ -159,6 +167,9 @@ impl Io for FakeIo {
     }
 
     async fn write_file(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
+        if self.fail_writes_once.lock().unwrap().remove(path) {
+            return Err(io::Error::other("disk full"));
+        }
         self.files
             .lock()
             .unwrap()
