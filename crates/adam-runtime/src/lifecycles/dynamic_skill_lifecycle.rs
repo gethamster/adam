@@ -5,6 +5,9 @@
 
 use std::collections::BTreeSet;
 
+use adam_compiler::workspace_resources::{
+    assert_safe_skill_package_file_path, assert_safe_skill_package_name,
+};
 use adam_context::keys::{DYNAMIC_SKILL_MANIFEST_KEY, DurableDynamicSkillMetadata, SANDBOX_KEY};
 use adam_context::lifecycles::PENDING_SKILL_ANNOUNCEMENT_KEY;
 use adam_context::{ContextReaderExt, SandboxAccess, SharedContext};
@@ -47,6 +50,21 @@ fn qualify_dynamic_skill_names(
                 .collect()
         }
     }
+}
+
+/// Validates a resolved dynamic skill's name and file paths before it is written to (or removed
+/// from) the sandbox, mirroring eve's `normalizeSkillPackage({ ...entry, name })` call over each
+/// resolved entry (`context/dynamic-skill-lifecycle.ts`). Compiled skills go through
+/// `adam_compiler::workspace_resources::normalize_skill_package` for the same checks; a dynamic
+/// resolver's output never becomes a `CompiledSkillDefinition`, so the checks are applied directly
+/// here instead.
+fn validate_dynamic_skill_package(name: &str, skill: &SkillDefinition) -> Result<(), BoxError> {
+    assert_safe_skill_package_name(name).map_err(|error| BoxError::from(error.to_string()))?;
+    for relative_path in skill.files.iter().flatten().map(|(path, _)| path) {
+        assert_safe_skill_package_file_path(relative_path)
+            .map_err(|error| BoxError::from(error.to_string()))?;
+    }
+    Ok(())
 }
 
 async fn sandbox_session(
@@ -180,13 +198,17 @@ pub async fn dispatch_dynamic_skill_event(
                 );
             }
             Ok(None) => {}
-            Ok(Some((resolver, named))) => updates.push(DynamicSkillUpdate {
-                resolver_slug: resolver.slug.clone(),
-                skills: named
-                    .into_iter()
-                    .map(|(name, skill)| NamedSkillDefinition { name, skill })
-                    .collect(),
-            }),
+            Ok(Some((resolver, named))) => {
+                let mut skills = Vec::with_capacity(named.len());
+                for (name, skill) in named {
+                    validate_dynamic_skill_package(&name, &skill)?;
+                    skills.push(NamedSkillDefinition { name, skill });
+                }
+                updates.push(DynamicSkillUpdate {
+                    resolver_slug: resolver.slug.clone(),
+                    skills,
+                });
+            }
         }
     }
     if updates.is_empty() {
@@ -460,6 +482,42 @@ mod tests {
         dispatch(&ctx, &[dropped], &turn_started(2)).await.unwrap();
         assert_eq!(manifest_names(&ctx), ["kept"]);
         assert!(announcement(&ctx).contains("- kept: Kept"));
+    }
+
+    #[tokio::test]
+    async fn rejects_a_resolved_dynamic_skill_with_an_unsafe_name() {
+        let ctx = skill_context();
+        let resolver = skill_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
+            Ok(skill_map(&[("tenant;touch-x", "Bad")]))
+        });
+        let error = dispatch(&ctx, &[resolver], &session_started())
+            .await
+            .expect_err("an unsafe dynamic skill name must not be written");
+        assert!(error.to_string().contains("Expected skill name"), "{error}");
+        assert!(manifest_names(&ctx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejects_a_resolved_dynamic_skill_with_an_unsafe_file_path() {
+        let ctx = skill_context();
+        let mut escaping_skill = skill("Bad");
+        escaping_skill.files = Some(std::collections::BTreeMap::from([(
+            "../escape.md".to_string(),
+            adam_definitions::skill::SkillFileContent::Text("nope".to_string()),
+        )]));
+        let resolver = skill_resolver("pack", &[DynamicEvent::SessionStarted], move |_, _| {
+            Ok(DynamicSkillResult::Map(std::collections::BTreeMap::from([
+                ("forecasting".to_string(), escaping_skill.clone()),
+            ])))
+        });
+        let error = dispatch(&ctx, &[resolver], &session_started())
+            .await
+            .expect_err("an unsafe dynamic skill file path must not be written");
+        assert!(
+            error.to_string().contains("relative POSIX paths"),
+            "{error}"
+        );
+        assert!(manifest_names(&ctx).is_empty());
     }
 
     #[tokio::test]
