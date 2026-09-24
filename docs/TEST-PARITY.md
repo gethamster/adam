@@ -617,10 +617,10 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `internal/aisdk-provider-contract.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `internal/application/build-profile.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `internal/application/compiled-artifacts.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
-| `internal/application/import-specifier.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
-| `internal/application/optional-package-install.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
+| `internal/application/import-specifier.test.ts` | 7 | — | 0 | adapted | normalizes Windows paths into `file://` ESM import specifiers for bundler-generated source text; adam never generates or bundles JS/ESM at runtime, since authored modules compile straight to Rust crates via `adam-build`/`adam-compiler` (same rationale as `adam-compiler/tests/authored_definition.rs`'s module doc comment: "esbuild bundling, npm/pnpm package resolution ... have no counterpart") |
+| `internal/application/optional-package-install.test.ts` | 15 | — | 0 | adapted | auto-installs optional native npm engine packages (`microsandbox`, `just-bash`) via `child_process.spawn`/worker-thread probing with install-lock coalescing; adam's sandbox backends are compiled-in Rust crates (`adam-sandbox-shell` = just-bash port, `docs/sandbox.md` decision 10), so there is nothing to install at runtime — same rationale as the sibling row `execution/sandbox/bindings/just-bash.integration.test.ts` above |
 | `internal/application/output-publication.integration.test.ts` | 9 | `adam-cli/src/output_publication.rs`, `adam-cli/src/output_publication/journal.rs`, `adam-cli/src/output_publication/lock.rs`, `adam-cli/src/output_publication/artifacts.rs`, `adam-cli/src/output_publication/fs.rs`, `adam-cli/tests/output_publication_integration.rs` | 9 | ported | all 9 cases ported, 0 adapted; new module (no prior adam module produced build output this atomically). One source-level simplification with no test-visible effect: eve's Windows-only `renameWithTransientBusyRetry` has no port since adam ships no Windows target |
-| `internal/application/package.integration.test.ts` | 7 | — | 0 | missing | no adam module cites this source |
+| `internal/application/package.integration.test.ts` | 7 | — | 0 | adapted | resolves eve's own npm package root/dist-vs-src location relative to a running JS module (`node_modules` walk, `realpathSync.native`, `require.resolve`); adam is a single compiled binary that embeds build-time assets (`build.rs`, e.g. `adam-registry`'s embedded registry) and never locates itself via `node_modules` at runtime (see PARITY.md's Authoring/compilation row) |
 | `internal/application/package.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `internal/application/paths.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `internal/application/paths.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
@@ -717,7 +717,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `internal/nitro/routes/info.test.ts` | 4 | `adam-host/src/agent_info.rs`, `adam-host/src/lib.rs` | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/nitro/routes/runtime-artifacts.test.ts` | 3 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `internal/node-esm-compat-banner.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
-| `internal/node-esm-compat-banner.test.ts` | 15 | — | 0 | missing | no adam module cites this source |
+| `internal/node-esm-compat-banner.test.ts` | 24 | — | 0 | adapted | a Rollup plugin that AST-parses bundled ESM chunks and injects `__filename`/`__dirname`/`require` shims, skipping already-declared globals; adam never bundles JS/ESM at runtime, same no-bundling-pipeline rationale as `internal/application/import-specifier.test.ts` above (`adam-compiler/tests/authored_definition.rs`'s module doc comment) |
 | `internal/resolve-model-endpoint-status.test.ts` | 9 | `adam-host/src/agent_info.rs`, `adam-model/src/model_auth/ranking.rs` | 9 | ported | this branch: the 4 `resolveGatewayCredential` ranking cases |
 | `internal/runtime-model.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `internal/structural-tests/file-length.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
