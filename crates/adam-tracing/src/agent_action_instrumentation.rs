@@ -133,7 +133,7 @@ impl ActionLikeState<'_> {
     fn name(&self) -> &str {
         match self {
             ActionLikeState::Action(s) => &s.name,
-            ActionLikeState::Invocation(_) => "",
+            ActionLikeState::Invocation(s) => &s.name,
         }
     }
     fn workflow_name(&self) -> Option<&str> {
