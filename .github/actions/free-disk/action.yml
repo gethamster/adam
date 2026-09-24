@@ -2,8 +2,8 @@ name: Free runner disk
 description: >-
   On a GitHub-hosted ubuntu runner, removes preinstalled toolchains adam never uses (.NET, Android
   SDK, GHC, CodeQL, Swift, Boost, PowerShell, browsers, JVMs, cached docker images), taking the free
-  space on / from ~14 GB to ~45+ GB. On a self-hosted runner (gethamster's ARC pods, whose image has
-  none of those paths and whose docker daemon is a shared dind sidecar) it removes nothing. Either
+  space on / from ~14 GB to ~45+ GB. On a self-hosted runner (Adam's dedicated ARC pods, whose image has
+  none of those paths and whose docker daemon is a private dind sidecar) it removes nothing. Either
   way it prints the runner's disk, CPU and memory so a run's logs show what the job had to work with.
 runs:
   using: composite

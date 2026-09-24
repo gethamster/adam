@@ -25,6 +25,25 @@
 //! *eve-generation* scaffold format that has no adam predecessor to migrate from at all; the
 //! seam is kept for structural parity (so a future adam-self-modification format change has
 //! somewhere to hook in) but the default implementation never finds one to remove.
+//!
+//! [`prepare_self_modification_setup`] calls `context.resolve_deploy_target("self-modification")`
+//! before collecting the repository/branch answers, mirroring eve's `resolveVercelProject` call
+//! (`self-modification/setup.test.ts`'s "resolves a Vercel project before configuring deployed
+//! self-modification"). The resolution itself has no consumer here — unlike eve's connector,
+//! which is scoped to the resolved Vercel project, adam's broker-backed connector has no project
+//! scope to pass along (see above) — but the call still surfaces a missing deploy target as an
+//! error before the prompts run, as it does for every other integration that calls this seam
+//! (`file_memory`, `slack`).
+//!
+//! Ported from `setup/integrations/self-modification/setup.test.ts`: "keeps the default setup
+//! local without mutation", "offers deployed and local modes before collecting deployed
+//! settings", "prepares deployed configuration before applying connector effects", "resolves a
+//! Vercel project before configuring deployed self-modification" (adam: deploy target), and
+//! "registers the production setup separately from local setup" (already covered by
+//! `registers_both_variants_with_the_expected_kind_and_label`). Adapted, no adam equivalent
+//! (eve's Vercel CLI-state taxonomy — `logged-out`/`cli-missing`/`unavailable` — has no adam
+//! counterpart; adam's single `Unavailable` reason never distinguishes a missing CLI): "describes
+//! unavailable Vercel setup without suggesting portable credentials".
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -446,6 +465,7 @@ pub async fn prepare_self_modification_setup(
         return Ok(SelfModificationSetupPlan::Local);
     }
 
+    let _ = (context.resolve_deploy_target)("self-modification".to_string()).await?;
     let detected = operations.detect_git_repository().await;
     let owner = ask_as::<String>(
         &*context.asker,
@@ -719,8 +739,13 @@ pub fn self_modification_production_setup() -> SetupIntegration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ask::{headless_asker, with_answers};
     use crate::deploy::DeployResolution;
+    use crate::env::MapEnv;
+    use crate::integrations::shared::ui::{CreateSetupContextsInput, create_setup_contexts};
     use crate::step::Signal;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
 
     #[test]
     fn derives_a_stable_connector_name() {
@@ -899,5 +924,275 @@ mod tests {
             operations.read_config().await.as_deref(),
             Some("// hand authored\n")
         );
+    }
+
+    // ---- eve `setup/integrations/self-modification/setup.test.ts` ---------------------------
+
+    #[derive(Default)]
+    struct FakeOperations {
+        config: Mutex<Option<String>>,
+        detect_git_repository_calls: Mutex<u32>,
+        detect_channel_names_calls: Mutex<u32>,
+        write_config_calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl SelfModificationSetupOperations for FakeOperations {
+        async fn detect_channel_names(&self) -> Vec<String> {
+            *self.detect_channel_names_calls.lock().unwrap() += 1;
+            vec!["eve".to_string(), "slack".to_string()]
+        }
+
+        async fn detect_git_repository(&self) -> DetectedGitRepository {
+            *self.detect_git_repository_calls.lock().unwrap() += 1;
+            DetectedGitRepository {
+                branch: Some("main".to_string()),
+                directory: Some("apps/support".to_string()),
+                owner: Some("acme".to_string()),
+                repo: Some("agents".to_string()),
+                remote_kind: GitRemoteKind::GitHub,
+            }
+        }
+
+        async fn read_config(&self) -> Option<String> {
+            self.config.lock().unwrap().clone()
+        }
+
+        async fn write_config(&self, source: &str) -> SetupResult<()> {
+            self.write_config_calls
+                .lock()
+                .unwrap()
+                .push(source.to_string());
+            *self.config.lock().unwrap() = Some(source.to_string());
+            Ok(())
+        }
+
+        async fn detect_legacy_scaffold(&self) -> Option<LegacySelfModificationScaffold> {
+            None
+        }
+
+        async fn remove_legacy_scaffold(
+            &self,
+            _scaffold: &LegacySelfModificationScaffold,
+        ) -> SetupResult<()> {
+            Ok(())
+        }
+    }
+
+    /// Records every authorization this deployed setup ran (eve's `findOrCreateConnector`);
+    /// always reports no existing credential so `authorize` runs.
+    #[derive(Default)]
+    struct RecordingConnectorDeps {
+        authorized: Mutex<Vec<(String, String, ConnectPrincipalType)>>,
+    }
+
+    #[async_trait]
+    impl ConnectionConnectorDeps for RecordingConnectorDeps {
+        async fn existing_credential(
+            &self,
+            _options: &SetupConnectionConnectorOptions,
+        ) -> SetupResult<bool> {
+            Ok(false)
+        }
+        async fn authorize(&self, options: &SetupConnectionConnectorOptions) -> SetupResult<()> {
+            self.authorized.lock().unwrap().push((
+                options.slug.clone(),
+                options.service.clone(),
+                options.principal_type,
+            ));
+            Ok(())
+        }
+        async fn evict(&self, _options: &SetupConnectionConnectorOptions) -> SetupResult<()> {
+            Ok(())
+        }
+    }
+
+    struct FakeScaffoldInstall;
+
+    impl IntegrationScaffoldDeps for FakeScaffoldInstall {
+        fn run_install<'a>(
+            &'a self,
+            _project_path: &'a Path,
+            _signal: &'a Signal,
+        ) -> crate::integrations::types::BoxFuture<'a, bool> {
+            Box::pin(async { true })
+        }
+    }
+
+    fn fake_apply_deps() -> SelfModificationApplyDeps {
+        SelfModificationApplyDeps {
+            scaffold: Arc::new(FakeScaffoldInstall),
+        }
+    }
+
+    /// Builds `SetupContexts` over a headless asker pre-answered from `answers`, plus a spy on
+    /// every kind passed to `resolve_deploy_target` (eve's `resolveVercelProject` mock).
+    fn contexts(
+        answers: BTreeMap<String, serde_json::Value>,
+    ) -> (
+        crate::integrations::types::SetupContexts,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app_root = dir.keep();
+        let (plain, _out) = crate::prompter::PlainPrompter::scripted::<_, String>([]);
+        let asker = with_answers(headless_asker(), answers, Arc::new(MapEnv::new()));
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requested);
+        let contexts = create_setup_contexts(CreateSetupContextsInput {
+            app_root,
+            project_root: None,
+            asker,
+            environment: IntegrationSetupEnvironment::available(DeployResolution::Unresolved),
+            prompter: Arc::new(plain),
+            resolve_deploy_target: Arc::new(move |kind| {
+                seen.lock().unwrap().push(kind);
+                Box::pin(async { Ok(DeployResolution::Unresolved) })
+            }),
+            signal: Signal::none(),
+            force: false,
+            begin_external_action: None,
+        });
+        (contexts, requested)
+    }
+
+    fn deployed_answers() -> BTreeMap<String, serde_json::Value> {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "self-modification-mode".to_string(),
+            serde_json::json!("deployed"),
+        );
+        answers.insert(
+            "self-modification-repository-owner".to_string(),
+            serde_json::json!("acme"),
+        );
+        answers.insert(
+            "self-modification-repository-name".to_string(),
+            serde_json::json!("agents"),
+        );
+        answers.insert(
+            "self-modification-repository-directory".to_string(),
+            serde_json::json!("apps/support"),
+        );
+        answers.insert(
+            "self-modification-target-branch".to_string(),
+            serde_json::json!("main"),
+        );
+        answers.insert(
+            "self-modification-confirm".to_string(),
+            serde_json::json!(true),
+        );
+        answers
+    }
+
+    #[tokio::test]
+    async fn keeps_the_default_setup_local_without_mutation() {
+        let operations = FakeOperations::default();
+        let (contexts, _requested) = contexts(BTreeMap::new());
+
+        let plan = prepare_local_self_modification_setup(&contexts.prepare, &operations)
+            .await
+            .expect("prepares");
+        let connector_deps = RecordingConnectorDeps::default();
+        let completion = apply_self_modification_setup(
+            plan,
+            &contexts.apply,
+            &operations,
+            &connector_deps,
+            &fake_apply_deps(),
+        )
+        .await
+        .expect("applies");
+
+        assert_eq!(completion.facts, Vec::new());
+        assert!(!completion.deployment_required);
+        assert!(connector_deps.authorized.lock().unwrap().is_empty());
+        assert!(operations.write_config_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn offers_deployed_and_local_modes_before_collecting_deployed_settings() {
+        let operations = FakeOperations::default();
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "self-modification-mode".to_string(),
+            serde_json::json!("local"),
+        );
+        let (contexts, _requested) = contexts(answers);
+
+        let plan = prepare_self_modification_setup(&contexts.prepare, &operations)
+            .await
+            .expect("prepares");
+
+        assert_eq!(plan, SelfModificationSetupPlan::Local);
+        assert_eq!(*operations.detect_git_repository_calls.lock().unwrap(), 0);
+        assert_eq!(*operations.detect_channel_names_calls.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn prepares_deployed_configuration_before_applying_connector_effects() {
+        let operations = FakeOperations::default();
+        let (contexts, requested) = contexts(deployed_answers());
+
+        let plan = prepare_self_modification_setup(&contexts.prepare, &operations)
+            .await
+            .expect("prepares");
+        assert_eq!(requested.lock().unwrap().as_slice(), ["self-modification"]);
+
+        let connector_deps = RecordingConnectorDeps::default();
+        let completion = apply_self_modification_setup(
+            plan,
+            &contexts.apply,
+            &operations,
+            &connector_deps,
+            &fake_apply_deps(),
+        )
+        .await
+        .expect("applies");
+
+        assert!(completion.deployment_required);
+        let authorized = connector_deps.authorized.lock().unwrap();
+        assert_eq!(
+            authorized.as_slice(),
+            [(
+                "selfmod-acme-agents".to_string(),
+                "GitHub".to_string(),
+                ConnectPrincipalType::App
+            )]
+        );
+        drop(authorized);
+        let written = operations.write_config_calls.lock().unwrap();
+        assert_eq!(written.len(), 1);
+        assert!(written[0].contains("repository: \"github.com/acme/agents\".to_string()"));
+        assert!(written[0].contains("\"slack\".to_string()"));
+        assert!(
+            !written[0].contains("\"eve\".to_string()"),
+            "the eve channel is excluded"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolves_a_deploy_target_before_configuring_deployed_self_modification() {
+        let operations = FakeOperations::default();
+        let (contexts, requested) = contexts(deployed_answers());
+
+        let plan = prepare_self_modification_setup(&contexts.prepare, &operations)
+            .await
+            .expect("prepares");
+        let connector_deps = RecordingConnectorDeps::default();
+        apply_self_modification_setup(
+            plan,
+            &contexts.apply,
+            &operations,
+            &connector_deps,
+            &fake_apply_deps(),
+        )
+        .await
+        .expect("applies");
+
+        assert_eq!(requested.lock().unwrap().as_slice(), ["self-modification"]);
+        let written = operations.write_config_calls.lock().unwrap();
+        assert_eq!(written.len(), 1);
+        assert!(written[0].contains("connector: \"github/selfmod-acme-agents\".to_string()"));
     }
 }
