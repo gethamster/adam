@@ -15,6 +15,21 @@
 //! same precedence its runtime uses — a shell key outranks an env-file key,
 //! which outranks a brokered token — so the outcome message, the status bar and
 //! the real authentication can never disagree.
+//!
+//! `setup/flows/link.test.ts`'s two Vercel-team/project-picker cases have no
+//! port here: adam replaces eve's separate team and project pickers with one
+//! generic Q&A against the chosen target's own [driver
+//! questions][crate::deploy::driver::DeployDriver::link_questions], so there
+//! is nothing to assert a `pickTeam`/`pickProject` call sequence against. Both
+//! are adapted: "shows the current link, then goes directly from team to the
+//! existing-project picker" (its `selectMessages`/`pickTeam`/`pickProject`
+//! assertions are all Vercel team/project plumbing); "offers create when the
+//! caller passes create-or-link (the /model branch)" (adam's
+//! [`crate::boxes::resolve_provisioning::TargetSelection::CreateOrLink`] vs
+//! `ExistingOnly` only changes which [`crate::state::ResolvedDeployTarget`]
+//! variant `link_project` writes, not any prompt asked or observable in
+//! [`LinkFlowResult`] — unlike eve, where create and link are visibly
+//! different picker screens).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -451,6 +466,16 @@ mod tests {
         identity: Option<ProjectIdentity>,
         env_file: Option<&'static str>,
     ) -> LinkFlowDeps {
+        deps_with_env(identity, env_file, None)
+    }
+
+    /// [`deps_with`] plus a shell value for [`GATEWAY_KEY_ENV`], for the
+    /// credential-precedence cases.
+    fn deps_with_env(
+        identity: Option<ProjectIdentity>,
+        env_file: Option<&'static str>,
+        shell_value: Option<&'static str>,
+    ) -> LinkFlowDeps {
         LinkFlowDeps {
             detect_project_identity: Arc::new(move |_root| {
                 let identity = identity.clone();
@@ -459,9 +484,20 @@ mod tests {
             find_env_file_with_key: Arc::new(move |_root, _variable| {
                 Box::pin(async move { env_file.map(str::to_string) })
             }),
-            env: Arc::new(MapEnv::new()),
+            env: match shell_value {
+                Some(value) => Arc::new(MapEnv::new().with(GATEWAY_KEY_ENV, value)),
+                None => Arc::new(MapEnv::new()),
+            },
             ..LinkFlowDeps::default()
         }
+    }
+
+    /// Answers the deploy-target gate and the Docker driver's own link
+    /// questions (image tag, port) with their recommended defaults, for tests
+    /// that need the pickers to run to completion rather than exercising a
+    /// specific answer.
+    fn accept_docker_defaults() -> [&'static str; 3] {
+        ["", "", ""]
     }
 
     #[test]
@@ -573,6 +609,142 @@ mod tests {
         let printed = lines.lock().expect("lock").join("\n");
         assert!(printed.contains("not linked"));
         assert!(printed.contains(".env.local"));
+    }
+
+    /// eve: "reports the env-file key as active when both credentials exist".
+    /// eve's case pits a gateway-key env file against an OIDC-token env file,
+    /// neither of which adam has (no Vercel OIDC pull); the credential
+    /// precedence this exercises end to end is the same one
+    /// [`an_env_file_outranks_the_broker`] checks directly, here proven
+    /// through a completed [`run_link_flow`].
+    #[tokio::test]
+    async fn reports_the_env_file_key_as_active_when_no_shell_key_shadows_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (prompter, _out) = PlainPrompter::scripted(accept_docker_defaults());
+        let result = run_link_flow(
+            LinkFlowOptions::new(dir.path(), Arc::new(prompter))
+                .with_deps(deps_with(None, Some(".env.local"))),
+        )
+        .await
+        .expect("flow");
+        assert_eq!(
+            result,
+            LinkFlowResult::Done {
+                resolution: Some(CredentialResolution::EnvFile {
+                    file: ".env.local".to_string()
+                })
+            }
+        );
+    }
+
+    /// eve: "reports the shell key as active when both credentials exist".
+    #[tokio::test]
+    async fn reports_the_shell_key_as_active_over_an_env_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (prompter, _out) = PlainPrompter::scripted(accept_docker_defaults());
+        let result = run_link_flow(
+            LinkFlowOptions::new(dir.path(), Arc::new(prompter)).with_deps(deps_with_env(
+                None,
+                Some(".env.local"),
+                Some("shell-value"),
+            )),
+        )
+        .await
+        .expect("flow");
+        assert_eq!(
+            result,
+            LinkFlowResult::Done {
+                resolution: Some(CredentialResolution::ShellKey {
+                    variable: GATEWAY_KEY_ENV.to_string()
+                })
+            }
+        );
+    }
+
+    /// eve: "runs the pickers on re-link even when the on-disk link is
+    /// adoptable". eve primes its pickers' own adoption precondition
+    /// (`detectProjectResolution` returning `linked`) to prove the pickers
+    /// never consult it during a re-link; adam's analog is
+    /// `resolve_provisioning`'s `detect_deploy_resolution`, which
+    /// `run_link_flow` always calls with `adopt_existing_link(false)` for the
+    /// same reason (the gate above already showed the current link).
+    #[tokio::test]
+    async fn runs_the_pickers_on_relink_even_when_the_on_disk_link_is_adoptable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (prompter, _out) = PlainPrompter::scripted(
+            ["relink"]
+                .into_iter()
+                .chain(accept_docker_defaults())
+                .collect::<Vec<_>>(),
+        );
+        let detect_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&detect_calls);
+        let mut deps = deps_with(
+            Some(ProjectIdentity {
+                project_name: "agent".to_string(),
+                target_name: "Docker".to_string(),
+                location: None,
+            }),
+            None,
+        );
+        deps.resolve_provisioning = ResolveProvisioningDeps {
+            detect_deploy_resolution: Arc::new(move |_path| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(DeployResolution::Linked {
+                        target: DeployTargetKind::Docker,
+                        name: "current".to_string(),
+                    })
+                })
+            }),
+            ..ResolveProvisioningDeps::default()
+        };
+
+        let result =
+            run_link_flow(LinkFlowOptions::new(dir.path(), Arc::new(prompter)).with_deps(deps))
+                .await
+                .expect("flow");
+
+        assert_eq!(result, LinkFlowResult::Done { resolution: None });
+        assert_eq!(
+            detect_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a re-link must not consult the adoption check the gate already answered"
+        );
+        assert!(dir.path().join("adam.toml").exists());
+    }
+
+    /// eve: "opens the existing-project picker from an unlinked directory and
+    /// warns when no credential lands".
+    #[tokio::test]
+    async fn opens_the_pickers_from_an_unlinked_directory_and_warns_when_no_credential_lands() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (prompter, out) = PlainPrompter::scripted(accept_docker_defaults());
+        let result = run_link_flow(
+            LinkFlowOptions::new(dir.path(), Arc::new(prompter)).with_deps(deps_with(None, None)),
+        )
+        .await
+        .expect("flow");
+        assert_eq!(result, LinkFlowResult::Done { resolution: None });
+        assert!(!out.contents().contains("not linked"));
+        assert!(out.contents().contains("no model credential resolved"));
+    }
+
+    /// eve: "folds a cancel inside the pickers without touching the link".
+    #[tokio::test]
+    async fn folds_a_cancel_inside_the_pickers_without_touching_the_link() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Answers the deploy-target gate but runs out before the Docker
+        // driver's image-tag question, which the scripted input reports as a
+        // cancel (eve's pickers throw `WizardCancelledError` mid-interview).
+        let (prompter, _out) = PlainPrompter::scripted([""]);
+        let result = run_link_flow(
+            LinkFlowOptions::new(dir.path(), Arc::new(prompter)).with_deps(deps_with(None, None)),
+        )
+        .await
+        .expect("flow");
+        assert_eq!(result, LinkFlowResult::Cancelled);
+        assert!(!dir.path().join("adam.toml").exists());
     }
 
     // ---- run_non_interactive_link (eve `runNonInteractiveLink`) ----------
