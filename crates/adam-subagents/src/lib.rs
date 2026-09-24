@@ -13,6 +13,7 @@ pub mod adapter_state;
 pub mod agent_handle_errors;
 pub mod callback_route;
 pub mod callback_step;
+pub mod cancel_descendant_turns;
 pub mod child_runtime;
 pub mod continuation_bundle;
 pub mod dynamic_tools;
