@@ -155,9 +155,13 @@ mod tests {
 
     // --- eve `execution/workflow-callback-url.test.ts` ------------------------------------------
     //
-    // adam has no Vercel deployment URLs or protection-bypass secret, so the
-    // `resolveVercelProductionCallbackBaseUrl` cases, the bypass-query cases and the
-    // stable-production-URL precedence cases have no subject (see the module docs).
+    // adam has no Vercel deployment URLs or protection-bypass secret, so these 7 cases have no
+    // subject and are adapted (see the module docs): "returns null outside production", "uses the
+    // project production URL in production", "adds the Vercel automation bypass query param when
+    // configured", "preserves existing callback query params when adding the Vercel bypass query
+    // param", "prefers the stable Vercel production URL over a local world override", "appends the
+    // public route prefix to the stable Vercel production URL", "adds the bypass only for the
+    // current Vercel deployment host".
     // `ADAM_PUBLIC_URL` plays the part of eve's `WORKFLOW_LOCAL_BASE_URL`.
 
     #[test]
