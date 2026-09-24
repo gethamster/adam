@@ -14,6 +14,14 @@
 //! `connect.rs` modules (a caller wiring adam-oauth generically across every integration can
 //! still reach one), but neither `setup_flow.rs` nor `management.rs` calls it.
 //! [`PHOTON_TRIGGER_PATH`] is ported verbatim.
+//!
+//! `connect.test.ts`'s cases all exercise `parseCreatedPhotonConnector` /
+//! `provisionPhotonConnector` and the `vercel connect create/detach/attach photon` CLI calls —
+//! adam's Photon flow never goes through a Vercel-Connect-shaped connector, so there is nothing
+//! to parse or provision here, and every case is **adapted**: "parses an app-scoped connector";
+//! "includes Vercel stderr when connector creation fails"; "creates a native connector, detaches,
+//! then attaches the routed trigger"; "rejects empty connector identifiers"; "fails closed when
+//! the default trigger destination cannot be removed".
 
 use std::sync::Arc;
 

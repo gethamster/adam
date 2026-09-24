@@ -9,6 +9,16 @@
 //! eve's tree is "On Vercel" vs "Locally for now", then team and project.
 //! adam's is the same tree with the four self-host targets in Vercel's place,
 //! and the target's own link questions in place of the team/project pickers.
+//!
+//! eve's Vercel team/project pickers and by-name/by-id project lookups have no
+//! adam equivalent (adam's `--target`/target flags stand in for team/project),
+//! so `resolve-provisioning.test.ts`'s cases that exercise those Vercel-only
+//! surfaces are **adapted**, not ported: "rejects a missing headless project
+//! before recording the plan"; "keeps the create-or-link question for
+//! onboarding and uses the replacement name"; "checks an inline-edited
+//! project name instead of the directory default"; "plans a new project when
+//! the Q3 link branch returns a typed-in name"; "asks the question tree when
+//! the linked directory has no CLI login".
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

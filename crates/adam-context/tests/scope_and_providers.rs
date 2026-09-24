@@ -13,10 +13,14 @@ use adam_definitions::sandbox::{
 };
 use adam_definitions::skill::{SkillFile, SkillHandle};
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
-use adam_protocol::{JsonObject, SessionAuth, SessionParent, SessionTurn};
+use adam_protocol::{
+    AuthAttributeValue, AuthAttributes, JsonObject, JsonValue, SessionAuth, SessionAuthContext,
+    SessionParent, SessionTurn,
+};
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pretty_assertions::assert_eq;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 /// Returns `Pending` once so the surrounding scope must survive a poll boundary.
@@ -738,5 +742,331 @@ fn session_provider_derives_the_session_from_seed_keys_and_emission_state() {
     assert_eq!(
         ctx.lock().require(&SESSION_KEY).unwrap().turn.id,
         "turn_custom"
+    );
+}
+
+// Ports of `execution/context.test.ts`.
+
+fn auth_context(principal_id: &str, role: &str) -> SessionAuthContext {
+    let mut attributes: AuthAttributes = AuthAttributes::new();
+    attributes.insert("role".into(), AuthAttributeValue::One(role.into()));
+    SessionAuthContext {
+        attributes,
+        authenticator: "jwt-hmac".into(),
+        issuer: None,
+        principal_id: principal_id.into(),
+        principal_type: "user".into(),
+        subject: None,
+    }
+}
+
+fn seed_context(session_id: &str) -> ContextContainer {
+    let mut container = ContextContainer::new();
+    container.set(&AUTH_KEY, None);
+    container.set(&SESSION_ID_KEY, session_id.into());
+    container
+}
+
+#[test]
+fn run_step_builds_a_session_with_auth_from_durable_context() {
+    let auth = auth_context("user-123", "admin");
+    let mut container = seed_context("sess-xyz");
+    container.set(&AUTH_KEY, Some(auth.clone()));
+    let ctx = share(container);
+
+    futures::executor::block_on(run_step(
+        ctx,
+        TestSession {
+            state: None,
+            log: vec![],
+        },
+        &[&SessionProvider],
+        move |session| {
+            Box::pin(async move {
+                let observed = get_context(&SESSION_KEY).unwrap().unwrap();
+                assert_eq!(
+                    observed.auth,
+                    SessionAuth {
+                        current: Some(auth.clone()),
+                        initiator: Some(auth),
+                    }
+                );
+                assert_eq!(observed.session_id, "sess-xyz");
+                assert_eq!(observed.turn.id, "turn_0");
+                assert_eq!(observed.turn.sequence, 0);
+                Ok(TestStepResult {
+                    session,
+                    decorated: vec![],
+                })
+            })
+        },
+    ))
+    .unwrap();
+}
+
+#[test]
+fn run_step_preserves_parent_lineage_and_initiator_auth_overrides() {
+    let current_auth = auth_context("user-456", "delegate");
+    let initiator_auth = auth_context("user-123", "owner");
+    let parent = SessionParent {
+        call_id: "call-parent".into(),
+        root_session_id: "parent-session".into(),
+        session_id: "parent-session".into(),
+        turn: SessionTurn {
+            id: "parent-turn".into(),
+            sequence: 7,
+        },
+    };
+
+    let mut container = seed_context("child-session");
+    container.set(&AUTH_KEY, Some(current_auth.clone()));
+    container.set(&INITIATOR_AUTH_KEY, Some(initiator_auth.clone()));
+    container.set(&PARENT_SESSION_KEY, parent.clone());
+    let ctx = share(container);
+
+    futures::executor::block_on(run_step(
+        ctx,
+        TestSession {
+            state: None,
+            log: vec![],
+        },
+        &[&SessionProvider],
+        move |session| {
+            Box::pin(async move {
+                let observed = get_context(&SESSION_KEY).unwrap().unwrap();
+                assert_eq!(
+                    observed.auth,
+                    SessionAuth {
+                        current: Some(current_auth),
+                        initiator: Some(initiator_auth),
+                    }
+                );
+                assert_eq!(observed.parent, Some(parent));
+                Ok(TestStepResult {
+                    session,
+                    decorated: vec![],
+                })
+            })
+        },
+    ))
+    .unwrap();
+}
+
+#[test]
+fn run_step_derives_stable_turn_metadata_from_harness_emission_state() {
+    let ctx = share(seed_context("sess-default"));
+    let turns = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+
+    let step_in_turn = |state: HarnessEmissionState| {
+        let ctx = ctx.clone();
+        let turns = turns.clone();
+        let mut raw_state = JsonObject::new();
+        raw_state.insert(
+            HARNESS_EMISSION_STATE_KEY.into(),
+            serde_json::to_value(&state).unwrap(),
+        );
+        let session = TestSession {
+            state: Some(raw_state),
+            log: vec![],
+        };
+        futures::executor::block_on(run_step(
+            ctx,
+            session,
+            &[&SessionProvider],
+            move |session| {
+                Box::pin(async move {
+                    let observed = get_context(&SESSION_KEY).unwrap().unwrap();
+                    turns
+                        .lock()
+                        .push((observed.turn.id.clone(), observed.turn.sequence));
+                    Ok(TestStepResult {
+                        session,
+                        decorated: vec![],
+                    })
+                })
+            },
+        ))
+        .unwrap();
+    };
+
+    step_in_turn(HarnessEmissionState {
+        assistant_output_started: None,
+        session_started: true,
+        sequence: 2,
+        step_index: 0,
+        turn_id: "turn_2".into(),
+    });
+    step_in_turn(HarnessEmissionState {
+        assistant_output_started: None,
+        session_started: true,
+        sequence: 2,
+        step_index: 1,
+        turn_id: "turn_2".into(),
+    });
+    step_in_turn(HarnessEmissionState {
+        assistant_output_started: None,
+        session_started: true,
+        sequence: 3,
+        step_index: 0,
+        turn_id: String::new(),
+    });
+
+    assert_eq!(
+        *turns.lock(),
+        vec![
+            ("turn_2".to_string(), 2),
+            ("turn_2".to_string(), 2),
+            ("turn_3".to_string(), 3),
+        ]
+    );
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct TestCounter {
+    count: i64,
+}
+context_key!(static TEST_COUNTER_KEY: TestCounter = "test.context.counter");
+
+#[test]
+fn ensure_context_initializes_once_and_does_not_overwrite_an_existing_value() {
+    let mut container = seed_context("sess-default");
+    container.set(&TEST_COUNTER_KEY, TestCounter { count: 4 });
+    let ctx = share(container);
+
+    futures::executor::block_on(run_step(
+        ctx,
+        TestSession {
+            state: None,
+            log: vec![],
+        },
+        &[],
+        |session| {
+            Box::pin(async move {
+                let existing =
+                    ensure_context(&TEST_COUNTER_KEY, || TestCounter { count: 0 }).unwrap();
+                assert_eq!(existing, TestCounter { count: 4 });
+                assert_eq!(
+                    get_context(&TEST_COUNTER_KEY).unwrap(),
+                    Some(TestCounter { count: 4 })
+                );
+                Ok(TestStepResult {
+                    session,
+                    decorated: vec![],
+                })
+            })
+        },
+    ))
+    .unwrap();
+}
+
+#[test]
+fn set_context_accepts_an_updater_function() {
+    let mut container = seed_context("sess-default");
+    container.set(&TEST_COUNTER_KEY, TestCounter { count: 7 });
+    let ctx = share(container);
+
+    futures::executor::block_on(run_step(
+        ctx.clone(),
+        TestSession {
+            state: None,
+            log: vec![],
+        },
+        &[],
+        |session| {
+            Box::pin(async move {
+                update_context(&TEST_COUNTER_KEY, |current| TestCounter {
+                    count: current.map(|c| c.count).unwrap_or(0) + 1,
+                })
+                .unwrap();
+                assert_eq!(
+                    get_context(&TEST_COUNTER_KEY).unwrap(),
+                    Some(TestCounter { count: 8 })
+                );
+                Ok(TestStepResult {
+                    session,
+                    decorated: vec![],
+                })
+            })
+        },
+    ))
+    .unwrap();
+
+    assert_eq!(
+        ctx.lock().require(&TEST_COUNTER_KEY).unwrap(),
+        &TestCounter { count: 8 }
+    );
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TestCodecValue {
+    value: String,
+}
+
+struct TestCodec;
+impl ContextKeyCodec<TestCodecValue> for TestCodec {
+    fn serialize(&self, value: &TestCodecValue) -> Result<JsonValue, BoxError> {
+        Ok(json!({"encoded": value.value}))
+    }
+    fn deserialize<'a>(
+        &'a self,
+        data: JsonValue,
+        _ctx: &'a dyn ContextReader,
+    ) -> BoxFuture<'a, Result<TestCodecValue, BoxError>> {
+        Box::pin(async move {
+            let encoded = data
+                .get("encoded")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default()
+                .to_string();
+            Ok(TestCodecValue { value: encoded })
+        })
+    }
+}
+static TEST_CODEC: TestCodec = TestCodec;
+context_key!(codec static TEST_CODEC_KEY: TestCodecValue = "test.context.codec", &TEST_CODEC);
+
+#[test]
+fn serializes_durable_values_across_step_boundaries() {
+    let ctx = share(seed_context("sess-default"));
+
+    futures::executor::block_on(run_step(
+        ctx.clone(),
+        TestSession {
+            state: None,
+            log: vec![],
+        },
+        &[],
+        |session| {
+            Box::pin(async move {
+                set_context(
+                    &TEST_CODEC_KEY,
+                    TestCodecValue {
+                        value: "world".into(),
+                    },
+                )
+                .unwrap();
+                Ok(TestStepResult {
+                    session,
+                    decorated: vec![],
+                })
+            })
+        },
+    ))
+    .unwrap();
+
+    let mut serialized = serialize_context(&ctx.lock()).unwrap();
+    assert_eq!(
+        serialized[TEST_CODEC_KEY.name()],
+        json!({"encoded": "world"})
+    );
+    serialized.remove(AUTH_KEY.name());
+    serialized.remove(SESSION_ID_KEY.name());
+
+    let deserialized = futures::executor::block_on(deserialize_context(serialized)).unwrap();
+    assert_eq!(
+        deserialized.require(&TEST_CODEC_KEY).unwrap(),
+        &TestCodecValue {
+            value: "world".into()
+        }
     );
 }

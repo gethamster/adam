@@ -1,4 +1,16 @@
 //! Bounded, model-maintained memory file provider (`public/memory/file/provider.ts`).
+//!
+//! eve's "rejects invalid backend documents and exhausted indexes" also asserts a non-string
+//! `content` field is rejected with "invalid document"; that sub-case is adapted away (see the
+//! `rejects_invalid_backend_documents_and_exhausted_indexes` test below) because adam's
+//! `MemoryDocument::content` is a typed `String`, so no backend can return that shape.
+//!
+//! eve's "advertises plain JSON Schema and validates input against it" also asserts the schema
+//! objects are not Zod internals (`not.toHaveProperty("_zod")`) and exposes a Standard Schema
+//! `"~standard"` wrapper; both are adapted away in
+//! `advertises_plain_json_schema_and_validates_input_against_it` below because adam's tool
+//! schemas are already plain `serde_json` objects built without Zod, with no Standard Schema
+//! wrapper to assert against. The schema-shape and input-validation assertions are ported as-is.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,9 +30,9 @@ use super::backend::{
 };
 use super::backends::default::default_file_memory_backend;
 use super::format::{
-    FileMemoryDocument, FileMemoryEntry, format_memory_document, format_recall_context,
-    next_memory_index, normalize_memory_text, parse_memory_document,
-    parse_memory_document_or_empty,
+    FileMemoryDocument, FileMemoryEntry, MAX_SAFE_INTEGER, format_memory_document,
+    format_recall_context, next_memory_index, normalize_memory_text, parse_memory_document,
+    parse_memory_document_or_empty, with_thousands_separator,
 };
 
 const DEFAULT_MAX_CHARACTERS: usize = 4_000;
@@ -211,7 +223,7 @@ fn remove_memory_input_schema() -> serde_json::Map<String, JsonValue> {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "index": { "type": "integer", "minimum": 0, "maximum": 9_007_199_254_740_991_i64 }
+            "index": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER }
         },
         "required": ["index"],
         "additionalProperties": false
@@ -262,9 +274,12 @@ async fn save_memory(
             index,
             text: text.clone(),
         });
-        if format_recall_context(&entries, slot).chars().count() > max_characters {
+        // Counted as UTF-16 code units, matching eve's `string.length` (`saveMemory`), not
+        // Unicode scalar values: a supplementary-plane character costs 2 here, as it does there.
+        if format_recall_context(&entries, slot).encode_utf16().count() > max_characters {
             return Err(MemoryBackendError::message(format!(
-                "Memory would exceed the configured {max_characters}-character limit. Remove an outdated memory by index, then retry this save."
+                "Memory would exceed the configured {}-character limit. Remove an outdated memory by index, then retry this save.",
+                with_thousands_separator(max_characters)
             )));
         }
 
@@ -274,7 +289,8 @@ async fn save_memory(
         });
         if content.len() > MAX_DOCUMENT_BYTES {
             return Err(MemoryBackendError::message(format!(
-                "Memory document would exceed the {MAX_DOCUMENT_BYTES}-byte limit. Remove an outdated memory, then retry this save."
+                "Memory document would exceed the {}-byte limit. Remove an outdated memory, then retry this save.",
+                with_thousands_separator(MAX_DOCUMENT_BYTES)
             )));
         }
 
@@ -371,11 +387,12 @@ async fn read_document(
     }
     if document.content.len() > MAX_DOCUMENT_BYTES {
         return Err(MemoryBackendError::message(format!(
-            "Memory backend returned a document larger than {MAX_DOCUMENT_BYTES} UTF-8 bytes."
+            "Memory backend returned a document larger than {} UTF-8 bytes.",
+            with_thousands_separator(MAX_DOCUMENT_BYTES)
         )));
     }
     parse_memory_document(&document.content)
-        .map_err(|_| MemoryBackendError::message("invalid document"))?;
+        .map_err(|error| MemoryBackendError::message(error.to_string()))?;
     Ok(Some(document))
 }
 
@@ -639,6 +656,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn returns_an_identical_keyed_item_for_an_unchanged_document() {
+        let backend: Arc<dyn MemoryDocumentBackend> = Arc::new(in_memory());
+        backend
+            .write(MemoryDocumentWriteInput {
+                content: stored_document(0, &[(0, "Likes concise answers.")]),
+                expected_version: None,
+                key: "mem_scope".into(),
+                signal: CancelToken::new(),
+            })
+            .await
+            .unwrap();
+        let provider = file_memory(FileMemoryOptions {
+            backend: Some(Arc::clone(&backend)),
+            max_characters: None,
+        })
+        .unwrap();
+
+        let first = provider
+            .recall_turn_started(turn_started_context())
+            .await
+            .unwrap();
+        let second = provider
+            .recall_turn_started(turn_started_context())
+            .await
+            .unwrap();
+        assert_eq!(first, second);
+        let after_compaction = provider
+            .recall_compaction_completed(compaction_completed_context())
+            .await
+            .unwrap();
+        assert_eq!(after_compaction, first);
+    }
+
+    #[tokio::test]
     async fn recalls_an_empty_state_after_the_final_entry_is_removed() {
         let backend: Arc<dyn MemoryDocumentBackend> = Arc::new(in_memory());
         backend
@@ -682,7 +733,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saves_normalized_memories_without_returning_tool_output_and_dedupes() {
+    async fn saves_normalized_memories_without_returning_tool_output() {
         let backend: Arc<dyn MemoryDocumentBackend> = Arc::new(in_memory());
         let provider = file_memory(FileMemoryOptions {
             backend: Some(Arc::clone(&backend)),
@@ -808,7 +859,7 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        let max_characters = recalled[0].content.chars().count();
+        let max_characters = recalled[0].content.encode_utf16().count();
 
         let provider = file_memory(FileMemoryOptions {
             backend: Some(Arc::clone(&backend)),
@@ -853,6 +904,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn defaults_to_a_4_000_character_recalled_message() {
+        let backend: Arc<dyn MemoryDocumentBackend> = Arc::new(in_memory());
+        backend
+            .write(MemoryDocumentWriteInput {
+                content: stored_document(1, &[(0, &"x".repeat(1_800)), (1, &"y".repeat(1_800))]),
+                expected_version: None,
+                key: "mem_scope".into(),
+                signal: CancelToken::new(),
+            })
+            .await
+            .unwrap();
+        let provider = file_memory(FileMemoryOptions {
+            backend: Some(Arc::clone(&backend)),
+            max_characters: None,
+        })
+        .unwrap();
+        let recalled = provider
+            .recall_turn_started(turn_started_context())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(recalled[0].content.encode_utf16().count() < 4_000);
+
+        let tools = resolve_tools(&provider).await;
+        let error = execute(
+            &tools["save_memory"],
+            serde_json::json!({ "text": "z".repeat(400) }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("configured 4,000-character limit")
+        );
+    }
+
+    #[tokio::test]
+    async fn counts_characters_instead_of_utf8_bytes() {
+        let backend: Arc<dyn MemoryDocumentBackend> = Arc::new(in_memory());
+        backend
+            .write(MemoryDocumentWriteInput {
+                content: stored_document(0, &[(0, &"é".repeat(1_000))]),
+                expected_version: None,
+                key: "mem_scope".into(),
+                signal: CancelToken::new(),
+            })
+            .await
+            .unwrap();
+        let recalled = file_memory(FileMemoryOptions {
+            backend: Some(Arc::clone(&backend)),
+            max_characters: None,
+        })
+        .unwrap()
+        .recall_turn_started(turn_started_context())
+        .await
+        .unwrap()
+        .unwrap();
+        let max_characters = recalled[0].content.encode_utf16().count();
+
+        let provider = file_memory(FileMemoryOptions {
+            backend: Some(Arc::clone(&backend)),
+            max_characters: Some(max_characters),
+        })
+        .unwrap();
+        let tools = resolve_tools(&provider).await;
+        execute(&tools["remove_memory"], serde_json::json!({ "index": 0 }))
+            .await
+            .unwrap();
+        execute(
+            &tools["save_memory"],
+            serde_json::json!({ "text": "é".repeat(1_000) }),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn enforces_utf8_entry_and_document_byte_limits() {
+        let backend: Arc<dyn MemoryDocumentBackend> = Arc::new(in_memory());
+        let provider = file_memory(FileMemoryOptions {
+            backend: Some(Arc::clone(&backend)),
+            max_characters: Some(usize::MAX),
+        })
+        .unwrap();
+        let tools = resolve_tools(&provider).await;
+        let error = execute(
+            &tools["save_memory"],
+            serde_json::json!({ "text": "é".repeat(1_025) }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("2,048-byte limit"));
+
+        let padded: Vec<(i64, String)> = (0..32)
+            .map(|index| {
+                let prefix = format!("{index}: ");
+                (index, "x".repeat(2_040 - prefix.len()))
+            })
+            .collect();
+        let entries: Vec<(i64, &str)> = padded.iter().map(|(i, t)| (*i, t.as_str())).collect();
+        let content = stored_document(31, &entries);
+        assert!(content.len() <= 65_536);
+        backend
+            .write(MemoryDocumentWriteInput {
+                content,
+                expected_version: None,
+                key: "mem_scope".into(),
+                signal: CancelToken::new(),
+            })
+            .await
+            .unwrap();
+
+        let error = execute(
+            &tools["save_memory"],
+            serde_json::json!({ "text": "y".repeat(2_040) }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("65,536-byte limit"));
+    }
+
+    #[tokio::test]
     async fn rejects_invalid_options_text_and_stored_document_formats() {
         assert!(
             file_memory(FileMemoryOptions {
@@ -883,12 +1057,83 @@ mod tests {
             })
             .await
             .unwrap();
+        let error = provider
+            .recall_turn_started(turn_started_context())
+            .await
+            .unwrap_err();
         assert!(
-            provider
-                .recall_turn_started(turn_started_context())
-                .await
-                .is_err()
+            error
+                .to_string()
+                .contains("invalid versioned memory document")
         );
+    }
+
+    /// eve also asserts a non-string `content` field is rejected with "invalid document"; adam's
+    /// [`MemoryDocument::content`] is a typed [`String`], so a backend cannot return that shape.
+    #[tokio::test]
+    async fn rejects_invalid_backend_documents_and_exhausted_indexes() {
+        struct EmptyVersionBackend;
+        #[async_trait::async_trait]
+        impl MemoryDocumentBackend for EmptyVersionBackend {
+            async fn read(
+                &self,
+                _input: MemoryDocumentReadInput,
+            ) -> crate::file::backend::MemoryBackendResult<Option<MemoryDocument>> {
+                Ok(Some(MemoryDocument {
+                    content: stored_document(0, &[(0, "Valid.")]),
+                    version: String::new(),
+                }))
+            }
+            async fn write(
+                &self,
+                _input: MemoryDocumentWriteInput,
+            ) -> crate::file::backend::MemoryBackendResult<MemoryDocument> {
+                panic!("not reached")
+            }
+        }
+        let empty_version = file_memory(FileMemoryOptions {
+            backend: Some(Arc::new(EmptyVersionBackend)),
+            max_characters: None,
+        })
+        .unwrap();
+        let error = empty_version
+            .recall_turn_started(turn_started_context())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("empty document version"));
+
+        struct ExhaustedBackend;
+        #[async_trait::async_trait]
+        impl MemoryDocumentBackend for ExhaustedBackend {
+            async fn read(
+                &self,
+                _input: MemoryDocumentReadInput,
+            ) -> crate::file::backend::MemoryBackendResult<Option<MemoryDocument>> {
+                Ok(Some(MemoryDocument {
+                    content: stored_document(MAX_SAFE_INTEGER, &[]),
+                    version: "v1".into(),
+                }))
+            }
+            async fn write(
+                &self,
+                _input: MemoryDocumentWriteInput,
+            ) -> crate::file::backend::MemoryBackendResult<MemoryDocument> {
+                panic!("not reached")
+            }
+        }
+        let exhausted = file_memory(FileMemoryOptions {
+            backend: Some(Arc::new(ExhaustedBackend)),
+            max_characters: None,
+        })
+        .unwrap();
+        let tools = resolve_tools(&exhausted).await;
+        let error = execute(
+            &tools["save_memory"],
+            serde_json::json!({ "text": "No index." }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("no available index"));
     }
 
     #[tokio::test]
@@ -986,6 +1231,42 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(backend.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn advertises_plain_json_schema_and_validates_input_against_it() {
+        assert_eq!(
+            JsonValue::Object(save_memory_input_schema()),
+            serde_json::json!({
+                "type": "object",
+                "properties": { "text": { "type": "string", "minLength": 1 } },
+                "required": ["text"],
+                "additionalProperties": false
+            })
+        );
+        assert_eq!(
+            JsonValue::Object(remove_memory_input_schema()),
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "index": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER }
+                },
+                "required": ["index"],
+                "additionalProperties": false
+            })
+        );
+
+        assert_eq!(
+            read_text_input(&serde_json::json!({ "text": "Likes tea." })).unwrap(),
+            "Likes tea."
+        );
+        assert!(read_text_input(&serde_json::json!({ "text": "" })).is_err());
+        assert_eq!(
+            read_index_input(&serde_json::json!({ "index": 3 })).unwrap(),
+            3
+        );
+        assert!(read_index_input(&serde_json::json!({ "index": 1.5 })).is_err());
+        assert!(read_index_input(&serde_json::json!({ "index": -1 })).is_err());
     }
 
     fn provider_backend(provider: &FileMemoryProvider) -> &dyn MemoryDocumentBackend {

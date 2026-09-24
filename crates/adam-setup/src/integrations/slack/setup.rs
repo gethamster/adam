@@ -28,6 +28,17 @@
 //! `prepare_slack_setup` (see its own doc), so it leaves `app_choice` `None`, which preserves
 //! `provision_slackbot`'s own auto-selection of the preferred (or first) locally-tracked app —
 //! unchanged from before this choice existed.
+//!
+//! `setup.test.ts`'s "allows the project resolver to authenticate and link Vercel Connect" is
+//! **adapted**: it exercises eve's `credentials: "vercel-connect"` plan state reached through
+//! `resolveVercelProject`/`isVercelAuthenticated`, but [`SlackSetupPlan`] has only `Environment`
+//! and `Managed` — there is no Vercel-Connect-authenticating branch to reach, since adam's
+//! managed path provisions Slack directly instead of authorizing a linked Vercel project.
+//! "accepts recommendations before apply"'s apply-side assertion (that `provisionSlackbot` is
+//! called exactly once) is checked at the `prepare` level only here — that the assumed
+//! recommendation resolves the plan without asking — since `apply_managed_slack_setup`'s call
+//! into [`crate::slack::provision_slackbot`] is already exercised end to end by
+//! `slack/slackbot.rs`'s own provisioning tests.
 
 use std::sync::Arc;
 
@@ -153,7 +164,8 @@ pub async fn prepare_slack_setup(
                 SelectOption::new("environment", "Use portable credentials", "environment"),
             ],
         )
-        .recommended(serde_json::json!("managed")),
+        .recommended(serde_json::json!("managed"))
+        .required(true),
     )
     .await?;
 
@@ -461,7 +473,7 @@ pub fn slack_setup() -> SetupIntegration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ask::{headless_asker, with_answers};
+    use crate::ask::{AnswerPolicy, headless_asker, with_answers, with_policy};
     use crate::env::MapEnv;
     use crate::integrations::shared::environment::IntegrationSetupEnvironment;
     use crate::integrations::shared::ui::{CreateSetupContextsInput, create_setup_contexts};
@@ -469,13 +481,13 @@ mod tests {
     use crate::step::Signal;
     use std::collections::BTreeMap;
 
-    fn contexts(
-        answers: BTreeMap<String, serde_json::Value>,
+    fn contexts_with(
+        asker: crate::ask::SharedAsker,
+        resolve_deploy_target: crate::integrations::types::ResolveDeployTarget,
     ) -> crate::integrations::types::SetupContexts {
         let dir = tempfile::tempdir().expect("tempdir");
         let app_root = dir.keep();
         let (plain, _out) = PlainPrompter::scripted::<_, String>([]);
-        let asker = with_answers(headless_asker(), answers, Arc::new(MapEnv::new()));
         create_setup_contexts(CreateSetupContextsInput {
             app_root,
             project_root: None,
@@ -485,18 +497,29 @@ mod tests {
                 name: "acme-agent".to_string(),
             }),
             prompter: Arc::new(plain),
-            resolve_deploy_target: Arc::new(|_kind| {
-                Box::pin(async {
-                    Ok(DeployResolution::Linked {
-                        target: crate::deploy::DeployTargetKind::Docker,
-                        name: "acme-agent".to_string(),
-                    })
-                })
-            }),
+            resolve_deploy_target,
             signal: Signal::none(),
             force: false,
             begin_external_action: None,
         })
+    }
+
+    fn default_resolve_deploy_target() -> crate::integrations::types::ResolveDeployTarget {
+        Arc::new(|_kind| {
+            Box::pin(async {
+                Ok(DeployResolution::Linked {
+                    target: crate::deploy::DeployTargetKind::Docker,
+                    name: "acme-agent".to_string(),
+                })
+            })
+        })
+    }
+
+    fn contexts(
+        answers: BTreeMap<String, serde_json::Value>,
+    ) -> crate::integrations::types::SetupContexts {
+        let asker = with_answers(headless_asker(), answers, Arc::new(MapEnv::new()));
+        contexts_with(asker, default_resolve_deploy_target())
     }
 
     #[tokio::test]
@@ -559,6 +582,67 @@ mod tests {
                 .exists()
         );
         let _ = plan;
+    }
+
+    // ---- eve setup/integrations/slack/setup.test.ts's remaining cases -----------------------
+
+    /// eve: "accepts recommendations before apply".
+    #[tokio::test]
+    async fn accepts_recommendations_before_apply() {
+        let asker = with_policy(headless_asker(), AnswerPolicy::Assume);
+        let contexts = contexts_with(asker, default_resolve_deploy_target());
+        let plan = prepare_slack_setup(&contexts.prepare, None)
+            .await
+            .expect("the assumed recommendation resolves the plan without asking");
+        assert_eq!(
+            plan,
+            SlackSetupPlan::Managed {
+                slug: "acme-agent".to_string(),
+                app_choice: None,
+            }
+        );
+    }
+
+    /// eve: "scaffolds portable credentials without provisioning".
+    #[tokio::test]
+    async fn scaffolds_portable_credentials_without_provisioning() {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "slack-credentials".to_string(),
+            serde_json::json!("environment"),
+        );
+        let contexts = contexts(answers);
+        let plan = prepare_slack_setup(&contexts.prepare, None)
+            .await
+            .expect("prepares");
+        // `Environment` routes only through `apply_environment_slack_setup`, never through
+        // `apply_managed_slack_setup`/`provision_slackbot` — there is no path from this plan
+        // variant into provisioning.
+        let SlackSetupPlan::Environment { .. } = &plan else {
+            panic!("expected an environment plan, which never reaches provision_slackbot");
+        };
+        let completion = apply_environment_slack_setup(&contexts.apply).expect("applies");
+        assert!(completion.deployment_required);
+    }
+
+    /// eve: "refuses missing credentials before discovery".
+    #[tokio::test]
+    async fn prepare_refuses_missing_credentials_before_discovering_the_deploy_target() {
+        let asker = with_answers(headless_asker(), BTreeMap::new(), Arc::new(MapEnv::new()));
+        let resolve_deploy_target: crate::integrations::types::ResolveDeployTarget = Arc::new(
+            |_kind| {
+                Box::pin(async {
+                    panic!(
+                        "resolve_deploy_target must not run before the credentials question is answered"
+                    )
+                })
+            },
+        );
+        let contexts = contexts_with(asker, resolve_deploy_target);
+        let error = prepare_slack_setup(&contexts.prepare, None)
+            .await
+            .expect_err("interaction required");
+        assert!(matches!(error, crate::SetupError::InteractionRequired(_)));
     }
 
     #[test]

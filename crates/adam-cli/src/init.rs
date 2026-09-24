@@ -289,6 +289,122 @@ fn reject_existing_adam_project(project_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// eve's `InitTarget` (`cli/commands/init-target.ts`): the pure classification `resolveInitTarget`
+/// returns for a target, before any scaffolding or prompting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InitTargetResolution {
+    Existing {
+        project_path: PathBuf,
+    },
+    Fresh {
+        project_name: String,
+        project_path: PathBuf,
+        create_in_place: bool,
+        overwrite_existing: bool,
+        preserved_entries: Vec<String>,
+    },
+}
+
+/// eve's `resolveInitTarget`: classifies `target` (relative to `parent_directory`, or `None` for
+/// the parent directory itself) without walking ancestor projects or prompting. A non-empty
+/// directory that is neither environment-only nor an existing cargo package is a
+/// `target_conflict` naming its entries (eve's `listEntries`, one `  - <entry>` per line).
+fn resolve_init_target(
+    parent_directory: &Path,
+    target: Option<&str>,
+) -> anyhow::Result<InitTargetResolution> {
+    let parent_path = lexically_normalize(parent_directory);
+    let project_path = lexically_normalize(&parent_path.join(target.unwrap_or(".")));
+    // eve's `assertTargetStaysWithinParent`: a relative target may not climb out of the parent
+    // directory (`../name`); only an absolute path may point elsewhere.
+    if let Some(raw) = target
+        && !Path::new(raw).is_absolute()
+        && !project_path.starts_with(&parent_path)
+    {
+        return Err(target_error(
+            SetupFailureCode::TargetInvalid,
+            adam_setup::project_name::PROJECT_NAME_ERROR,
+        ));
+    }
+    let create_in_place = project_path == parent_path;
+
+    if project_path.exists() && !project_path.is_dir() {
+        return Err(target_error(
+            SetupFailureCode::TargetInvalid,
+            format!(
+                "Cannot initialize an agent because \"{}\" is not a directory.",
+                project_path.display()
+            ),
+        ));
+    }
+
+    let project_name_from_leaf = |path: &Path| -> anyhow::Result<String> {
+        let leaf = path.file_name().map(|leaf| leaf.to_string_lossy());
+        adam_setup::project_name::parse_project_name(leaf.as_deref().unwrap_or_default())
+            .map_err(|error| target_error(SetupFailureCode::TargetInvalid, error.to_string()))
+    };
+
+    if !project_path.exists() {
+        return Ok(InitTargetResolution::Fresh {
+            project_name: project_name_from_leaf(&project_path)?,
+            project_path,
+            create_in_place: false,
+            overwrite_existing: false,
+            preserved_entries: Vec::new(),
+        });
+    }
+
+    let mut entries = directory_entries(&project_path);
+    entries.sort();
+    if entries.is_empty() || is_environment_only(&entries) {
+        let has_entries = !entries.is_empty();
+        let project_name = if create_in_place {
+            ".".to_string()
+        } else {
+            project_name_from_leaf(&project_path)?
+        };
+        return Ok(InitTargetResolution::Fresh {
+            project_name,
+            project_path,
+            create_in_place: create_in_place || has_entries,
+            overwrite_existing: false,
+            preserved_entries: entries,
+        });
+    }
+
+    if is_existing_adam_project(&project_path, &entries) {
+        return Err(target_error(
+            SetupFailureCode::TargetConflict,
+            format!(
+                "An adam project already exists at \"{}\". Run `adam dev` from that directory, or use an existing-project command.",
+                project_path.display()
+            ),
+        ));
+    }
+
+    if entries.iter().any(|entry| entry == "Cargo.toml") {
+        return Ok(InitTargetResolution::Existing { project_path });
+    }
+
+    Err(target_error(
+        SetupFailureCode::TargetConflict,
+        format!(
+            "Cannot initialize an agent in the non-empty directory \"{}\". Move or remove these entries, or choose an empty target:\n{}",
+            project_path.display(),
+            listed_entries(&entries)
+        ),
+    ))
+}
+
+/// eve's `listEntries`: one `  - <entry>` per line.
+fn listed_entries(entries: &[String]) -> String {
+    entries
+        .iter()
+        .map(|entry| format!("  - {entry}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// eve's `hasInteractiveTerminal` (`cli/commands/preconditions.ts`).
 fn has_interactive_terminal() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
@@ -573,21 +689,11 @@ fn run_init(
     {
         return Err(target_error(SetupFailureCode::TargetInvalid, message));
     }
-    // An explicit `.` is not asked about: a non-empty directory that is not a cargo package is a
-    // target conflict.
-    if explicit_current && !target.join("Cargo.toml").exists() {
-        let entries = directory_entries(&target);
-        if !entries.is_empty() && !is_environment_only(&entries) {
-            let listed: Vec<String> = entries.iter().map(|entry| format!("  {entry}")).collect();
-            return Err(target_error(
-                SetupFailureCode::TargetConflict,
-                format!(
-                    "Cannot initialize an agent in the non-empty directory \"{}\". Move or remove these entries, or choose an empty target:\n{}",
-                    target.display(),
-                    listed.join("\n")
-                ),
-            ));
-        }
+    // An explicit `.` is not asked about: `resolveInitTarget`'s own classification (an existing
+    // cargo package is `existing`, an environment-only/empty directory is a no-op `fresh`, and
+    // anything else non-empty is the `target_conflict` naming its entries).
+    if explicit_current {
+        resolve_init_target(Path::new(&options.root), options.target.as_deref())?;
     }
     if options.target.is_none() && !target.join("Cargo.toml").exists() {
         let entries = directory_entries(&target);
@@ -1236,8 +1342,8 @@ mod tests {
 
     // Ports eve's `init-target.integration.test.ts` cases that exercise `isExistingEveProject`
     // (`stops when the target is already an eve project`, `stops when a path target is an eve
-    // agent workspace`, `adds to an existing package ...`, `lists arbitrary content ...`), plus
-    // the remaining branches of that function.
+    // agent workspace`), plus the remaining branches of that function. The other 6 cases of that
+    // file are ported below, in `eve_ports`, against `resolve_init_target` (`resolveInitTarget`).
 
     fn write(path: &Path, contents: &str) {
         if let Some(parent) = path.parent() {
@@ -1455,6 +1561,147 @@ mod tests {
         assert_eq!(
             existing_project_report(root, &untouched),
             ["Updated existing project:", "  Created agent/agent.rs"]
+        );
+    }
+}
+
+/// Ports of eve `cli/commands/init-target.integration.test.ts` (`resolveInitTarget`). Two of the
+/// file's 8 cases ("stops when the target is already an eve project", "stops when a path target
+/// is an eve agent workspace") are already ported above, in `tests`, against
+/// [`reject_existing_adam_project`]; the other 6 are ported below against
+/// [`resolve_init_target`]. None are adapted.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    fn write(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(path, contents).expect("write");
+    }
+
+    /// "treats nested and absolute targets as filesystem paths".
+    #[test]
+    fn treats_nested_and_absolute_targets_as_filesystem_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let parent = dir.path();
+        let nested = parent.join("apps").join("weather");
+        let expected = InitTargetResolution::Fresh {
+            project_name: "weather".to_string(),
+            project_path: nested.clone(),
+            create_in_place: false,
+            overwrite_existing: false,
+            preserved_entries: Vec::new(),
+        };
+
+        assert_eq!(
+            resolve_init_target(parent, Some("apps/weather")).unwrap(),
+            expected
+        );
+        let absolute = nested.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_init_target(parent, Some(&absolute)).unwrap(),
+            expected
+        );
+    }
+
+    /// "rejects targets that traverse outside the parent directory".
+    #[test]
+    fn rejects_targets_that_traverse_outside_the_parent_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let parent = dir.path();
+
+        let error = resolve_init_target(parent, Some("../escaped")).unwrap_err();
+        assert!(
+            error.to_string().contains("Project name can only contain"),
+            "{error}"
+        );
+
+        match resolve_init_target(parent, Some("apps/../escaped")).unwrap() {
+            InitTargetResolution::Fresh { project_path, .. } => {
+                assert_eq!(project_path, parent.join("escaped"));
+            }
+            other => panic!("expected a fresh target, got {other:?}"),
+        }
+    }
+
+    /// "preserves the small environment-only allowlist".
+    #[test]
+    fn preserves_the_small_environment_only_allowlist() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("weather");
+        std::fs::create_dir_all(project_path.join(".git")).expect("mkdir");
+        std::fs::create_dir_all(project_path.join(".vscode")).expect("mkdir");
+        write(&project_path.join(".gitignore"), "node_modules\n");
+
+        match resolve_init_target(&project_path, Some(".")).unwrap() {
+            InitTargetResolution::Fresh {
+                overwrite_existing,
+                preserved_entries,
+                project_path: resolved_path,
+                ..
+            } => {
+                assert!(!overwrite_existing);
+                assert_eq!(
+                    preserved_entries,
+                    vec![
+                        ".git".to_string(),
+                        ".gitignore".to_string(),
+                        ".vscode".to_string(),
+                    ]
+                );
+                assert_eq!(resolved_path, project_path);
+            }
+            other => panic!("expected a fresh target, got {other:?}"),
+        }
+    }
+
+    /// "adds to an existing package when target is %j" (`it.each` over
+    /// `[undefined, ".", "./", "nested/../."]`).
+    #[test]
+    fn adds_to_an_existing_package_when_target_is_an_alias_of_the_current_directory() {
+        for target in [None, Some("."), Some("./"), Some("nested/../.")] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            write(&dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n");
+
+            assert_eq!(
+                resolve_init_target(dir.path(), target).unwrap(),
+                InitTargetResolution::Existing {
+                    project_path: dir.path().to_path_buf()
+                },
+                "target = {target:?}"
+            );
+        }
+    }
+
+    /// "adds to an existing package addressed by a relative path".
+    #[test]
+    fn adds_to_an_existing_package_addressed_by_a_relative_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("existing-app");
+        write(
+            &project_path.join("Cargo.toml"),
+            "[package]\nname = \"x\"\n",
+        );
+
+        assert_eq!(
+            resolve_init_target(dir.path(), Some("existing-app")).unwrap(),
+            InitTargetResolution::Existing { project_path }
+        );
+    }
+
+    /// "lists arbitrary content instead of guessing how to integrate it".
+    #[test]
+    fn lists_arbitrary_content_instead_of_guessing_how_to_integrate_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&dir.path().join("README.md"), "# Existing\n");
+        write(&dir.path().join(".unknown"), "value\n");
+
+        let error = resolve_init_target(dir.path(), Some(".")).unwrap_err();
+        assert!(
+            error.to_string().contains("  - .unknown\n  - README.md"),
+            "{error}"
         );
     }
 }
