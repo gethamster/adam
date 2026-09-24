@@ -148,6 +148,48 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// eve `select-model.test.ts`: "identifies eve when fetching the AI Gateway catalog".
+    #[tokio::test]
+    async fn identifies_eve_when_fetching_the_catalog() {
+        use wiremock::matchers::{header, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(header("user-agent", http::USER_AGENT))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let models = fetch_gateway_models_from(&server.uri())
+            .await
+            .expect("fetch");
+        assert!(models.is_empty());
+    }
+
+    /// eve `select-model.test.ts`: "falls back to the static shortlist when the catalog fetch
+    /// fails" — the fetch half; [`crate::gateway_models`]'s own failure becomes the picker's
+    /// `None` (`adam-tui`'s `live_model_catalog`), which the picker's
+    /// `falls_back_to_the_static_shortlist_without_a_catalog_or_matches` test already covers.
+    #[tokio::test]
+    async fn a_failed_request_is_reported_as_a_network_error() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let error = fetch_gateway_models_from(&server.uri())
+            .await
+            .expect_err("500 is a failure");
+        assert!(matches!(error, ModelError::Network { .. }));
+    }
+
+    /// eve `select-model.test.ts`: "rejects a catalog payload without a data array".
     #[test]
     fn a_malformed_payload_is_rejected() {
         let error = parse_gateway_model_catalog(&json!({ "models": [] })).unwrap_err();
@@ -158,6 +200,8 @@ mod tests {
         );
     }
 
+    /// eve `select-model.test.ts`: "skips malformed catalog entries instead of rejecting the
+    /// whole catalog".
     #[test]
     fn a_malformed_entry_is_skipped_without_discarding_the_rest() {
         let catalog = parse_gateway_model_catalog(&json!({
@@ -173,6 +217,8 @@ mod tests {
         assert_eq!(catalog[0].model_type, "language");
     }
 
+    /// eve `select-model.test.ts`: "keeps a model when only its optional catalog metadata is
+    /// malformed".
     #[test]
     fn malformed_optional_fields_fall_back_to_absent() {
         let catalog = parse_gateway_model_catalog(&json!({
