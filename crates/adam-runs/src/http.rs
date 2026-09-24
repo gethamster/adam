@@ -1,0 +1,798 @@
+use std::path::{Component, Path as FsPath};
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::auth::{Action, AuthError, Authorizer};
+use crate::horde::{HordeClient, HordeError};
+use crate::reconcile::{ReconcileError, ReleasesClient};
+use crate::store::{
+    AcceptanceInput, AcceptanceProof, CreateRun, EventPage, FeedbackInput, ReleaseClosure, Run,
+    RunError, RunScope, RunStore,
+};
+
+#[derive(Clone)]
+pub struct RunApi {
+    pub store: RunStore,
+    pub authorizer: Arc<dyn Authorizer>,
+    pub horde: Option<Arc<HordeClient>>,
+    pub acceptance_key: Option<Arc<Vec<u8>>>,
+    pub releases: Option<Arc<ReleasesClient>>,
+    pub signals_tokens: Arc<Vec<SignalsProjectToken>>,
+    pub action_policies: Arc<Vec<ActionPolicy>>,
+    pub agent_lookup_token: Option<Arc<String>>,
+}
+
+impl RunApi {
+    pub fn new(store: RunStore, authorizer: Arc<dyn Authorizer>) -> Self {
+        Self {
+            store,
+            authorizer,
+            horde: None,
+            acceptance_key: None,
+            releases: None,
+            signals_tokens: Arc::new(Vec::new()),
+            action_policies: Arc::new(Vec::new()),
+            agent_lookup_token: None,
+        }
+    }
+
+    pub fn with_horde(mut self, horde: Arc<HordeClient>) -> Self {
+        self.horde = Some(horde);
+        self
+    }
+
+    pub fn with_acceptance_key(mut self, key: Vec<u8>) -> Self {
+        self.acceptance_key = Some(Arc::new(key));
+        self
+    }
+
+    pub fn with_releases(mut self, releases: Arc<ReleasesClient>) -> Self {
+        self.releases = Some(releases);
+        self
+    }
+
+    pub fn with_signals(
+        mut self,
+        tokens: Vec<SignalsProjectToken>,
+        policies: Vec<ActionPolicy>,
+    ) -> Self {
+        self.signals_tokens = Arc::new(tokens);
+        self.action_policies = Arc::new(policies);
+        self
+    }
+
+    pub fn with_agent_lookup_token(mut self, token: String) -> Self {
+        self.agent_lookup_token = Some(Arc::new(token));
+        self
+    }
+}
+
+#[derive(Deserialize)]
+struct AgentRunLookup {
+    subject: String,
+    tenant_id: String,
+    project_id: String,
+    run_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SignalsProjectToken {
+    pub tenant_id: String,
+    pub project_id: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ActionPolicy {
+    pub tenant_id: String,
+    pub project_id: String,
+    pub policy_id: String,
+    pub kind: String,
+    pub repo: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct ActionIntentInput {
+    tenant_id: String,
+    project_id: String,
+    thread_id: String,
+    brief_id: String,
+    kind: String,
+    source_finding_id: String,
+    policy_id: String,
+    objective: String,
+    repo: String,
+}
+
+#[derive(Deserialize)]
+struct ProjectQuery {
+    tenant_id: String,
+    project_id: String,
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    tenant_id: String,
+    project_id: String,
+    #[serde(default)]
+    after: i64,
+    #[serde(default = "default_event_limit")]
+    limit: i64,
+}
+
+fn default_event_limit() -> i64 {
+    100
+}
+
+enum ApiError {
+    Auth(AuthError),
+    Run(RunError),
+    Bridge(HordeError),
+    AcceptanceUnavailable,
+    Releases(ReconcileError),
+    PromotionUnavailable,
+    Mismatch,
+}
+
+impl From<AuthError> for ApiError {
+    fn from(value: AuthError) -> Self {
+        Self::Auth(value)
+    }
+}
+
+impl From<RunError> for ApiError {
+    fn from(value: RunError) -> Self {
+        Self::Run(value)
+    }
+}
+
+impl From<HordeError> for ApiError {
+    fn from(value: HordeError) -> Self {
+        Self::Bridge(value)
+    }
+}
+
+impl From<ReconcileError> for ApiError {
+    fn from(value: ReconcileError) -> Self {
+        Self::Releases(value)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            Self::Auth(AuthError::Unauthenticated) => {
+                (StatusCode::UNAUTHORIZED, "authentication required")
+            }
+            Self::Auth(AuthError::Forbidden) => (StatusCode::FORBIDDEN, "project access denied"),
+            Self::Auth(AuthError::Unavailable) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "identity provider unavailable",
+            ),
+            Self::Run(RunError::Invalid(_)) => (StatusCode::BAD_REQUEST, "invalid request"),
+            Self::Run(RunError::NotFound) => (StatusCode::NOT_FOUND, "Run not found"),
+            Self::Run(RunError::Conflict) | Self::Mismatch => (
+                StatusCode::CONFLICT,
+                "Run state conflicts with this request",
+            ),
+            Self::Run(RunError::Storage(error)) => {
+                tracing::error!(%error, "Run storage failure");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Run storage unavailable")
+            }
+            Self::Bridge(HordeError::MissingGrant) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Horde project bridge is not configured",
+            ),
+            Self::Bridge(error) => {
+                tracing::warn!(%error, "feedback delivery to Horde failed");
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "Horde feedback delivery failed; retry with the same idempotency key",
+                )
+            }
+            Self::AcceptanceUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "acceptance signing is not configured",
+            ),
+            Self::PromotionUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "promotion services are not configured",
+            ),
+            Self::Releases(error) => {
+                tracing::warn!(%error, "Releases promotion failed");
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "Releases promotion is unavailable or held",
+                )
+            }
+        };
+        (status, Json(serde_json::json!({"error": message}))).into_response()
+    }
+}
+
+/// Mount this router beside Adam's conversational routes. The authorizer must verify
+/// bearer identity and an explicit tenant/project grant before every data operation.
+pub fn router(api: RunApi) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/adam/v1/runs/{run_id}", put(create).get(get_run))
+        .route("/adam/v1/runs/{run_id}/events", get(get_events))
+        .route("/adam/v1/runs/{run_id}/feedback", post(add_feedback))
+        .route("/adam/v1/runs/{run_id}/accept", post(accept))
+        .route("/adam/v1/runs/{run_id}/promote", post(promote))
+        .route("/adam/v1/action-intents/{intent_id}", put(action_intent))
+        .route("/internal/v1/run-lookup", post(agent_run_lookup))
+        .with_state(api)
+}
+
+async fn create(
+    State(api): State<RunApi>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<CreateRun>,
+) -> Result<Json<Run>, ApiError> {
+    if input.run_id != run_id {
+        return Err(ApiError::Mismatch);
+    }
+    api.authorizer
+        .authorize(
+            &headers,
+            &input.tenant_id,
+            &input.project_id,
+            Action::Update,
+        )
+        .await?;
+    let horde = api.horde.as_ref().ok_or(ApiError::PromotionUnavailable)?;
+    let summary = horde.summary(&input.project_id, &input.run_id).await?;
+    let run = summary.get("run").ok_or(ApiError::Mismatch)?;
+    let bindings = [
+        ("tenant_id", input.tenant_id.as_str()),
+        ("project_id", input.project_id.as_str()),
+        ("thread_id", input.thread_id.as_str()),
+        ("brief_id", input.brief_id.as_str()),
+        ("run_id", input.run_id.as_str()),
+        ("branch_ref", input.branch_ref.as_str()),
+    ]
+    .iter()
+    .all(|(field, expected)| run.get(*field).and_then(Value::as_str) == Some(*expected));
+    let head = run
+        .get("head_commit_sha")
+        .or_else(|| run.get("commit_sha"))
+        .and_then(Value::as_str);
+    if !bindings || head != Some(input.commit_sha.as_str()) {
+        return Err(ApiError::Mismatch);
+    }
+    Ok(Json(api.store.create(&input).await?))
+}
+
+async fn get_run(
+    State(api): State<RunApi>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<ProjectQuery>,
+) -> Result<Json<Run>, ApiError> {
+    api.authorizer
+        .authorize(&headers, &query.tenant_id, &query.project_id, Action::Read)
+        .await?;
+    Ok(Json(
+        api.store
+            .get(&RunScope {
+                tenant_id: query.tenant_id,
+                project_id: query.project_id,
+                run_id,
+            })
+            .await?,
+    ))
+}
+
+async fn get_events(
+    State(api): State<RunApi>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<EventsQuery>,
+) -> Result<Json<EventPage>, ApiError> {
+    api.authorizer
+        .authorize(&headers, &query.tenant_id, &query.project_id, Action::Read)
+        .await?;
+    Ok(Json(
+        api.store
+            .events(
+                &RunScope {
+                    tenant_id: query.tenant_id,
+                    project_id: query.project_id,
+                    run_id,
+                },
+                query.after,
+                query.limit,
+            )
+            .await?,
+    ))
+}
+
+async fn agent_run_lookup(
+    State(api): State<RunApi>,
+    headers: HeaderMap,
+    Json(input): Json<AgentRunLookup>,
+) -> Result<Json<Run>, ApiError> {
+    let expected = api
+        .agent_lookup_token
+        .as_ref()
+        .ok_or(ApiError::Auth(AuthError::Forbidden))?;
+    let bearer = headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .ok_or(ApiError::Auth(AuthError::Unauthenticated))?;
+    if expected.len() < 32 || !bool::from(expected.as_bytes().ct_eq(bearer.as_bytes())) {
+        return Err(ApiError::Auth(AuthError::Forbidden));
+    }
+    api.authorizer
+        .authorize_subject(
+            &input.subject,
+            &input.tenant_id,
+            &input.project_id,
+            Action::Read,
+        )
+        .await?;
+    Ok(Json(
+        api.store
+            .get(&RunScope {
+                tenant_id: input.tenant_id,
+                project_id: input.project_id,
+                run_id: input.run_id,
+            })
+            .await?,
+    ))
+}
+
+async fn add_feedback(
+    State(api): State<RunApi>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<FeedbackInput>,
+) -> Result<Json<Run>, ApiError> {
+    let principal = api
+        .authorizer
+        .authorize(
+            &headers,
+            &input.tenant_id,
+            &input.project_id,
+            Action::Feedback,
+        )
+        .await?;
+    let scope = RunScope {
+        tenant_id: input.tenant_id.clone(),
+        project_id: input.project_id.clone(),
+        run_id,
+    };
+    let run = api
+        .store
+        .add_feedback(&scope, &principal.actor_id, &input)
+        .await?;
+    let Some(horde) = &api.horde else {
+        return Ok(Json(run));
+    };
+    let feedback = run
+        .feedback
+        .iter()
+        .find(|item| item.feedback_id == input.feedback_id)
+        .ok_or(ApiError::Run(RunError::NotFound))?;
+    if feedback.delivery_state == "delivered" {
+        return Ok(Json(run));
+    }
+    horde.steer_feedback(&run, feedback).await?;
+    Ok(Json(
+        api.store
+            .mark_feedback_delivered(&scope, &input.feedback_id)
+            .await?,
+    ))
+}
+
+async fn accept(
+    State(api): State<RunApi>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<AcceptanceInput>,
+) -> Result<Json<AcceptanceProof>, ApiError> {
+    let principal = api
+        .authorizer
+        .authorize(
+            &headers,
+            &input.tenant_id,
+            &input.project_id,
+            Action::Accept,
+        )
+        .await?;
+    let key = api
+        .acceptance_key
+        .as_ref()
+        .ok_or(ApiError::AcceptanceUnavailable)?;
+    let scope = RunScope {
+        tenant_id: input.tenant_id.clone(),
+        project_id: input.project_id.clone(),
+        run_id,
+    };
+    Ok(Json(
+        api.store
+            .accept(&scope, &principal.actor_id, &input, key)
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct PromotionInput {
+    tenant_id: String,
+    project_id: String,
+    acceptance_idempotency_key: String,
+    idempotency_key: String,
+    expected_main_head: String,
+}
+
+async fn promote(
+    State(api): State<RunApi>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<PromotionInput>,
+) -> Result<Json<Value>, ApiError> {
+    api.authorizer
+        .authorize(
+            &headers,
+            &input.tenant_id,
+            &input.project_id,
+            Action::Release,
+        )
+        .await?;
+    if !valid_key(&input.idempotency_key) || !valid_sha(&input.expected_main_head) {
+        return Err(ApiError::Run(RunError::Invalid("promotion request")));
+    }
+    let scope = RunScope {
+        tenant_id: input.tenant_id,
+        project_id: input.project_id,
+        run_id,
+    };
+    let releases = api
+        .releases
+        .as_ref()
+        .ok_or(ApiError::PromotionUnavailable)?;
+    let horde = api.horde.as_ref().ok_or(ApiError::PromotionUnavailable)?;
+    let run = api.store.get(&scope).await?;
+    let acceptance = api
+        .store
+        .get_acceptance(&scope, &input.acceptance_idempotency_key)
+        .await?;
+    if !acceptance_matches_run(&run, &acceptance, &input.idempotency_key) {
+        return Err(ApiError::Mismatch);
+    }
+    if let Some(existing) = releases
+        .get_release(&scope.tenant_id, &scope.project_id, &input.idempotency_key)
+        .await?
+    {
+        if !release_identity_matches(&run, &acceptance, &input.idempotency_key, &existing) {
+            return Err(ApiError::Mismatch);
+        }
+        close_if_succeeded(
+            &api,
+            &scope,
+            &run,
+            &acceptance,
+            &input.idempotency_key,
+            &existing,
+        )
+        .await?;
+        return Ok(Json(existing));
+    }
+    if run.state == "released" {
+        return Err(ApiError::Mismatch);
+    }
+    let summary = horde.summary(&run.project_id, &run.run_id).await?;
+    let checkpoint = summary
+        .pointer("/run/checkpoint")
+        .ok_or(ApiError::Mismatch)?;
+    let current = checkpoint.get("current").and_then(Value::as_bool) == Some(true);
+    let same_run = summary.pointer("/run/run_id").and_then(Value::as_str)
+        == Some(run.run_id.as_str())
+        && summary.pointer("/run/tenant_id").and_then(Value::as_str)
+            == Some(run.tenant_id.as_str())
+        && summary.pointer("/run/project_id").and_then(Value::as_str)
+            == Some(run.project_id.as_str())
+        && summary.pointer("/run/thread_id").and_then(Value::as_str)
+            == Some(run.thread_id.as_str())
+        && summary.pointer("/run/brief_id").and_then(Value::as_str) == Some(run.brief_id.as_str())
+        && summary.pointer("/run/branch_ref").and_then(Value::as_str)
+            == Some(run.branch_ref.as_str());
+    let same_checkpoint = checkpoint.get("commit_sha").and_then(Value::as_str)
+        == Some(acceptance.commit_sha.as_str())
+        && checkpoint.get("validation_id").and_then(Value::as_str)
+            == Some(acceptance.validation_id.as_str());
+    let payload_b64 = checkpoint
+        .pointer("/attestation/payload_b64")
+        .and_then(Value::as_str)
+        .ok_or(ApiError::Mismatch)?;
+    let signature_hex = checkpoint
+        .pointer("/attestation/signature_hex")
+        .and_then(Value::as_str)
+        .ok_or(ApiError::Mismatch)?;
+    if !current || !same_run || !same_checkpoint {
+        return Err(ApiError::Mismatch);
+    }
+    let main_head = horde.main_head(&run.project_id, &run.run_id).await?;
+    if main_head.get("expected_main_head").and_then(Value::as_str)
+        != Some(input.expected_main_head.as_str())
+        || main_head.get("run_id").and_then(Value::as_str) != Some(run.run_id.as_str())
+        || main_head.get("project_id").and_then(Value::as_str) != Some(run.project_id.as_str())
+    {
+        return Err(ApiError::Mismatch);
+    }
+    let response = releases
+        .promote(json!({
+            "idempotency_key": input.idempotency_key,
+            "expected_main_head": input.expected_main_head,
+            "checkpoint_payload_b64": payload_b64,
+            "checkpoint_signature_hex": signature_hex,
+            "preview_id": acceptance.preview_id,
+            "artifact_digest": acceptance.artifact_digest,
+            "acceptance_payload_b64": acceptance.proof.payload_b64,
+            "acceptance_signature_hex": acceptance.proof.signature_hex,
+        }))
+        .await?;
+    if !release_identity_matches(&run, &acceptance, &input.idempotency_key, &response) {
+        return Err(ApiError::Mismatch);
+    }
+    close_if_succeeded(
+        &api,
+        &scope,
+        &run,
+        &acceptance,
+        &input.idempotency_key,
+        &response,
+    )
+    .await?;
+    Ok(Json(response))
+}
+
+fn valid_key(value: &str) -> bool {
+    (8..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn valid_sha(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn action_intent(
+    State(api): State<RunApi>,
+    Path(intent_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ActionIntentInput>,
+) -> Result<Json<Value>, ApiError> {
+    if !valid_intent_id(&intent_id)
+        || !valid_intent_id(&input.tenant_id)
+        || !valid_intent_id(&input.project_id)
+        || !valid_intent_id(&input.thread_id)
+        || !valid_intent_id(&input.brief_id)
+        || !valid_intent_id(&input.source_finding_id)
+        || !valid_intent_id(&input.policy_id)
+        || !matches!(input.kind.as_str(), "brief" | "run")
+        || input.objective.trim().is_empty()
+        || input.objective.len() > 8192
+        || !valid_repo_path(&input.repo)
+    {
+        return Err(ApiError::Run(RunError::Invalid("action intent")));
+    }
+    let bearer = headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .ok_or(ApiError::Auth(AuthError::Unauthenticated))?;
+    let authorized = api.signals_tokens.iter().any(|entry| {
+        entry.tenant_id == input.tenant_id
+            && entry.project_id == input.project_id
+            && entry.token.len() >= 32
+            && entry.token.as_bytes().ct_eq(bearer.as_bytes()).into()
+    });
+    if !authorized {
+        return Err(ApiError::Auth(AuthError::Forbidden));
+    }
+    let policy = api.action_policies.iter().any(|p| {
+        p.tenant_id == input.tenant_id
+            && p.project_id == input.project_id
+            && p.policy_id == input.policy_id
+            && p.kind == input.kind
+            && p.repo == input.repo
+    });
+    if !policy {
+        return Err(ApiError::Auth(AuthError::Forbidden));
+    }
+    let horde = api.horde.as_ref().ok_or(ApiError::PromotionUnavailable)?;
+    let bytes = serde_json::to_vec(&input)
+        .map_err(|_| ApiError::Run(RunError::Invalid("action intent")))?;
+    let request_hash = hex::encode(Sha256::digest(&bytes));
+    let state = api
+        .store
+        .begin_action_intent(
+            &input.tenant_id,
+            &input.project_id,
+            &intent_id,
+            &request_hash,
+        )
+        .await?;
+    let run_id = match state.run_id {
+        Some(id) => id,
+        None => {
+            let submit = horde
+                .submit(
+                    &input.project_id,
+                    &input.objective,
+                    &input.repo,
+                    &intent_id,
+                    &input.thread_id,
+                    &input.brief_id,
+                )
+                .await?;
+            let id = submit
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or(ApiError::Mismatch)?
+                .to_string();
+            let summary = horde.summary(&input.project_id, &id).await?;
+            let run = summary.get("run").ok_or(ApiError::Mismatch)?;
+            let matches = [
+                ("tenant_id", input.tenant_id.as_str()),
+                ("project_id", input.project_id.as_str()),
+                ("thread_id", input.thread_id.as_str()),
+                ("brief_id", input.brief_id.as_str()),
+                ("run_id", id.as_str()),
+            ]
+            .iter()
+            .all(|(field, expected)| run.get(*field).and_then(Value::as_str) == Some(*expected));
+            if !matches {
+                return Err(ApiError::Mismatch);
+            }
+            let branch_ref = run
+                .get("branch_ref")
+                .and_then(Value::as_str)
+                .ok_or(ApiError::Mismatch)?;
+            let commit_sha = run
+                .get("head_commit_sha")
+                .or_else(|| run.get("commit_sha"))
+                .and_then(Value::as_str)
+                .ok_or(ApiError::Mismatch)?;
+            api.store
+                .create(&CreateRun {
+                    tenant_id: input.tenant_id.clone(),
+                    project_id: input.project_id.clone(),
+                    run_id: id.clone(),
+                    thread_id: input.thread_id.clone(),
+                    brief_id: input.brief_id.clone(),
+                    branch_ref: branch_ref.to_string(),
+                    commit_sha: commit_sha.to_string(),
+                    idempotency_key: format!("intent:{intent_id}"),
+                })
+                .await?;
+            api.store
+                .complete_action_intent(
+                    &input.tenant_id,
+                    &input.project_id,
+                    &intent_id,
+                    &request_hash,
+                    &id,
+                )
+                .await?;
+            id
+        }
+    };
+    let run = api
+        .store
+        .get(&RunScope {
+            tenant_id: input.tenant_id,
+            project_id: input.project_id,
+            run_id: run_id.clone(),
+        })
+        .await?;
+    Ok(Json(
+        json!({"intent_id":intent_id,"run_id":run_id,"thread_id":run.thread_id,
+        "brief_id":run.brief_id,"branch_ref":run.branch_ref,"state":"submitted"}),
+    ))
+}
+
+fn valid_intent_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+fn valid_repo_path(value: &str) -> bool {
+    value.len() <= 1024
+        && FsPath::new(value).is_absolute()
+        && !value.contains('\0')
+        && !FsPath::new(value)
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+}
+
+fn acceptance_matches_run(
+    run: &Run,
+    acceptance: &crate::store::AcceptanceRecord,
+    idempotency_key: &str,
+) -> bool {
+    (run.state == "open"
+        || (run.state == "released" && run.release_id.as_deref() == Some(idempotency_key)))
+        && run.commit_sha == acceptance.commit_sha
+        && run.validated_sha.as_deref() == Some(acceptance.commit_sha.as_str())
+        && run.validation_id.as_deref() == Some(acceptance.validation_id.as_str())
+        && run.preview.as_ref().is_some_and(|p| {
+            !p.stale
+                && p.preview_id == acceptance.preview_id
+                && p.commit_sha == acceptance.commit_sha
+                && p.artifact_digest == acceptance.artifact_digest
+        })
+        && run.preview_error.is_none()
+        && run.feedback.iter().all(|f| f.delivery_state == "delivered")
+}
+
+fn release_identity_matches(
+    run: &Run,
+    acceptance: &crate::store::AcceptanceRecord,
+    idempotency_key: &str,
+    response: &Value,
+) -> bool {
+    [
+        ("tenant_id", run.tenant_id.as_str()),
+        ("project_id", run.project_id.as_str()),
+        ("thread_id", run.thread_id.as_str()),
+        ("brief_id", run.brief_id.as_str()),
+        ("run_id", run.run_id.as_str()),
+        ("branch_ref", run.branch_ref.as_str()),
+        ("commit_sha", acceptance.commit_sha.as_str()),
+        ("validation_id", acceptance.validation_id.as_str()),
+        ("preview_id", acceptance.preview_id.as_str()),
+        ("artifact_digest", acceptance.artifact_digest.as_str()),
+        ("actor_id", acceptance.actor_id.as_str()),
+        ("idempotency_key", idempotency_key),
+    ]
+    .iter()
+    .all(|(field, expected)| response.get(*field).and_then(Value::as_str) == Some(*expected))
+}
+
+async fn close_if_succeeded(
+    api: &RunApi,
+    scope: &RunScope,
+    run: &Run,
+    acceptance: &crate::store::AcceptanceRecord,
+    idempotency_key: &str,
+    response: &Value,
+) -> Result<(), ApiError> {
+    if response.get("state").and_then(Value::as_str) != Some("succeeded") {
+        return Ok(());
+    }
+    if !release_identity_matches(run, acceptance, idempotency_key, response) {
+        return Err(ApiError::Mismatch);
+    }
+    api.store
+        .close_released(
+            scope,
+            &ReleaseClosure {
+                tenant_id: run.tenant_id.clone(),
+                project_id: run.project_id.clone(),
+                release_id: idempotency_key.to_string(),
+                idempotency_key: idempotency_key.to_string(),
+                commit_sha: acceptance.commit_sha.clone(),
+                artifact_digest: acceptance.artifact_digest.clone(),
+            },
+        )
+        .await?;
+    Ok(())
+}

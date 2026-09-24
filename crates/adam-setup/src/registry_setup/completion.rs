@@ -22,7 +22,7 @@ pub fn merge_registry_setup_completions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry_setup::protocol::RegistrySetupFact;
+    use crate::registry_setup::protocol::{RegistrySetupFact, RegistrySetupFactKind};
 
     fn fact(label: &str) -> RegistrySetupFact {
         RegistrySetupFact {
@@ -68,5 +68,46 @@ mod tests {
             },
         ]);
         assert!(merged.deployment_required);
+    }
+
+    /// eve title: "merges facts and preserves the deployment requirement".
+    #[test]
+    fn merges_facts_and_preserves_the_deployment_requirement() {
+        let merged = merge_registry_setup_completions(&[
+            RegistrySetupCompletion {
+                facts: vec![RegistrySetupFact {
+                    label: "Workspace".to_string(),
+                    value: "Acme".to_string(),
+                    kind: None,
+                }],
+                deployment_required: false,
+            },
+            RegistrySetupCompletion {
+                facts: vec![RegistrySetupFact {
+                    label: "Open Slack".to_string(),
+                    value: "https://slack.com/app".to_string(),
+                    kind: Some(RegistrySetupFactKind::Url),
+                }],
+                deployment_required: true,
+            },
+        ]);
+        assert_eq!(
+            merged,
+            RegistrySetupCompletion {
+                facts: vec![
+                    RegistrySetupFact {
+                        label: "Workspace".to_string(),
+                        value: "Acme".to_string(),
+                        kind: None,
+                    },
+                    RegistrySetupFact {
+                        label: "Open Slack".to_string(),
+                        value: "https://slack.com/app".to_string(),
+                        kind: Some(RegistrySetupFactKind::Url),
+                    },
+                ],
+                deployment_required: true,
+            }
+        );
     }
 }

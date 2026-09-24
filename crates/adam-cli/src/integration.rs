@@ -3,6 +3,15 @@
 //! discover `<kind>` values: it lists the built-in setup flows, whose kinds are what `setup`
 //! accepts).
 //!
+//! `register-integration-commands.test.ts` has 4 runtime cases (`it.each(["app", "user"])`
+//! expands to 2): "documents setup while keeping the registry-only connect command hidden" is
+//! ported by `main.rs`'s `integration_help_documents_setup_and_hides_connect` (the `Cli` struct
+//! `IntegrationAction` derives from lives in the binary crate, not this module). The other 3 —
+//! "accepts app", "accepts user", "rejects unsupported principal types" (all
+//! `parseConnectPrincipalType`) — are adapted along with `integration-connect.test.ts` below:
+//! `parseConnectPrincipalType` only feeds the Vercel Connect-specific `connect` subcommand, which
+//! adam does not have.
+//!
 //! eve's hidden `integration connect <slug> <service>` is Vercel Connect-specific
 //! (creation type/connection method/principal type for a Vercel-hosted OAuth broker) and has no
 //! adam equivalent: adam's OAuth broker (`adam-oauth`, decision 11) is a different, self-hosted

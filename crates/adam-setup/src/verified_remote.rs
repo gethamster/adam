@@ -48,6 +48,17 @@
 //! `deploymentResolution`/anonymous-headers assertions are about the same
 //! Vercel OIDC composition the other four exercise, not about the
 //! deploy-link matching this module actually performs.
+//!
+//! `setup/verified-remote-agent.test.ts`'s 3 cases: "inspects with verified
+//! ambient credentials and returns the deployment scope" and "does not start
+//! Vercel authentication for an unverified origin returning 401" are ported
+//! in substance below (as `inspection_carries_the_verified_deploy_target`
+//! and `propagates_a_failed_info_fetch` respectively — the "not called"
+//! assertion on `runRemoteAuthFlow` has no adam analogue since
+//! `InspectVerifiedRemoteAgentDeps` carries no reauth dependency to call in
+//! the first place, which is itself the adapted structural fact). "runs
+//! interactive authentication after an authorized origin returns 401" is
+//! adapted outright: adam has no interactive Vercel SSO/reauth flow to run.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -265,6 +276,8 @@ mod tests {
         assert_eq!(client.verification, RemoteAgentVerification::Unverified);
     }
 
+    /// eve title: "inspects with verified ambient credentials and returns the
+    /// deployment scope".
     #[tokio::test]
     async fn inspection_carries_the_verified_deploy_target() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -305,6 +318,9 @@ mod tests {
         assert_eq!(inspection.deploy_target, None);
     }
 
+    /// eve title: "does not start Vercel authentication for an unverified
+    /// origin returning 401" (adam has no auth flow to skip; the unverified
+    /// error simply propagates).
     #[tokio::test]
     async fn propagates_a_failed_info_fetch() {
         let dir = tempfile::tempdir().expect("tempdir");

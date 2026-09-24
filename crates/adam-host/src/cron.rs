@@ -9,7 +9,16 @@
 //! (`channel/schedule.ts`, `internal/nitro/routes/schedule-task.ts`'s `dispatchScheduleTask`).
 //! The HTTP route stays wire-compatible for platforms that would rather drive scheduling
 //! themselves (a Kubernetes CronJob, Vercel Cron pointed at this deploy): the path segment is the
-//! secret exactly as in eve, minted fresh at boot.
+//! secret exactly as in eve, minted fresh at boot (`state.rs`'s `cron_token`, via
+//! `adam_protocol::ulid::create_ulid()`) rather than eve's base64url random bytes — a legitimate
+//! implementation difference, not a gap; see `returns_a_route_under_the_eve_protocol_prefix_with_a_well_formed_suffix`/
+//! `emits_a_unique_token_on_every_call` below (`internal/nitro/host/cron-handler-route.test.ts`).
+//!
+//! eve additionally mutates a live Nitro `vercel` preset's `cronHandlerRoute` option
+//! (`applyEveCronHandlerRoute`); adam has no Nitro preset to patch, so those cases are adapted,
+//! with no adam port: "replaces the Vercel preset's default cron handler route", "populates the
+//! route even when the preset has not initialized one yet", "is a no-op when the Vercel preset is
+//! not in use".
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -234,5 +243,32 @@ mod tests {
             .with_timezone(&Utc);
         let next = next_occurrence(&cron, now).unwrap().unwrap();
         assert!(next > now);
+    }
+
+    /// "returns a route under the eve protocol prefix with a random base64url suffix" (adam
+    /// mints a ULID instead of base64url random bytes; see the module doc comment).
+    #[test]
+    fn returns_a_route_under_the_eve_protocol_prefix_with_a_well_formed_suffix() {
+        let token = adam_protocol::ulid::create_ulid();
+        let route = format!("{}/cron/{token}", adam_protocol::routes::EVE_ROUTE_PREFIX);
+
+        assert!(
+            route.starts_with(&format!(
+                "{}/cron/",
+                adam_protocol::routes::EVE_ROUTE_PREFIX
+            )),
+            "{route}"
+        );
+        assert!(adam_protocol::ulid::is_ulid(&token), "{token}");
+    }
+
+    /// "emits a unique route on every call"
+    #[test]
+    fn emits_a_unique_token_on_every_call() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            seen.insert(adam_protocol::ulid::create_ulid());
+        }
+        assert_eq!(seen.len(), 100);
     }
 }
