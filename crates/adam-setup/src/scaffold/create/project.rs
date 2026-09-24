@@ -446,7 +446,7 @@ pub async fn scaffold_base_project(
         options.workspace_root_mutations,
     )
     .await?;
-    patch_workspace_root_manifest(&workspace_probe_root, Some(&ctx.rust_version)).await?;
+    let _ = patch_workspace_root_manifest(&workspace_probe_root, Some(&ctx.rust_version)).await?;
 
     Ok(target_root)
 }
