@@ -200,6 +200,8 @@ pub fn auto(config: AutoConfig) -> Result<DynamicDefinition<DynamicModelResult>,
                 state: routing_state(&ctx)?,
                 questions,
                 abort: ctx.abort.clone(),
+                headers: Default::default(),
+                provider_options: None,
             })
             .await?;
             if ctx.abort.as_ref().is_some_and(|abort| abort.is_cancelled()) {

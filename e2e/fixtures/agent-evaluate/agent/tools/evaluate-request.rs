@@ -73,6 +73,8 @@ pub async fn evaluate_request(input: Input, _ctx: &dyn ToolContext) -> Result<Ou
         state: input_state,
         questions,
         abort: None,
+        headers: Default::default(),
+        provider_options: None,
     };
     if input.missing_answer {
         // eve overrides `doEvaluate` to answer with no questions at all; the adam equivalent is a
