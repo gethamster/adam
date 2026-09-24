@@ -11,7 +11,7 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/ai | 2 | 0 | 0 | 2 | 0 | 7 | 0 |
 | eve/approval | 1 | 1 | 0 | 0 | 0 | 3 | 3 |
 | eve/channel | 14 | 9 | 4 | 1 | 0 | 117 | 102 |
-| eve/cli | 101 | 42 | 23 | 33 | 3 | 1341 | 1058 |
+| eve/cli | 101 | 44 | 23 | 30 | 4 | 1341 | 1084 |
 | eve/client | 18 | 18 | 0 | 0 | 0 | 201 | 197 |
 | eve/compiler | 16 | 11 | 0 | 4 | 1 | 117 | 98 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
@@ -40,4 +40,4 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/tools | 12 | 7 | 1 | 0 | 4 | 60 | 33 |
 | eve/tracing | 26 | 18 | 2 | 3 | 3 | 250 | 195 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1058 | 552 | 192 | 177 | 137 | 9548 | 7130 |
+| **all** | 1058 | 554 | 192 | 174 | 138 | 9548 | 7156 |
