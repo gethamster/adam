@@ -333,7 +333,7 @@ pub fn integration_list() -> Vec<IntegrationSummary> {
 }
 
 /// What `adam integration add <kind>` was asked to do.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IntegrationRequest {
     pub kind: String,
     /// The agent crate whose authored files are changed.
@@ -349,6 +349,30 @@ pub struct IntegrationRequest {
     pub assume: bool,
     /// `--answer key=<JSON>` values (eve `withAnswers`).
     pub answers: crate::setup_answers::SetupAnswerMap,
+    /// A headless caller's external-action announcer (eve's inline
+    /// `nonInteractive ? (action) => {...} : undefined`); see
+    /// [`crate::integrations::shared::ui::headless_begin_external_action`].
+    pub begin_external_action: Option<crate::integrations::shared::ui::BeginExternalAction>,
+}
+
+impl std::fmt::Debug for IntegrationRequest {
+    /// `begin_external_action` is a closure, not `Debug`; every other field
+    /// prints normally.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IntegrationRequest")
+            .field("kind", &self.kind)
+            .field("app_root", &self.app_root)
+            .field("project_root", &self.project_root)
+            .field("force", &self.force)
+            .field("non_interactive", &self.non_interactive)
+            .field("assume", &self.assume)
+            .field("answers", &self.answers)
+            .field(
+                "begin_external_action",
+                &self.begin_external_action.is_some(),
+            )
+            .finish()
+    }
 }
 
 impl IntegrationRequest {
@@ -361,6 +385,7 @@ impl IntegrationRequest {
             non_interactive: false,
             assume: false,
             answers: crate::setup_answers::SetupAnswerMap::new(),
+            begin_external_action: None,
         }
     }
 
@@ -373,6 +398,15 @@ impl IntegrationRequest {
     #[must_use]
     pub fn non_interactive(mut self, non_interactive: bool) -> Self {
         self.non_interactive = non_interactive;
+        self
+    }
+
+    #[must_use]
+    pub fn with_begin_external_action(
+        mut self,
+        action: crate::integrations::shared::ui::BeginExternalAction,
+    ) -> Self {
+        self.begin_external_action = Some(action);
         self
     }
 
@@ -433,6 +467,7 @@ pub async fn integration_add(
     options.project_root = request.project_root;
     options.force = request.force;
     options.signal = services.signal.clone();
+    options.begin_external_action = request.begin_external_action;
     run_integration_setup(
         &request.kind,
         options,
@@ -601,8 +636,55 @@ mod tests {
         assert!(crate::scaffold::is_adam_project(&target_root).await);
     }
 
+    /// Ports eve `integration-setup.test.ts` "passes force to the integration
+    /// runner": a second `adam integration add web` skips the
+    /// already-scaffolded client; `force: true` overwrites it instead. eve's
+    /// own test only asserts the mocked runner saw `force: true`; adam has no
+    /// separate runner to mock, so this exercises the real, observable
+    /// difference `force` makes end to end.
+    #[tokio::test]
+    async fn force_makes_a_repeat_integration_add_overwrite_instead_of_skip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"agent\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("manifest");
+        let services = headless_services();
+
+        let IntegrationSetupResult::Done(first) =
+            integration_add(IntegrationRequest::new("web", dir.path()), &services)
+                .await
+                .expect("first run")
+        else {
+            panic!("expected completion");
+        };
+        assert!(first.deployment_required);
+
+        let IntegrationSetupResult::Done(repeat) =
+            integration_add(IntegrationRequest::new("web", dir.path()), &services)
+                .await
+                .expect("repeat run")
+        else {
+            panic!("expected completion");
+        };
+        assert!(!repeat.deployment_required, "should skip without force");
+
+        let IntegrationSetupResult::Done(forced) = integration_add(
+            IntegrationRequest::new("web", dir.path()).force(true),
+            &services,
+        )
+        .await
+        .expect("forced run") else {
+            panic!("expected completion");
+        };
+        assert!(forced.deployment_required, "force should overwrite");
+    }
+
     // eve `runIntegrationSetupCommand`'s asker stack:
-    // `withAnswers(answers)(yes ? withPolicy("assume")(base) : base)`.
+    // `withAnswers(answers)(yes ? withPolicy("assume")(base) : base)`. The next two tests port
+    // "passes answer-backed headless setup to the runner" and "assumes recommended setup answers
+    // with --yes in interactive mode".
 
     fn mode_question() -> Question {
         Question::select(
@@ -621,6 +703,11 @@ mod tests {
         SetupServices::headless().with_env(Arc::new(crate::env::MapEnv::new()))
     }
 
+    /// Ports eve `integration-setup.test.ts` "passes answer-backed headless
+    /// setup to the runner" (the answered half) and "serializes structured
+    /// missing input in headless JSON mode" (the blocked half; see
+    /// `blocked_event_for`'s own tests in `setup_answers.rs` for the emitted
+    /// event's exact shape).
     #[tokio::test]
     async fn a_headless_command_asker_takes_answers_and_blocks_without_them() {
         let services = headless_services();
@@ -640,6 +727,8 @@ mod tests {
         assert!(crate::setup_answers::blocked_event_for(&error).is_some());
     }
 
+    /// Ports eve `integration-setup.test.ts` "assumes recommended setup
+    /// answers with --yes in interactive mode".
     #[tokio::test]
     async fn yes_takes_the_recommended_value_and_an_answer_still_wins() {
         let services = headless_services();
@@ -660,6 +749,14 @@ mod tests {
         );
     }
 
+    /// Ports eve `integration-setup.test.ts` "delegates registry-owned setup
+    /// to the integration runner": eve asserts the mocked runner saw the
+    /// right options and that its own `resolveVercelProject` reaches
+    /// `ensureVercelProject`; adam has no separate runner to mock and its
+    /// deploy-target resolver is `run_integration_setup`'s own
+    /// `resolve_deploy_target` default (covered by `runner.rs`'s
+    /// `checks_the_deploy_target_before_running_the_integration`), so this
+    /// exercises the same delegation end to end instead.
     #[tokio::test]
     async fn a_non_interactive_web_setup_scaffolds_the_web_chat_client() {
         let dir = tempfile::tempdir().expect("tempdir");

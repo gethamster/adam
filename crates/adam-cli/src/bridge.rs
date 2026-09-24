@@ -447,6 +447,15 @@ pub fn report_setup_failure(error: &adam_setup::SetupError, non_interactive: boo
     1
 }
 
+/// The project root `adam integration setup <kind>` resolves shared answers and deploy-target
+/// files against (eve `(await resolveEveProjectContext(appRoot)).environmentRoot`): a workspace
+/// member's shared workspace root, or the app's own root standalone. `None` when `app_root` does
+/// not resolve to a project at all, in which case the caller falls back to `app_root` itself.
+fn integration_project_root(app_root: &Path) -> Option<PathBuf> {
+    crate::agent_command::project_context(&app_root.display().to_string())
+        .map(|context| PathBuf::from(context.environment_root().to_string()))
+}
+
 impl SetupBridge for AdamSetupBridge {
     fn integration_setup(
         &self,
@@ -457,12 +466,45 @@ impl SetupBridge for AdamSetupBridge {
         let services = Self::services(options.non_interactive);
         // eve: `--yes` is the "assume" answer policy, `--force` alone overwrites files, and
         // `--answer` values sit on top of both (`withAnswers(answers)(withPolicy(...)(base))`).
-        let request = adam_setup::api::IntegrationRequest::new(kind, app_root)
+        let mut request = adam_setup::api::IntegrationRequest::new(kind, app_root)
             .force(options.force)
             .non_interactive(options.non_interactive)
             .assume(options.yes)
             .with_answers(options.answers.to_map());
+        if let Some(project_root) = integration_project_root(app_root) {
+            request = request.with_project_root(project_root);
+        }
+        if options.non_interactive {
+            // eve's inline `beginExternalAction` branch: a blocking `external_action`/
+            // `external_action_resolved` NDJSON pair on stdout instead of a plain prompter line.
+            request = request.with_begin_external_action(
+                adam_setup::integrations::shared::ui::headless_begin_external_action(
+                    std::sync::Arc::new(|line: String| println!("{line}")),
+                ),
+            );
+        }
+        let driven =
+            adam_setup::registry_setup::is_driven_by_parent_setup_process(services.env.as_ref());
         let outcome = block_on(adam_setup::api::integration_add(request, &services))?;
+        if driven {
+            // eve `createRegistrySetupClient`: a parent process owns this run's terminal
+            // result, so it travels as the registry-setup wire's `result` message instead of
+            // this command's own printed completion/cancellation/blocked event.
+            let result_outcome = match &outcome {
+                Ok(adam_setup::integrations::IntegrationSetupResult::Done(completion)) => {
+                    adam_setup::registry_setup::completed_outcome(completion.clone())
+                }
+                Ok(adam_setup::integrations::IntegrationSetupResult::Cancelled) => {
+                    adam_setup::registry_setup::cancelled_outcome()
+                }
+                Err(error) => adam_setup::registry_setup::failed_outcome(error),
+            };
+            println!(
+                "{}",
+                adam_setup::registry_setup::registry_setup_result_line(&result_outcome)
+            );
+            return Ok(0);
+        }
         match outcome {
             Ok(adam_setup::integrations::IntegrationSetupResult::Done(_))
                 if options.non_interactive =>
@@ -765,6 +807,43 @@ mod tests {
         assert_eq!(
             tui_target_roots(&standalone),
             (standalone.display().to_string(), None)
+        );
+    }
+
+    /// Ports eve `integration-setup.test.ts` "rediscovers the shared project root from a
+    /// workspace agent": `adam integration setup` used to leave `project_root` unset, so a
+    /// workspace member's shared answers and deploy-target files were read from the member's own
+    /// directory instead of the workspace root.
+    #[test]
+    fn integration_setup_rediscovers_the_shared_project_root_from_a_workspace_agent() {
+        fn write(path: &std::path::Path, text: &str) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        const MANIFEST: &str = "[package]\nname = \"repo\"\nversion = \"0.0.0\"\n\n[package.metadata.adam]\n\n[dependencies]\nadam = \"0\"\n";
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("Cargo.toml"), MANIFEST);
+        write(
+            &dir.path().join("agents/support/agent/instructions.md"),
+            "Help.\n",
+        );
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let member = root.join("agents/support");
+
+        assert_eq!(integration_project_root(&member), Some(root.clone()));
+
+        let standalone = tempfile::tempdir().unwrap();
+        write(&standalone.path().join("Cargo.toml"), MANIFEST);
+        write(&standalone.path().join("agent/instructions.md"), "Help.\n");
+        let standalone = std::fs::canonicalize(standalone.path()).unwrap();
+        assert_eq!(
+            integration_project_root(&standalone),
+            Some(standalone.clone())
+        );
+
+        assert_eq!(
+            integration_project_root(&tempfile::tempdir().unwrap().path().join("nowhere")),
+            None
         );
     }
 
