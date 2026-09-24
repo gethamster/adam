@@ -327,8 +327,10 @@ mod tests {
         );
     }
 
+    /// Extra coverage beyond eve's suite: `resolve_forwarded_trace_seed`'s fallback-policy
+    /// substitution when the seed's `forwardedTracePolicy` field is absent.
     #[test]
-    fn resolves_seed_state_with_fallback_policy() {
+    fn resolves_seed_state_using_fallback_policy_when_absent() {
         let seed = ForwardedTraceSeedState {
             decision: Some(
                 json!({"action": "record", "recordInputs": true, "recordOutputs": true}),
@@ -366,5 +368,144 @@ mod tests {
             Some(FAIL_CLOSED_FORWARDED_TRACE_ASSERTION)
         );
         assert_eq!(resolved.trace_flags, 0);
+    }
+
+    // Ports of eve's `shared/forwarded-trace-policy.test.ts`.
+    mod forwarded_trace_policy_eve_ports {
+        use super::*;
+
+        /// eve: "distinguishes absence from malformed durable state"
+        /// (`readForwardedTraceAssertion` describe block).
+        #[test]
+        fn distinguishes_absence_from_malformed_durable_state() {
+            assert_eq!(read_forwarded_trace_assertion(None), None);
+            assert_eq!(
+                read_forwarded_trace_assertion(Some(&json!({"originAudience": "public"}))),
+                Some(FAIL_CLOSED_FORWARDED_TRACE_ASSERTION)
+            );
+        }
+
+        /// eve: "normalizes a valid assertion".
+        #[test]
+        fn normalizes_a_valid_assertion() {
+            let value = json!({
+                "ceiling": {"recordInputs": false, "recordOutputs": true},
+                "originAudience": "private",
+            });
+            assert_eq!(
+                read_forwarded_trace_assertion(Some(&value)),
+                Some(ForwardedTraceAssertion {
+                    ceiling: TraceContentCeiling {
+                        record_inputs: false,
+                        record_outputs: true,
+                    },
+                    origin_audience: ChannelAudience::Private,
+                })
+            );
+        }
+
+        /// eve: "rejects drop and malformed durable decisions"
+        /// (`decisionToTraceContentCeiling` describe block).
+        #[test]
+        fn rejects_drop_and_malformed_durable_decisions() {
+            assert_eq!(
+                decision_to_trace_content_ceiling(Some(&json!({"action": "drop"}))),
+                None
+            );
+            assert_eq!(
+                decision_to_trace_content_ceiling(Some(&json!({
+                    "action": "record",
+                    "recordInputs": "yes",
+                    "recordOutputs": true,
+                }))),
+                None
+            );
+        }
+
+        /// eve: "intersects a malformed assertion's fail-closed ceiling with the decision"
+        /// (`resolveForwardedTraceSeed` describe block).
+        #[test]
+        fn intersects_a_malformed_assertions_fail_closed_ceiling_with_the_decision() {
+            let seed = ForwardedTraceSeedState {
+                decision: Some(
+                    json!({"action": "record", "recordInputs": true, "recordOutputs": true}),
+                ),
+                forwarded_trace_policy: Some(json!({"originAudience": "public"})),
+                trace_flags: 1,
+            };
+            let resolved = resolve_forwarded_trace_seed(Some(&seed), None).unwrap();
+            assert_eq!(
+                resolved,
+                ResolvedForwardedTraceState {
+                    decision: Some(InstrumentationDecision::Record {
+                        record_inputs: false,
+                        record_outputs: false,
+                    }),
+                    forwarded_trace_policy: Some(FAIL_CLOSED_FORWARDED_TRACE_ASSERTION),
+                    trace_flags: 1,
+                }
+            );
+        }
+
+        /// eve: "clears sampled flags for a malformed decision".
+        #[test]
+        fn clears_sampled_flags_for_a_malformed_decision() {
+            let seed = ForwardedTraceSeedState {
+                decision: Some(json!({
+                    "action": "record",
+                    "recordInputs": "yes",
+                    "recordOutputs": true,
+                })),
+                forwarded_trace_policy: None,
+                trace_flags: 1,
+            };
+            let resolved = resolve_forwarded_trace_seed(Some(&seed), None).unwrap();
+            assert_eq!(
+                resolved,
+                ResolvedForwardedTraceState {
+                    decision: Some(DROP_INSTRUMENTATION),
+                    forwarded_trace_policy: None,
+                    trace_flags: 0,
+                }
+            );
+        }
+
+        /// eve: "handles the %s delivery audience" (`applyLiveDeliveryAudienceCeiling`
+        /// describe block, `it.each` over audience/policy/expected-content-recording).
+        #[test]
+        fn handles_the_delivery_audience() {
+            let decision = InstrumentationDecision::Record {
+                record_inputs: true,
+                record_outputs: true,
+            };
+            let policy = ForwardedTraceAssertion {
+                ceiling: TraceContentCeiling {
+                    record_inputs: true,
+                    record_outputs: true,
+                },
+                origin_audience: ChannelAudience::Public,
+            };
+            let cases = [
+                (ChannelAudience::Unknown, Some(&policy), true),
+                (ChannelAudience::Public, Some(&policy), true),
+                (ChannelAudience::Private, Some(&policy), false),
+                (ChannelAudience::Private, None, false),
+            ];
+            for (audience, forwarded_trace_policy, records_content) in cases {
+                assert_eq!(
+                    apply_live_delivery_audience_ceiling(
+                        decision,
+                        audience,
+                        forwarded_trace_policy,
+                        ConversationEnvironment::Production,
+                    ),
+                    InstrumentationDecision::Record {
+                        record_inputs: records_content,
+                        record_outputs: records_content,
+                    },
+                    "audience {audience:?}"
+                );
+            }
+        }
     }
 }
