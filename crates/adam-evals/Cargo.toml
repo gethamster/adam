@@ -40,3 +40,4 @@ adam-macros.workspace = true
 pretty_assertions.workspace = true
 insta.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }
+wiremock.workspace = true

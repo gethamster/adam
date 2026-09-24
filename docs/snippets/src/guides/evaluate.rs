@@ -58,6 +58,8 @@ pub async fn classify_request(request: &str) -> Result<String, adam_model::error
         state: serde_json::json!({ "request": request }),
         questions,
         abort: None,
+        headers: Default::default(),
+        provider_options: None,
     })
     .await?;
     Ok(answers["team"].choice().unwrap_or_default().to_string())
