@@ -30,7 +30,7 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/runtime | 36 | 26 | 6 | 4 | 0 | 321 | 290 |
 | eve/self-modification | 21 | 14 | 4 | 2 | 1 | 132 | 119 |
 | eve/services | 7 | 5 | 1 | 0 | 1 | 61 | 41 |
-| eve/setup | 101 | 33 | 53 | 5 | 10 | 791 | 456 |
+| eve/setup | 101 | 38 | 46 | 5 | 12 | 791 | 474 |
 | eve/shared | 31 | 14 | 5 | 10 | 2 | 184 | 117 |
 | eve/source-change | 3 | 2 | 0 | 1 | 0 | 28 | 22 |
 | eve/subagents | 19 | 13 | 5 | 1 | 0 | 179 | 163 |
@@ -40,4 +40,4 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/tools | 12 | 7 | 1 | 0 | 4 | 60 | 33 |
 | eve/tracing | 26 | 19 | 2 | 2 | 3 | 250 | 202 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1058 | 600 | 168 | 135 | 155 | 9572 | 7407 |
+| **all** | 1058 | 605 | 161 | 135 | 157 | 9572 | 7425 |
