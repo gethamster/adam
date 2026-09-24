@@ -112,6 +112,8 @@ pub struct AgentInvocationTraceState {
     pub call_id: String,
     pub channel_audience: Option<ChannelAudience>,
     pub kind: AgentInvocationKind,
+    /// The invoked agent's name, for the caller-side span's `agent.action.name`/`gen_ai.agent.name`.
+    pub name: String,
     pub parent: InstrumentationTraceContext,
     pub parent_action_call_id: String,
     pub record_outputs: Option<bool>,
