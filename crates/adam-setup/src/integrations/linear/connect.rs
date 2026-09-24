@@ -11,6 +11,11 @@
 //! in [`crate::connection_connector::BrokerConnectionConnectorDeps`], which `linear/setup.rs`
 //! wires directly rather than through a Linear-specific wrapper, since a Linear MCP connection
 //! needs nothing provider-specific beyond the scope name.
+//!
+//! eve's `connect.test.ts` for this module is adapted with no adam equivalent (Vercel-CLI
+//! subprocess connector JSON parsing/creation, replaced wholesale by the broker connection
+//! above): "parses an app-scoped Linear connector"; "finds an existing Linear connector";
+//! "creates the connector and replaces its trigger".
 
 /// eve `LINEAR_TRIGGER_PATH`, kept for parity even though adam's connection design (see the
 /// module doc) has no trigger to attach it to.
