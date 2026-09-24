@@ -51,4 +51,44 @@ mod tests {
     fn a_non_create_once_token_has_no_capability() {
         assert!(create_task_input_capability_token("eve:session:abc").is_err());
     }
+
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef";
+
+    /// eve: "round-trips only an eve create-once session hook".
+    #[test]
+    fn round_trips_only_an_eve_create_once_session_hook() {
+        let capability =
+            create_task_input_capability_token(&format!("{OPERATION_TOKEN_PREFIX}{DIGEST}"))
+                .expect("capability");
+        assert_eq!(capability, format!("{TASK_INPUT_TOKEN_PREFIX}{DIGEST}"));
+        assert_eq!(
+            read_task_input_target_token(&capability).as_deref(),
+            Some(format!("{OPERATION_TOKEN_PREFIX}{DIGEST}").as_str())
+        );
+    }
+
+    /// eve: "does not mint a task-input capability for %s"
+    /// (`eve:session:victim:inbox`, `task:task_1:0123456789abcdef0123456789abcdef`).
+    #[test]
+    fn does_not_mint_a_task_input_capability_for() {
+        for token in [
+            "eve:session:victim:inbox",
+            "task:task_1:0123456789abcdef0123456789abcdef",
+        ] {
+            let error = create_task_input_capability_token(token).unwrap_err();
+            assert!(
+                error.contains("requires an eve create-once session capability"),
+                "unexpected error for {token}: {error}"
+            );
+        }
+    }
+
+    /// eve: "rejects malformed task-input capabilities".
+    #[test]
+    fn rejects_malformed_task_input_capabilities() {
+        assert_eq!(
+            read_task_input_target_token("eve:task-input:not-a-digest"),
+            None
+        );
+    }
 }

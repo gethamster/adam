@@ -25,6 +25,7 @@
 
 pub mod activity_cohort;
 pub mod activity_collector;
+pub mod activity_route;
 pub mod agent_handle_errors;
 pub mod authorization_callback_match;
 pub mod cancel_indexed_session_tasks_step;

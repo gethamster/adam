@@ -598,7 +598,9 @@ pub async fn build_deployment(
         workflow_webhook: Some(
             adam_session::workflow_webhook_route::workflow_webhook_route_handler(engine.clone()),
         ),
-        ..Default::default()
+        activity: Some(adam_session::activity_route::activity_route_handler(
+            engine.clone(),
+        )),
     };
 
     let bind_addr = resolve_bind_addr(options)?;

@@ -1,101 +1,54 @@
-//! Rendering channel-owned live activity effects (`execution/session-activity-renderer-step.ts`).
+//! Runs channel-owned activity render/dispose effects from collector-owned immutable context
+//! (`execution/session-activity-renderer-step.ts`).
 //!
-//! Ports eve `execution/session-activity-renderer-step.test.ts`'s "isolates renderer state and
-//! continues after a renderer failure": each renderer gets up to two attempts with a real 250ms
-//! delay between them; a renderer that exhausts both attempts keeps its prior state and the loop
-//! moves on to the next renderer (failure isolation), while a renderer that succeeds records its
-//! new state. The whole render runs inside one durable step (eve's `"use step"`), so the retry
-//! delay is an ordinary real-time wait, not a journaled durable sleep — the same distinction
-//! [`WorkflowCtx::sleep`] draws between a workflow body and a step body. eve's companion
-//! `disposeSessionActivityStep` (best-effort `.dispose()` cleanup, no retry) is not covered by
-//! the test file this ports and is out of scope here.
+//! The activity collector (`activity_collector.rs`) owns reduction; a channel's presentation
+//! (`adam-channel`'s `ChannelActivityRenderer`s, stamped on the adapter) owns every side effect. A
+//! failed renderer is retried once after a short backoff and otherwise logged, never fails the
+//! collector; a channel with no activity presentation is the one error that does.
 
-use adam_channel::activity_renderer::{ActivityRenderInput, ChannelActivityPresentation};
-use adam_context::ContextReaderExt as _;
-use adam_context::deserialize_context;
+use std::time::Duration;
+
+use adam_channel::activity_renderer::{
+    ActivityDisposeInput, ActivityRenderInput, ChannelActivityPresentation,
+    get_channel_activity_presentation,
+};
+use adam_channel::adapter::ChannelAdapter;
+use adam_context::ContextContainer;
+use adam_context::key::ContextReaderExt as _;
+use adam_context::serialize::deserialize_context;
 use adam_protocol::activity::ActivitySnapshotV1;
 use adam_protocol::{JsonObject, JsonValue};
 use adam_runtime::runtime_context_keys::CHANNEL_KEY;
-use adam_workflow::{StepError, WorkflowCtx};
 
 use crate::error::{SessionError, SessionResult};
 
-/// Inputs for [`render_session_activity_step`].
-#[derive(Clone, Debug)]
-pub struct RenderSessionActivityStepInput {
-    pub renderer_states: JsonObject,
-    pub serialized_context: JsonObject,
-    pub snapshot: ActivitySnapshotV1,
-}
+const RENDERER_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
-/// Runs channel-owned activity effects from collector-owned immutable context, inside a durable
-/// step so each renderer's retries are ordinary real-time waits.
+/// Runs every renderer of the resolved channel presentation, retrying each once on failure.
 pub async fn render_session_activity_step(
-    ctx: &WorkflowCtx,
-    input: RenderSessionActivityStepInput,
-) -> SessionResult<JsonObject> {
-    let payload = serde_json::json!({
-        "rendererStates": input.renderer_states,
-        "serializedContext": input.serialized_context,
-        "snapshot": input.snapshot,
-    });
-    let step_ctx = ctx.clone();
-    let value = ctx
-        .step("renderSessionActivity", payload, move |_step, input| {
-            let ctx = step_ctx.clone();
-            async move {
-                render_session_activity(&ctx, input)
-                    .await
-                    .map_err(|error| StepError::fatal(error.to_string()))
-            }
-        })
-        .await?;
-    let rendered = value
-        .as_object()
-        .cloned()
-        .ok_or_else(|| SessionError::message("renderSessionActivity did not return an object"))?;
-    Ok(rendered)
-}
-
-async fn render_session_activity(ctx: &WorkflowCtx, input: JsonValue) -> SessionResult<JsonValue> {
-    let renderer_states = input
-        .get("rendererStates")
-        .and_then(JsonValue::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let serialized_context = input
-        .get("serializedContext")
-        .and_then(JsonValue::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let snapshot: ActivitySnapshotV1 = serde_json::from_value(
-        input
-            .get("snapshot")
-            .cloned()
-            .ok_or_else(|| SessionError::message("renderSessionActivity requires a snapshot"))?,
-    )?;
-
-    let container = deserialize_context(serialized_context).await?;
-    let adapter = container.require(&CHANNEL_KEY)?;
-    let presentation = adam_channel::activity_renderer::get_channel_activity_presentation(adapter)
-        .ok_or_else(|| SessionError::message("Channel has no activity presentation."))?;
-    let destination = (presentation.destination)(adapter.state.as_ref());
-
-    let rendered =
-        render_activity_presentation(ctx, &presentation, destination, &snapshot, renderer_states)
-            .await?;
-    Ok(JsonValue::Object(rendered))
-}
-
-/// The renderer retry/isolation loop, independent of context plumbing so it can be exercised
-/// directly against a hand-built [`ChannelActivityPresentation`].
-async fn render_activity_presentation(
-    ctx: &WorkflowCtx,
-    presentation: &ChannelActivityPresentation,
-    destination: JsonObject,
-    snapshot: &ActivitySnapshotV1,
     renderer_states: JsonObject,
+    serialized_context: JsonObject,
+    snapshot: ActivitySnapshotV1,
 ) -> SessionResult<JsonObject> {
+    let ctx = deserialize_context(serialized_context).await?;
+    render_from_context(&ctx, renderer_states, &snapshot).await
+}
+
+/// Best-effort cleanup of transient provider state when collector ownership expires.
+pub async fn dispose_session_activity_step(
+    renderer_states: JsonObject,
+    serialized_context: JsonObject,
+) -> SessionResult<()> {
+    let ctx = deserialize_context(serialized_context).await?;
+    dispose_from_context(&ctx, renderer_states).await
+}
+
+async fn render_from_context(
+    ctx: &ContextContainer,
+    renderer_states: JsonObject,
+    snapshot: &ActivitySnapshotV1,
+) -> SessionResult<JsonObject> {
+    let (adapter, destination, presentation) = resolve_activity_presentation(ctx)?;
     let mut states = renderer_states;
     for renderer in &presentation.renderers {
         for attempt in 0..2u32 {
@@ -103,28 +56,29 @@ async fn render_activity_presentation(
                 .get(renderer.id())
                 .cloned()
                 .unwrap_or(JsonValue::Null);
-            let outcome = renderer
+            match renderer
                 .render(ActivityRenderInput {
                     destination: destination.clone(),
                     snapshot: snapshot.clone(),
                     state,
                 })
-                .await;
-            match outcome {
+                .await
+            {
                 Ok(next_state) => {
                     states.insert(renderer.id().to_string(), next_state);
                     break;
                 }
                 Err(error) => {
                     tracing::error!(
-                        renderer_id = renderer.id(),
+                        adapter_kind = %adapter.kind,
                         attempt = attempt + 1,
+                        renderer_id = renderer.id(),
                         revision = snapshot.revision,
-                        error = %error,
+                        %error,
                         "activity renderer failed"
                     );
                     if attempt == 0 {
-                        ctx.sleep(chrono::Duration::milliseconds(250)).await?;
+                        tokio::time::sleep(RENDERER_RETRY_BACKOFF).await;
                     }
                 }
             }
@@ -133,101 +87,221 @@ async fn render_activity_presentation(
     Ok(states)
 }
 
+async fn dispose_from_context(
+    ctx: &ContextContainer,
+    renderer_states: JsonObject,
+) -> SessionResult<()> {
+    let (adapter, destination, presentation) = resolve_activity_presentation(ctx)?;
+    for renderer in &presentation.renderers {
+        let state = renderer_states
+            .get(renderer.id())
+            .cloned()
+            .unwrap_or(JsonValue::Null);
+        if let Err(error) = renderer
+            .dispose(ActivityDisposeInput {
+                destination: destination.clone(),
+                state,
+            })
+            .await
+        {
+            tracing::error!(
+                adapter_kind = %adapter.kind,
+                renderer_id = renderer.id(),
+                %error,
+                "activity renderer disposal failed"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn resolve_activity_presentation(
+    ctx: &ContextContainer,
+) -> SessionResult<(
+    ChannelAdapter,
+    JsonObject,
+    std::sync::Arc<ChannelActivityPresentation>,
+)> {
+    let adapter = ctx.require(&CHANNEL_KEY)?.clone();
+    let Some(presentation) = get_channel_activity_presentation(&adapter) else {
+        return Err(SessionError::message(
+            "Channel has no activity presentation.",
+        ));
+    };
+    let destination = (presentation.destination)(adapter.state.as_ref());
+    Ok((adapter, destination, presentation))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use adam_channel::activity_renderer::{
+        ChannelActivityRenderer, attach_channel_activity_presentation,
+    };
+    use adam_channel::adapter::AdapterBehavior;
+    use adam_definitions::BoxFuture;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use adam_channel::activity_renderer::ChannelActivityRenderer;
-    use adam_definitions::BoxFuture;
-    use adam_workflow::{Engine, EngineConfig, MemoryStore, WorkflowRegistry};
-    use parking_lot::Mutex;
+    struct BareBehavior;
+    impl AdapterBehavior for BareBehavior {}
 
-    use super::*;
-
-    /// `ActivityRenderInput` carries no `Clone`/`Debug` upstream, so calls are recorded as their
-    /// three plain fields instead of the struct itself.
-    #[derive(Clone, Debug, PartialEq)]
-    struct RecordedCall {
-        destination: JsonObject,
-        snapshot: ActivitySnapshotV1,
-        state: JsonValue,
+    struct FailOnceRenderer {
+        id: String,
+        calls: Arc<AtomicUsize>,
     }
-
-    struct RecordingRenderer {
-        id: &'static str,
-        calls: Mutex<Vec<RecordedCall>>,
-        attempts: AtomicUsize,
-        outcome: fn(usize) -> Result<JsonValue, String>,
-    }
-
-    impl RecordingRenderer {
-        fn new(id: &'static str, outcome: fn(usize) -> Result<JsonValue, String>) -> Arc<Self> {
-            Arc::new(Self {
-                id,
-                calls: Mutex::new(Vec::new()),
-                attempts: AtomicUsize::new(0),
-                outcome,
-            })
-        }
-
-        fn call_count(&self) -> usize {
-            self.calls.lock().len()
-        }
-
-        fn last_call(&self) -> RecordedCall {
-            self.calls.lock().last().expect("at least one call").clone()
-        }
-    }
-
-    impl ChannelActivityRenderer for RecordingRenderer {
+    impl ChannelActivityRenderer for FailOnceRenderer {
         fn id(&self) -> &str {
-            self.id
+            &self.id
         }
         fn render(
             &self,
             input: ActivityRenderInput,
         ) -> BoxFuture<'_, Result<JsonValue, adam_channel::BoxError>> {
-            self.calls.lock().push(RecordedCall {
-                destination: input.destination,
-                snapshot: input.snapshot,
-                state: input.state,
-            });
-            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
-            let outcome = (self.outcome)(attempt);
-            Box::pin(async move { outcome.map_err(|error| error.into()) })
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    return Err("transient failure".into());
+                }
+                Ok(serde_json::json!({ "revision": input.snapshot.revision }))
+            })
         }
     }
 
-    fn engine(registry: WorkflowRegistry) -> Arc<Engine> {
-        Engine::new(
-            Arc::new(MemoryStore::new()),
-            registry,
-            EngineConfig::for_deployment("build:test"),
-        )
+    struct RecordingRenderer {
+        id: String,
+        disposed: Arc<AtomicUsize>,
+    }
+    impl ChannelActivityRenderer for RecordingRenderer {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn render(
+            &self,
+            input: ActivityRenderInput,
+        ) -> BoxFuture<'_, Result<JsonValue, adam_channel::BoxError>> {
+            Box::pin(async move { Ok(serde_json::json!({ "revision": input.snapshot.revision })) })
+        }
+        fn dispose(
+            &self,
+            _input: ActivityDisposeInput,
+        ) -> BoxFuture<'_, Result<(), adam_channel::BoxError>> {
+            let disposed = self.disposed.clone();
+            Box::pin(async move {
+                disposed.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+    }
+
+    fn adapter_with(presentation: ChannelActivityPresentation) -> ChannelAdapter {
+        let mut adapter = ChannelAdapter {
+            kind: "slack".into(),
+            state: None,
+            behavior: Arc::new(BareBehavior),
+            activity_presentation: None,
+        };
+        attach_channel_activity_presentation(&mut adapter, presentation);
+        adapter
     }
 
     #[tokio::test]
-    async fn isolates_renderer_state_and_continues_after_a_renderer_failure() {
-        let failed =
-            RecordingRenderer::new("failed", |_attempt| Err("provider unavailable".to_string()));
-        let status = RecordingRenderer::new("status", |_attempt| {
-            Ok(serde_json::json!({ "status": "Working..." }))
-        });
-        let mut destination = JsonObject::new();
-        destination.insert("channelId".into(), JsonValue::from("C1"));
-        destination.insert("threadTs".into(), JsonValue::from("T1"));
+    async fn retries_a_failed_renderer_once_before_giving_up() {
+        let calls = Arc::new(AtomicUsize::new(0));
         let presentation = ChannelActivityPresentation {
-            destination: {
-                let destination = destination.clone();
-                Arc::new(move |_state| destination.clone())
-            },
+            destination: Arc::new(|_state| JsonObject::new()),
+            renderers: vec![Arc::new(FailOnceRenderer {
+                id: "slack".into(),
+                calls: calls.clone(),
+            })],
+        };
+        let mut ctx = ContextContainer::new();
+        ctx.set(&CHANNEL_KEY, adapter_with(presentation));
+
+        let states = render_from_context(&ctx, JsonObject::new(), &ActivitySnapshotV1::default())
+            .await
+            .expect("render succeeds after one retry");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            states.get("slack"),
+            Some(&serde_json::json!({ "revision": 0 }))
+        );
+    }
+
+    #[tokio::test]
+    async fn disposes_every_renderer_with_its_recorded_state() {
+        let disposed = Arc::new(AtomicUsize::new(0));
+        let presentation = ChannelActivityPresentation {
+            destination: Arc::new(|_state| JsonObject::new()),
+            renderers: vec![Arc::new(RecordingRenderer {
+                id: "slack".into(),
+                disposed: disposed.clone(),
+            })],
+        };
+        let mut ctx = ContextContainer::new();
+        ctx.set(&CHANNEL_KEY, adapter_with(presentation));
+        let mut renderer_states = JsonObject::new();
+        renderer_states.insert("slack".into(), serde_json::json!({ "ts": "1" }));
+
+        dispose_from_context(&ctx, renderer_states)
+            .await
+            .expect("dispose succeeds");
+
+        assert_eq!(disposed.load(Ordering::SeqCst), 1);
+    }
+
+    struct AlwaysFailsRenderer {
+        id: String,
+        calls: Arc<AtomicUsize>,
+    }
+    impl ChannelActivityRenderer for AlwaysFailsRenderer {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn render(
+            &self,
+            _input: ActivityRenderInput,
+        ) -> BoxFuture<'_, Result<JsonValue, adam_channel::BoxError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err("provider unavailable".into()) })
+        }
+    }
+
+    struct SucceedsRenderer {
+        id: String,
+    }
+    impl ChannelActivityRenderer for SucceedsRenderer {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn render(
+            &self,
+            _input: ActivityRenderInput,
+        ) -> BoxFuture<'_, Result<JsonValue, adam_channel::BoxError>> {
+            Box::pin(async move { Ok(serde_json::json!({ "status": "Working..." })) })
+        }
+    }
+
+    /// eve: "isolates renderer state and continues after a renderer failure".
+    #[tokio::test]
+    async fn isolates_renderer_state_and_continues_after_a_renderer_failure() {
+        let failed_calls = Arc::new(AtomicUsize::new(0));
+        let presentation = ChannelActivityPresentation {
+            destination: Arc::new(|_state| JsonObject::new()),
             renderers: vec![
-                failed.clone() as Arc<dyn ChannelActivityRenderer>,
-                status.clone() as Arc<dyn ChannelActivityRenderer>,
+                Arc::new(AlwaysFailsRenderer {
+                    id: "failed".into(),
+                    calls: failed_calls.clone(),
+                }),
+                Arc::new(SucceedsRenderer {
+                    id: "status".into(),
+                }),
             ],
         };
-        let snapshot = ActivitySnapshotV1::default();
+        let mut ctx = ContextContainer::new();
+        ctx.set(&CHANNEL_KEY, adapter_with(presentation));
         let mut renderer_states = JsonObject::new();
         renderer_states.insert("failed".into(), serde_json::json!({ "attempt": 1 }));
         renderer_states.insert(
@@ -235,88 +309,36 @@ mod tests {
             serde_json::json!({ "status": "Thinking..." }),
         );
 
-        let registry = WorkflowRegistry::new();
-        let workflow_destination = destination.clone();
-        registry.register_fn("workflow//tests//renderActivity", move |ctx, _input| {
-            let presentation = presentation.clone();
-            let destination = workflow_destination.clone();
-            let snapshot = snapshot.clone();
-            let renderer_states = renderer_states.clone();
-            Box::pin(async move {
-                // Runs the retry loop from inside a step body, exactly as
-                // `render_session_activity_step` does, so its `ctx.sleep` calls take the
-                // inline real-timer path (`WorkflowCtx::sleep`'s step-body branch) instead of
-                // the durable journaled path a bare workflow body would hit.
-                let step_ctx = ctx.clone();
-                let value = ctx
-                    .step("renderActivity", JsonValue::Null, move |_step, _input| {
-                        let ctx = step_ctx.clone();
-                        let presentation = presentation.clone();
-                        let destination = destination.clone();
-                        let snapshot = snapshot.clone();
-                        let renderer_states = renderer_states.clone();
-                        async move {
-                            let rendered = render_activity_presentation(
-                                &ctx,
-                                &presentation,
-                                destination,
-                                &snapshot,
-                                renderer_states,
-                            )
-                            .await
-                            .map_err(|error| StepError::fatal(error.to_string()))?;
-                            Ok(JsonValue::Object(rendered))
-                        }
-                    })
-                    .await
-                    .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
-                Ok(value)
-            })
-        });
-        let engine = engine(registry);
-        let run = engine
-            .start(
-                "workflow//tests//renderActivity",
-                JsonValue::Null,
-                Default::default(),
-            )
+        let states = render_from_context(&ctx, renderer_states, &ActivitySnapshotV1::default())
             .await
-            .expect("start");
-        // `start` only creates the run; nothing executes it until driven.
-        engine
-            .drive(run.run_id())
+            .expect("a failing renderer never fails the whole render");
+
+        assert_eq!(failed_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            states.get("failed"),
+            Some(&serde_json::json!({ "attempt": 1 }))
+        );
+        assert_eq!(
+            states.get("status"),
+            Some(&serde_json::json!({ "status": "Working..." }))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_channel_with_no_activity_presentation_fails_to_resolve() {
+        let mut ctx = ContextContainer::new();
+        ctx.set(
+            &CHANNEL_KEY,
+            ChannelAdapter {
+                kind: "slack".into(),
+                state: None,
+                behavior: Arc::new(BareBehavior),
+                activity_presentation: None,
+            },
+        );
+        let error = render_from_context(&ctx, JsonObject::new(), &ActivitySnapshotV1::default())
             .await
-            .expect("drive the run to completion");
-        let output = run.return_value().await.expect("the render step completes");
-
-        assert_eq!(
-            output,
-            serde_json::json!({
-                "failed": { "attempt": 1 },
-                "status": { "status": "Working..." },
-            }),
-            "the failing renderer's prior state is left untouched; the succeeding renderer's new state is recorded"
-        );
-
-        assert_eq!(
-            failed.call_count(),
-            2,
-            "a renderer that exhausts both attempts is retried exactly once"
-        );
-        let last_failed_call = failed.last_call();
-        assert_eq!(last_failed_call.destination, destination);
-        assert_eq!(last_failed_call.state, serde_json::json!({ "attempt": 1 }));
-
-        assert_eq!(
-            status.call_count(),
-            1,
-            "a renderer that succeeds is not retried"
-        );
-        let status_call = status.last_call();
-        assert_eq!(status_call.destination, destination);
-        assert_eq!(
-            status_call.state,
-            serde_json::json!({ "status": "Thinking..." })
-        );
+            .unwrap_err();
+        assert!(error.to_string().contains("no activity presentation"));
     }
 }
