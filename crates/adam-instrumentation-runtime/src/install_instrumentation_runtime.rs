@@ -271,6 +271,19 @@ async fn settle_all(providers: &[InstrumentationProviderDefinition], drain: Drai
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+
+    use adam_context::container::{ContextContainer, scoped, share};
+    use adam_instrumentation::lifecycle::{
+        InstrumentationEvent, InstrumentationHandlerContext, InstrumentationSessionFailedEvent,
+        InstrumentationSessionSettledEvent,
+    };
+    use adam_instrumentation::state::{InstrumentationStateOwner, instrumentation_state_slot};
+    use opentelemetry::Context;
+    use opentelemetry_sdk::Resource;
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::trace::{Span, SpanData, SpanProcessor};
+
     use super::*;
 
     #[test]
@@ -293,5 +306,115 @@ mod tests {
             Arc::new(|_event, _ctx| Box::pin(async {})),
         );
         assert!(has_memory_operation_handler(&provider));
+    }
+
+    #[derive(Debug)]
+    struct FakeLocalTracesProcessor {
+        released: parking_lot::Mutex<Vec<String>>,
+    }
+
+    impl SpanProcessor for FakeLocalTracesProcessor {
+        fn on_start(&self, _span: &mut Span, _parent_context: &Context) {}
+        fn on_end(&self, _span: SpanData) {}
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+        fn shutdown_with_timeout(&self, _timeout: std::time::Duration) -> OTelSdkResult {
+            Ok(())
+        }
+        fn set_resource(&mut self, _resource: &Resource) {}
+    }
+
+    impl LocalTracesProcessor for FakeLocalTracesProcessor {
+        fn release_conversation(&self, conversation_id: &str) -> bool {
+            self.released.lock().push(conversation_id.to_string());
+            true
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    /// Eve port of `tracing/install-instrumentation-runtime.test.ts`'s
+    /// `"releases conversation traces after %s for %s"` (the `session.completed`/`session.failed`
+    /// x conversation-id-match/mismatch matrix). eve reads a mocked exporter's `releaseConversation`
+    /// call directly off the authored span processor; adam's `session_release_provider` takes an
+    /// explicit local-trace-processor list instead of probing authored processors
+    /// (`InstallInstrumentationRuntimeInput::conversation_release`), so this exercises that function
+    /// directly with a fake [`LocalTracesProcessor`] rather than going through
+    /// `install_instrumentation_runtime`.
+    #[tokio::test]
+    async fn releases_conversation_traces_after_session_completed_or_failed_for_the_matching_conversation()
+     {
+        let processor = Arc::new(FakeLocalTracesProcessor {
+            released: parking_lot::Mutex::new(Vec::new()),
+        });
+        let provider =
+            session_release_provider(vec![processor.clone() as Arc<dyn LocalTracesProcessor>]);
+
+        let cases = [
+            (
+                InstrumentationEventKind::SessionCompleted,
+                "conversation-1",
+                true,
+            ),
+            (
+                InstrumentationEventKind::SessionFailed,
+                "conversation-1",
+                true,
+            ),
+            (InstrumentationEventKind::SessionCompleted, "child-1", false),
+            (InstrumentationEventKind::SessionFailed, "child-1", false),
+        ];
+        for (kind, session_id, expect_release) in cases {
+            processor.released.lock().clear();
+            let idempotency_key = format!("session:{session_id}");
+            let event = match kind {
+                InstrumentationEventKind::SessionCompleted => {
+                    InstrumentationEvent::SessionCompleted(InstrumentationSessionSettledEvent {
+                        idempotency_key: idempotency_key.clone(),
+                        session_id: session_id.to_string(),
+                        turn_id: None,
+                    })
+                }
+                InstrumentationEventKind::SessionFailed => {
+                    InstrumentationEvent::SessionFailed(InstrumentationSessionFailedEvent {
+                        error: None,
+                        idempotency_key: idempotency_key.clone(),
+                        session_id: session_id.to_string(),
+                        turn_id: None,
+                    })
+                }
+                _ => unreachable!(),
+            };
+            let ctx = InstrumentationHandlerContext {
+                state: instrumentation_state_slot(
+                    "eve.conversation-release",
+                    &idempotency_key,
+                    InstrumentationStateOwner::default(),
+                ),
+            };
+            let handler = provider
+                .events
+                .get(&kind)
+                .expect("session_release_provider registers this kind")
+                .clone();
+
+            let mut container = ContextContainer::new();
+            container.set(&CONVERSATION_ID_KEY, "conversation-1".to_string());
+            scoped(share(container), handler(event, ctx)).await;
+
+            let released = processor.released.lock().clone();
+            assert_eq!(
+                released,
+                if expect_release {
+                    vec!["conversation-1".to_string()]
+                } else {
+                    Vec::<String>::new()
+                },
+                "{kind:?} for session {session_id}"
+            );
+        }
     }
 }

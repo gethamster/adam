@@ -887,6 +887,7 @@ mod tests {
         .await;
     }
 
+    /// Ports "removes terminal state" (`tracing/agent-trace-context-store.test.ts`).
     #[tokio::test]
     async fn delete_turn_and_session_removes_state() {
         let ctx = share(ContextContainer::new());

@@ -2,6 +2,24 @@
 //! `internal/model-auth/transport.test.ts`): a real loopback control plane serving
 //! `handle_development_model_credential_request`, workers reading through it, and provider
 //! requests captured by a mock upstream.
+//!
+//! Also covers `internal/model-auth/providers.integration.test.ts` and
+//! `internal/model-auth/development-broker-session.integration.test.ts`, hand-checked against
+//! adam's architecture (a dev-broker-backed `DirectKeySource`/`LocalGatewaySource` rather than
+//! eve's stored-secret/global-`fetch`-mock path, but behaviorally equivalent):
+//! - "routes the public %s helper to its direct endpoint without exposing keys in the body" ~
+//!   `uses_host_owned_keys_only_in_provider_headers`;
+//! - "sends account credentials and the project team to Gateway, then refreshes once on
+//!   rejection" ~
+//!   `sends_account_credentials_and_the_project_team_to_gateway_then_refreshes_once_on_rejection`;
+//! - "streams the first response with a newly saved connection" (an OpenAI Responses SSE parse) ~
+//!   `openai_responses.rs`'s `parses_stream` for the event parsing, plus
+//!   `uses_host_owned_keys_only_in_provider_headers` for the broker-resolved-connection half;
+//! - "shares the access token returned by OAuth without refreshing it in the runtime" ~
+//!   `reads_current_host_credentials_and_teams_without_restarting_workers` (workers read a live
+//!   host session without restarting) plus `store.rs`'s
+//!   `stores_only_refresh_credentials_keeping_large_access_tokens_in_memory` (the persisted secret
+//!   never carries the access token, only the refresh token/team).
 
 #![allow(clippy::result_large_err)]
 
@@ -549,6 +567,54 @@ async fn streams_through_the_same_gateway_model_after_switching_teams_and_then_t
                 .contains_key(DEVELOPMENT_WORKFLOW_TRANSPORT_HEADER)
         );
         assert!(!String::from_utf8_lossy(&request.body).contains(&connection.token));
+    }
+}
+
+/// Port of `internal/model-auth/providers.integration.test.ts`'s "sends account credentials and
+/// the project team to Gateway, then refreshes once on rejection". eve's mock upstream rejects
+/// both attempts with a 401 and asserts the call is made exactly twice, with the second bearer
+/// token refreshed and the team header held constant across both; this exercises the same
+/// generic once-only 401 retry (`transport::send_authenticated`) that
+/// `shares_the_host_chatgpt_broker_for_requests_and_rejected_token_refresh` proves for ChatGPT,
+/// through `LocalGatewaySource` instead.
+#[tokio::test]
+async fn sends_account_credentials_and_the_project_team_to_gateway_then_refreshes_once_on_rejection()
+ {
+    let (mocks, origin) = setup().await;
+    *mocks.gateway.lock() = vec![Ok(oauth("old-token", Some(("team_project", "proj"))))];
+    mocks.set_gateway(oauth("new-token", Some(("team_project", "proj"))));
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&upstream)
+        .await;
+    let model = GatewayModel::new(
+        "openai/gpt-5.6-luna-fast",
+        ModelAuth::Source(Arc::new(LocalGatewaySource {
+            ctx: Some(worker_ctx(&origin)),
+        })),
+        format!("{}/v1", upstream.uri()),
+    );
+
+    assert!(drain(&model).await.is_err());
+
+    let received = upstream.received_requests().await.unwrap();
+    assert_eq!(received.len(), 2, "exactly one retry after the rejection");
+    assert_eq!(
+        received[0].headers.get("authorization").unwrap(),
+        "Bearer old-token"
+    );
+    assert_eq!(
+        received[1].headers.get("authorization").unwrap(),
+        "Bearer new-token"
+    );
+    for request in &received {
+        assert_eq!(
+            request.headers.get("x-vercel-ai-gateway-team").unwrap(),
+            "team_project"
+        );
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(!body.contains("old-token") && !body.contains("new-token"));
     }
 }
 

@@ -7,6 +7,15 @@
 //! ported inline here — this module is their only caller in adam today. Detection logic and
 //! copy stay Vercel-specific and verbatim, since Deployment Protection is a real behavior of a
 //! Vercel-hosted target adam's remote client must recognize.
+//!
+//! `services/dev-client/agent-info-probe.test.ts`'s five cases are ported end-to-end against a
+//! real `Client` in the `tests::agent_info_probe_eve_ports` module below (`bounds stalled
+//! inspection, aborts the request, and does not retry`; `retries a transient server failure and
+//! returns inspection once the server is ready`; `retries a network failure`; `stops after one
+//! retry`; `does not retry %s`, whose "authorization failures" and "unrecognized inspection
+//! payloads" sub-cases are ported and whose "unexpected client failures" sub-case is adapted —
+//! `InfoError` is a closed `Client`/`Transport`/`Response` enum with no "unexpected other"
+//! variant to construct).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -518,8 +527,8 @@ mod tests {
     async fn probe_agent_info_retries_a_transient_failure() {
         let sleeper: Arc<dyn Sleeper> = Arc::new(ManualSleeper);
         // A synthetic `InfoError` cannot be produced without a live transport, so this exercises
-        // `is_retryable_agent_info_failure` directly instead of the network path (covered by
-        // `remote_connection.rs`'s controller-level test against a scripted transport).
+        // `is_retryable_agent_info_failure` directly instead of the network path (covered below
+        // against a real `Client` over a scripted transport).
         assert!(is_retryable_agent_info_failure(&InfoError::Client(
             ClientError::new(
                 500,
@@ -533,5 +542,222 @@ mod tests {
             }
         )));
         let _ = sleeper; // keep the import exercised for documentation purposes
+    }
+
+    /// Ports of eve's `services/dev-client/agent-info-probe.test.ts`, driving `probe_agent_info`
+    /// end-to-end against a real `Client` over a scripted (or never-resolving) transport instead
+    /// of eve's mocked `client.info`/fake timers.
+    mod agent_info_probe_eve_ports {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use adam_client::clock::TokioSleeper as ClientTokioSleeper;
+        use adam_client::transport::{
+            HttpTransport, ScriptedResponse, ScriptedTransport, TransportError, TransportRequest,
+            TransportResponse,
+        };
+        use adam_client::types::ClientOptions;
+
+        use crate::env::TokioSleeper as TuiTokioSleeper;
+
+        use super::super::*;
+
+        /// The minimal valid `AgentInfoResult` shape (`agent_header.rs`'s test fixture).
+        fn agent_info_fixture_json() -> serde_json::Value {
+            let owner = serde_json::json!({"kind": "application"});
+            serde_json::json!({
+                "agent": {
+                    "agentRoot": "/tmp/weather-agent/agent",
+                    "appRoot": "/tmp/weather-agent",
+                    "config": {
+                        "binding": {
+                            "backing": {"externalDependencies": [], "kind": "filesystem", "sourcePath": "/tmp/weather-agent/agent/agent.ts"},
+                            "logicalPath": "agent.ts",
+                            "owner": owner,
+                        },
+                        "logicalPath": "agent.ts",
+                        "owner": owner,
+                        "sourceId": "agent.ts",
+                        "sourceKind": "module",
+                    },
+                    "model": {"id": "zai/glm-5.2", "routing": {"kind": "gateway", "target": "zai"}},
+                    "name": "Weather Agent",
+                    "nodeId": "__root__",
+                },
+                "capabilities": {"devRoutes": true},
+                "channels": {"routes": [], "shadowed": []},
+                "composition": {"disabled": [], "shadowed": []},
+                "connections": [],
+                "diagnostics": {"discoveryErrors": 0, "discoveryWarnings": 0},
+                "hooks": [],
+                "instructions": {"dynamic": [], "static": []},
+                "kernelEffects": [],
+                "kind": "eve-agent-info",
+                "memories": [],
+                "mode": "development",
+                "remoteAgents": {"entries": [], "total": 0},
+                "sandbox": {
+                    "binding": {
+                        "backing": {"externalDependencies": [], "kind": "filesystem", "sourcePath": "/tmp/weather-agent/agent/sandbox.ts"},
+                        "logicalPath": "sandbox.ts",
+                        "owner": owner,
+                    },
+                    "hasBootstrap": false,
+                    "hasOnSession": false,
+                    "logicalPath": "sandbox.ts",
+                    "owner": owner,
+                    "sourceId": "sandbox.ts",
+                    "sourceKind": "module",
+                },
+                "schedules": [],
+                "skills": {"dynamic": [], "static": []},
+                "subagents": {"local": [], "total": 0},
+                "tools": {"dynamic": [], "static": []},
+                "version": 4,
+                "workspace": {"resourceRoot": null, "rootEntries": []},
+            })
+        }
+
+        /// A transport whose `send` never resolves, standing in for eve's `info` mock that
+        /// returns a promise that never settles.
+        struct PendingTransport(Arc<AtomicUsize>);
+
+        #[async_trait::async_trait]
+        impl HttpTransport for PendingTransport {
+            async fn send(
+                &self,
+                _request: TransportRequest,
+            ) -> Result<TransportResponse, TransportError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                std::future::pending().await
+            }
+        }
+
+        fn client_with(transport: Arc<dyn HttpTransport>) -> Client {
+            Client::with_transport(
+                ClientOptions::new("https://eve.test"),
+                transport,
+                Arc::new(ClientTokioSleeper),
+            )
+        }
+
+        fn tui_sleeper() -> Arc<dyn Sleeper> {
+            Arc::new(TuiTokioSleeper)
+        }
+
+        #[tokio::test]
+        async fn bounds_stalled_inspection_aborts_the_request_and_does_not_retry() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let client = client_with(Arc::new(PendingTransport(calls.clone())));
+            let result = probe_agent_info(
+                &client,
+                CancelSignal::new(),
+                &tui_sleeper(),
+                Duration::from_millis(10),
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn retries_a_transient_server_failure_and_returns_inspection_once_the_server_is_ready()
+         {
+            let transport = Arc::new(ScriptedTransport::new(vec![
+                ScriptedResponse::text(500, "Runner did not become ready in time"),
+                ScriptedResponse::json(200, agent_info_fixture_json()),
+            ]));
+            let client = client_with(transport.clone());
+            let result = probe_agent_info(
+                &client,
+                CancelSignal::new(),
+                &tui_sleeper(),
+                Duration::from_secs(5),
+            )
+            .await;
+            assert!(result.is_ok());
+            assert_eq!(transport.requests.lock().await.len(), 2);
+        }
+
+        #[tokio::test]
+        async fn retries_a_network_failure() {
+            let transport = Arc::new(ScriptedTransport::new(vec![
+                ScriptedResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    chunks: vec![Err(TransportError::Other("ECONNRESET".into()))],
+                },
+                ScriptedResponse::json(200, agent_info_fixture_json()),
+            ]));
+            let client = client_with(transport.clone());
+            let result = probe_agent_info(
+                &client,
+                CancelSignal::new(),
+                &tui_sleeper(),
+                Duration::from_secs(5),
+            )
+            .await;
+            assert!(result.is_ok());
+            assert_eq!(transport.requests.lock().await.len(), 2);
+        }
+
+        #[tokio::test]
+        async fn stops_after_one_retry() {
+            let transport = Arc::new(ScriptedTransport::new(vec![
+                ScriptedResponse::text(500, "Runner did not become ready in time"),
+                ScriptedResponse::text(500, "Still unavailable"),
+            ]));
+            let client = client_with(transport.clone());
+            let result = probe_agent_info(
+                &client,
+                CancelSignal::new(),
+                &tui_sleeper(),
+                Duration::from_secs(5),
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(transport.requests.lock().await.len(), 2);
+        }
+
+        /// eve's `it.each` "does not retry %s": the "authorization failures" and "unrecognized
+        /// inspection payloads" sub-cases (a `Client`/`Response` error, respectively). The third
+        /// sub-case, "unexpected client failures" (an arbitrary JS `Error` that is neither a
+        /// `ClientError` nor a `TypeError`), has no Rust analogue: `InfoError` is a closed enum of
+        /// `Client`/`Transport`/`Response`, so there is no fourth "unexpected" variant to
+        /// construct or classify — adapted.
+        #[tokio::test]
+        async fn does_not_retry_authorization_failures() {
+            let transport = Arc::new(ScriptedTransport::new(vec![ScriptedResponse::text(
+                401,
+                "Unauthorized",
+            )]));
+            let client = client_with(transport.clone());
+            let result = probe_agent_info(
+                &client,
+                CancelSignal::new(),
+                &tui_sleeper(),
+                Duration::from_secs(5),
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(transport.requests.lock().await.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn does_not_retry_unrecognized_inspection_payloads() {
+            let transport = Arc::new(ScriptedTransport::new(vec![ScriptedResponse::json(
+                200,
+                serde_json::json!({}),
+            )]));
+            let client = client_with(transport.clone());
+            let result = probe_agent_info(
+                &client,
+                CancelSignal::new(),
+                &tui_sleeper(),
+                Duration::from_secs(5),
+            )
+            .await;
+            assert!(matches!(result, Err(InfoError::Response(_))));
+            assert_eq!(transport.requests.lock().await.len(), 1);
+        }
     }
 }

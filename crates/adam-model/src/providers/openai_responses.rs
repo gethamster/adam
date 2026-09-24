@@ -661,6 +661,12 @@ mod tests {
         assert_eq!(body["store"], json!(false));
     }
 
+    /// Also the SSE-event-parsing half of
+    /// `internal/model-auth/providers.integration.test.ts`'s "streams the first response with a
+    /// newly saved connection" (`response.output_item.added` /
+    /// `response.output_text.delta` / `response.output_item.done` / `response.completed`); the
+    /// broker-resolved-connection half is `model_auth_development_broker.rs`'s
+    /// `uses_host_owned_keys_only_in_provider_headers`.
     #[tokio::test]
     async fn parses_stream() {
         let raw = concat!(

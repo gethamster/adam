@@ -3,9 +3,13 @@
 //! eve mocks `registerOtelPipeline` and `createAgentOtelInstrumentation`; adam installs the real
 //! pipeline, so the exporter-drain counts eve reads from its mock are not observable here and the
 //! internal provider is the real `eve.otel` hook. "releases conversation traces after %s for %s"
-//! is not ported: adam hands conversation release an explicit list of local-trace processors
+//! is ported separately, as a unit test in
+//! `adam-instrumentation-runtime/src/install_instrumentation_runtime.rs`
+//! (`releases_conversation_traces_after_session_completed_or_failed_for_the_matching_conversation`):
+//! adam hands conversation release an explicit list of local-trace processors
 //! (`conversation_release`) rather than probing authored span processors for
-//! `releaseConversation`.
+//! `releaseConversation`, so that test exercises the private `session_release_provider` helper
+//! directly with a fake processor instead of going through `install_instrumentation_runtime`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
