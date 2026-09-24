@@ -537,6 +537,19 @@ mod tests {
     // -----------------------------------------------------------------------
     // Ports of eve `setup/primitives/run-vercel.test.ts` onto `run_tool` /
     // `capture_tool`, with `sh` standing in for the `vercel` CLI.
+    //
+    // adapted (9; no adam equivalent — adam's tools spawn native binaries
+    // directly with `tokio::process::Command`, with no Windows npm-shim
+    // resolution step, no stdin-secrets channel, no per-command timeout, and
+    // no `on_output` routing on `capture_tool`): "uses shell fallback for
+    // PATH Vercel CLI shims on Windows"; "picks up a local Windows Vercel CLI
+    // shim when present"; "keeps Unix invocation shell-free"; "writes
+    // supplied stdin without exposing it in argv"; "settles as a failure when
+    // the child closes stdin before secrets are written"; "runVercelCaptureStdout
+    // settles as a failure and kills a stalled child"; "captureVercel reports
+    // the timeout as a failure diagnostic, not a success"; "a clean exit
+    // before the deadline disarms the kill timer"; "routes lookup stderr
+    // through the output handler when the lookup fails"
     // -----------------------------------------------------------------------
 
     use crate::primitives::process_output::ProcessOutputLine;
@@ -802,4 +815,23 @@ mod tests {
             }
         );
     }
+
+    // -----------------------------------------------------------------------
+    // eve `setup/vercel-deployment.test.ts` — fully adapted (8; no adam
+    // equivalent). `resolveVercelDeployment` reverse-resolves a deployment
+    // hostname to its owning Vercel team/project through the centralized
+    // `vercel api /v13/deployments/<host> --raw` platform endpoint. adam's
+    // four self-hosted deploy targets (docker, systemd, fly, ssh) have no
+    // such platform API to query — the same gap `adam-tui/src/remote_auth.rs`
+    // already records for eve's `#setup/vercel-deployment.js` in its module
+    // doc: "resolves from the host alone, without a scope, when no source is
+    // provided"; "scopes the lookup and cross-checks the project when a
+    // source is provided"; "scopes the lookup to a selected team without
+    // requiring a project"; "derives the canonical owner id from the
+    // response, not the queried scope"; "reports a denied scope as forbidden
+    // so the caller can re-authenticate"; "rejects a deployment from a
+    // different project under the same owner"; "distinguishes not-found,
+    // operational, and invalid-response failures"; "does not infer not-found
+    // from an operational error's command text"
+    // -----------------------------------------------------------------------
 }
