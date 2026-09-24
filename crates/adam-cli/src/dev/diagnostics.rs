@@ -10,10 +10,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use adam_tui::diagnostics::{DevDiagnosticEntry, DevDiagnostics};
+use adam_tui::diagnostics::{DevDiagnosticEntry, DevDiagnostics, LogRecordSink};
 use parking_lot::Mutex;
 
-use crate::dev::worker::{append_log_line, supervisor_log_path};
+use crate::dev::worker::{append_log_line, ensure_private_logs_dir, supervisor_log_path};
 
 /// The project-relative path the transcript points at.
 pub const DEV_LOG_DISPLAY_PATH: &str = ".adam/logs/dev.log";
@@ -115,19 +115,144 @@ impl DevDiagnostics for DevDiagnosticsRecorder {
     fn report_stats(&self) {
         let stats = self.stats_json();
         if let Some(parent) = self.stats_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = ensure_private_logs_dir(parent);
         }
         let _ = std::fs::write(
             &self.stats_path,
             serde_json::to_string_pretty(&stats).unwrap_or_default(),
         );
     }
+
+    /// eve's `subscribeLogRecords`: takes over `internal/logging.ts`'s global record subscriber
+    /// so eve-namespaced log lines are persisted structured to the dev log and handed to
+    /// `on_record` for display, instead of going to the console.
+    fn subscribe_log_records(&self, on_record: LogRecordSink) {
+        let log_path = self.log_path.clone();
+        adam_tracing::logging::set_log_record_subscriber(Some(
+            move |record: &adam_tracing::logging::LogRecord| {
+                let mut json = serde_json::json!({
+                    "source": "log",
+                    "level": record.level.as_str(),
+                    "namespace": record.namespace,
+                    "message": record.message,
+                });
+                if let Some(fields) = &record.fields {
+                    json["fields"] = serde_json::Value::Object(fields.clone());
+                }
+                append_log_line(&log_path, &json.to_string());
+                on_record(adam_tui::diagnostics::LogRecord {
+                    level: record.level.as_str().to_string(),
+                    namespace: record.namespace.clone(),
+                    message: record.message.clone(),
+                    fields: record.fields.clone().map(serde_json::Value::Object),
+                });
+                Ok(())
+            },
+        ));
+    }
+
+    /// Releases the subscription; subsequent eve log lines fall back to the console.
+    fn unsubscribe_log_records(&self) {
+        adam_tracing::logging::set_log_record_subscriber(
+            None::<fn(&adam_tracing::logging::LogRecord) -> Result<(), String>>,
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use adam_tracing::logging::{LogValue, create_logger, set_console_sink};
+
     use super::*;
 
+    /// Global logging state (`adam_tracing::logging`'s console sink and record subscriber) is
+    /// process-wide; this guards the one test here that touches it and restores both on drop so
+    /// no state leaks into another test in this binary.
+    static LOGGING_GLOBALS: StdMutex<()> = StdMutex::new(());
+
+    #[allow(dead_code)]
+    struct GlobalsGuard<'a>(std::sync::MutexGuard<'a, ()>);
+
+    impl Drop for GlobalsGuard<'_> {
+        fn drop(&mut self) {
+            set_console_sink(None);
+            adam_tracing::logging::set_log_record_subscriber(
+                None::<fn(&adam_tracing::logging::LogRecord) -> Result<(), String>>,
+            );
+        }
+    }
+
+    fn hold_logging_globals() -> GlobalsGuard<'static> {
+        GlobalsGuard(LOGGING_GLOBALS.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// eve: "persists subscribed log records structured, once, and releases the console".
+    #[test]
+    fn persists_subscribed_log_records_structured_once_and_releases_the_console() {
+        let _guard = hold_logging_globals();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = DevDiagnosticsRecorder::new(dir.path());
+
+        let console_lines: Arc<StdMutex<Vec<String>>> = Arc::default();
+        let console_for_sink = Arc::clone(&console_lines);
+        set_console_sink(Some(Arc::new(move |_level, line, _fields| {
+            console_for_sink.lock().unwrap().push(line.to_string());
+        })));
+
+        let displayed: Arc<StdMutex<Vec<String>>> = Arc::default();
+        let displayed_for_sink = Arc::clone(&displayed);
+        recorder.subscribe_log_records(Arc::new(move |record| {
+            displayed_for_sink.lock().unwrap().push(record.message);
+        }));
+
+        create_logger("harness.tool-loop").error(
+            "tool execution failed",
+            Some(vec![(
+                "toolName".into(),
+                LogValue::Json(serde_json::json!("always_fail")),
+            )]),
+        );
+
+        // Structured, exactly once: the record reaches the sink and the display callback,
+        // never the console.
+        assert_eq!(
+            displayed.lock().unwrap().as_slice(),
+            &["tool execution failed".to_string()]
+        );
+        assert!(console_lines.lock().unwrap().is_empty());
+
+        recorder.unsubscribe_log_records();
+        create_logger("harness.tool-loop").error("after unsubscribe", None);
+        assert_eq!(displayed.lock().unwrap().len(), 1);
+        assert_eq!(
+            console_lines.lock().unwrap().as_slice(),
+            &["[eve:harness.tool-loop] after unsubscribe".to_string()]
+        );
+
+        // adam's dev log is a shared, timestamp-prefixed transcript rather than eve's exclusive
+        // pure-JSONL file (see the module doc), so the structured record is checked as a
+        // substring of its line rather than by parsing the whole line as JSON.
+        let log = std::fs::read_to_string(supervisor_log_path(dir.path())).expect("log");
+        assert!(log.contains(r#""source":"log""#), "{log}");
+        assert!(log.contains(r#""level":"error""#), "{log}");
+        assert!(log.contains(r#""namespace":"harness.tool-loop""#), "{log}");
+        assert!(
+            log.contains(r#""message":"tool execution failed""#),
+            "{log}"
+        );
+        assert!(
+            log.contains(r#""fields":{"toolName":"always_fail"}"#),
+            "{log}"
+        );
+        assert!(
+            !log.contains("after unsubscribe"),
+            "the unsubscribed record must not be persisted: {log}"
+        );
+    }
+
+    /// eve: "accumulates session stats and reports them into the dump".
     #[test]
     fn appends_records_to_the_dev_log_and_reports_accumulated_stats() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -140,9 +265,11 @@ mod tests {
         });
         recorder.record_prompt();
         recorder.record_step_usage(Some(100), Some(20));
-        recorder.record_step_usage(Some(40), None);
+        recorder.record_step_usage(Some(40), Some(5));
+        recorder.record_step_usage(None, None);
         recorder.record_tool_call("bash");
         recorder.record_tool_call("bash");
+        recorder.record_tool_call("weather");
         recorder.record_subagent_dispatch("sub-1");
         recorder.record_subagent_dispatch("sub-1");
         recorder.report_stats();
@@ -159,8 +286,8 @@ mod tests {
             serde_json::json!({
                 "prompts": 1,
                 "inputTokens": 140,
-                "outputTokens": 20,
-                "toolCalls": {"bash": 2},
+                "outputTokens": 25,
+                "toolCalls": {"bash": 2, "weather": 1},
                 "subagents": 1,
             })
         );

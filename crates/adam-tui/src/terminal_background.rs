@@ -97,16 +97,68 @@ mod tests {
         );
     }
 
+    /// eve: "parses the common 16-bit-per-channel reply".
+    #[test]
+    fn parses_the_common_16_bit_per_channel_reply() {
+        assert_eq!(
+            parse_background_color_reply("11;rgb:1e1e/2a2a/3b3b"),
+            Some(RgbColor {
+                r: 30,
+                g: 42,
+                b: 59
+            })
+        );
+        assert_eq!(
+            parse_background_color_reply("11;rgb:0000/0000/0000"),
+            Some(RgbColor { r: 0, g: 0, b: 0 })
+        );
+        assert_eq!(
+            parse_background_color_reply("11;rgb:ffff/ffff/ffff"),
+            Some(RgbColor {
+                r: 255,
+                g: 255,
+                b: 255
+            })
+        );
+    }
+
+    /// eve: "scales each channel by its own hex width".
     #[test]
     fn scales_each_channel_by_its_own_width() {
         assert_eq!(
-            parse_background_color_reply("  11;rgb:f/80/1e1e  "),
+            parse_background_color_reply("11;rgb:ff/ff/ff"),
             Some(RgbColor {
                 r: 255,
-                g: 128,
-                b: 30
+                g: 255,
+                b: 255
             })
         );
+        assert_eq!(
+            parse_background_color_reply("11;rgb:f/f/f"),
+            Some(RgbColor {
+                r: 255,
+                g: 255,
+                b: 255
+            })
+        );
+        assert_eq!(
+            parse_background_color_reply("11;rgb:8/80/800"),
+            Some(RgbColor {
+                r: 136,
+                g: 128,
+                b: 128
+            })
+        );
+    }
+
+    /// eve: "rejects anything that is not an OSC 11 rgb reply".
+    #[test]
+    fn rejects_anything_that_is_not_an_osc_11_rgb_reply() {
+        assert_eq!(parse_background_color_reply("10;rgb:0000/0000/0000"), None);
+        assert_eq!(parse_background_color_reply("11;?"), None);
+        assert_eq!(parse_background_color_reply("11;rgb:zz/zz/zz"), None);
+        assert_eq!(parse_background_color_reply("11;rgb:00000/0000/0000"), None);
+        assert_eq!(parse_background_color_reply(""), None);
     }
 
     #[test]
