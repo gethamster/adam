@@ -1719,6 +1719,7 @@ dependencies = [
 name = "adam-workflow"
 version = "0.1.0"
 dependencies = [
+ "adam-definitions",
  "adam-protocol",
  "bytes",
  "chrono",

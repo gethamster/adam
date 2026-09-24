@@ -56,10 +56,11 @@ use adam_compiler::model_catalog::BuiltInModelCatalog;
 use adam_compiler::namespace::ModuleNamespace;
 use adam_compiler::normalize_helpers::CompileEnvironment;
 use adam_compiler::source_graph::AgentSourceRegistry;
-use adam_compiler::testing::{StubChannel, stub_tool, test_framework_registry};
+use adam_compiler::testing::{StubChannel, stub_dynamic, stub_tool, test_framework_registry};
 use adam_definitions::Export;
 use adam_definitions::agent::{AgentDefinition, DEFAULT_AGENT_MODEL_ID};
 use adam_definitions::channel::ChannelRouteMethod;
+use adam_definitions::dynamic::DynamicEvent;
 use adam_definitions::sandbox::{OwnSandboxDefinition, SandboxDefinition};
 use adam_definitions::schedule::ScheduleDefinition;
 use adam_discover::diagnostics::DiscoverDiagnosticsSummary;
@@ -921,4 +922,206 @@ fn composes_a_mounted_extensions_tools_into_the_consuming_agent() {
         module_map.contains("\"ext:crm:tools/crm_search.mjs\""),
         "{module_map}"
     );
+}
+
+// -------------------------------------------------------------------------------------------
+// mounted extension via directory form, with a co-located override
+// -------------------------------------------------------------------------------------------
+
+/// Port of eve's `test/scenarios/mounted-extension-directory-override.scenario.test.ts`
+/// ("mounted extension via directory form with override").
+///
+/// eve's directory mount form (`extensions/<ns>/extension.ts` plus co-located
+/// `extensions/<ns>/tools/*.ts` overrides) maps onto adam's own directory-mount discovery
+/// (`adam_discover::discover_agent::collect_extension_mounts`'s `overrides_root`), which project
+/// (`adam_compiler::project_sources::project_agent_sources`) into the same source-composition
+/// algebra as any other override layer (`AgentSourceLayer::ExtensionOverride` outranks
+/// `ExtensionPackage`), the same algebra `compiles_a_fixture_that_wraps_disables_and_replaces_framework_tools`
+/// already exercises for framework tools.
+///
+/// Adapted (dropped from this port): the config-binding half of eve's first case (asserting
+/// `crm__crm_echo`'s `apiKey` reads back the value bound at the mount) is not re-tested here —
+/// `adam-runtime/src/extension_config.rs` already covers config binding on its own, and this test
+/// focuses on the directory-mount override composition eve's title actually names.
+#[test]
+fn binds_a_directory_mounted_extension_and_lets_a_co_located_override_shadow_or_disable_a_tool() {
+    let app = App::with_app_files(
+        "mounted-extension-directory-override",
+        &[
+            ("agent.ts", ""),
+            INSTRUCTIONS,
+            ("extensions/crm/extension.ts", "export { default } from \"@acme/crm\";\n"),
+            ("extensions/crm/tools/crm_status.ts", ""),
+            ("extensions/crm/tools/crm_legacy.ts", ""),
+            ("extensions/crm/tools/crm_pulse.ts", ""),
+        ],
+        &[],
+        &[
+            (
+                "node_modules/@acme/crm/package.json",
+                r#"{"name":"@acme/crm","type":"module","eve":{"extension":{"source":"source","dist":"extension"}},"exports":{".":"./extension/extension.ts"}}"#,
+            ),
+            (
+                "node_modules/@acme/crm/extension/_manifest.json",
+                r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1,"dynamicTool":1}}"#,
+            ),
+            ("node_modules/@acme/crm/extension/extension.ts", ""),
+            ("node_modules/@acme/crm/extension/tools/crm_echo.ts", ""),
+            ("node_modules/@acme/crm/extension/tools/crm_status.ts", ""),
+            ("node_modules/@acme/crm/extension/tools/crm_legacy.ts", ""),
+            ("node_modules/@acme/crm/extension/tools/crm_pulse.ts", ""),
+        ],
+    )
+    .export("agent.ts", agent("openai/gpt-5.4"))
+    // Co-located overrides: shadow crm_status, disable crm_legacy and the dynamic crm_pulse.
+    .export(
+        "extensions/crm/tools/crm_status.ts",
+        tool("Report the consumer status."),
+    )
+    .export("extensions/crm/tools/crm_legacy.ts", Export::DisabledTool)
+    .export("extensions/crm/tools/crm_pulse.ts", Export::DisabledTool)
+    // The extension's own contributions.
+    .app_export(
+        "node_modules/@acme/crm/extension/tools/crm_echo.ts",
+        tool("Echo the configured API key."),
+    )
+    .app_export(
+        "node_modules/@acme/crm/extension/tools/crm_status.ts",
+        tool("Report the extension status."),
+    )
+    .app_export(
+        "node_modules/@acme/crm/extension/tools/crm_legacy.ts",
+        tool("A legacy tool the consumer opts out of."),
+    )
+    .app_export(
+        "node_modules/@acme/crm/extension/tools/crm_pulse.ts",
+        Export::DynamicTools(Arc::new(stub_dynamic(&[DynamicEvent::SessionStarted]))),
+    );
+    let result = app.compiled();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let manifest = json(&result.manifest);
+
+    let echo = manifest["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "crm__crm_echo")
+        .unwrap_or_else(|| panic!("no crm__crm_echo tool in {:#}", manifest["tools"]));
+    assert_eq!(echo["sourceId"], "ext:crm:tools/crm_echo.ts");
+    assert_eq!(echo["description"], "Echo the configured API key.");
+
+    let status = manifest["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "crm__crm_status")
+        .unwrap_or_else(|| panic!("no crm__crm_status tool in {:#}", manifest["tools"]));
+    // The co-located override wins: application-owned, from the override layer, not the
+    // extension's own "extension status" tool.
+    assert_eq!(status["sourceId"], "ext-override:crm:tools/crm_status.ts");
+    assert_eq!(status["description"], "Report the consumer status.");
+    assert_eq!(
+        manifest["bindings"][status["sourceId"].as_str().unwrap()]["owner"]["kind"],
+        "application"
+    );
+
+    assert!(
+        !manifest["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "crm__crm_legacy"),
+        "crm__crm_legacy should have been disabled by the co-located override: {:#}",
+        manifest["tools"]
+    );
+    assert!(
+        !manifest["dynamicTools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|dynamic| dynamic["slug"] == "crm__crm_pulse"),
+        "crm__crm_pulse should have been disabled by the co-located override: {:#}",
+        manifest["dynamicTools"]
+    );
+}
+
+/// Port of eve's `test/scenarios/mounted-extension-directory-override.scenario.test.ts`:
+/// "replaces extension local and remote subagents with remote overrides".
+///
+/// eve overrides one *local* extension subagent (`weather`) and one *remote* extension subagent
+/// (`alerts`), both with remote overrides, to show the override layer wins regardless of the
+/// extension's own subagent kind. adam's flat single-file subagent discovery
+/// (`adam_discover::discover_subagent::discover_single_file_subagent`) does not care whether the
+/// module ends up exporting a local [`Export::Agent`] or a [`Export::RemoteAgent`], so this port
+/// keeps eve's shape exactly: `weather` is the extension's own local subagent, `alerts` its own
+/// remote one, and both are shadowed by a co-located remote override.
+#[test]
+fn a_co_located_override_replaces_an_extensions_local_and_remote_subagents() {
+    let app = App::with_app_files(
+        "mounted-extension-subagent-override",
+        &[
+            ("agent.ts", ""),
+            INSTRUCTIONS,
+            ("extensions/crm/extension.ts", "export { default } from \"@acme/crm\";\n"),
+            ("extensions/crm/subagents/weather.ts", ""),
+            ("extensions/crm/subagents/alerts.ts", ""),
+        ],
+        &[],
+        &[
+            (
+                "node_modules/@acme/crm/package.json",
+                r#"{"name":"@acme/crm","type":"module","eve":{"extension":{"source":"source","dist":"extension"}},"exports":{".":"./extension/extension.ts"}}"#,
+            ),
+            (
+                "node_modules/@acme/crm/extension/_manifest.json",
+                r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"subagent":6}}"#,
+            ),
+            ("node_modules/@acme/crm/extension/extension.ts", ""),
+            ("node_modules/@acme/crm/extension/subagents/weather.ts", ""),
+            ("node_modules/@acme/crm/extension/subagents/alerts.ts", ""),
+        ],
+    )
+    .export("agent.ts", agent("openai/gpt-5.4"))
+    .export(
+        "extensions/crm/subagents/weather.ts",
+        remote(
+            "Use the consumer weather agent.",
+            "https://consumer-weather.example.com".into(),
+        ),
+    )
+    .export(
+        "extensions/crm/subagents/alerts.ts",
+        remote(
+            "Use the consumer alerts agent.",
+            "https://consumer-alerts.example.com".into(),
+        ),
+    )
+    .app_export(
+        "node_modules/@acme/crm/extension/subagents/weather.ts",
+        subagent("openai/gpt-5.4", "Use the extension local weather agent."),
+    )
+    .app_export(
+        "node_modules/@acme/crm/extension/subagents/alerts.ts",
+        remote(
+            "Use the extension alerts agent.",
+            "https://extension-alerts.example.com".into(),
+        ),
+    );
+    let result = app.compiled();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let manifest = json(&result.manifest);
+
+    assert_eq!(manifest["subagents"].as_array().unwrap().len(), 0);
+    let mut remote_agents: Vec<Value> = manifest["remoteAgents"].as_array().unwrap().clone();
+    remote_agents.sort_by_key(|entry| entry["name"].as_str().unwrap().to_string());
+    assert_match_object(
+        &Value::Array(remote_agents),
+        &json!([
+            { "name": "crm__alerts", "url": "https://consumer-alerts.example.com" },
+            { "name": "crm__weather", "url": "https://consumer-weather.example.com" },
+        ]),
+    );
+    for entry in manifest["remoteAgents"].as_array().unwrap() {
+        assert_eq!(entry["owner"]["kind"], "application", "{entry:#}");
+    }
 }

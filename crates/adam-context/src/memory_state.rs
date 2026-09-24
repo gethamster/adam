@@ -865,6 +865,39 @@ mod tests {
         assert_eq!(cleared, expected);
     }
 
+    /// (`shared/memory-state.test.ts`) "canonicalizes private records independently".
+    #[test]
+    fn canonicalizes_private_records_independently() {
+        let mut result = recall(
+            "canonical_1",
+            vec![recall_message("old", Some("key"))],
+            &[],
+            None,
+            one("user_1"),
+            MemoryVisibility::Scope,
+        )
+        .unwrap();
+        result = recall(
+            "canonical_2",
+            vec![
+                recall_message("new", Some("key")),
+                recall_message("note", None),
+            ],
+            &result.history,
+            Some(&result.state),
+            one("user_1"),
+            MemoryVisibility::Scope,
+        )
+        .unwrap();
+        let ordinary = ModelMessage::assistant_text("ordinary");
+        let mut messages = result.history.clone();
+        messages.push(ordinary.clone());
+        let canonical = canonicalize_memory_records(&messages).unwrap();
+
+        assert_eq!(canonical.memory.len(), 2);
+        assert_eq!(canonical.ordinary, vec![ordinary]);
+    }
+
     #[test]
     fn rehydrates_the_internal_lock_from_the_lean_projection() {
         let original = lock_scope(one("user_1"), MemoryVisibility::Scope).unwrap();

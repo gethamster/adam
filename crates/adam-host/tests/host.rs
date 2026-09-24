@@ -219,6 +219,17 @@ async fn test_state(
     preflight: Vec<CompiledChannelPreflightDefinition>,
     mode: HostMode,
 ) -> Arc<AppState> {
+    test_state_with_manifest(test_manifest(), extra_channels, preflight, mode).await
+}
+
+/// Same as [`test_state`], but for a case that needs to author its own manifest (e.g. compiled
+/// schedules) instead of the minimal empty one.
+async fn test_state_with_manifest(
+    manifest: Arc<CompiledAgentManifest>,
+    extra_channels: Vec<ResolvedChannelDefinition>,
+    preflight: Vec<CompiledChannelPreflightDefinition>,
+    mode: HostMode,
+) -> Arc<AppState> {
     let runtime: SharedRuntime = Arc::new(FakeRuntime::default());
     let mut all_channels =
         resolve_bare_channel("eve", eve_channel(EveChannelInput::new(vec![no_auth()])));
@@ -238,7 +249,7 @@ async fn test_state(
     )
     .with_mode(mode);
     Arc::new(AppState {
-        manifest: test_manifest(),
+        manifest,
         module_map: Arc::new(CompiledModuleMap::default()),
         all_channels,
         preflight,
@@ -522,6 +533,69 @@ async fn dev_routes_are_mounted_only_in_development() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+/// Port of eve's `dev-server-apps.scenario.test.ts`: "dispatches an authored schedule through the
+/// dev route on its generation" — a real registered markdown schedule dispatches and reports
+/// exactly the one session `FakeRuntime` starts for it, and an unknown id still 404s.
+#[tokio::test]
+async fn dev_schedule_dispatch_route_fires_a_registered_schedule_by_id() {
+    use adam_compiler::manifest::{CompiledScheduleDefinition, CompiledScheduleSourceKind};
+
+    let mut manifest = (*test_manifest()).clone();
+    manifest.node.resources.schedules = vec![CompiledScheduleDefinition {
+        cron: "0 9 * * 1".into(),
+        has_run: false,
+        logical_path: "schedules/heartbeat.md".into(),
+        name: "heartbeat".into(),
+        source_id: "schedules/heartbeat.md".into(),
+        source_kind: CompiledScheduleSourceKind::Markdown,
+        markdown: Some("Send the heartbeat.".into()),
+        owner: None,
+    }];
+    let state = test_state_with_manifest(
+        Arc::new(manifest),
+        Vec::new(),
+        Vec::new(),
+        HostMode::Development,
+    )
+    .await;
+    let router = adam_host::dispatch::mount(state);
+
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/eve/v1/dev/schedules/heartbeat")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["scheduleId"], "heartbeat");
+    assert_eq!(
+        json["sessionIds"]
+            .as_array()
+            .expect("sessionIds array")
+            .len(),
+        1
+    );
+
+    let unknown = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/eve/v1/dev/schedules/missing")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
