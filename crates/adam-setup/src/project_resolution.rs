@@ -5,6 +5,11 @@
 //! project's production alias. adam reads `adam.toml [deploy]`
 //! ([`crate::deploy::config`]) and, when a driver is available, asks the target
 //! for its live URL. The on-disk link is the single source of truth either way.
+//!
+//! adapted (eve's `projectReferenceFromEnvironment` reads a `VERCEL_ORG_ID`/
+//! `VERCEL_PROJECT_ID` env-var pair; adam's link never comes from Vercel
+//! env vars, only from `adam.toml [deploy]` on disk): "parses a complete
+//! owner and project pair"; "rejects incomplete and empty pairs".
 
 use std::path::Path;
 use std::sync::Arc;

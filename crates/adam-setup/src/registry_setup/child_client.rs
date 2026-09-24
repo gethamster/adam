@@ -1,5 +1,6 @@
 //! Hands a driven setup's terminal result to its parent process instead of
-//! printing it (eve `createRegistrySetupClient`).
+//! printing it (eve `setup/registry-setup-client.ts`'s
+//! `createRegistrySetupClient`).
 //!
 //! eve's client also swaps in a prompter that forwards every render call
 //! (`intro`/`log`/`note`/`select`/...) to the parent over Node's
@@ -12,6 +13,15 @@
 //! completed/cancelled/blocked outcome. This module lets that outcome travel
 //! as the wire's `result` message instead of the plain headless NDJSON event
 //! [`crate::setup_answers::blocked_event_for`] would otherwise print.
+//!
+//! adapted: "disconnects the IPC channel after reporting a terminal outcome"
+//! (adam has no `child_process` IPC channel to disconnect, per above);
+//! "reports only the first terminal outcome" is structurally guaranteed
+//! rather than explicitly guarded — `adam-cli`'s `bridge.rs`
+//! (`integration_setup`) produces `outcome` as a single `Result` from one
+//! `await`, matched into exactly one of completed/cancelled/failed and
+//! reported once, so there is no stateful client object that could receive a
+//! second terminal call the way eve's can.
 
 use crate::env::Env;
 use crate::error::SetupError;
@@ -95,7 +105,9 @@ mod tests {
 
     /// Ports eve `integration-setup.test.ts` "leaves blocked event ownership
     /// to the parent setup process"'s outcome-shape half; the CLI wiring half
-    /// is `adam-cli`'s `bridge.rs` tests.
+    /// is `adam-cli`'s `bridge.rs` tests. Also the outcome-shape half of
+    /// `registry-setup-client.test.ts`'s "reports expected setup blockers
+    /// separately from failures".
     #[test]
     fn a_required_question_with_no_answer_reports_as_blocked() {
         let error = SetupError::InteractionRequired(Box::new(mode_question()));
