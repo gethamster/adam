@@ -320,7 +320,13 @@ mod tests {
         (store.clone(), ModelSecrets::new(store))
     }
 
-    /// "stores only refresh credentials, keeping large access tokens in memory"
+    /// "stores only refresh credentials, keeping large access tokens in memory". Also the
+    /// storage-format half of `internal/model-auth/development-broker-session.integration.test.ts`'s
+    /// "shares the access token returned by OAuth without refreshing it in the runtime" (the
+    /// persisted secret never carries the access token, only the refresh token/team; the other
+    /// half -- workers reading a live host session over the loopback broker without restarting --
+    /// is `model_auth_development_broker.rs`'s
+    /// `reads_current_host_credentials_and_teams_without_restarting_workers`).
     #[tokio::test]
     async fn stores_only_refresh_credentials_keeping_large_access_tokens_in_memory() {
         let (store, secrets) = secrets();

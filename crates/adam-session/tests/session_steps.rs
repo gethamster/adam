@@ -843,16 +843,41 @@ mod resume {
 }
 
 mod inbox {
-    //! `execution/session-inbox/inbox.test.ts`
+    //! `execution/session-inbox/inbox.test.ts`, plus
+    //! `execution/session-inbox/inbox.integration.test.ts`.
     //!
     //! eve feeds scripted reads into mocked hooks; here each case is a real owner run whose body
     //! claims real hooks, parks on the inbox, and reads what the test resumes onto those hooks
     //! through the engine. eve's always-running per-hook pump is `SessionInbox::with_pump` here
     //! (the session program runs its whole loop under it), so the observer and interrupt cases
     //! run their waits under the pump instead of on a bare promise.
+    //!
+    //! `inbox.integration.test.ts` runs the same `SessionInbox` mechanism through eve's own
+    //! testing workflows (`sessionCommandInboxWorkflow`, `sessionHookPumpWorkflow`); adam has no
+    //! separate testing-workflow module since every case here already runs against the real
+    //! engine, not a mock. Two of its four cases are already exercised, hand-checked below:
+    //! - "keeps every claimed continuation address active" ~
+    //!   [`keeps_every_continuation_alias_active_after_later_claims`]: same claim-stays-active-
+    //!   after-a-later-claim and dispose-releases-every-alias behavior, with a different message
+    //!   count/order and an added claim/dispose assertion eve's case does not make. eve claims its
+    //!   replacement token after starting a `next()` wait rather than before; adam's `next()` pump
+    //!   loop re-reads `sources` every iteration, so claiming eagerly (as this test does) exercises
+    //!   the same "claim during an outstanding wait" path with no ordering-sensitive branch to miss.
+    //! - "accepts commands alternately through the stable ID and channel aliases" ~
+    //!   [`multiplexes_the_stable_session_inbox_and_continuation_alias`]: same stable/alias
+    //!   multiplexing. eve's case also exercises its own testing workflow's `"deliver"` (batch)
+    //!   decoding, which is a session-admission-layer concern (`session/admission.rs`,
+    //!   `session_inbox::protocol`) tested separately, not part of `SessionInbox` itself.
+    //!
+    //! The other two are ported fresh below: "stamps the public session id onto every inbox hook"
+    //! and "pumps a burst across aliases while the owner waits on an independent hook". Both keep
+    //! this file's convention of reading back the full envelope (`send(..)`'s `{kind, payload}`
+    //! shape) rather than eve's testing workflow, which unwraps `payload.message` for its own
+    //! return value.
 
     use super::*;
     use adam_protocol::JsonValue;
+    use adam_protocol::inbox::SESSION_INBOX_SESSION_ID_METADATA_KEY;
     use adam_session::error::SessionError;
     use adam_workflow::executor::ExecutionOutcome;
 
@@ -1609,5 +1634,95 @@ mod inbox {
                 send("after reclaim"),
             ])
         );
+    }
+
+    /// Ports "stamps the public session id onto every inbox hook"
+    /// (`execution/session-inbox/inbox.integration.test.ts`).
+    #[tokio::test]
+    async fn stamps_the_public_session_id_onto_every_inbox_hook() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, _| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("channel")
+                .await
+                .map_err(session_error)?;
+            let first = read(&inbox).await?;
+            inbox.dispose();
+            Ok(first)
+        })
+        .await;
+        for token in ["stable", "channel"] {
+            let hook = world
+                .engine
+                .get_hook_by_token(&session_inbox_hook_token(token))
+                .await
+                .expect("claimed hook exists");
+            assert_eq!(
+                hook.metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get(SESSION_INBOX_SESSION_ID_METADATA_KEY)),
+                Some(&json!("session-1")),
+                "hook {token}"
+            );
+        }
+        deliver(&world, "stable", send("done")).await;
+        finish(&world, &owner).await;
+    }
+
+    /// Ports "pumps a burst across aliases while the owner waits on an independent hook"
+    /// (`execution/session-inbox/inbox.integration.test.ts`).
+    #[tokio::test]
+    async fn pumps_a_burst_across_aliases_while_the_owner_waits_on_an_independent_hook() {
+        let world = world();
+        let owner = start_owner(&world, "owner-1", |inbox, ctx| async move {
+            inbox
+                .claim_session_hook("stable")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("first")
+                .await
+                .map_err(session_error)?;
+            inbox
+                .claim_session_hook("second")
+                .await
+                .map_err(session_error)?;
+            let release = ctx.create_hook(adam_workflow::HookOptions {
+                token: Some("pump:release".to_string()),
+                ..Default::default()
+            });
+            // Waits on an address the inbox never claimed, while `with_pump` keeps draining the
+            // claimed aliases in the background — eve's `sessionHookPumpWorkflow`.
+            inbox.with_pump(release.next()).await?;
+            release.dispose();
+            let mut messages = Vec::new();
+            for _ in 0..6 {
+                messages.push(read(&inbox).await?);
+            }
+            inbox.dispose();
+            Ok(json!(messages))
+        })
+        .await;
+        for token in ["stable", "first", "second"] {
+            assert!(is_claimed(&world, token).await, "{token} is claimed");
+        }
+        let messages: Vec<JsonValue> = ["one", "two", "three", "four", "five", "six"]
+            .into_iter()
+            .map(send)
+            .collect();
+        let tokens = ["stable", "first", "second"];
+        for (index, message) in messages.iter().enumerate() {
+            deliver(&world, tokens[index % tokens.len()], message.clone()).await;
+        }
+        world
+            .engine
+            .resume_hook("pump:release", JsonValue::Null)
+            .await
+            .expect("release the independent hook");
+        assert_eq!(finish(&world, &owner).await, json!(messages));
     }
 }

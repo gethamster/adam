@@ -157,6 +157,13 @@ mod tests {
         ObjectStoreBackend::new(Arc::new(InMemory::new()), None).unwrap()
     }
 
+    /// Behavioral port of eve's "reads private uncached Markdown by stable pathname" and
+    /// "creates and conditionally replaces deterministic private objects": adam has no Vercel
+    /// Blob dependency (see this module's doc), so the exact Vercel Blob SDK call-shape
+    /// assertions (`access: "private"`, `useCache: false`, `addRandomSuffix: false`,
+    /// `oidcToken`/`storeId`/`token` passthrough) are not portable and are adapted; the read/
+    /// conditional-replace/deterministic-pathname behavior they exist to prove is ported here
+    /// against `object_store`'s equivalent conditional-write API.
     #[tokio::test]
     async fn reads_and_conditionally_replaces_isolated_documents() {
         let backend = backend();
@@ -179,6 +186,16 @@ mod tests {
             })
             .await
             .unwrap();
+        let read_back = backend
+            .read(MemoryDocumentReadInput {
+                key: "a".into(),
+                signal: signal(),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_back.content, "first");
+        assert_eq!(read_back.version, first.version);
         let second = backend
             .write(MemoryDocumentWriteInput {
                 key: "a".into(),
@@ -191,6 +208,10 @@ mod tests {
         assert_ne!(first.version, second.version);
     }
 
+    /// Behavioral port of eve's "normalizes conditional and duplicate-create failures", adapted
+    /// the same way as `reads_and_conditionally_replaces_isolated_documents` above (the
+    /// `BlobPreconditionFailedError`/generic-"already exists" distinction eve normalizes doesn't
+    /// apply here: `object_store`'s `PutMode` already reports both as one conflict kind).
     #[tokio::test]
     async fn rejects_stale_and_duplicate_create_writes() {
         let backend = backend();
@@ -225,6 +246,7 @@ mod tests {
         assert!(stale.unwrap_err().is_conflict());
     }
 
+    /// "rejects an empty object prefix"
     #[test]
     fn rejects_an_empty_object_prefix() {
         assert!(ObjectStoreBackend::new(Arc::new(InMemory::new()), Some("///".into())).is_err());
