@@ -29,6 +29,19 @@
 //! authored module and imported elsewhere, matching eve's whole-tree scan — looking via
 //! [`crate::ast_scan`] for a `context_key!(...)` invocation.
 //!
+//! eve `internal/nitro/host/extension-state-usage.integration.test.ts` parity: `returns false for
+//! a tree without state` is `tests::returns_false_for_a_tree_without_state` below; `ignores an
+//! imported defineState that is never called` is
+//! `ast_scan::tests::ignores_an_imported_macro_path_that_is_never_invoked`. The other six
+//! cases — `detects a direct aliased import`, `detects usage through a local re-export barrel`,
+//! `detects usage through an aliased multi-hop barrel chain`, `` detects usage through an `export
+//! *` barrel and a namespace import ``, `detects an import-then-re-export barrel`, and `ignores an
+//! unrelated local function named defineState` — are adapted, not ported: they all exercise eve's
+//! ECMAScript import/export barrel resolution (aliased imports, re-export chains, `export *`,
+//! namespace imports, value-level name shadowing), which has no Rust equivalent here by design —
+//! see [`crate::ast_scan`]'s module doc for why adam's macro-name matching deliberately does not
+//! attempt that kind of origin resolution.
+//!
 //! "config" is detected by checking whether `adam-extension.schema.json` exists next to the
 //! extension crate's `Cargo.toml` — the exact file `adam-build`'s `extension_with()` already reads
 //! (`crates/adam-build/src/lib.rs`'s `config_schema = read_optional(&manifest_dir.join(
