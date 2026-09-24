@@ -5,8 +5,21 @@
 //! module doc): adam offers ChatGPT, Claude, the `AI_GATEWAY_API_KEY` rung and
 //! "Other providers". Each test quotes the eve title it ports; eve's
 //! `ai-gateway-project` assertions map onto the key rung where the case is
-//! about the current-provider marking rather than the project itself. The
-//! Vercel link/auth cases are recorded as adapted in `docs/TEST-PARITY.md`.
+//! about the current-provider marking rather than the project itself.
+//!
+//! The following eve titles are **adapted**: they exercise the Vercel
+//! project-link rung and its auth/link recovery loop, which adam does not
+//! have at all.
+//!
+//! - "selects an available linked project without opening the link flow"
+//! - "keeps a transiently unavailable project selectable for retry"
+//! - "keeps a declined login recoverable from the project row"
+//! - "repairs a missing CLI and login in place before linking"
+//! - "repairs a link-time Vercel capability and resumes the same link"
+//! - "preserves cancellation from the project link flow"
+//! - "returns the committed key when interruption races the env write"
+//!   (adam's env write has no await point after it starts that observes the
+//!   signal, so the race cannot be staged)
 
 use std::sync::Mutex;
 

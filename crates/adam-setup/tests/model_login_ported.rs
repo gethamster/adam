@@ -3,10 +3,26 @@
 //! adam's `/login` offers eve's `chatgpt`, `ai-gateway-key`, `openai` and
 //! `anthropic` connections plus the Claude subscription
 //! (`crate::flows::model_login_connection`'s module doc); eve's `vercel`
-//! account connection is adapted. Each test quotes the eve title it ports;
-//! cases about the Vercel CLI team, Gateway catalog overlap, eve model helpers
-//! and runtime activation have no adam counterpart and are recorded as adapted
-//! in `docs/TEST-PARITY.md`.
+//! account connection is adapted. Each test quotes the eve title it ports.
+//!
+//! The following eve titles are **adapted**: `run_model_login`
+//! (`crate::flows::model_login`'s module doc) does not port eve's
+//! `applyConnection` authored-model rewrite/activation step or any Vercel
+//! CLI/team machinery, so these cases have no adam counterpart:
+//!
+//! - "selects Grok when switching from ChatGPT to %s" (authored-model rewrite)
+//! - "reuses the CLI team without any prompts or project linking" (Vercel CLI team)
+//! - "opens login without warning when a saved Vercel session belongs to another client" (Vercel session)
+//! - "asks for an available model if the preferred model is unavailable" (authored-model rewrite)
+//! - "preserves the project's team when the CLI has switched teams" (Vercel CLI team)
+//! - "does not mistake a foreign %s model for an eve helper" (authored-model rewrite)
+//! - "preserves an explicitly authored eve helper's compatible custom model" (authored-model rewrite)
+//! - "reuses CLI validation and source inspection exactly once" (Vercel CLI + authored-model rewrite)
+//! - "retains %s models from automatic credential validation" (authored-model rewrite)
+//! - "overlaps Gateway catalog loading with OAuth and does not validate the returned team again" (Vercel OAuth + Gateway catalog)
+//! - "waits for a single runtime activation before reporting a changed connection ready" (runtime activation)
+//! - "does not save a connection when an overlapping catalog request fails" (Gateway catalog)
+//! - "changes teams without recompiling an unchanged Gateway model" (Vercel team)
 
 use std::path::Path;
 
