@@ -59,6 +59,13 @@ pub enum VercelStatusEffect {
 /// The project-identity probe seam (eve's `detectProjectIdentity`,
 /// `#setup/project-resolution.js`). Never fails — an unlinked directory or a `vercel` CLI failure
 /// both resolve to `None`/a fallback identity rather than an error, matching eve's contract.
+///
+/// Adapted: eve's test "keeps the last identity when a probe throws" exercises a defensive
+/// `catch` for a hypothetical future `detectProjectIdentity` rejection (its own comment: "never
+/// throws today; if a future change does, keep the last known identity"). This trait's signature
+/// returns `Option<ProjectIdentity>`, not a `Result`, so that failure mode is excluded by the type
+/// system rather than tested at the tracker's call site — there is no way to construct a
+/// `ProjectIdentityDetector` impl that fails, so the case has no adam equivalent to port.
 pub trait ProjectIdentityDetector: Send + Sync {
     /// Detects the project linked at `app_root`.
     ///
@@ -362,6 +369,88 @@ mod tests {
             snapshots.lock().unwrap().as_slice(),
             &[VercelStatusSnapshot {
                 identity: Some(identity("my-agent")),
+                model_team_slug: None
+            }]
+        );
+    }
+
+    /// eve: "emits the resolved identity after a refresh".
+    #[tokio::test]
+    async fn emits_the_resolved_identity_after_a_refresh() {
+        let (snapshots, on_change) = collect();
+        let tracker = create_vercel_status_tracker(VercelStatusTrackerOptions {
+            app_root: "/app".into(),
+            on_change,
+            detect_identity: Arc::new(FnDetector(
+                |_root, _signal| -> RemoteFuture<'static, Option<ProjectIdentity>> {
+                    Box::pin(async { Some(identity("my-agent")) })
+                },
+            )),
+            resolve_team_slug: no_slug(),
+        });
+
+        tracker.refresh_identity();
+        settled().await;
+
+        assert_eq!(
+            snapshots.lock().unwrap().as_slice(),
+            &[VercelStatusSnapshot {
+                identity: Some(identity("my-agent")),
+                model_team_slug: None
+            }]
+        );
+        assert_eq!(
+            tracker.current(),
+            VercelStatusSnapshot {
+                identity: Some(identity("my-agent")),
+                model_team_slug: None
+            }
+        );
+    }
+
+    /// eve: "discards a stale probe that loses the race to a newer refresh".
+    #[tokio::test]
+    async fn discards_a_stale_probe_that_loses_the_race_to_a_newer_refresh() {
+        let (snapshots, on_change) = collect();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let release_rx = Arc::new(StdMutex::new(Some(release_rx)));
+        let probe = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let probe_for_closure = Arc::clone(&probe);
+        let release_rx_for_closure = Arc::clone(&release_rx);
+        let tracker = create_vercel_status_tracker(VercelStatusTrackerOptions {
+            app_root: "/app".into(),
+            on_change,
+            detect_identity: Arc::new(FnDetector(
+                move |_root, _signal| -> RemoteFuture<'static, Option<ProjectIdentity>> {
+                    let attempt = probe_for_closure.fetch_add(1, Ordering::SeqCst) + 1;
+                    if attempt == 1 {
+                        let rx = release_rx_for_closure
+                            .lock()
+                            .unwrap()
+                            .take()
+                            .expect("first probe should only start once");
+                        Box::pin(async move {
+                            let _ = rx.await;
+                            Some(identity("stale"))
+                        })
+                    } else {
+                        Box::pin(async { Some(identity("newer")) })
+                    }
+                },
+            )),
+            resolve_team_slug: no_slug(),
+        });
+
+        tracker.refresh_identity();
+        tracker.refresh_identity();
+        settled().await;
+        let _ = release_tx.send(());
+        settled().await;
+
+        assert_eq!(
+            snapshots.lock().unwrap().as_slice(),
+            &[VercelStatusSnapshot {
+                identity: Some(identity("newer")),
                 model_team_slug: None
             }]
         );

@@ -171,6 +171,7 @@ mod tests {
         })
     }
 
+    /// eve: "prefers an explicit --name over both".
     #[test]
     fn explicit_name_wins() {
         assert_eq!(
@@ -183,6 +184,7 @@ mod tests {
         );
     }
 
+    /// eve: "uses the remote host when connecting to a URL".
     #[test]
     fn remote_titles_use_the_url_host() {
         assert_eq!(
@@ -196,6 +198,7 @@ mod tests {
         assert_eq!(resolve_tui_title(None, &remote("not a url")), None);
     }
 
+    /// eve: "humanizes the app folder name for a local server".
     #[test]
     fn local_titles_humanize_the_folder() {
         assert_eq!(

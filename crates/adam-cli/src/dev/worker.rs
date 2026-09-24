@@ -7,6 +7,16 @@
 //! arrangement as `adam-evals`' `spawn.rs`). Because the group is not the terminal's foreground
 //! group, a terminal `Ctrl-C` no longer reaches the worker directly: the supervisor handles
 //! `SIGINT`/`SIGTERM`/`SIGHUP` and drains it ([`super::run`]).
+//!
+//! `.adam/logs` and [`append_log_line`] are also the closest adam counterpart to eve's
+//! `cli/dev/diagnostic-sink.ts`: eve mints one exclusively-created, uniquely-named JSONL file per
+//! `eve dev` process (`dev-<timestamp>-<pid>.log`), restricted `0700`/`0600` on POSIX. adam has a
+//! single shared, append-mode, per-project log by design instead (this crate's own dev
+//! diagnostics module documents that decision), so eve's per-process filename and its
+//! `O_EXCL`-based collision detection (its test "uses exclusive creation for deterministic name
+//! collisions") have no adam equivalent — adapted. The append-order guarantee and the
+//! owner-only permissions **are** portable and ported as-is (eve's "creates a private per-process
+//! log and preserves append order" and "restricts the log directory and file to the owner").
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -42,18 +52,41 @@ pub fn supervisor_log_path(app_root: &Path) -> PathBuf {
     app_root.join(".adam/logs/dev.log")
 }
 
+/// Creates `.adam/logs` (eve's `diagnostic-sink.ts` "restricts the log directory ... to the
+/// owner"), restricted to the owner on Unix. `.adam/logs` can carry tool errors and other
+/// sensitive output, so it is created private rather than at the process umask's default. A
+/// no-op past the first call for a given directory.
+pub(crate) fn ensure_private_logs_dir(parent: &Path) -> std::io::Result<()> {
+    if parent.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Appends one timestamped line to a `.adam/logs` file, creating parent directories as needed.
 /// Best-effort: a logging failure never fails the command it is recording.
+///
+/// The file is created `0o600` on Unix (eve's diagnostic sink restricts its log file to the
+/// owner the same way); the mode only takes effect when this call actually creates the file.
 pub fn append_log_line(path: &Path, line: &str) {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = ensure_private_logs_dir(parent);
     }
     use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut file) = options.open(path) {
         let _ = writeln!(file, "[{}] {line}", chrono::Utc::now().to_rfc3339());
     }
 }
@@ -102,7 +135,7 @@ impl Worker {
     ) -> anyhow::Result<Self> {
         let log_path = worker_log_path(app_root, generation);
         if let Some(parent) = log_path.parent() {
-            std::fs::create_dir_all(parent)?;
+            ensure_private_logs_dir(parent)?;
         }
         let mut command = Command::new(executable);
         command
@@ -315,4 +348,48 @@ async fn probe_health(addr: SocketAddr) -> bool {
         return false;
     }
     status_line.contains(" 200")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ports the append-order half of eve's "creates a private per-process log and preserves
+    /// append order"; the per-process-unique-filename half is adapted (see the module doc).
+    #[test]
+    fn append_log_line_preserves_append_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(".adam/logs/dev.log");
+        append_log_line(&path, "first\nwith a stack line");
+        append_log_line(&path, "second");
+        let content = std::fs::read_to_string(&path).expect("log");
+        let first_at = content.find("first").expect("first present");
+        let second_at = content.find("second").expect("second present");
+        assert!(first_at < second_at);
+    }
+
+    /// eve: "restricts the log directory and file to the owner". POSIX only, mirroring eve's own
+    /// `skipIf(process.platform === "win32")`: Windows reports `0o666` regardless of the mode
+    /// passed to `mkdir`/`open` and relies on ACLs instead.
+    #[cfg(unix)]
+    #[test]
+    fn restricts_the_log_directory_and_file_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(".adam/logs/dev.log");
+        append_log_line(&path, "hello");
+
+        let dir_mode = std::fs::metadata(dir.path().join(".adam/logs"))
+            .expect("logs dir")
+            .permissions()
+            .mode();
+        assert_eq!(dir_mode & 0o777, 0o700);
+
+        let file_mode = std::fs::metadata(&path)
+            .expect("log file")
+            .permissions()
+            .mode();
+        assert_eq!(file_mode & 0o777, 0o600);
+    }
 }
