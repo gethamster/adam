@@ -84,6 +84,8 @@ pub async fn choose_target(
         state: serde_json::json!({ "message": message }),
         questions,
         abort,
+        headers: Default::default(),
+        provider_options: None,
     })
     .await
     .map_err(|error| ToolError::message(error.to_string()))?;

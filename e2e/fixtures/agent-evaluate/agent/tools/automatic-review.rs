@@ -62,6 +62,8 @@ fn permission_evaluation_approval() -> Approval {
                 state: ctx.tool_input.clone().unwrap_or(adam::JsonValue::Null),
                 questions,
                 abort: Some(ctx.abort.clone()),
+                headers: Default::default(),
+                provider_options: None,
             };
             let result = evaluate_with(&model, &input)
                 .await
