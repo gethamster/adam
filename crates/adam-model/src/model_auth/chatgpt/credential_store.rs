@@ -12,6 +12,15 @@
 //! once [`SessionChatGptCredentialStore::with_lock_path`] names one, a `mkdir` lock in the adam
 //! home directory (`~/.adam/auth/chatgpt.json.lock`, eve's `~/.eve/auth/chatgpt.json.lock`), so
 //! two processes sharing one sign-in never spend the same single-use refresh token twice.
+//!
+//! `public/models/openai/chatgpt/credential-store.scenario.test.ts` cases adapted rather than
+//! ported (adam never wrote eve's legacy plaintext session file, and [`ChatGptCredentialStore`]
+//! has no `update(callback, {replace})` API distinguishing a native OS get/set failure from a
+//! clean one):
+//! - "sanitizes native %s failures and preserves plaintext until a successful secure save"
+//! - "recovers when a native write reports failure after committing the session"
+//! - "replaces an invalid OS record after explicit sign-in (%#)"
+//! - "retries legacy cleanup after secure persistence succeeds but removal fails"
 
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
@@ -496,7 +505,7 @@ mod tests {
 
     use serde_json::json;
     use wiremock::matchers::{body_string_contains, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
     use super::*;
     use crate::model_auth::store::MemoryModelSecretStore;
@@ -666,6 +675,13 @@ mod tests {
         fn refresh_token(&self) -> String {
             let raw = self.memory.raw(CHATGPT_SECRET_NAME).unwrap();
             serde_json::from_str::<Value>(&raw).unwrap()["refreshToken"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+        fn session_id(&self) -> String {
+            let raw = self.memory.raw(CHATGPT_SECRET_NAME).unwrap();
+            serde_json::from_str::<Value>(&raw).unwrap()["sessionId"]
                 .as_str()
                 .unwrap()
                 .to_string()
@@ -867,5 +883,158 @@ mod tests {
         memory.insert(CHATGPT_SECRET_NAME, "{\"sessionId\":1}");
         let error = store.read().await.unwrap_err();
         assert!(error.to_string().contains("invalid"));
+    }
+
+    /// "preserves warm access across rotation but invalidates it after a replacement login".
+    /// adam's [`ChatGptCredentialStore::replace`] always mints a fresh session id (it is eve's
+    /// `update(callback, {replace: true})`, the only public replace entry point), so unlike eve
+    /// this ports as: a sign-in from `second` invalidates `first`'s warm access cache once the
+    /// session id changes, leaving only the newly stored refresh token visible.
+    #[tokio::test]
+    async fn preserves_warm_access_across_rotation_but_invalidates_it_after_a_replacement_login() {
+        let server = MockServer::start().await;
+        let shared = shared();
+        let first = shared.store(&server);
+        let second = shared.store(&server);
+        first
+            .replace(&live("access", "refresh", 2_000_000_000_000))
+            .await
+            .unwrap();
+        assert_eq!(
+            first.resolve_token(false, 1_000).await.unwrap().token,
+            "access"
+        );
+        let initial_id = shared.session_id();
+
+        let rotated = live("second-access", "rotated", 2_000_000_000_000);
+        second.replace(&rotated).await.unwrap();
+        assert_ne!(shared.session_id(), initial_id);
+        match first.read().await.unwrap() {
+            Some(ChatGptStoredCredentials::Refresh(refresh)) => {
+                assert_eq!(refresh.refresh_token, "rotated");
+            }
+            other => panic!("expected refresh-only credentials after rotation, got {other:?}"),
+        }
+
+        let replacement = live(
+            "replacement-access",
+            "replacement-refresh",
+            2_000_000_000_000,
+        );
+        let rotated_id = shared.session_id();
+        second.replace(&replacement).await.unwrap();
+        assert_ne!(shared.session_id(), rotated_id);
+        match first.read().await.unwrap() {
+            Some(ChatGptStoredCredentials::Refresh(refresh)) => {
+                assert_eq!(refresh.refresh_token, "replacement-refresh");
+            }
+            other => panic!("expected refresh-only credentials after replacement, got {other:?}"),
+        }
+    }
+
+    /// "clears warm credentials when the OS entry is deleted"
+    #[tokio::test]
+    async fn clears_warm_credentials_when_the_os_entry_is_deleted() {
+        let server = MockServer::start().await;
+        let (memory, store) = store(&server);
+        store
+            .replace(&live("access", "refresh", 2_000_000_000_000))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.resolve_token(false, 1_000).await.unwrap().token,
+            "access"
+        );
+        let saved = memory.raw(CHATGPT_SECRET_NAME).unwrap();
+
+        memory.remove(CHATGPT_SECRET_NAME);
+        assert!(store.read().await.unwrap().is_none());
+
+        memory.insert(CHATGPT_SECRET_NAME, &saved);
+        match store.read().await.unwrap() {
+            Some(ChatGptStoredCredentials::Refresh(refresh)) => {
+                assert_eq!(refresh.refresh_token, "refresh");
+            }
+            other => panic!("expected refresh-only credentials, got {other:?}"),
+        }
+    }
+
+    /// "rejects oversized UTF-8 refresh records before any native write"
+    #[tokio::test]
+    async fn rejects_oversized_utf8_refresh_records_before_any_native_write() {
+        let server = MockServer::start().await;
+        let shared = shared();
+        let store = shared.store(&server);
+        let oversized_refresh_token: String = "\u{e9}".repeat(1300);
+        let credentials = live("access", &oversized_refresh_token, 2_000_000_000_000);
+        let error = store.replace(&credentials).await.unwrap_err();
+        assert!(error.to_string().contains("2,560-byte limit"));
+        assert!(shared.memory.raw(CHATGPT_SECRET_NAME).is_none());
+        assert!(!shared.lock.exists());
+    }
+
+    /// "refreshes an expiring owned token inside the credential lock"
+    #[tokio::test]
+    async fn refreshes_an_expiring_owned_token_inside_the_credential_lock() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .and(body_string_contains("refresh_token=refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let shared = shared();
+        let store = shared.store(&server);
+        let now = 1_800_000_000_000;
+        store
+            .replace(&live("stale-access", "refresh", now + 100))
+            .await
+            .unwrap();
+        let token = store.resolve_token(false, now).await.unwrap();
+        assert_eq!(token.token, "new-access");
+        assert_eq!(shared.refresh_token(), "new-refresh");
+    }
+
+    struct FailThenRecover(std::sync::atomic::AtomicUsize);
+
+    impl Respond for FailThenRecover {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(503).set_body_string("secret")
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "access_token": "recovered-access",
+                    "refresh_token": "recovered-refresh",
+                    "expires_in": 3600
+                }))
+            }
+        }
+    }
+
+    /// "preserves owned credentials across a temporary refresh failure and retry"
+    #[tokio::test]
+    async fn preserves_owned_credentials_across_a_temporary_refresh_failure_and_retry() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(FailThenRecover(std::sync::atomic::AtomicUsize::new(0)))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let shared = shared();
+        let store = shared.store(&server);
+        store.replace(&live("stale", "refresh", 1)).await.unwrap();
+        let saved = shared.memory.raw(CHATGPT_SECRET_NAME);
+
+        let error = store.resolve_token(false, 1_000).await.unwrap_err();
+        assert!(error.to_string().contains("HTTP 503"));
+        assert_eq!(shared.memory.raw(CHATGPT_SECRET_NAME), saved);
+
+        let token = store.resolve_token(false, 1_000).await.unwrap();
+        assert_eq!(token.token, "recovered-access");
+        assert_eq!(shared.refresh_token(), "recovered-refresh");
     }
 }
