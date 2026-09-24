@@ -603,16 +603,26 @@ impl TestSession {
 /// eve's `captureTurnEvents`: one contiguous read over a run's stream.
 pub struct TurnCapture {
     events: EventStream,
+    disposed: bool,
 }
 
 impl TurnCapture {
     pub fn new(events: EventStream) -> Self {
-        Self { events }
+        Self {
+            events,
+            disposed: false,
+        }
     }
 
     /// Reads until the next turn-boundary event (`session.waiting`, `session.completed`,
     /// `session.failed`) and returns every event of that turn, serialized.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called after [`dispose`](Self::dispose) (eve's `CapturedTurnStream: stream
+    /// already disposed.`).
     pub async fn next_turn(&mut self) -> Vec<JsonValue> {
+        assert!(!self.disposed, "stream already disposed");
         self.read(
             "the next turn boundary",
             StreamEvent::is_current_turn_boundary_event,
@@ -628,6 +638,11 @@ impl TurnCapture {
         predicate: impl Fn(&JsonValue) -> bool,
     ) -> Vec<JsonValue> {
         self.read(label, |_| false, &predicate).await
+    }
+
+    /// Releases the capture (eve's `CapturedTurnStream.dispose()`). Idempotent.
+    pub fn dispose(&mut self) {
+        self.disposed = true;
     }
 
     async fn read(
@@ -666,4 +681,166 @@ pub fn events_of<'a>(events: &'a [JsonValue], kind: &str) -> Vec<&'a JsonValue> 
         .iter()
         .filter(|event| event["type"] == kind)
         .collect()
+}
+
+/// eve's `containsEventSequence`: true when `events` contains `types`, in order, as an ordered
+/// subsequence of `event["type"]` values (unrelated events between matches are skipped; despite
+/// eve's docstring the match need not be contiguous — see eve's own "matches interleaved
+/// sub-sequences" case). An empty `types` always matches.
+pub fn contains_event_sequence(events: &[JsonValue], types: &[&str]) -> bool {
+    if types.is_empty() {
+        return true;
+    }
+
+    let mut cursor = 0;
+    for event in events {
+        if event["type"] == types[cursor] {
+            cursor += 1;
+            if cursor == types.len() {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Ports `internal/testing/events.test.ts`'s cases onto [`contains_event_sequence`],
+/// [`events_of`] and [`TurnCapture`]. All 8 cases have a working Rust port; none are adapted.
+///
+/// eve's "preserves turns and UTF-8 at every two-chunk split" exercises its own incremental
+/// `TextDecoder` buffering inside `readUntilBoundary`, which only exists because eve decodes raw
+/// stream bytes. [`TurnCapture`] wraps [`EventStream`], which yields already-decoded typed
+/// events, so there is no byte/newline framing here to split — that framing (and its
+/// mid-character-split guard) lives in `adam_protocol::ndjson::NdjsonDecoder`, covered by its own
+/// `splits_lines_across_chunk_boundaries_and_skips_heartbeats` test. This test instead folds that
+/// case's parity intent (non-ASCII content survives turn capture) into the multi-turn capture
+/// test below, using "café" as message content.
+#[cfg(test)]
+mod tests {
+    use futures::stream::StreamExt;
+
+    use super::*;
+
+    fn test_event_stream(events: Vec<StreamEvent>) -> EventStream {
+        futures::stream::iter(events.into_iter().map(Ok::<_, adam_channel::BoxError>)).boxed()
+    }
+
+    fn turn_events(message: &str, index: u64) -> Vec<StreamEvent> {
+        adam_protocol::stamp_test_events(vec![
+            adam_protocol::create_message_completed_event(
+                None,
+                Some(message.to_string()),
+                index,
+                0,
+                format!("turn_{index}"),
+            ),
+            adam_protocol::create_session_waiting_event("session-1"),
+        ])
+    }
+
+    fn as_json(events: &[StreamEvent]) -> Vec<JsonValue> {
+        events
+            .iter()
+            .map(|event| serde_json::to_value(event).expect("serializes"))
+            .collect()
+    }
+
+    // contains_event_sequence
+
+    #[test]
+    fn contains_event_sequence_returns_true_for_an_empty_type_list() {
+        assert!(contains_event_sequence(&[], &[]));
+    }
+
+    #[test]
+    fn contains_event_sequence_matches_a_contiguous_sub_sequence() {
+        let events = [
+            serde_json::json!({"type": "turn.started"}),
+            serde_json::json!({"type": "message.completed", "data": {"message": "ok"}}),
+            serde_json::json!({"type": "turn.completed"}),
+        ];
+
+        assert!(contains_event_sequence(
+            &events,
+            &["turn.started", "message.completed", "turn.completed"],
+        ));
+    }
+
+    #[test]
+    fn contains_event_sequence_matches_interleaved_sub_sequences() {
+        let events = [
+            serde_json::json!({"type": "turn.started"}),
+            serde_json::json!({"type": "step.started"}),
+            serde_json::json!({"type": "message.completed", "data": {"message": "ok"}}),
+            serde_json::json!({"type": "step.completed"}),
+            serde_json::json!({"type": "turn.completed"}),
+        ];
+
+        assert!(contains_event_sequence(
+            &events,
+            &["turn.started", "message.completed", "turn.completed"],
+        ));
+    }
+
+    #[test]
+    fn contains_event_sequence_returns_false_when_the_order_is_wrong() {
+        let events = [
+            serde_json::json!({"type": "message.completed", "data": {"message": "ok"}}),
+            serde_json::json!({"type": "turn.started"}),
+        ];
+
+        assert!(!contains_event_sequence(
+            &events,
+            &["turn.started", "message.completed"],
+        ));
+    }
+
+    // events_of (eve's filterEventsByType)
+
+    #[test]
+    fn events_of_returns_only_matching_events_with_narrow_typing() {
+        let events = [
+            serde_json::json!({"type": "turn.started"}),
+            serde_json::json!({"type": "message.completed", "data": {"message": "hello"}}),
+            serde_json::json!({"type": "message.completed", "data": {"message": "world"}}),
+            serde_json::json!({"type": "turn.completed"}),
+        ];
+
+        let messages = events_of(&events, "message.completed");
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["data"]["message"], "hello");
+    }
+
+    // TurnCapture (eve's captureTurnEvents)
+
+    #[tokio::test]
+    async fn turn_capture_reads_every_buffered_turn_before_requesting_another_chunk() {
+        let turn0 = turn_events("café", 0);
+        let turn1 = turn_events("done", 1);
+        let mut all = turn0.clone();
+        all.extend(turn1.clone());
+
+        let mut capture = TurnCapture::new(test_event_stream(all));
+
+        assert_eq!(capture.next_turn().await, as_json(&turn0));
+        assert_eq!(capture.next_turn().await, as_json(&turn1));
+
+        capture.dispose();
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "stream already disposed")]
+    async fn turn_capture_panics_when_next_turn_is_called_after_dispose() {
+        let mut all = turn_events("café", 0);
+        all.extend(turn_events("done", 1));
+
+        let mut capture = TurnCapture::new(test_event_stream(all));
+        capture.next_turn().await;
+        capture.dispose();
+        capture.dispose(); // idempotent
+
+        capture.next_turn().await;
+    }
 }
