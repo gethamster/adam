@@ -21,11 +21,12 @@ use adam_instrumentation::content_policy::{
 };
 use adam_instrumentation::dispatch::InstrumentationHooks;
 use adam_instrumentation::lifecycle::{
-    InstrumentationActionStartedEvent, InstrumentationAttemptScope, InstrumentationEvent,
-    InstrumentationEventKind, InstrumentationHandlerContext, InstrumentationModelCallStartedEvent,
-    InstrumentationProviderDefinition, InstrumentationSessionStartedEvent,
-    InstrumentationStepAttemptMetadataEvent, InstrumentationStepAttemptStartedEvent,
-    InstrumentationTraceSeed, InstrumentationTurnStartedEvent, attempt_idempotency_key,
+    InstrumentationActionOutcome, InstrumentationActionStartedEvent, InstrumentationAttemptScope,
+    InstrumentationEvent, InstrumentationEventKind, InstrumentationHandlerContext,
+    InstrumentationModelCallStartedEvent, InstrumentationProviderDefinition,
+    InstrumentationSessionStartedEvent, InstrumentationStepAttemptMetadataEvent,
+    InstrumentationStepAttemptStartedEvent, InstrumentationTraceSeed,
+    InstrumentationTurnStartedEvent, attempt_idempotency_key,
 };
 use adam_instrumentation::trace_policy::{
     TraceCapturePolicy, TracePolicyDecision, resolve_trace_policy_decision,
@@ -78,7 +79,8 @@ use adam_tracing::agent_tool_instrumentation::{
 };
 use adam_tracing::agent_trace_context::mark_agent_trace_context;
 use adam_tracing::agent_trace_state::{
-    AgentTraceStateStore, AgentTurnTraceState, AgentTurnTraceTerminal, TurnSettledKind,
+    AgentActionTraceTerminalState, AgentTraceStateStore, AgentTurnTraceState,
+    AgentTurnTraceTerminal, TurnSettledKind,
 };
 use adam_tracing::channel_audience_context::with_channel_audience;
 use adam_tracing::error_content_context::with_error_content;
@@ -1026,8 +1028,21 @@ impl AgentOtelState {
             ),
             _ => return,
         };
+        // An invocation still unfinished when its session settles never gets its own terminal
+        // event, so it needs a fallback here or `flush_invocations` silently drops it instead of
+        // marking it: `abandoned` when the session simply settles, `failed` when it fails.
+        let fallback = AgentActionTraceTerminalState {
+            accepted_at_ms: None,
+            error: failed.then(|| error.clone().unwrap_or(serde_json::Value::Null)),
+            outcome: if failed {
+                InstrumentationActionOutcome::Failed
+            } else {
+                InstrumentationActionOutcome::Abandoned
+            },
+            usage: None,
+        };
         self.actions
-            .flush_invocations(Some(&session_id), None)
+            .flush_invocations(Some(&session_id), Some(&fallback))
             .await;
         if failed && let Some(turn_id) = &turn_id {
             let error = error.clone().unwrap_or(serde_json::Value::Null);

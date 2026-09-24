@@ -157,6 +157,7 @@ pub fn prepare_agent_invocation_trace(
         Some(parent_call_id) => record_nested_agent_invocation(RecordNestedAgentInvocationInput {
             call_id: &input.invocation.call_id,
             kind: input.invocation.kind,
+            name: &input.invocation.name,
             outer_call_id: parent_call_id,
             record_outputs: matches!(
                 output_decision,

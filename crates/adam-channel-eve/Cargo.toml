@@ -34,3 +34,4 @@ async-trait.workspace = true
 parking_lot.workspace = true
 adam-context.workspace = true
 base64 = "0.22"
+wiremock = "0.6"
