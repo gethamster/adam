@@ -254,6 +254,10 @@ pub struct DiscordSetupPlan {
     /// between, so it points Discord at the deployment itself. Absent until the
     /// agent is linked, in which case the endpoint is left for the next steps.
     pub base_url: Option<String>,
+    /// The deploy target this setup was resolved against (eve
+    /// `prepareDiscordSetup`'s `context.resolveVercelProject("Discord")`,
+    /// stored on the plan as `project`).
+    pub resolution: crate::deploy::DeployResolution,
 }
 
 /// eve `prepareDiscordSetup`.
@@ -269,6 +273,7 @@ pub async fn prepare_discord_setup(context: &SetupPrepareContext) -> SetupResult
         &discord_command_description_question(),
     )
     .await?;
+    let resolution = (context.resolve_deploy_target)("Discord".to_string()).await?;
     Ok(DiscordSetupPlan {
         bot_token: bot_token.trim().to_string(),
         command_name: command_name.trim().to_string(),
@@ -282,6 +287,7 @@ pub async fn prepare_discord_setup(context: &SetupPrepareContext) -> SetupResult
                 ..
             } => None,
         },
+        resolution,
     })
 }
 
@@ -517,6 +523,78 @@ mod tests {
 
     fn unresolved() -> IntegrationSetupEnvironment {
         IntegrationSetupEnvironment::available(crate::deploy::DeployResolution::Unresolved)
+    }
+
+    /// Like [`test_contexts`], but with an injectable `resolve_deploy_target`
+    /// (eve's `resolveVercelProject` mock), for the two cases below.
+    fn contexts_with_resolver(
+        answers: &[(&str, serde_json::Value)],
+        resolve_deploy_target: crate::integrations::types::ResolveDeployTarget,
+    ) -> (
+        crate::integrations::types::SetupContexts,
+        Arc<crate::prompter::plain::RecordingOut>,
+    ) {
+        use crate::integrations::shared::ui::{CreateSetupContextsInput, create_setup_contexts};
+        let app_root = tempfile::tempdir().expect("tempdir").keep();
+        let (plain, out) = crate::prompter::PlainPrompter::scripted::<_, String>([]);
+        let answers = answers
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect();
+        let asker = crate::ask::with_answers(
+            crate::ask::headless_asker(),
+            answers,
+            Arc::new(crate::env::MapEnv::new()),
+        );
+        let contexts = create_setup_contexts(CreateSetupContextsInput {
+            app_root,
+            project_root: None,
+            asker,
+            environment: unresolved(),
+            prompter: Arc::new(plain),
+            resolve_deploy_target,
+            signal: crate::step::Signal::none(),
+            force: false,
+            begin_external_action: None,
+        });
+        (contexts, out)
+    }
+
+    /// eve (`setup/integrations/discord/setup.test.ts`): "requires a linked project".
+    #[tokio::test]
+    async fn requires_a_linked_project() {
+        let resolve_deploy_target: crate::integrations::types::ResolveDeployTarget =
+            Arc::new(|_kind| Box::pin(async { Err(crate::SetupError::message("eve link")) }));
+        let (contexts, _out) = contexts_with_resolver(&answers(), resolve_deploy_target);
+        let error = prepare_discord_setup(&contexts.prepare)
+            .await
+            .expect_err("missing link");
+        assert!(error.to_string().contains("eve link"));
+    }
+
+    /// eve (`setup/integrations/discord/setup.test.ts`): "routes logged-out setup through the
+    /// project resolver".
+    #[tokio::test]
+    async fn routes_logged_out_setup_through_the_project_resolver() {
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let calls_recorder = Arc::clone(&calls);
+        let resolution = crate::deploy::DeployResolution::Linked {
+            target: crate::deploy::DeployTargetKind::Docker,
+            name: "acme-agent".to_string(),
+        };
+        let resolved = resolution.clone();
+        let resolve_deploy_target: crate::integrations::types::ResolveDeployTarget =
+            Arc::new(move |kind| {
+                calls_recorder.lock().unwrap().push(kind);
+                let resolved = resolved.clone();
+                Box::pin(async move { Ok(resolved) })
+            });
+        let (contexts, _out) = contexts_with_resolver(&answers(), resolve_deploy_target);
+        let plan = prepare_discord_setup(&contexts.prepare)
+            .await
+            .expect("prepare");
+        assert_eq!(calls.lock().unwrap().as_slice(), ["Discord".to_string()]);
+        assert_eq!(plan.resolution, resolution);
     }
 
     #[tokio::test]

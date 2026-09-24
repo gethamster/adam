@@ -194,6 +194,10 @@ impl LinearSetupDeps for DefaultLinearSetupDeps {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinearSetupPlan {
     pub connector: LinearConnectorPlan,
+    /// The deploy target this setup was resolved against (eve
+    /// `prepareLinearSetup`'s `context.resolveVercelProject("Linear")`,
+    /// stored on the plan as `project`).
+    pub resolution: crate::deploy::DeployResolution,
 }
 
 /// eve `prepareLinearSetup`.
@@ -201,6 +205,7 @@ pub async fn prepare_linear_setup(
     context: &SetupPrepareContext,
     deps: &dyn LinearSetupDeps,
 ) -> SetupResult<LinearSetupPlan> {
+    let resolution = (context.resolve_deploy_target)("Linear".to_string()).await?;
     let default_slug =
         linear_safe_connector_slug(&deps.derive_connector_slug(&context.app_root).await);
     let named = ask_as::<String>(
@@ -212,6 +217,7 @@ pub async fn prepare_linear_setup(
     if !deps.find_connector(&slug).await? {
         return Ok(LinearSetupPlan {
             connector: LinearConnectorPlan::Create { slug },
+            resolution,
         });
     }
     let choice = ask_as::<String>(
@@ -223,6 +229,7 @@ pub async fn prepare_linear_setup(
         "exit" => Err(SetupError::Cancelled),
         "reuse" => Ok(LinearSetupPlan {
             connector: LinearConnectorPlan::Reuse { slug },
+            resolution,
         }),
         _ => {
             let new_named = ask_as::<String>(
@@ -234,6 +241,7 @@ pub async fn prepare_linear_setup(
                 connector: LinearConnectorPlan::Create {
                     slug: linear_safe_connector_slug(&new_named),
                 },
+                resolution,
             })
         }
     }
@@ -353,5 +361,189 @@ mod tests {
             .derive_connector_slug(std::path::Path::new("/tmp/My Agent"))
             .await;
         assert_eq!(slug, "my-agent");
+    }
+
+    // ---- eve `linear/setup.test.ts` --------------------------------------------------------
+
+    use crate::ask::{AnswerPolicy, headless_asker, with_answers, with_policy};
+    use crate::connection_connector::SetupConnectionConnectorOptions;
+    use crate::integrations::shared::ui::{CreateSetupContextsInput, create_setup_contexts};
+    use crate::integrations::types::SetupContexts;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct FakeConnectorDeps {
+        existing: bool,
+        authorize_calls: Mutex<u32>,
+        existing_credential_calls: Mutex<u32>,
+    }
+
+    #[async_trait]
+    impl ConnectionConnectorDeps for FakeConnectorDeps {
+        async fn existing_credential(
+            &self,
+            _options: &SetupConnectionConnectorOptions,
+        ) -> SetupResult<bool> {
+            *self.existing_credential_calls.lock().unwrap() += 1;
+            Ok(self.existing)
+        }
+        async fn authorize(&self, _options: &SetupConnectionConnectorOptions) -> SetupResult<()> {
+            *self.authorize_calls.lock().unwrap() += 1;
+            Ok(())
+        }
+        async fn evict(&self, _options: &SetupConnectionConnectorOptions) -> SetupResult<()> {
+            Ok(())
+        }
+    }
+
+    struct FakeLinearSetupDeps {
+        exists: bool,
+        connector: Arc<FakeConnectorDeps>,
+    }
+
+    #[async_trait]
+    impl LinearSetupDeps for FakeLinearSetupDeps {
+        async fn derive_connector_slug(&self, _app_root: &std::path::Path) -> String {
+            "agent".to_string()
+        }
+        async fn find_connector(&self, _slug: &str) -> SetupResult<bool> {
+            Ok(self.exists)
+        }
+        fn connector_deps(&self) -> Arc<dyn ConnectionConnectorDeps> {
+            self.connector.clone()
+        }
+    }
+
+    /// Like eve's own `contexts()` (`withAnswers(answers)(withPolicy("assume")(headlessAsker()))`),
+    /// with an injectable `resolve_deploy_target` (eve's `resolveVercelProject` mock) for the
+    /// project-resolution cases below.
+    fn linear_contexts(
+        answers: &[(&str, serde_json::Value)],
+        resolve_deploy_target: crate::integrations::types::ResolveDeployTarget,
+    ) -> (SetupContexts, Arc<crate::prompter::plain::RecordingOut>) {
+        let app_root = tempfile::tempdir().expect("tempdir").keep();
+        let (plain, out) = crate::prompter::PlainPrompter::scripted::<_, String>([]);
+        let answers = answers
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect();
+        let asker = with_answers(
+            with_policy(headless_asker(), AnswerPolicy::Assume),
+            answers,
+            Arc::new(crate::env::MapEnv::new()),
+        );
+        let contexts = create_setup_contexts(CreateSetupContextsInput {
+            app_root,
+            project_root: None,
+            asker,
+            environment:
+                crate::integrations::shared::environment::IntegrationSetupEnvironment::available(
+                    crate::deploy::DeployResolution::Unresolved,
+                ),
+            prompter: Arc::new(plain),
+            resolve_deploy_target,
+            signal: crate::step::Signal::none(),
+            force: false,
+            begin_external_action: None,
+        });
+        (contexts, out)
+    }
+
+    fn default_resolve_deploy_target() -> crate::integrations::types::ResolveDeployTarget {
+        Arc::new(|_kind| Box::pin(async { Ok(crate::deploy::DeployResolution::Unresolved) }))
+    }
+
+    /// eve (`setup/integrations/linear/setup.test.ts`): "prepares before provisioning".
+    #[tokio::test]
+    async fn prepares_before_provisioning() {
+        let connector = Arc::new(FakeConnectorDeps::default());
+        let deps = FakeLinearSetupDeps {
+            exists: false,
+            connector: Arc::clone(&connector),
+        };
+        let (contexts, _out) = linear_contexts(&[], default_resolve_deploy_target());
+        let plan = prepare_linear_setup(&contexts.prepare, &deps)
+            .await
+            .expect("prepare");
+        assert_eq!(*connector.authorize_calls.lock().unwrap(), 0);
+        apply_linear_setup(plan, &contexts.apply, &deps)
+            .await
+            .expect("apply");
+        assert_eq!(*connector.authorize_calls.lock().unwrap(), 1);
+    }
+
+    /// eve (`setup/integrations/linear/setup.test.ts`): "prepares reuse without attaching".
+    #[tokio::test]
+    async fn prepares_reuse_without_attaching() {
+        let connector = Arc::new(FakeConnectorDeps {
+            existing: true,
+            ..FakeConnectorDeps::default()
+        });
+        let deps = FakeLinearSetupDeps {
+            exists: true,
+            connector: Arc::clone(&connector),
+        };
+        let (contexts, _out) = linear_contexts(
+            &[("linear.existing-connector", serde_json::json!("reuse"))],
+            default_resolve_deploy_target(),
+        );
+        let plan = prepare_linear_setup(&contexts.prepare, &deps)
+            .await
+            .expect("prepare");
+        assert_eq!(*connector.authorize_calls.lock().unwrap(), 0);
+        apply_linear_setup(plan, &contexts.apply, &deps)
+            .await
+            .expect("apply");
+        // adam's reuse path only ever consults `existing_credential`; there is
+        // no adam analog of eve's separate `attachConnector` call for reuse.
+        assert_eq!(*connector.authorize_calls.lock().unwrap(), 0);
+        assert_eq!(*connector.existing_credential_calls.lock().unwrap(), 1);
+    }
+
+    /// eve (`setup/integrations/linear/setup.test.ts`): "requires a linked project".
+    #[tokio::test]
+    async fn requires_a_linked_project() {
+        let connector = Arc::new(FakeConnectorDeps::default());
+        let deps = FakeLinearSetupDeps {
+            exists: false,
+            connector,
+        };
+        let resolve_deploy_target: crate::integrations::types::ResolveDeployTarget =
+            Arc::new(|_kind| Box::pin(async { Err(crate::SetupError::message("eve link")) }));
+        let (contexts, _out) = linear_contexts(&[], resolve_deploy_target);
+        let error = prepare_linear_setup(&contexts.prepare, &deps)
+            .await
+            .expect_err("missing link");
+        assert!(error.to_string().contains("eve link"));
+    }
+
+    /// eve (`setup/integrations/linear/setup.test.ts`): "routes logged-out setup through the
+    /// project resolver".
+    #[tokio::test]
+    async fn routes_logged_out_setup_through_the_project_resolver() {
+        let connector = Arc::new(FakeConnectorDeps::default());
+        let deps = FakeLinearSetupDeps {
+            exists: false,
+            connector,
+        };
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let calls_recorder = Arc::clone(&calls);
+        let resolution = crate::deploy::DeployResolution::Linked {
+            target: crate::deploy::DeployTargetKind::Docker,
+            name: "acme-agent".to_string(),
+        };
+        let resolved = resolution.clone();
+        let resolve_deploy_target: crate::integrations::types::ResolveDeployTarget =
+            Arc::new(move |kind| {
+                calls_recorder.lock().unwrap().push(kind);
+                let resolved = resolved.clone();
+                Box::pin(async move { Ok(resolved) })
+            });
+        let (contexts, _out) = linear_contexts(&[], resolve_deploy_target);
+        let plan = prepare_linear_setup(&contexts.prepare, &deps)
+            .await
+            .expect("prepare");
+        assert_eq!(calls.lock().unwrap().as_slice(), ["Linear".to_string()]);
+        assert_eq!(plan.resolution, resolution);
     }
 }

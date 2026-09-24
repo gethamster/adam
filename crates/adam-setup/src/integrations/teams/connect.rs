@@ -10,6 +10,12 @@
 //! [`crate::connection_connector::ConnectionConnectorDeps`] `teams/setup.rs`'s
 //! `DefaultTeamsSetupDeps::connector_deps` can wire in. [`TEAMS_TRIGGER_PATH`] is ported verbatim;
 //! eve's connector-list JSON parsing (`parseCreatedTeamsConnector`) has no adam analog.
+//!
+//! eve's `connect.test.ts` for this module is adapted with no adam equivalent (Vercel-CLI
+//! subprocess connector creation and its recovery-command error path, replaced wholesale by the
+//! broker connection above): "parses a connector created by the Vercel CLI"; "delegates app
+//! creation to Connect and registers the trigger destination"; "reports the recovery command when
+//! trigger registration fails".
 
 use std::sync::Arc;
 

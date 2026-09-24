@@ -10,6 +10,15 @@
 //! all. A real adapter (constructed elsewhere, over `adam-source-change`)
 //! implements the trait in production; [`stub::StubSourceChange`] implements
 //! it for this crate's own tests.
+//!
+//! eve's `validateModelSlug` test file additionally covers a `chatgpt/`-prefixed
+//! grammar this crate does not implement, since adam's ChatGPT/Claude
+//! subscription rungs are [`crate::provider_settings::ProviderSelection`]
+//! values, never a typed `/model` slug prefix — `BUILTIN_CATALOG` has no
+//! `chatgpt/`-prefixed entries for [`validate_model_slug`] to recognize. Both
+//! cases are adapted with no adam equivalent: "accepts a valid ChatGPT
+//! selection without consulting the Gateway catalog"; "rejects a ChatGPT
+//! selection whose model is not a bare OpenAI id".
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
