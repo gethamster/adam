@@ -6,6 +6,11 @@
 //! `addWebRegistryTsconfig`/`prepareWebRegistryProject`/`assertCanInstallWebChat` are N/A: they
 //! scaffold a Next.js `tsconfig.json` for eve's Web Chat channel, which has no adam/Rust
 //! equivalent (adam channels are native Rust/axum per the plan's `adam-channel-*` crates).
+//! adapted (`cli/commands/registry-project.test.ts`'s `addWebRegistryTsconfig` suite, for the
+//! same reason): "adds the shadcn import alias while preserving JSONC"; "does not duplicate an
+//! existing compatible alias"; "rejects an incompatible existing alias". Also adapted, same
+//! reason: `registry-project.integration.test.ts`'s `prepareWebRegistryProject` case "leaves a
+//! fresh app for the registry transaction to create".
 
 use std::collections::BTreeMap;
 use std::path::Path;
