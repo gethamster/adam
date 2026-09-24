@@ -13,6 +13,13 @@
 //! [`crate::registry_setup::merge_registry_setup_completions`] before handing
 //! the session its facts, matching what eve's single `setup` field already
 //! carried.
+//!
+//! Ported from `setup/flows/registry.test.ts`: "finds providers by capability or title and
+//! installs the filtered selection", "installs into a workspace agent while keeping project
+//! effects at the workspace root", "searches one catalog and installs the chosen item without a
+//! review", "reports an installation failure without another decision prompt", and "cancels
+//! before installing anything". "installs an explicit address without another confirmation" is
+//! already covered by `installs_the_initial_address_directly_without_browsing`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -414,10 +421,12 @@ async fn install_one_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::select_state::filter_options;
     use crate::prompter::{
         AcknowledgeOptions, EditableSelectOptions, EditableSelectResult, MultiSelectOptions,
         NoteTone, PasswordOptions, PrompterLog, TextOptions,
     };
+    use crate::registry_setup::RegistrySetupError;
     use adam_registry::io::FakeIo;
     use async_trait::async_trait;
     use std::sync::Mutex;
@@ -683,5 +692,384 @@ mod tests {
             }),
             "k"
         );
+    }
+
+    // ---- eve `setup/flows/registry.test.ts` --------------------------------------------------
+
+    fn seed_catalog_with_a_declared_setup(io: &FakeIo) {
+        io.seed_json(
+            "adam://registry/registry.json",
+            serde_json::json!({
+                "items": [
+                    {"name": "connection/linear", "title": "Linear", "description": "Connect Linear."}
+                ]
+            }),
+        );
+        io.seed_json(
+            "adam://registry/connection/linear.json",
+            serde_json::json!({
+                "name": "connection/linear",
+                "type": "registry:item",
+                "files": [
+                    {"content": "// linear connection", "target": "agent/src/connections/linear.rs"}
+                ],
+                "meta": {"adam": {"setup": [
+                    {"package": "adam", "bin": "adam", "args": ["integration", "setup", "linear"]}
+                ]}}
+            }),
+        );
+    }
+
+    /// Asserts the picker was rendered once, filters exactly as eve's `filterOptions` case
+    /// expects, then answers with the first iMessage match.
+    struct FilteringPrompter {
+        log: StubLog,
+    }
+
+    #[async_trait]
+    impl Prompter for FilteringPrompter {
+        async fn text(&self, _opts: TextOptions) -> SetupResult<String> {
+            unreachable!()
+        }
+        async fn password(&self, _opts: PasswordOptions) -> SetupResult<String> {
+            unreachable!()
+        }
+        async fn select(&self, opts: SingleSelectOptions) -> SetupResult<String> {
+            let imessage: Vec<String> = filter_options(&opts.common.options, " iMESSAGE ", None)
+                .iter()
+                .map(|option| option.value.clone())
+                .collect();
+            assert_eq!(imessage, ["channel/blooio", "channel/linq"]);
+            let teams: Vec<String> = filter_options(&opts.common.options, "microsoft", None)
+                .iter()
+                .map(|option| option.label.clone())
+                .collect();
+            assert_eq!(teams, ["channel/teams"]);
+            assert!(filter_options(&opts.common.options, "unrelated", None).is_empty());
+            Ok(imessage[0].clone())
+        }
+        async fn select_many(&self, _opts: MultiSelectOptions) -> SetupResult<Vec<String>> {
+            unreachable!()
+        }
+        async fn select_editable(
+            &self,
+            _opts: EditableSelectOptions,
+        ) -> SetupResult<Option<EditableSelectResult>> {
+            Ok(None)
+        }
+        async fn acknowledge(&self, _opts: AcknowledgeOptions) -> SetupResult<()> {
+            Ok(())
+        }
+        fn note(&self, _message: &str, _title: Option<&str>, _tone: NoteTone) {}
+        fn intro(&self, _title: &str, _subtitle: Option<&str>) {}
+        fn outro(&self, _message: &str) {}
+        fn log(&self) -> &dyn PrompterLog {
+            &self.log
+        }
+    }
+
+    #[tokio::test]
+    async fn finds_providers_by_capability_or_title_and_installs_the_filtered_selection() {
+        let io = FakeIo::new();
+        io.seed_json(
+            "adam://registry/registry.json",
+            serde_json::json!({
+                "items": [
+                    {
+                        "name": "channel/blooio",
+                        "title": "Blooio",
+                        "description": "Send and receive iMessage, RCS, and SMS through Blooio."
+                    },
+                    {
+                        "name": "channel/linq",
+                        "title": "Linq",
+                        "description": "Connect an adam agent to iMessage and SMS through Linq."
+                    },
+                    {"name": "channel/teams", "title": "Microsoft Teams"}
+                ]
+            }),
+        );
+        io.seed_json(
+            "adam://registry/channel/blooio.json",
+            serde_json::json!({
+                "name": "channel/blooio",
+                "type": "registry:item",
+                "files": [{"content": "// blooio channel", "target": "agent/src/channels/blooio.rs"}]
+            }),
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"agent\"\n").expect("seed");
+        let deps = RegistryFlowDeps {
+            io: Arc::new(io),
+            config: RegistryConfig::default(),
+            host_adam_version: "0.1.0".to_string(),
+            session: never_deploy_session_deps(),
+            run_declared_setup: no_op_declared_setup(),
+        };
+        let prompter = FilteringPrompter { log: StubLog };
+        let outcome = run_registry_flow(
+            RegistryFlowInput {
+                app_root: dir.path(),
+                install_root: None,
+                prompter: &prompter,
+                signal: Signal::none(),
+                initial_address: None,
+            },
+            &deps,
+        )
+        .await
+        .expect("flow result");
+        let RegistryFlowOutcome::Done(result) = outcome else {
+            panic!("expected a done outcome");
+        };
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].title, "channel/blooio");
+    }
+
+    #[tokio::test]
+    async fn installs_into_a_workspace_agent_while_keeping_project_effects_at_the_workspace_root() {
+        let io = Arc::new(FakeIo::new());
+        seed_official_catalog(&io);
+        let workspace_root = Path::new("/workspace");
+        let member_dir = workspace_root.join("agents/support");
+
+        let detect_called = Arc::new(Mutex::new(false));
+        let seen = Arc::clone(&detect_called);
+        let session = RegistrySessionDeps {
+            detect_deployment: Arc::new(move |_path, _options| {
+                *seen.lock().unwrap() = true;
+                Box::pin(async { Ok(crate::deploy::DeploymentInfo::default()) })
+            }),
+            run_deploy_flow: Arc::new(|_input| {
+                Box::pin(async {
+                    Ok(crate::flows::registry_session::DeployFlowOutcome::NotDeployed)
+                })
+            }),
+        };
+        let deps = RegistryFlowDeps {
+            io: Arc::clone(&io) as Arc<dyn Io>,
+            config: RegistryConfig::default(),
+            host_adam_version: "0.1.0".to_string(),
+            session,
+            run_declared_setup: no_op_declared_setup(),
+        };
+        let prompter = StubPrompter::new(vec![]);
+        let outcome = run_registry_flow(
+            RegistryFlowInput {
+                app_root: workspace_root,
+                install_root: Some(&member_dir),
+                prompter: &prompter,
+                signal: Signal::none(),
+                initial_address: Some("linear".to_string()),
+            },
+            &deps,
+        )
+        .await
+        .expect("flow result");
+        let RegistryFlowOutcome::Done(result) = outcome else {
+            panic!("expected a done outcome");
+        };
+        assert_eq!(result.items.len(), 1);
+        let files = io.files();
+        assert!(files.contains_key(&member_dir.join("agent/src/connections/linear.rs")));
+        assert!(
+            !files.contains_key(&workspace_root.join("agent/src/connections/linear.rs")),
+            "installed files must land under install_root, not app_root"
+        );
+        assert!(!*detect_called.lock().unwrap());
+    }
+
+    /// Asserts exactly one searchable select happens (eve: `search: true`, no follow-up review).
+    struct SingleSearchPrompter {
+        log: StubLog,
+        calls: Mutex<u32>,
+        answer: String,
+    }
+
+    #[async_trait]
+    impl Prompter for SingleSearchPrompter {
+        async fn text(&self, _opts: TextOptions) -> SetupResult<String> {
+            unreachable!()
+        }
+        async fn password(&self, _opts: PasswordOptions) -> SetupResult<String> {
+            unreachable!()
+        }
+        async fn select(&self, opts: SingleSelectOptions) -> SetupResult<String> {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            assert_eq!(
+                *calls, 1,
+                "expected exactly one select call, no review prompt"
+            );
+            assert!(opts.common.search, "expected a searchable picker");
+            assert_eq!(opts.common.message, "Add to your agent");
+            Ok(self.answer.clone())
+        }
+        async fn select_many(&self, _opts: MultiSelectOptions) -> SetupResult<Vec<String>> {
+            unreachable!()
+        }
+        async fn select_editable(
+            &self,
+            _opts: EditableSelectOptions,
+        ) -> SetupResult<Option<EditableSelectResult>> {
+            Ok(None)
+        }
+        async fn acknowledge(&self, _opts: AcknowledgeOptions) -> SetupResult<()> {
+            Ok(())
+        }
+        fn note(&self, _message: &str, _title: Option<&str>, _tone: NoteTone) {}
+        fn intro(&self, _title: &str, _subtitle: Option<&str>) {}
+        fn outro(&self, _message: &str) {}
+        fn log(&self) -> &dyn PrompterLog {
+            &self.log
+        }
+    }
+
+    #[tokio::test]
+    async fn searches_one_catalog_and_installs_the_chosen_item_without_a_review() {
+        let io = FakeIo::new();
+        seed_official_catalog(&io);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"agent\"\n").expect("seed");
+        let deps = RegistryFlowDeps {
+            io: Arc::new(io),
+            config: RegistryConfig::default(),
+            host_adam_version: "0.1.0".to_string(),
+            session: never_deploy_session_deps(),
+            run_declared_setup: no_op_declared_setup(),
+        };
+        let prompter = SingleSearchPrompter {
+            log: StubLog,
+            calls: Mutex::new(0),
+            answer: "linear".to_string(),
+        };
+        let outcome = run_registry_flow(
+            RegistryFlowInput {
+                app_root: dir.path(),
+                install_root: None,
+                prompter: &prompter,
+                signal: Signal::none(),
+                initial_address: None,
+            },
+            &deps,
+        )
+        .await
+        .expect("flow result");
+        let RegistryFlowOutcome::Done(result) = outcome else {
+            panic!("expected a done outcome");
+        };
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(*prompter.calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn reports_an_installation_failure_without_another_decision_prompt() {
+        let io = FakeIo::new();
+        seed_catalog_with_a_declared_setup(&io);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"agent\"\n").expect("seed");
+        let deps = RegistryFlowDeps {
+            io: Arc::new(io),
+            config: RegistryConfig::default(),
+            host_adam_version: "0.1.0".to_string(),
+            session: never_deploy_session_deps(),
+            run_declared_setup: Arc::new(|_command, _root, _prompter, _signal| {
+                Box::pin(async {
+                    Ok(RegistrySetupOutcome::Failed {
+                        error: RegistrySetupError {
+                            message: "Dependency installation failed.".to_string(),
+                            details: vec![],
+                        },
+                    })
+                })
+            }),
+        };
+        let prompter = StubPrompter::new(vec![]);
+        let outcome = run_registry_flow(
+            RegistryFlowInput {
+                app_root: dir.path(),
+                install_root: None,
+                prompter: &prompter,
+                signal: Signal::none(),
+                initial_address: Some("connection/linear".to_string()),
+            },
+            &deps,
+        )
+        .await
+        .expect("flow result");
+        let RegistryFlowOutcome::Done(result) = outcome else {
+            panic!("expected a done outcome");
+        };
+        assert!(result.items.is_empty());
+        assert_eq!(result.failures.len(), 1);
+        assert_eq!(result.failures[0].title, "connection/linear");
+        assert_eq!(
+            result.failures[0].message,
+            "Dependency installation failed."
+        );
+    }
+
+    struct CancellingPrompter {
+        log: StubLog,
+    }
+
+    #[async_trait]
+    impl Prompter for CancellingPrompter {
+        async fn text(&self, _opts: TextOptions) -> SetupResult<String> {
+            unreachable!()
+        }
+        async fn password(&self, _opts: PasswordOptions) -> SetupResult<String> {
+            unreachable!()
+        }
+        async fn select(&self, _opts: SingleSelectOptions) -> SetupResult<String> {
+            Err(SetupError::Cancelled)
+        }
+        async fn select_many(&self, _opts: MultiSelectOptions) -> SetupResult<Vec<String>> {
+            unreachable!()
+        }
+        async fn select_editable(
+            &self,
+            _opts: EditableSelectOptions,
+        ) -> SetupResult<Option<EditableSelectResult>> {
+            Ok(None)
+        }
+        async fn acknowledge(&self, _opts: AcknowledgeOptions) -> SetupResult<()> {
+            Ok(())
+        }
+        fn note(&self, _message: &str, _title: Option<&str>, _tone: NoteTone) {}
+        fn intro(&self, _title: &str, _subtitle: Option<&str>) {}
+        fn outro(&self, _message: &str) {}
+        fn log(&self) -> &dyn PrompterLog {
+            &self.log
+        }
+    }
+
+    #[tokio::test]
+    async fn cancels_before_installing_anything() {
+        let io = FakeIo::new();
+        seed_official_catalog(&io);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"agent\"\n").expect("seed");
+        let deps = RegistryFlowDeps {
+            io: Arc::new(io),
+            config: RegistryConfig::default(),
+            host_adam_version: "0.1.0".to_string(),
+            session: never_deploy_session_deps(),
+            run_declared_setup: no_op_declared_setup(),
+        };
+        let prompter = CancellingPrompter { log: StubLog };
+        let outcome = run_registry_flow(
+            RegistryFlowInput {
+                app_root: dir.path(),
+                install_root: None,
+                prompter: &prompter,
+                signal: Signal::none(),
+                initial_address: None,
+            },
+            &deps,
+        )
+        .await
+        .expect("flow result");
+        assert_eq!(outcome, RegistryFlowOutcome::Cancelled);
     }
 }
