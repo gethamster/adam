@@ -126,10 +126,15 @@ impl OpenAiResponsesModel {
         if let Some(max) = request.max_output_tokens {
             body.insert("max_output_tokens".into(), json!(max));
         }
-        if let Some(temperature) = request.temperature {
+        let reasoning_effort = openai_reasoning_effort(request.reasoning);
+        // Reasoning models reject sampling parameters, so `temperature` is dropped whenever
+        // `reasoning.effort` is set (the request has no `top_p` field to drop alongside it).
+        if let Some(temperature) = request.temperature
+            && reasoning_effort.is_none()
+        {
             body.insert("temperature".into(), json!(temperature));
         }
-        if let Some(effort) = openai_reasoning_effort(request.reasoning) {
+        if let Some(effort) = reasoning_effort {
             body.insert(
                 "reasoning".into(),
                 json!({ "effort": effort, "summary": "auto" }),
@@ -182,33 +187,54 @@ fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
             }
             ModelMessage::Assistant { content, .. } => match content {
                 AssistantMessageContent::Text(text) => {
-                    out.push(assistant_text(text));
+                    out.push(assistant_text(text, None));
                 }
                 AssistantMessageContent::Parts(parts) => {
+                    let mut reasoning_group: Option<ReasoningGroup> = None;
                     for part in parts {
                         match part {
-                            AssistantContentPart::Text { text, .. } if !text.is_empty() => {
-                                out.push(assistant_text(text));
+                            AssistantContentPart::Text {
+                                text,
+                                provider_options,
+                            } if !text.is_empty() => {
+                                flush_reasoning_group(&mut reasoning_group, &mut out);
+                                out.push(assistant_text(text, provider_options.as_ref()));
                             }
                             AssistantContentPart::Reasoning {
-                                provider_options, ..
+                                text,
+                                provider_options,
                             } => {
-                                let encrypted = provider_option(
+                                let Some(item_id) =
+                                    provider_option(provider_options.as_ref(), "openai", "itemId")
+                                        .and_then(JsonValue::as_str)
+                                else {
+                                    flush_reasoning_group(&mut reasoning_group, &mut out);
+                                    continue;
+                                };
+                                if reasoning_group.as_ref().map(|group| group.item_id.as_str())
+                                    != Some(item_id)
+                                {
+                                    flush_reasoning_group(&mut reasoning_group, &mut out);
+                                    reasoning_group = Some(ReasoningGroup {
+                                        item_id: item_id.to_string(),
+                                        encrypted_content: None,
+                                        summary: Vec::new(),
+                                    });
+                                }
+                                let group = reasoning_group
+                                    .as_mut()
+                                    .expect("just inserted above when absent");
+                                if !text.is_empty() {
+                                    group.summary.push(text.clone());
+                                }
+                                if let Some(encrypted) = provider_option(
                                     provider_options.as_ref(),
                                     "openai",
                                     "reasoningEncryptedContent",
                                 )
-                                .and_then(JsonValue::as_str);
-                                let item_id =
-                                    provider_option(provider_options.as_ref(), "openai", "itemId")
-                                        .and_then(JsonValue::as_str);
-                                if let (Some(encrypted), Some(item_id)) = (encrypted, item_id) {
-                                    out.push(json!({
-                                        "type": "reasoning",
-                                        "id": item_id,
-                                        "encrypted_content": encrypted,
-                                        "summary": [],
-                                    }));
+                                .and_then(JsonValue::as_str)
+                                {
+                                    group.encrypted_content = Some(encrypted.to_string());
                                 }
                             }
                             AssistantContentPart::ToolCall {
@@ -218,6 +244,7 @@ fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
                                 provider_executed,
                                 ..
                             } if !provider_executed.unwrap_or(false) => {
+                                flush_reasoning_group(&mut reasoning_group, &mut out);
                                 out.push(json!({
                                     "type": "function_call",
                                     "call_id": tool_call_id,
@@ -228,6 +255,7 @@ fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
                             _ => {}
                         }
                     }
+                    flush_reasoning_group(&mut reasoning_group, &mut out);
                 }
             },
             ModelMessage::Tool { content, .. } => {
@@ -251,11 +279,51 @@ fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
     Ok(out)
 }
 
-fn assistant_text(text: &str) -> JsonValue {
-    json!({
+/// Accumulates consecutive `AssistantContentPart::Reasoning` parts that share one
+/// `openai.itemId` into a single Responses `reasoning` input item (`groups summaries by
+/// reasoning item and preserves encrypted-only items`). eve's own grouping runs inside the
+/// vendored `@ai-sdk/openai` package, so this ports only the behavior the eve test pins down: a
+/// non-empty summary text from any part in the group is kept, in order, and the last non-absent
+/// `reasoningEncryptedContent` in the group wins.
+struct ReasoningGroup {
+    item_id: String,
+    encrypted_content: Option<String>,
+    summary: Vec<String>,
+}
+
+/// Emits the pending reasoning group, if any, as one Responses input item with no leaked `id`.
+fn flush_reasoning_group(group: &mut Option<ReasoningGroup>, out: &mut Vec<JsonValue>) {
+    let Some(group) = group.take() else {
+        return;
+    };
+    let mut value = json!({
+        "type": "reasoning",
+        "summary": group
+            .summary
+            .into_iter()
+            .map(|text| json!({ "type": "summary_text", "text": text }))
+            .collect::<Vec<_>>(),
+    });
+    if let Some(encrypted) = group.encrypted_content {
+        value["encrypted_content"] = json!(encrypted);
+    }
+    out.push(value);
+}
+
+/// `phase` (e.g. `"final_answer"`) is preserved at the top level when set through
+/// `providerOptions.openai.phase`; every other id-shaped provider option (`itemId`, and the
+/// Codex-only `reasoningEncryptedContent`) belongs to reasoning parts, not assistant text.
+fn assistant_text(text: &str, provider_options: Option<&JsonObject>) -> JsonValue {
+    let mut value = json!({
         "role": "assistant",
         "content": [{ "type": "output_text", "text": text }],
-    })
+    });
+    if let Some(phase) =
+        provider_option(provider_options, "openai", "phase").and_then(JsonValue::as_str)
+    {
+        value["phase"] = json!(phase);
+    }
+    value
 }
 
 fn convert_user_part(part: &UserContentPart) -> ModelResult<JsonValue> {

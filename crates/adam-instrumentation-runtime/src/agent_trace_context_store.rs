@@ -238,6 +238,7 @@ pub fn read_task_action_trace(
 pub struct RecordNestedAgentInvocationInput<'a> {
     pub call_id: &'a str,
     pub kind: AgentInvocationKind,
+    pub name: &'a str,
     pub outer_call_id: &'a str,
     pub record_outputs: bool,
     pub serialized_context: &'a JsonObject,
@@ -283,6 +284,7 @@ pub fn record_nested_agent_invocation(input: RecordNestedAgentInvocationInput<'_
             call_id: input.call_id.to_string(),
             channel_audience: outer.channel_audience,
             kind: input.kind,
+            name: input.name.to_string(),
             parent: adam_instrumentation::lifecycle::InstrumentationTraceContext {
                 is_remote: None,
                 span_id: outer.span_id.clone(),

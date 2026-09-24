@@ -1,5 +1,11 @@
 //! The ChatGPT subscription model over the Codex backend (`public/models/openai/chatgpt/model.ts`
 //! and `transport.ts`).
+//!
+//! Port note (`model.test.ts`): the AI SDK's `LanguageModelV4CallOptions` carries a `topP`
+//! sampling field that `adam_model::types::ModelRequest` has no equivalent for, so the eve
+//! assertion that Codex drops `top_p` for reasoning models is **adapted** — there is nothing to
+//! drop. `temperature` is dropped the same way eve drops it (see
+//! [`crate::providers::openai_responses::OpenAiResponsesModel::build_body`]).
 
 use std::sync::Arc;
 
@@ -345,6 +351,158 @@ mod tests {
         assert_eq!(
             rewrite_codex_endpoint("https://api.openai.com/v1/models", endpoint),
             "https://api.openai.com/v1/models"
+        );
+    }
+}
+
+#[cfg(test)]
+mod model_test_ports {
+    //! Port of `public/models/openai/chatgpt/model.test.ts`'s `describe("Codex model")`. Request
+    //! shaping is exercised directly through [`CodexModel::build_body`], a pure function, rather
+    //! than through a mocked HTTP round trip (the shape reaching the wire is what eve's
+    //! `createRecordingFetch` inspects too).
+
+    use adam_protocol::{AssistantContentPart, AssistantMessageContent, ModelMessage};
+    use serde_json::json;
+
+    use super::*;
+
+    fn openai_options(value: serde_json::Value) -> JsonObject {
+        json!({ "openai": value }).as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn creates_an_openai_responses_model_under_the_codex_provider_namespace() {
+        let model = CodexModel::new(" gpt-5.4 ").unwrap();
+        assert_eq!(model.model_id(), "gpt-5.4");
+        assert_eq!(model.provider(), "codex.responses");
+    }
+
+    #[test]
+    fn rejects_an_empty_codex_model_id() {
+        let error = CodexModel::new(" ").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Expected \"model\" to name a Codex model."
+        );
+    }
+
+    #[test]
+    fn disables_response_storage_before_openai_responses_prompt_conversion() {
+        let mut request = ModelRequest::new(vec![
+            ModelMessage::user_text("hello"),
+            ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![AssistantContentPart::Text {
+                    text: "previous answer".into(),
+                    provider_options: Some(openai_options(json!({
+                        "itemId": "msg_070f78d118bbc2a4016a4565689d4c8190b455e3c0b74eaf90",
+                        "phase": "final_answer",
+                    }))),
+                }]),
+                provider_options: None,
+            },
+        ]);
+        request.provider_options = Some(openai_options(json!({ "store": true })));
+
+        let body = CodexModel::new("gpt-5.2-codex")
+            .unwrap()
+            .build_body(&request)
+            .unwrap();
+
+        assert_eq!(body["store"], json!(false));
+        assert_eq!(
+            body["input"],
+            json!([
+                { "role": "user", "content": [{ "type": "input_text", "text": "hello" }] },
+                {
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": "previous answer" }],
+                    "phase": "final_answer",
+                },
+            ])
+        );
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(!serialized.contains("item_reference"));
+        assert!(!serialized.contains("msg_070f78d118bbc2a4016a4565689d4c8190b455e3c0b74eaf90"));
+    }
+
+    #[test]
+    fn shapes_the_request_the_way_the_codex_backend_accepts() {
+        let mut request = ModelRequest::new(vec![
+            ModelMessage::system("You are a helpful assistant."),
+            ModelMessage::user_text("hello"),
+        ]);
+        request.max_output_tokens = Some(1024);
+        request.temperature = Some(0.7);
+        request.reasoning = Some(adam_definitions::agent::Reasoning::Medium);
+        // The AI SDK's `topP` has no field on `ModelRequest` at all, so eve's assertion that it
+        // is dropped for reasoning models is adapted: there is nothing to insert or drop.
+
+        let body = CodexModel::new("gpt-5.2-codex")
+            .unwrap()
+            .build_body(&request)
+            .unwrap();
+
+        // The Codex backend requires instructions at the top level and rejects a
+        // developer/system role in the input array.
+        assert_eq!(body["instructions"], json!("You are a helpful assistant."));
+        assert_eq!(
+            body["input"],
+            json!([{ "role": "user", "content": [{ "type": "input_text", "text": "hello" }] }])
+        );
+        // The Codex backend rejects response storage and max_output_tokens, and never accepts
+        // sampling parameters for reasoning models.
+        assert_eq!(body["store"], json!(false));
+        assert!(body.get("max_output_tokens").is_none());
+        assert!(body.get("temperature").is_none());
+        // Stateless reasoning requires the encrypted reasoning payload to be echoed back.
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    }
+
+    #[test]
+    fn groups_summaries_by_reasoning_item_and_preserves_encrypted_only_items() {
+        let request = ModelRequest::new(vec![ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(vec![
+                AssistantContentPart::Reasoning {
+                    text: "First summary.".into(),
+                    provider_options: Some(openai_options(json!({ "itemId": "rs_1" }))),
+                },
+                AssistantContentPart::Reasoning {
+                    text: "Second summary.".into(),
+                    provider_options: Some(openai_options(json!({
+                        "itemId": "rs_1",
+                        "reasoningEncryptedContent": "encrypted-1",
+                    }))),
+                },
+                AssistantContentPart::Reasoning {
+                    text: String::new(),
+                    provider_options: Some(openai_options(json!({
+                        "itemId": "rs_2",
+                        "reasoningEncryptedContent": "encrypted-2",
+                    }))),
+                },
+            ]),
+            provider_options: None,
+        }]);
+
+        let body = CodexModel::new("gpt-5.6-luna")
+            .unwrap()
+            .build_body(&request)
+            .unwrap();
+
+        assert_eq!(
+            body["input"],
+            json!([
+                {
+                    "type": "reasoning",
+                    "encrypted_content": "encrypted-1",
+                    "summary": [
+                        { "type": "summary_text", "text": "First summary." },
+                        { "type": "summary_text", "text": "Second summary." },
+                    ],
+                },
+                { "type": "reasoning", "encrypted_content": "encrypted-2", "summary": [] },
+            ])
         );
     }
 }

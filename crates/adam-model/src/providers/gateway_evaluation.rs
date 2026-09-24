@@ -15,6 +15,7 @@
 //! `VERCEL_DEPLOYMENT_ID` / `VERCEL_ENV` / `VERCEL_REGION` / `VERCEL_PROJECT_ID` are set. The SDK's
 //! per-request `ai-o11y-request-id` comes from Vercel's request context, which adam does not have.
 
+use adam_definitions::context::CancelToken;
 use adam_protocol::JsonValue;
 use serde_json::json;
 
@@ -179,6 +180,15 @@ impl GatewayEvaluationModel {
                 "evaluate requires at least one question.",
             ));
         }
+        // eve's `evaluate` always races provider I/O against the abort signal through the same
+        // `evaluateWithAiSdk` call regardless of which model answers; an already-aborted signal
+        // never reaches `doEvaluate`. `evaluate_with` checks this for an explicit model, but
+        // `evaluate()`'s `Default`/`Id` branches reach this method directly without going through
+        // `evaluate_with`, so it must check eagerly too rather than rely solely on `send_raw`'s
+        // best-effort `tokio::select!` race.
+        if input.abort.as_ref().is_some_and(CancelToken::is_cancelled) {
+            return Err(ModelError::Aborted);
+        }
         let body = json!({ "state": input.state, "questions": input.questions });
         let response =
             send_authenticated(PROVIDER, &self.auth, input.abort.as_ref(), |credential| {
@@ -220,6 +230,10 @@ impl GatewayEvaluationModel {
                 output_tokens: tokens("outputTokens"),
                 ..ModelUsage::default()
             },
+            provider_metadata: value
+                .get("providerMetadata")
+                .and_then(JsonValue::as_object)
+                .cloned(),
         })
     }
 }
@@ -347,5 +361,41 @@ mod tests {
             IndexMap::<String, EvaluationQuestion>::new(),
         );
         assert!(model.evaluate(&input).await.is_err());
+    }
+
+    /// An already-cancelled abort never reaches the gateway, matching eve's `evaluate`: every
+    /// model path (`Default`/`Id`/explicit) goes through the same `evaluateWithAiSdk` race, so a
+    /// pre-aborted signal never issues provider I/O regardless of which model answers. The mock
+    /// server's `expect(0)` fails the test if this eager check regresses to the racy
+    /// `tokio::select!` in `send_raw` alone.
+    #[tokio::test]
+    async fn aborts_before_provider_io() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v4/ai/evaluation-model"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "answers": {} })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let model = GatewayEvaluationModel::new("typesafe-ai/jev", "key").with_origin(server.uri());
+        let mut questions = IndexMap::new();
+        questions.insert(
+            "route".to_string(),
+            EvaluationQuestion::Boolean {
+                instructions: "Choose.".into(),
+            },
+        );
+        let abort = CancelToken::new();
+        abort.cancel();
+        let mut input = EvaluateInput::new(json!("state"), questions);
+        input.abort = Some(abort);
+        let error = model
+            .evaluate(&input)
+            .await
+            .expect_err("an already-aborted turn never reaches the gateway");
+        assert!(matches!(error, ModelError::Aborted));
     }
 }
