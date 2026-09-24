@@ -7,6 +7,12 @@
 //! mismatched link cannot silently win. Re-linking the same identity is
 //! idempotent. The resolution read back from the link record lands in
 //! `state.project`.
+//!
+//! eve threads a `headless` flag into `linkProject`'s Vercel-CLI-backed deps so a headless run
+//! skips an interactive `vercel link` prompt; adam's deps ([`LinkProjectDeps`]) are pure
+//! `adam.toml` file reads and writes with no interactive CLI to suppress, so `headless` on
+//! [`LinkProjectOptions`] is never threaded into them. eve `link-project.test.ts` "passes
+//! headless mode into project linking" is adapted: there is no CLI-prompt mode to assert on.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -264,6 +270,104 @@ mod tests {
         }
         let text = std::fs::read_to_string(dir.path().join("adam.toml")).expect("read");
         assert_eq!(text.matches("[deploy]").count(), 1);
+    }
+
+    /// eve `link-project.test.ts` "re-links to the planned project even when a different link
+    /// already exists": the plan is authoritative, so a stale link from a prior run must not win.
+    #[tokio::test]
+    async fn re_links_to_the_planned_project_even_when_a_different_link_already_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let setup_box_a = link_project(LinkProjectOptions::new(Arc::new(
+            HeadlessPrompter::stdout(),
+        )));
+        let state_a = state(
+            ResolvedDeployTarget::Existing {
+                target: DeployTargetKind::Systemd,
+                identity: DeployTargetIdentity {
+                    id: "agent-a".to_string(),
+                    name: "agent-a".to_string(),
+                },
+            },
+            &dir.path().display().to_string(),
+        );
+        setup_box_a
+            .perform(PerformCtx {
+                state: &state_a,
+                input: &(),
+                sink: &NullSink,
+                signal: &Signal::none(),
+            })
+            .await
+            .expect("perform a");
+
+        let setup_box_b = link_project(
+            LinkProjectOptions::new(Arc::new(HeadlessPrompter::stdout())).with_config(
+                crate::deploy::docker::DockerDriver::default_config("agent-b"),
+            ),
+        );
+        let state_b = state(
+            ResolvedDeployTarget::New {
+                target: DeployTargetKind::Docker,
+                name: "agent-b".to_string(),
+            },
+            &dir.path().display().to_string(),
+        );
+        let resolution = setup_box_b
+            .perform(PerformCtx {
+                state: &state_b,
+                input: &(),
+                sink: &NullSink,
+                signal: &Signal::none(),
+            })
+            .await
+            .expect("perform b");
+
+        assert_eq!(
+            resolution,
+            DeployResolution::Linked {
+                target: DeployTargetKind::Docker,
+                name: "agent-b".to_string()
+            }
+        );
+        let text = std::fs::read_to_string(dir.path().join("adam.toml")).expect("read");
+        assert_eq!(text.matches("[deploy]").count(), 1);
+        assert!(text.contains("target = \"docker\""));
+        assert!(text.contains("agent-b"));
+        assert!(!text.contains("agent-a"));
+    }
+
+    /// eve `link-project.test.ts` "throws when linkProject does not complete": a failure to
+    /// write the link must propagate as a perform error, not a silently unresolved link.
+    #[tokio::test]
+    async fn propagates_an_error_when_write_deploy_link_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deps = LinkProjectDeps {
+            write_deploy_link: Arc::new(|_root, _link| {
+                Err(SetupError::message("adam.toml is not writable."))
+            }),
+            ..LinkProjectDeps::default()
+        };
+        let setup_box = link_project(
+            LinkProjectOptions::new(Arc::new(HeadlessPrompter::stdout())).with_deps(deps),
+        );
+        let state = state(
+            ResolvedDeployTarget::New {
+                target: DeployTargetKind::Docker,
+                name: "agent".to_string(),
+            },
+            &dir.path().display().to_string(),
+        );
+        let signal = Signal::none();
+        let error = setup_box
+            .perform(PerformCtx {
+                state: &state,
+                input: &(),
+                sink: &NullSink,
+                signal: &signal,
+            })
+            .await
+            .expect_err("write failure");
+        assert!(error.to_string().contains("not writable"));
     }
 
     #[tokio::test]

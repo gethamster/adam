@@ -12,6 +12,14 @@
 //! (ChatGPT / Claude subscription) is not inherited here — it is established
 //! by [`crate::flows::model_login`], which runs the sign-in interactively;
 //! this box only ever *reuses* what local files or the keychain already hold.
+//!
+//! Because `Inherit` never guards on a linked Vercel project the way eve's `shouldRun` and
+//! `perform` do, five of eve `apply-ai-gateway-credential.test.ts`'s cases have no adam
+//! equivalent and are adapted: "pulls env for a linked project and returns the detected AI
+//! Gateway (inherit)"; "does not claim success when the env pull fails (inherit)"; "skips when a
+//! key is already resolved and the plan only inherits" (eve gates this on an unlinked project,
+//! not the already-resolved key the title names); "inherits for a freshly-linked project even
+//! with a key already detected"; "skips inherit when no project is linked".
 
 use std::path::Path;
 use std::sync::Arc;
@@ -239,6 +247,41 @@ mod tests {
             crate::credentials::read_gateway_api_key_from_keyring(keyring.as_ref(), dir.path())
                 .expect("read"),
             None
+        );
+    }
+
+    /// eve `apply-ai-gateway-credential.test.ts` "runs and writes the key for a byok plan even
+    /// when a key already exists": a `Byok` plan always re-asserts the pasted key, even when
+    /// `credential_store` already holds a resolved credential from a previous run.
+    #[tokio::test]
+    async fn runs_and_overwrites_the_key_for_byok_even_when_a_credential_is_already_resolved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let keyring: Arc<dyn CredentialKeyring> = Arc::new(FakeKeyring::new());
+        let boxed = erase(ApplyCredential::new(prompter(), Arc::clone(&keyring)));
+        let mut state = state_with(
+            ResolvedCredential::Byok {
+                api_key: "sk-new".to_string(),
+            },
+            &dir.path().display().to_string(),
+        );
+        state.credential_store = ResolvedCredentialStore::Keyring {
+            account: "stale-account".to_string(),
+        };
+        assert!(boxed.should_run(&state));
+
+        let next = run_headless(&[boxed], state, &NullSink, &RunnerOptions::new())
+            .await
+            .expect("headless run");
+        assert_eq!(
+            next.credential_store,
+            ResolvedCredentialStore::Keyring {
+                account: crate::credentials::keyring_account(dir.path())
+            }
+        );
+        assert_eq!(
+            crate::credentials::read_gateway_api_key_from_keyring(keyring.as_ref(), dir.path())
+                .expect("read"),
+            Some("sk-new".to_string())
         );
     }
 
