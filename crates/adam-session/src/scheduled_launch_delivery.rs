@@ -68,8 +68,17 @@ mod tests {
         }
     }
 
+    /// eve: "hides an initiating scheduled reply but keeps its completion event".
     #[test]
-    fn a_scheduled_launch_keeps_its_boundary_with_a_null_message() {
+    fn hides_an_initiating_scheduled_reply_but_keeps_its_completion_event() {
+        let appended = StreamEventBody::MessageAppended(MessageAppendedData {
+            message_delta: "answer".to_string(),
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_0".to_string(),
+        });
+        assert!(scheduled_launch_delivery_event(appended, launch()).is_none());
+
         let Some(StreamEventBody::MessageCompleted(data)) =
             scheduled_launch_delivery_event(completed(), launch())
         else {
@@ -78,21 +87,41 @@ mod tests {
         assert_eq!(data.message, None);
     }
 
+    /// eve: "keeps a direct scheduled answer" (`taskPhase: "none"`).
     #[test]
-    fn a_scheduled_launch_withholds_appended_text_and_results() {
-        let appended = StreamEventBody::MessageAppended(MessageAppendedData {
-            message_delta: "premature".to_string(),
-            sequence: 0,
-            step_index: 1,
-            turn_id: "turn-1".to_string(),
-        });
+    fn keeps_a_direct_scheduled_answer() {
+        let input = ScheduledLaunchDeliveryInput {
+            task_phase: Some(TaskDeliveryPhase::None),
+            ..launch()
+        };
+        assert_eq!(
+            scheduled_launch_delivery_event(completed(), input),
+            Some(completed())
+        );
+    }
+
+    /// eve: "keeps an interactive acknowledgement in a schedule-created session".
+    #[test]
+    fn keeps_an_interactive_acknowledgement_in_a_schedule_created_session() {
+        let input = ScheduledLaunchDeliveryInput {
+            is_first_turn: false,
+            ..launch()
+        };
+        assert_eq!(
+            scheduled_launch_delivery_event(completed(), input),
+            Some(completed())
+        );
+    }
+
+    /// eve: "hides an initiating scheduled structured result".
+    #[test]
+    fn hides_an_initiating_scheduled_structured_result() {
         let result = StreamEventBody::ResultCompleted(ResultCompletedData {
-            result: serde_json::json!("premature"),
+            result: serde_json::json!({ "status": "pending" }),
             sequence: 0,
-            step_index: 1,
-            turn_id: "turn-1".to_string(),
+            step_index: 0,
+            turn_id: "turn_0".to_string(),
         });
-        assert!(scheduled_launch_delivery_event(appended, launch()).is_none());
         assert!(scheduled_launch_delivery_event(result, launch()).is_none());
     }
 
@@ -105,24 +134,13 @@ mod tests {
             turn_id: "turn-1".to_string(),
         });
         assert!(scheduled_launch_delivery_event(started, launch()).is_some());
-        for input in [
-            ScheduledLaunchDeliveryInput {
-                is_first_turn: false,
-                ..launch()
-            },
-            ScheduledLaunchDeliveryInput {
-                is_scheduled: false,
-                ..launch()
-            },
-            ScheduledLaunchDeliveryInput {
-                task_phase: Some(TaskDeliveryPhase::Pending),
-                ..launch()
-            },
-        ] {
-            assert_eq!(
-                scheduled_launch_delivery_event(completed(), input),
-                Some(completed())
-            );
-        }
+        let input = ScheduledLaunchDeliveryInput {
+            is_scheduled: false,
+            ..launch()
+        };
+        assert_eq!(
+            scheduled_launch_delivery_event(completed(), input),
+            Some(completed())
+        );
     }
 }

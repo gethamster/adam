@@ -52,6 +52,12 @@ const RUN_REPLY_COLLECTOR_WORKFLOW: &str = "workflow//tests//runReplyCollector";
 /// Every payload the run's own reply hook received, in delivery order.
 static REPLY_PAYLOADS: Mutex<Vec<JsonValue>> = Mutex::new(Vec::new());
 
+/// Serializes the tests below `REPLY_PAYLOADS` and `OWNER_SESSION_ID` are shared by: the default
+/// test harness runs `#[tokio::test]` fns in parallel, and each test clears then reads that global
+/// state across the whole test body, not just around a single access. An async-aware mutex, since
+/// the guard is held across `.await` points.
+static TEST_ORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn reply_payloads() -> Vec<JsonValue> {
     REPLY_PAYLOADS.lock().expect("not poisoned").clone()
 }
@@ -287,6 +293,41 @@ fn agent_invoke_message(
     }
 }
 
+/// [`agent_invoke_message`] with a caller-chosen message and `agentId`, for continuing an
+/// existing agent by id instead of always starting a fresh one.
+fn agent_invoke_message_with(
+    call_id: &str,
+    run_id: &str,
+    invocation_id: &str,
+    agent_id: Option<String>,
+    message: &str,
+) -> WorkflowToolRunRequestMessage {
+    WorkflowToolRunRequestMessage {
+        from: WorkflowToolRunRef {
+            call_id: call_id.to_string(),
+            execution: WorkflowToolExecution::Blocking,
+            input: JsonObject::new(),
+            run_id: run_id.to_string(),
+            sequence: 0,
+            step_index: 0,
+            tool_name: "helper".into(),
+            turn_id: "turn-1".into(),
+            task_id: None,
+        },
+        reply_to: REPLY_HOOK_TOKEN.to_string(),
+        request: WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke {
+            input: InternalAgentInput {
+                agent_id,
+                message: UserContent::Text(message.to_string()),
+                output_schema: None,
+                target: AGENT_TOOL_NAME.to_string(),
+            },
+            invocation_id: invocation_id.to_string(),
+        }),
+        request_coordinates: None,
+    }
+}
+
 fn agent_settled_message(
     call_id: &str,
     run_id: &str,
@@ -344,6 +385,7 @@ fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
 
 #[tokio::test]
 async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_back() {
+    let _test_order = TEST_ORDER.lock().await;
     install_bundle();
     REPLY_PAYLOADS.lock().expect("not poisoned").clear();
 
@@ -504,6 +546,280 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
         .expect("the agent-settled acknowledgement never reached the run");
     assert_eq!(ack["kind"], serde_json::json!("agent-settled"));
     assert_eq!(ack["callId"], serde_json::json!(invocation_id));
+}
+
+/// Port of `execution/agent-messaging.scenario.test.ts`: "continues one parked child with its
+/// retained conversation and terminates it with the parent".
+///
+/// eve spawns a real `eve dev` process and drives two full parent turns over HTTP, asserting on
+/// the *child's own* event stream: two `turn.started`/`session.waiting` pairs, zero
+/// `session.completed`, and a `message.completed` carrying a codeword the child was told in the
+/// first exchange and asked to recall in the second. This drives the same
+/// dispatch/settle/continue/settle cycle a workflow-owned `ctx.agent()` call performs, twice,
+/// against a real child session — the layer
+/// `a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_back` already exercises
+/// for one exchange — instead of eve's subprocess-and-HTTP harness. The second continuation uses
+/// `agentId`, exactly as `#execution/tools/subagent/invoke-preparation.ts`'s
+/// `OwnerAgentDispatchPlanEntry::Resume` (`plan_agent_dispatch`) resolves it.
+///
+/// Not ported: eve's second case, "continues one parked remote agent with its retained
+/// conversation" — no existing adam test drives a remote agent through a real HTTP loopback, and
+/// building one is out of scope for this parity sweep.
+#[tokio::test]
+async fn continues_one_parked_child_with_its_retained_conversation_and_terminates_it_with_the_parent()
+ {
+    let _test_order = TEST_ORDER.lock().await;
+    install_bundle();
+    REPLY_PAYLOADS.lock().expect("not poisoned").clear();
+
+    const CODEWORD: &str = "LANTERN-COMET-7319";
+    let model = MockModel::respond(|request| match request.user_message_count {
+        1 => {
+            let stored = request
+                .last_user_message
+                .as_deref()
+                .is_some_and(|message| message.contains(CODEWORD));
+            MockModelResponse::from(if stored {
+                format!("STORED={CODEWORD}")
+            } else {
+                "FIRST_EXCHANGE_MISSING_CODEWORD".to_string()
+            })
+        }
+        2 => {
+            let retained_first_exchange = request
+                .user_messages
+                .first()
+                .is_some_and(|message| message.contains(CODEWORD));
+            let asks_for_codeword = request
+                .last_user_message
+                .as_deref()
+                .is_some_and(|message| message.contains("What codeword"));
+            MockModelResponse::from(if retained_first_exchange && asks_for_codeword {
+                CODEWORD.to_string()
+            } else {
+                "CONTEXT_LOST".to_string()
+            })
+        }
+        other => panic!("Child model received an unexpected conversation length: {other}"),
+    });
+    let harness = harness(model);
+
+    let run = harness
+        .engine
+        .start(
+            RUN_REPLY_COLLECTOR_WORKFLOW,
+            JsonValue::Null,
+            Default::default(),
+        )
+        .await
+        .expect("run collector");
+    let run_id = run.run_id().to_string();
+    harness.engine.drive(&run_id).await.expect("drive run");
+
+    let children = adam_session::child_session_runtime::default_child_session_runtime()
+        .expect("the subagent runtime is installed process-wide");
+
+    // --- first exchange: a fresh dispatch --------------------------------------------------
+    let first_invocation = "call-1";
+    let invoke = agent_invoke_message_with(
+        first_invocation,
+        &run_id,
+        first_invocation,
+        None,
+        &format!("Remember the codeword {CODEWORD}. Confirm that you stored it."),
+    );
+    let mut owner_state = owner_session_state();
+    let transition = children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &owner_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &invoke,
+            true,
+        )
+        .await
+        .expect("dispatch the first agent invocation");
+    owner_state = transition
+        .session_state
+        .expect("dispatch records the claimed handle");
+
+    let owner_events = events(&harness.engine, OWNER_SESSION_ID).await;
+    let called = owner_events
+        .iter()
+        .rev()
+        .find(|event| event.event_type() == "subagent.called")
+        .expect("subagent.called");
+    let child_session_id =
+        serde_json::to_value(called).expect("event json")["data"]["childSessionId"]
+            .as_str()
+            .expect("childSessionId")
+            .to_string();
+
+    harness
+        .engine
+        .drive(&child_session_id)
+        .await
+        .expect("drive child (first turn)");
+    harness.engine.drive(&run_id).await.ok();
+
+    let payloads = reply_payloads();
+    let settlement = payloads
+        .iter()
+        .rev()
+        .find(|payload| {
+            payload["kind"] == serde_json::json!("runtime-action-result")
+                && payload["results"][0]["callId"] == serde_json::json!(first_invocation)
+        })
+        .cloned()
+        .expect("the first exchange's settlement never reached the run's reply hook");
+    let settled = &settlement["results"][0];
+    assert_eq!(
+        settled["output"],
+        serde_json::json!(format!("STORED={CODEWORD}")),
+        "the child never confirmed storing the codeword"
+    );
+    let child_result: SubagentChildResult =
+        serde_json::from_value(settled.clone()).expect("subagent child result");
+
+    let settle = agent_settled_message(first_invocation, &run_id, child_result);
+    let transition = children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &owner_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &settle,
+            true,
+        )
+        .await
+        .expect("apply the first settlement");
+    owner_state = transition
+        .session_state
+        .expect("settlement records the parked handle");
+    harness.engine.drive(&run_id).await.ok();
+
+    // The claimed handle is released, but its identity (the model-visible `agentId`) and address
+    // are retained on a non-claimed (parked) handle, exactly what a continuation targets.
+    let handles = adam_harness::handles::query::read_agent_handles(owner_state.session_state());
+    let parked = handles
+        .iter()
+        .find(|handle| {
+            !matches!(
+                handle,
+                adam_harness::handles::store::AgentHandle::Claimed { .. }
+            )
+        })
+        .expect("the first exchange left a non-claimed handle behind");
+    let agent_id = parked.identity().id.clone();
+
+    // --- second exchange: continues the SAME child by its agentId ---------------------------
+    let second_invocation = "call-2";
+    let continue_invoke = agent_invoke_message_with(
+        second_invocation,
+        &run_id,
+        second_invocation,
+        Some(agent_id),
+        "What codeword did I ask you to remember? Reply with the codeword.",
+    );
+    let transition = children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &owner_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &continue_invoke,
+            true,
+        )
+        .await
+        .expect("dispatch the continuation");
+    owner_state = transition
+        .session_state
+        .expect("the continuation records the reclaimed handle");
+
+    let owner_events = events(&harness.engine, OWNER_SESSION_ID).await;
+    let second_called = owner_events
+        .iter()
+        .rev()
+        .find(|event| event.event_type() == "subagent.called")
+        .expect("a second subagent.called");
+    assert_eq!(
+        serde_json::to_value(second_called).expect("event json")["data"]["childSessionId"],
+        serde_json::json!(child_session_id),
+        "the continuation must target the same child session, not a fresh one"
+    );
+
+    harness
+        .engine
+        .drive(&child_session_id)
+        .await
+        .expect("drive child (second turn)");
+    harness.engine.drive(&run_id).await.ok();
+
+    let payloads = reply_payloads();
+    let second_settlement = payloads
+        .iter()
+        .rev()
+        .find(|payload| {
+            payload["kind"] == serde_json::json!("runtime-action-result")
+                && payload["results"][0]["callId"] == serde_json::json!(second_invocation)
+        })
+        .cloned()
+        .expect("the second exchange's settlement never reached the run's reply hook");
+    let second_settled = &second_settlement["results"][0];
+    assert_eq!(
+        second_settled["output"],
+        serde_json::json!(CODEWORD),
+        "the child forgot the codeword between turns"
+    );
+    let second_child_result: SubagentChildResult =
+        serde_json::from_value(second_settled.clone()).expect("subagent child result");
+
+    let settle_second = agent_settled_message(second_invocation, &run_id, second_child_result);
+    children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &owner_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &settle_second,
+            true,
+        )
+        .await
+        .expect("apply the second settlement");
+
+    // --- the child's own stream shows two turns, never a completion -------------------------
+    let child_events = events(&harness.engine, &child_session_id).await;
+    let child_types = event_types(&child_events);
+    assert_eq!(
+        child_types
+            .iter()
+            .filter(|event_type| **event_type == "turn.started")
+            .count(),
+        2,
+        "expected two turn.started events on the child's own stream: {child_types:?}"
+    );
+    assert_eq!(
+        child_types
+            .iter()
+            .filter(|event_type| **event_type == "session.waiting")
+            .count(),
+        2,
+        "expected two session.waiting events on the child's own stream: {child_types:?}"
+    );
+    assert_eq!(
+        child_types
+            .iter()
+            .filter(|event_type| **event_type == "session.completed")
+            .count(),
+        0,
+        "the child session must never complete across either turn: {child_types:?}"
+    );
+    let carries_codeword = child_events.iter().any(|event| {
+        event.event_type() == "message.completed"
+            && serde_json::to_value(event).expect("event json")["data"]["message"]
+                == serde_json::json!(CODEWORD)
+    });
+    assert!(
+        carries_codeword,
+        "the child's stream never emitted the recalled codeword"
+    );
 }
 
 /// The `HookPayload::RuntimeActionResult` wire shape a run's reply hook receives on a not-admitted

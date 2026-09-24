@@ -249,6 +249,43 @@ mod tests {
         assert!(remaining.is_empty());
     }
 
+    /// eve: "ignores an unmatched attempt %s" (`undefined`, `"another-attempt"`).
+    #[test]
+    fn ignores_an_unmatched_attempt() {
+        let pending = pending(vec![challenge("crm", "attempt-1")]);
+        for attempt_id in [None, Some("another-attempt")] {
+            let payload = DeliverPayload {
+                extra: serde_json::from_value(json!({
+                    "authorizationCallback": {
+                        "attemptId": attempt_id,
+                        "connectionName": "crm",
+                        "callback": { "params": {} },
+                    }
+                }))
+                .expect("payload"),
+                ..Default::default()
+            };
+            let (matches, _) = match_authorization_callbacks(&pending, &[payload]);
+            assert!(matches.is_empty(), "attempt {attempt_id:?} must not match");
+        }
+    }
+
+    /// eve: "carries the resolved connection instance into the callback result".
+    #[test]
+    fn carries_the_resolved_connection_instance_into_the_callback_result() {
+        let mut challenge = challenge("crm", "attempt-1");
+        challenge.instance_id = Some("connection:instance-a".into());
+        let pending = pending(vec![challenge]);
+        let (matches, remaining) =
+            match_authorization_callbacks(&pending, &[callback_payload("crm", "attempt-1")]);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(
+            matches[0].challenge.instance_id.as_deref(),
+            Some("connection:instance-a")
+        );
+        assert!(remaining.is_empty());
+    }
+
     #[test]
     fn a_stale_callback_matches_nothing() {
         let pending = pending(vec![challenge("github", "a1")]);
