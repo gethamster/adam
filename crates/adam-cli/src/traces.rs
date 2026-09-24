@@ -41,9 +41,14 @@ pub(crate) fn started_at(nanoseconds: u128) -> String {
         .unwrap_or_default()
 }
 
-/// `formatElapsed` (`cli/format-elapsed.ts`).
+/// `formatElapsed` (`cli/format-elapsed.ts`). Panics on a negative or non-finite input, mirroring
+/// eve's `RangeError`.
 pub fn format_elapsed(milliseconds: f64) -> String {
-    let rounded = milliseconds.max(0.0).round() as u64;
+    assert!(
+        milliseconds.is_finite() && milliseconds >= 0.0,
+        "elapsed time must be a finite, non-negative number, got {milliseconds}"
+    );
+    let rounded = milliseconds.round() as u64;
     if rounded < 1_000 {
         return format!("{rounded}ms");
     }
@@ -615,13 +620,35 @@ mod tests {
         assert!(ambiguous.contains("Pass a longer prefix"), "{ambiguous}");
     }
 
+    /// eve `cli/format-elapsed.test.ts`'s `it.each` table: "formats %dms as %s".
     #[test]
-    fn format_elapsed_matches_eves_breakdown() {
-        assert_eq!(format_elapsed(12.4), "12ms");
-        assert_eq!(format_elapsed(1_540.0), "1.5s");
-        assert_eq!(format_elapsed(61_000.0), "1m 1s");
-        assert_eq!(format_elapsed(3_661_000.0), "1h 1m 1s");
-        assert_eq!(format_elapsed(90_061_000.0), "1d 1h 1m 1s");
+    fn formats_ms_as_s() {
+        let cases: &[(f64, &str)] = &[
+            (0.0, "0ms"),
+            (467.0, "467ms"),
+            (1_000.0, "1s"),
+            (13_200.0, "13.2s"),
+            (60_000.0, "1m 0s"),
+            (62_000.0, "1m 2s"),
+            (3_599_999.0, "59m 59s"),
+            (3_600_000.0, "1h 0m 0s"),
+            (3_662_000.0, "1h 1m 2s"),
+            (86_399_999.0, "23h 59m 59s"),
+            (86_400_000.0, "1d 0h 0m 0s"),
+            (90_062_000.0, "1d 1h 1m 2s"),
+        ];
+        for &(milliseconds, expected) in cases {
+            assert_eq!(format_elapsed(milliseconds), expected, "{milliseconds}ms");
+        }
+    }
+
+    /// eve `cli/format-elapsed.test.ts`: "rejects invalid elapsed times" (eve throws
+    /// `RangeError`; adam panics, since `format_elapsed` takes an internally-computed duration
+    /// rather than external input).
+    #[test]
+    fn rejects_invalid_elapsed_times() {
+        assert!(std::panic::catch_unwind(|| format_elapsed(-1.0)).is_err());
+        assert!(std::panic::catch_unwind(|| format_elapsed(f64::NAN)).is_err());
     }
 
     #[test]

@@ -905,11 +905,16 @@ fn span_duration_ms(span: &LocalTraceSpan) -> f64 {
 
 /// Formats elapsed milliseconds with the smallest useful unit breakdown (eve's `formatElapsed`,
 /// `cli/format-elapsed.ts` — outside this crate's ported surface, so reproduced here as the one
-/// private helper that needs it).
+/// private helper that needs it). Panics on a negative or non-finite input, mirroring eve's
+/// `RangeError`.
 pub(super) fn format_elapsed(milliseconds: f64) -> String {
+    assert!(
+        milliseconds.is_finite() && milliseconds >= 0.0,
+        "elapsed time must be a finite, non-negative number, got {milliseconds}"
+    );
     const SECOND_MS: f64 = 1_000.0;
     const MINUTE_MS: f64 = 60.0 * SECOND_MS;
-    let rounded = milliseconds.max(0.0).round();
+    let rounded = milliseconds.round();
     if rounded < SECOND_MS {
         return format!("{rounded}ms");
     }
@@ -2108,14 +2113,35 @@ mod tests {
         }
     }
 
+    /// eve `cli/format-elapsed.test.ts`'s `it.each` table: "formats %dms as %s".
     #[test]
-    fn format_elapsed_matches_eves_breakdown() {
-        assert_eq!(format_elapsed(420.0), "420ms");
-        assert_eq!(format_elapsed(2000.0), "2s");
-        assert_eq!(format_elapsed(2456.0), "2.5s");
-        assert_eq!(format_elapsed(72_000.0), "1m 12s");
-        assert_eq!(format_elapsed(3_661_000.0), "1h 1m 1s");
-        assert_eq!(format_elapsed(90_061_000.0), "1d 1h 1m 1s");
+    fn formats_ms_as_s() {
+        let cases: &[(f64, &str)] = &[
+            (0.0, "0ms"),
+            (467.0, "467ms"),
+            (1_000.0, "1s"),
+            (13_200.0, "13.2s"),
+            (60_000.0, "1m 0s"),
+            (62_000.0, "1m 2s"),
+            (3_599_999.0, "59m 59s"),
+            (3_600_000.0, "1h 0m 0s"),
+            (3_662_000.0, "1h 1m 2s"),
+            (86_399_999.0, "23h 59m 59s"),
+            (86_400_000.0, "1d 0h 0m 0s"),
+            (90_062_000.0, "1d 1h 1m 2s"),
+        ];
+        for &(milliseconds, expected) in cases {
+            assert_eq!(format_elapsed(milliseconds), expected, "{milliseconds}ms");
+        }
+    }
+
+    /// eve `cli/format-elapsed.test.ts`: "rejects invalid elapsed times" (eve throws
+    /// `RangeError`; adam panics, since `format_elapsed` takes an internally-computed duration
+    /// rather than external input).
+    #[test]
+    fn rejects_invalid_elapsed_times() {
+        assert!(std::panic::catch_unwind(|| format_elapsed(-1.0)).is_err());
+        assert!(std::panic::catch_unwind(|| format_elapsed(f64::NAN)).is_err());
     }
 
     #[test]
