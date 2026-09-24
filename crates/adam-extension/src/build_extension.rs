@@ -44,6 +44,7 @@ const DISCOVERY_MANIFEST_FILENAME: &str = "discovery-manifest.json";
 pub struct BuildExtensionOutcome {
     pub dist_root: PathBuf,
     pub requires: IndexMap<String, u64>,
+    pub package_name: String,
 }
 
 /// Builds `crate_root` as an adam extension, tagging the compatibility manifest with this crate's
@@ -162,6 +163,7 @@ pub fn build_extension_with(
     Ok(BuildExtensionOutcome {
         dist_root,
         requires,
+        package_name,
     })
 }
 

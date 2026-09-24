@@ -116,12 +116,44 @@ fn scoped(authorization: Arc<dyn Authorization>) -> ScopedAuthorization {
 }
 
 // --- define_interactive_authorization ---
+//
+// Port of `runtime/connections/define-interactive-authorization.test.ts`. "sets principalType to
+// user" is `sets_the_credential_owner_to_user` below: adam's `credential_owner()` is the typed
+// equivalent of eve's `principalType`, always `CredentialOwner::User` for an interactive
+// strategy. Not ported: "infers resume type from startAuthorization to completeAuthorization" —
+// a TypeScript generic-inference-only case with no runtime behavior; Rust's own type system
+// already enforces `startAuthorization`/`completeAuthorization` resume-type consistency at
+// compile time through `InteractiveAuthorizationDefinition`'s field types.
 
 #[test]
 fn sets_the_credential_owner_to_user() {
     let auth = interactive_auth(None, None);
     assert_eq!(auth.credential_owner(), CredentialOwner::User);
     assert!(auth.interactive().is_some());
+}
+
+#[test]
+fn preserves_all_callback_references() {
+    let get_token = token("tok");
+    let start_authorization = start_fn();
+    let complete_authorization = complete_fn();
+    let definition = InteractiveAuthorizationDefinition {
+        display_name: None,
+        connector: None,
+        get_token: get_token.clone(),
+        evict: None,
+        start_authorization: start_authorization.clone(),
+        complete_authorization: complete_authorization.clone(),
+    };
+    assert!(Arc::ptr_eq(&definition.get_token, &get_token));
+    assert!(Arc::ptr_eq(
+        &definition.start_authorization,
+        &start_authorization
+    ));
+    assert!(Arc::ptr_eq(
+        &definition.complete_authorization,
+        &complete_authorization
+    ));
 }
 
 #[tokio::test]

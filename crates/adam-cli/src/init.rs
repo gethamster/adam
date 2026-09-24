@@ -1273,6 +1273,13 @@ mod tests {
     // run refuses instead of guessing, "use the current directory" scaffolds in place, and
     // "create a subdirectory" carries the typed name back out — using `adam-setup`'s own
     // `with_answers` test seam instead of a mocked prompter.
+    //
+    // hand-checked: `init-confirm.test.ts`'s three cases map 1:1 to the three tests below, under
+    // adam-specific names the parity heuristic does not match by title:
+    // "refuses a non-interactive scaffold instead of opening a prompt" ->
+    // `a_non_interactive_run_refuses_to_guess`; "selects the current directory with an overwrite
+    // warning" -> `choosing_the_current_directory_scaffolds_in_place`; "asks for and normalizes a
+    // new subdirectory name" -> `choosing_a_subdirectory_returns_its_validated_name`.
 
     fn scripted_asker(answers: &[(&str, serde_json::Value)]) -> adam_setup::SharedAsker {
         let map = answers

@@ -122,6 +122,10 @@ fn rejects_a_development_official_registry_override() {
 /// existing convention, used elsewhere by `adam build`), and this branch found and fixed a real
 /// gap — `config_for` read `app_root.join("Cargo.toml")` directly, so a workspace member's install
 /// silently used default (empty) registry config instead of the workspace root's.
+///
+/// hand-checked: also ports `registry-project.integration.test.ts`'s near-duplicate
+/// `readRegistryConfig` case "reads registry mappings from an agent workspace package" — both eve
+/// files exercise the same underlying workspace-root `readRegistryConfig` behavior.
 #[tokio::test]
 async fn reads_registry_configuration_from_a_workspace_root_while_targeting_its_member() {
     let dir = tempfile::tempdir().unwrap();
