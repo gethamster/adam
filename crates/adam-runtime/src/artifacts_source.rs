@@ -23,14 +23,16 @@ pub enum RuntimeCompiledArtifactsSource {
     Disk {
         #[serde(rename = "appRoot")]
         app_root: String,
-        /// Loads modules straight from authored source instead of the compiled module map
-        /// (the dev host's authored-source loader).
+        /// Native filesystem path to the package-owned authored-source module map loader. When
+        /// set, the runtime loads modules directly from authored source instead of the
+        /// bundled-compiled module map (the dev host's authored-source loader). Omitted in
+        /// deployed runtimes.
         #[serde(
             default,
-            rename = "authoredSource",
-            skip_serializing_if = "std::ops::Not::not"
+            rename = "moduleMapLoaderPath",
+            skip_serializing_if = "Option::is_none"
         )]
-        authored_source: bool,
+        module_map_loader_path: Option<String>,
         /// Stable application root used for local sandbox template/session caches.
         #[serde(
             default,
@@ -55,7 +57,7 @@ impl RuntimeCompiledArtifactsSource {
     pub fn disk(app_root: impl Into<String>) -> Self {
         Self::Disk {
             app_root: app_root.into(),
-            authored_source: false,
+            module_map_loader_path: None,
             sandbox_app_root: None,
             durable_reference: None,
         }
@@ -87,9 +89,9 @@ impl RuntimeCompiledArtifactsSource {
             Self::Bundled => "bundled".to_string(),
             Self::Disk {
                 app_root,
-                authored_source: true,
+                module_map_loader_path: Some(path),
                 ..
-            } => format!("disk:{app_root}:authored-source"),
+            } => format!("disk:{app_root}:authored-source:{path}"),
             Self::Disk { app_root, .. } => format!("disk:{app_root}"),
         }
     }
@@ -178,11 +180,11 @@ mod tests {
         );
         let dev = RuntimeCompiledArtifactsSource::Disk {
             app_root: "/snap".into(),
-            authored_source: true,
+            module_map_loader_path: Some("/pkg/loader.ts".into()),
             sandbox_app_root: Some("/app".into()),
             durable_reference: Some(DurableReference::DevelopmentGeneration),
         };
-        assert_eq!(dev.cache_key(), "disk:/snap:authored-source");
+        assert_eq!(dev.cache_key(), "disk:/snap:authored-source:/pkg/loader.ts");
         let durable = serialize_durable_compiled_artifacts_source(&dev);
         assert_eq!(
             serde_json::to_value(&durable).unwrap(),
@@ -194,6 +196,109 @@ mod tests {
         assert_eq!(
             resolve_durable_compiled_artifacts_source(&round).unwrap(),
             RuntimeCompiledArtifactsSource::Bundled
+        );
+    }
+
+    fn install_resolver_returning(source: RuntimeCompiledArtifactsSource) {
+        struct Fixed(RuntimeCompiledArtifactsSource);
+        impl DevelopmentGenerationResolver for Fixed {
+            fn current_source(&self) -> Option<RuntimeCompiledArtifactsSource> {
+                Some(self.0.clone())
+            }
+        }
+        install_development_generation_resolver(Arc::new(Fixed(source)));
+    }
+
+    fn clear_development_generation_resolver() {
+        *DEVELOPMENT_GENERATION_RESOLVER
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// eve `runtime/durable-compiled-artifacts-source.test.ts`: "preserves deployed artifact
+    /// sources"
+    #[test]
+    fn preserves_deployed_artifact_sources() {
+        let source = RuntimeCompiledArtifactsSource::disk("/var/task/.eve/compile");
+        assert_eq!(
+            serialize_durable_compiled_artifacts_source(&source),
+            DurableCompiledArtifactsSource::Source(source)
+        );
+    }
+
+    /// eve `runtime/durable-compiled-artifacts-source.test.ts`: "persists a logical selector and
+    /// resolves it from the admitted child generation"
+    ///
+    /// The development-generation resolver is process-global static state with only this one
+    /// caller today; running this test concurrently with a future second user of the resolver
+    /// (without a lock) would race.
+    #[test]
+    fn persists_a_logical_selector_and_resolves_it_from_the_admitted_child_generation() {
+        let original = RuntimeCompiledArtifactsSource::Disk {
+            app_root: "/app/.eve/dev-runtime/snapshots/generation-a/source/app".into(),
+            module_map_loader_path: None,
+            sandbox_app_root: None,
+            durable_reference: Some(DurableReference::DevelopmentGeneration),
+        };
+        let admitted = RuntimeCompiledArtifactsSource::disk(
+            "/app/.eve/dev-runtime/snapshots/generation-b/source/app",
+        );
+        let durable = serialize_durable_compiled_artifacts_source(&original);
+        assert_eq!(
+            serde_json::to_value(&durable).unwrap(),
+            serde_json::json!({ "kind": "development" })
+        );
+        assert!(
+            !serde_json::to_string(&durable)
+                .unwrap()
+                .contains("generation-a")
+        );
+
+        install_resolver_returning(admitted.clone());
+        let resolved = resolve_durable_compiled_artifacts_source(&durable);
+        clear_development_generation_resolver();
+        assert_eq!(resolved.unwrap(), admitted);
+    }
+
+    /// eve `runtime/durable-compiled-artifacts-source.test.ts`: "stores untagged development
+    /// sources verbatim and resolves them without delivery context"
+    #[test]
+    fn stores_untagged_development_sources_verbatim_and_resolves_them_without_delivery_context() {
+        let source = RuntimeCompiledArtifactsSource::Disk {
+            app_root: "/app/.eve/dev-runtime/snapshots/generation-a/source/app".into(),
+            module_map_loader_path: Some("/pkg/loader.ts".into()),
+            sandbox_app_root: Some("/app".into()),
+            durable_reference: None,
+        };
+        let durable = serialize_durable_compiled_artifacts_source(&source);
+        assert_eq!(
+            durable,
+            DurableCompiledArtifactsSource::Source(source.clone())
+        );
+        assert_eq!(
+            resolve_durable_compiled_artifacts_source(&durable).unwrap(),
+            source
+        );
+    }
+
+    /// eve `runtime/durable-compiled-artifacts-source.test.ts`: "rejects resolving a logical
+    /// selector outside a generation-bound delivery"
+    #[test]
+    fn rejects_resolving_a_logical_selector_outside_a_generation_bound_delivery() {
+        let durable =
+            serialize_durable_compiled_artifacts_source(&RuntimeCompiledArtifactsSource::Disk {
+                app_root: "/app/.eve/dev-runtime/snapshots/g/source/app".into(),
+                module_map_loader_path: None,
+                sandbox_app_root: None,
+                durable_reference: Some(DurableReference::DevelopmentGeneration),
+            });
+        clear_development_generation_resolver();
+        let error = resolve_durable_compiled_artifacts_source(&durable).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("outside a generation-bound delivery"),
+            "{error}"
         );
     }
 }

@@ -111,6 +111,10 @@ pub struct MockRuntime {
     pub stream_stays_open: Mutex<bool>,
     /// Set when the durable stream is dropped (eve's `ReadableStream.cancel`).
     pub stream_cancelled: Arc<AtomicBool>,
+    /// Taken by `get_event_stream` and forwarded into the served stream after the fixed
+    /// `stream_events` batch, so a test can push an event after the response has started
+    /// (`request.stream.test.ts`: "resets heartbeats after events without extending the lease").
+    pub live_events: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<StreamEvent>>>,
 }
 
 impl MockRuntime {
@@ -222,6 +226,7 @@ impl Runtime for MockRuntime {
         self.stream_sessions.lock().push(session_id.to_string());
         let events = self.stream_events.lock().clone();
         let stays_open = *self.stream_stays_open.lock();
+        let live = self.live_events.lock().take();
         let flag = DropFlag(self.stream_cancelled.clone());
         let head = futures::stream::iter(events.into_iter().map(Ok::<_, BoxError>));
         let stream = async_stream::stream! {
@@ -230,7 +235,11 @@ impl Runtime for MockRuntime {
             while let Some(event) = head.next().await {
                 yield event;
             }
-            if stays_open {
+            if let Some(mut live) = live {
+                while let Some(event) = live.recv().await {
+                    yield Ok(event);
+                }
+            } else if stays_open {
                 futures::future::pending::<()>().await;
             }
         };
@@ -279,6 +288,14 @@ impl Harness {
     pub fn with_resolve_headers(self, resolver: RemoteAgentStreamHeadersResolver) -> Self {
         *self.resolve_headers.lock() = Some(resolver);
         self
+    }
+
+    /// Registers a channel for pushing events into the durable stream after it has started,
+    /// returning the sender side.
+    pub fn live_event_sender(&self) -> tokio::sync::mpsc::UnboundedSender<StreamEvent> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        *self.runtime.live_events.lock() = Some(receiver);
+        sender
     }
 
     fn args(&self, params: BTreeMap<String, String>) -> RouteHandlerArgs {

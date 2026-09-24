@@ -769,6 +769,9 @@ mod tests {
         assert_eq!(a, format!("eve:op:{expected}"));
     }
 
+    /// eve `eve-channel/request.test.ts`: "accepts a conversation session without a message",
+    /// "rejects an explicitly empty message", "rejects turn-only fields without a message", and
+    /// "requires a message for task mode".
     #[test]
     fn parses_create_bodies() {
         let parsed = parse_create_body(&body(json!({
@@ -788,8 +791,10 @@ mod tests {
         assert_eq!(parsed.operation_id.as_deref(), Some("op"));
         assert_eq!(parsed.capabilities.unwrap().request_input, Some(false));
 
-        let empty = parse_create_body(&body(json!({}))).unwrap();
-        assert_eq!(empty.message, None);
+        assert_eq!(
+            parse_create_body(&body(json!({}))).unwrap(),
+            ParsedCreateBody::default()
+        );
 
         let cases = [
             (
@@ -945,6 +950,35 @@ mod tests {
         assert_eq!(stream_event_limit(Some(2), Some(4)), Some(3));
         assert_eq!(stream_event_limit(Some(-2), Some(4)), Some(2));
         assert_eq!(stream_event_limit(Some(9), Some(4)), Some(0));
+    }
+
+    fn cancel_request() -> ChannelRequest {
+        ChannelRequest::new(
+            Method::POST,
+            url::Url::parse("https://eve.test/eve/v1/session/session_1/cancel").unwrap(),
+        )
+    }
+
+    /// eve `eve-channel/request.cancel.test.ts`: "parses session-owned task cancellation" and
+    /// `it.each` "rejects a non-boolean tasks value %o".
+    #[test]
+    fn parses_cancel_turn_bodies() {
+        let cancel = cancel_request().with_json_body(&json!({ "tasks": true, "turnId": "turn_1" }));
+        assert_eq!(
+            parse_cancel_turn_body(&cancel).unwrap(),
+            ParsedCancelTurnBody {
+                tasks: Some(true),
+                turn_id: Some("turn_1".into()),
+                task_id: None,
+            }
+        );
+
+        for tasks in [JsonValue::Null, json!(1), json!("true"), json!([])] {
+            let request = cancel_request().with_json_body(&json!({ "tasks": tasks }));
+            let (status, message) = error_of(parse_cancel_turn_body(&request).unwrap_err());
+            assert_eq!(status, StatusCode::BAD_REQUEST, "tasks={tasks:?}");
+            assert_eq!(message, "Expected 'tasks' to be a boolean.");
+        }
     }
 
     #[test]

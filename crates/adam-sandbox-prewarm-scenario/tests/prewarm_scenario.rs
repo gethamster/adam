@@ -478,7 +478,7 @@ async fn loads_workspace_seeds_from_an_invocation_owned_compiler_directory() {
         &app,
         RuntimeCompiledArtifactsSource::Disk {
             app_root: root_string(&compiler_app_root),
-            authored_source: false,
+            module_map_loader_path: None,
             sandbox_app_root: Some(root_string(app.path())),
             durable_reference: None,
         },
@@ -515,7 +515,7 @@ async fn prewarms_dev_runtime_snapshots_with_per_agent_skill_seeds() {
         &app,
         RuntimeCompiledArtifactsSource::Disk {
             app_root: root_string(&snapshot_app_root),
-            authored_source: false,
+            module_map_loader_path: None,
             sandbox_app_root: Some(root_string(app.path())),
             durable_reference: None,
         },
