@@ -6,6 +6,14 @@
 //! [`adam_channel::resolved::ResolvedChannelDefinition`] by method itself (mirroring how a single
 //! Nitro virtual handler answers every verb eve registered at that path), so a path can carry an
 //! HTTP route, a WebSocket route, or both without fighting axum's per-method routing table.
+//!
+//! `internal/nitro/host/channel-routes.test.ts` (`registerChannelVirtualHandlers`) is ported at
+//! `adam-host/tests/host.rs`: "wraps CORS-enabled HTTP routes and registers preflight handlers" →
+//! `preflight_route_answers_derived_cors_headers`, "registers one preflight handler per
+//! CORS-enabled path" → `one_preflight_route_serves_every_method_sharing_its_path`, "registers
+//! websocket routes with the websocket dispatcher" → `websocket_only_route_rejects_plain_get` +
+//! `websocket_route_completes_the_upgrade_handshake` (behavioral half only; eve's virtual-module
+//! source-text assertions have no adam equivalent — see that test's doc comment).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;

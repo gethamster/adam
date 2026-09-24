@@ -44,6 +44,7 @@ rust-embed = { workspace = true, features = ["mime-guess"] }
 
 [dev-dependencies]
 adam-discover.workspace = true
+adam-tools.workspace = true
 pretty_assertions.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["util"] }

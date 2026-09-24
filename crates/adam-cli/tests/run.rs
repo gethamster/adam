@@ -13,7 +13,10 @@
 //! - **adapted** (Vercel/OIDC-only): "rejects a Vercel scope without a URL target", "resolves
 //!   verified Vercel credentials for a remote ACP agent", "forwards a profile path relative to the
 //!   application root", "resolves the internal service output directory from the build working
-//!   directory", "rejects an incomplete internal Vercel service output contract".
+//!   directory", "rejects an incomplete internal Vercel service output contract", "lists the trace
+//!   sampling opt-out on deploy", "lets deploy opt out of default trace sampling for a new
+//!   project" (`--no-trace-sampling` skips 100% Vercel trace sampling for a newly-created Vercel
+//!   project; adam's `deploy` has no Vercel project-creation step to configure).
 //! - **build-economy gap** (needs a real local `cargo build` and/or eve's mocked `startHost`
 //!   boot-progress/ownership seam, which adam has no counterpart for; covered at a different
 //!   granularity by `tests/dev_supervisor.rs`/`tests/dev_tui_live.rs`, per HANDOFF's "Build
