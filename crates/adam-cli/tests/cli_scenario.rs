@@ -4,11 +4,10 @@
 //! surface cases and calls the library for the decisions eve observes through its mocks (the bare
 //! command's dispatch, `start`'s forwarded listen options, `build`'s development environment).
 //!
-//! Not ported here: the cases that build and serve a real application ("prints compiled discovery
-//! metadata when run inside an eve app", "preserves imported tool schema composition in the built
-//! server", "starts an existing built app with local Workflow data under .eve", "surfaces discovery
-//! diagnostics in build failures") need a full `cargo build` of an agent crate against this
-//! checkout; adam covers them end to end in `tests/new_user_smoke.rs` and the e2e fixtures.
+//! Not ported here: "prints compiled discovery metadata when run inside an eve app" needs a full
+//! `cargo build` of an agent crate against this checkout, so it lives in `tests/cli_scenario_build.rs`
+//! instead (see that file's module doc for the remaining three cases in this source, which have no
+//! adam counterpart).
 //! Adapted: "forwards the sandbox prewarm opt-out to the build host" (Vercel Sandbox snapshot
 //! prewarming has no adam build step).
 #![allow(clippy::disallowed_methods)]

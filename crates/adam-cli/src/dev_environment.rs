@@ -105,4 +105,56 @@ mod tests {
             ]
         );
     }
+
+    /// Port of eve's `eval-command-environment.scenario.test.ts`'s env-file fixture: the same
+    /// four files eve's `createEnvironmentFixture` writes, checked against the same precedence
+    /// eve asserts in "loads local env files before resolving a remote target" — a key present
+    /// in the caller's own environment always wins, then `.env.development.local` >
+    /// `.env.local` > `.env.development` > `.env`.
+    #[test]
+    fn eve_env_fixture_precedence_matches_development_local_to_env() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::write(
+            root.join(".env"),
+            "DEFAULT_ONLY=from-env\nSHARED=from-env\nSHELL_ONLY=from-env\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".env.development"),
+            "DEVELOPMENT_ONLY=from-development\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".env.local"),
+            "LOCAL_ONLY=from-local\nSHARED=from-local\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".env.development.local"),
+            "DEVELOPMENT_LOCAL_ONLY=from-development-local\n",
+        )
+        .unwrap();
+
+        let shell_defines = |key: &str| key == "SHELL_ONLY";
+        let environment = development_environment(root, &shell_defines);
+        let get = |key: &str| {
+            environment
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+
+        assert_eq!(
+            get("DEVELOPMENT_LOCAL_ONLY"),
+            Some("from-development-local")
+        );
+        assert_eq!(get("LOCAL_ONLY"), Some("from-local"));
+        assert_eq!(get("DEVELOPMENT_ONLY"), Some("from-development"));
+        assert_eq!(get("DEFAULT_ONLY"), Some("from-env"));
+        assert_eq!(get("SHARED"), Some("from-local"));
+        // A key the shell already defines is left for the caller to keep, exactly as eve leaves
+        // `process.env.EVE_DEV_SHELL_ONLY` at its pre-set "from-shell" value.
+        assert_eq!(get("SHELL_ONLY"), None);
+    }
 }

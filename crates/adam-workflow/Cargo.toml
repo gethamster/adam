@@ -27,3 +27,4 @@ sqlx = { workspace = true, features = ["postgres", "migrate"] }
 pretty_assertions.workspace = true
 tempfile = "3"
 sqlx = { workspace = true, features = ["postgres"] }
+adam-definitions.workspace = true

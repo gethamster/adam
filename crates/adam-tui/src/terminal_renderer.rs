@@ -136,6 +136,18 @@ fn parse_model_endpoint(
     }
 }
 
+/// Reads whether a model's authored `providerOptions` selects the gateway's `priority` service
+/// tier (`shared/gateway-service-tier.ts`'s `readGatewayServiceTier`). eve's helper returns a
+/// three-way `{ kind: "priority" | "custom" | "standard" }`; the status line only needs the
+/// boolean "fast mode" marker, so `custom` (any other authored tier) and `standard` (absent or
+/// malformed provider options) both collapse to `false` here.
+fn gateway_fast_mode(provider_options: Option<&serde_json::Value>) -> bool {
+    provider_options
+        .and_then(|options| options.pointer("/gateway/serviceTier"))
+        .and_then(serde_json::Value::as_str)
+        == Some("priority")
+}
+
 /// eve's `caretBlinkMs`: how long each half of the caret's blink lasts.
 pub const CARET_BLINK_MS: i64 = 500;
 /// eve's `tickMs`: the spinner's frame interval.
@@ -2798,11 +2810,7 @@ impl RendererState {
         let reasoning = model
             .and_then(|model| model.reasoning.as_deref())
             .filter(|level| *level != "provider-default");
-        let fast_mode = model
-            .and_then(|model| model.provider_options.as_ref())
-            .and_then(|options| options.pointer("/gateway/serviceTier"))
-            .and_then(serde_json::Value::as_str)
-            == Some("priority");
+        let fast_mode = gateway_fast_mode(model.and_then(|model| model.provider_options.as_ref()));
         let endpoint = model
             .and_then(|model| model.endpoint.as_ref())
             .and_then(parse_model_endpoint);
@@ -4517,6 +4525,37 @@ mod tests {
             value: character.to_string(),
             framing: TextFraming::Unframed,
         }
+    }
+
+    /// (`shared/gateway-service-tier.test.ts`) "reads the priority tier eve's Fast mode writes".
+    #[test]
+    fn reads_the_priority_tier_eves_fast_mode_writes() {
+        let options = serde_json::json!({ "gateway": { "serviceTier": "priority" } });
+        assert!(gateway_fast_mode(Some(&options)));
+    }
+
+    /// (`shared/gateway-service-tier.test.ts`) "surfaces any other authored tier as custom".
+    #[test]
+    fn surfaces_any_other_authored_tier_as_custom() {
+        let options = serde_json::json!({ "gateway": { "serviceTier": "flex" } });
+        assert!(!gateway_fast_mode(Some(&options)));
+    }
+
+    /// (`shared/gateway-service-tier.test.ts`) "treats absent or malformed provider options as
+    /// standard".
+    #[test]
+    fn treats_absent_or_malformed_provider_options_as_standard() {
+        assert!(!gateway_fast_mode(None));
+        assert!(!gateway_fast_mode(Some(&serde_json::Value::Null)));
+        assert!(!gateway_fast_mode(Some(&serde_json::json!("priority"))));
+        assert!(!gateway_fast_mode(Some(&serde_json::json!([]))));
+        assert!(!gateway_fast_mode(Some(&serde_json::json!({}))));
+        assert!(!gateway_fast_mode(Some(
+            &serde_json::json!({ "gateway": [] })
+        )));
+        assert!(!gateway_fast_mode(Some(
+            &serde_json::json!({ "gateway": { "serviceTier": 3 } })
+        )));
     }
 
     #[test]
