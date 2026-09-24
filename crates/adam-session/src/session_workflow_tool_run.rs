@@ -341,6 +341,36 @@ pub async fn route_task_envelope(
         .map(|view| view.task_id.clone())
         .collect();
 
+    // adam's own settled-task self-delivery (`task_settled_delivery`) records its view onto the
+    // cursor before the delivery is enqueued, so by the time it is routed here nothing is newly
+    // recorded. Its notification is still the first one: the view it carries is exactly the
+    // outcome already recorded. A late or duplicate outcome from elsewhere carries a view that
+    // differs from the recorded one, and is dropped below exactly as eve drops it.
+    let mut self_delivered_views: std::collections::BTreeMap<String, adam_protocol::TaskView> =
+        std::collections::BTreeMap::new();
+    for view in delivery
+        .payloads
+        .iter()
+        .filter(|payload| payload.message.is_some())
+        .filter_map(|payload| payload.task.as_ref())
+        .filter_map(|task| task.views.as_ref())
+        .flatten()
+    {
+        let Some(entry) = find_background_workflow_tool_run(
+            cursor.session_state().session_state(),
+            &view.task_id,
+        )
+        .map_err(task_error)?
+        else {
+            continue;
+        };
+        if let Some(recorded) = read_workflow_task_view(&entry.task).map_err(task_error)?
+            && format_task_notification(&recorded) == format_task_notification(view)
+        {
+            self_delivered_views.insert(view.task_id.clone(), view.clone());
+        }
+    }
+
     // Views this delivery newly recorded; a notification about any other view is stale.
     let mut recorded_views: std::collections::BTreeMap<String, adam_protocol::TaskView> =
         std::collections::BTreeMap::new();
@@ -448,16 +478,18 @@ pub async fn route_task_envelope(
         {
             let notifications: Vec<String> = views
                 .iter()
-                .filter_map(|view| recorded_views.get(&view.task_id))
+                .filter_map(|view| {
+                    recorded_views
+                        .get(&view.task_id)
+                        .or_else(|| self_delivered_views.get(&view.task_id))
+                })
                 .map(format_task_notification)
                 .collect();
-            // eve drops the message when nothing was newly recorded. adam's own settled-task
-            // self-delivery (`task_settled_delivery`) records its view before it is enqueued, so
-            // an unrecorded view keeps the message it was sent with; the queue's `:ready`
-            // deduplication already keeps a repeated outcome from reaching the model.
-            if !notifications.is_empty() {
-                payload.message = Some(UserContent::text(notifications.join("\n\n")));
-            }
+            // A duplicate or late outcome (nothing newly recorded, and not adam's own
+            // self-delivery of the recorded outcome) drops the message entirely rather than
+            // re-sending the payload's own text, so it never reaches the model twice.
+            payload.message =
+                (!notifications.is_empty()).then(|| UserContent::text(notifications.join("\n\n")));
         }
         if payload == DeliverPayload::default() {
             continue;
