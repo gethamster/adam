@@ -165,7 +165,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `cli/commands/set.test.ts` | 7 | `adam-cli/src/set.rs` | 0 | missing | source ported, tests not |
 | `cli/commands/setup-answers.test.ts` | 5 | — | 0 | missing | no adam module cites this source |
 | `cli/commands/trace-detail.test.ts` | 11 | `adam-cli/src/trace_detail.rs` | 11 | ported | this branch: all 11 cases ported; `adam traces` now shows the metric chips, header aggregates and verbose detail tree |
-| `cli/commands/trace.integration.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
+| `cli/commands/trace.integration.test.ts` | 10 | `adam-cli/src/traces.rs` | 10 | ported | this branch: all 10 cases ported, writing fixtures in this crate's own local-trace-spool schema (not eve's OTLP/JSON) against `list_local_traces`/`resolve_local_traces`/the `ls`/`show` render functions. Parity fixes: `describeLocalTraceSpan`'s bracketed span details (turn/step/action) are now wired into `render_span_tree`; `parse_local_trace_segment` now rejects a segment whose end precedes its start |
 | `cli/commands/vercel-non-interactive.test.ts` | 2 | — | 0 | adapted | Vercel/bundler/framework-specific; adam adapts (see PARITY.md) |
 | `cli/dev/diagnostic-dump.integration.test.ts` | 4 | — | 0 | missing | no adam module cites this source |
 | `cli/dev/diagnostic-sink.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
@@ -233,7 +233,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `cli/telemetry/preference.test.ts` | 6 | — | 0 | missing | no adam module cites this source |
 | `cli/ui/alt-screen.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `cli/ui/live-region.test.ts` | 4 | `adam-setup/src/cli/rail_log.rs` | 0 | partial | no case maps by name; cited adam files hold 11 tests of their own. missing: "repaints the live region in place"; "commits rows above the live region and keeps them on repaint"; "grows and shrinks the live region without leaving artifacts"; "clears the live region entirely" |
-| `cli/ui/live-row.test.ts` | 10 | — | 0 | missing | no adam module cites this source |
+| `cli/ui/live-row.test.ts` | 10 | `adam-cli/src/live_row.rs` | 10 | ported | this branch: all 10 cases ported; `startCliLiveRow`, plus live-row's own private slice of `live-region.ts`/`progress-pulse.ts`, ported with tokio paused-time timers |
 | `cli/ui/output.test.ts` | 5 | `adam-cli/src/ui.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "removes control characters while preserving tabs and newlines"; "removes ANSI, OSC, DCS, and C1 terminal controls"; "sanitize tagged-line messages and tags before rendering"; "sanitize speaker-line messages and speakers before rendering"; "sanitize banner and section fields before rendering" |
 | `cli/ui/terminal-text.test.ts` | 12 | `adam-tui/src/terminal_text.rs` | 12 | ported | this branch: all 12 cases ported (the linear-time case checks row count and round trip, not wall-clock time) |
 

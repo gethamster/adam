@@ -20,6 +20,7 @@ pub mod init_agent_workspace;
 pub mod integration;
 pub mod invoke;
 pub mod link;
+pub mod live_row;
 pub mod logs;
 pub mod project;
 pub mod registry_add;
