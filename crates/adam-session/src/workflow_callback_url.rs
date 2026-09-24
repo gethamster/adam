@@ -2,6 +2,8 @@
 //!
 //! adam has no Vercel deployment URLs or protection-bypass secrets: the base URL is the public
 //! origin the host serves, optionally carrying a mount prefix for a named multi-agent mount.
+//! [`normalize_public_route_prefix`] ports eve's `normalizePublicRoutePrefix`
+//! (`shared/public-route-prefix.ts`).
 
 /// Environment variable carrying the public origin of this deployment.
 pub const PUBLIC_URL_ENV: &str = "ADAM_PUBLIC_URL";
@@ -150,6 +152,49 @@ mod tests {
         assert_eq!(
             normalize_public_route_prefix(Some("/agents/one")),
             Some("/agents/one".to_string())
+        );
+    }
+
+    // --- eve `shared/public-route-prefix.test.ts` -----------------------------------------------
+
+    /// eve: "returns undefined for values resolving to the root route".
+    #[test]
+    fn returns_undefined_for_values_resolving_to_the_root_route() {
+        assert_eq!(normalize_public_route_prefix(None), None);
+        assert_eq!(normalize_public_route_prefix(Some("")), None);
+        assert_eq!(normalize_public_route_prefix(Some("   ")), None);
+        assert_eq!(normalize_public_route_prefix(Some("/")), None);
+        assert_eq!(normalize_public_route_prefix(Some("//")), None);
+    }
+
+    /// eve: "adds the leading slash".
+    #[test]
+    fn adds_the_leading_slash() {
+        assert_eq!(
+            normalize_public_route_prefix(Some("eve/support")),
+            Some("/eve/support".to_string())
+        );
+    }
+
+    /// eve: "strips trailing slashes".
+    #[test]
+    fn strips_trailing_slashes() {
+        assert_eq!(
+            normalize_public_route_prefix(Some("/eve/support/")),
+            Some("/eve/support".to_string())
+        );
+        assert_eq!(
+            normalize_public_route_prefix(Some("/eve/support//")),
+            Some("/eve/support".to_string())
+        );
+    }
+
+    /// eve: "keeps an already-normalized prefix unchanged".
+    #[test]
+    fn keeps_an_already_normalized_prefix_unchanged() {
+        assert_eq!(
+            normalize_public_route_prefix(Some("/eve/support")),
+            Some("/eve/support".to_string())
         );
     }
 
