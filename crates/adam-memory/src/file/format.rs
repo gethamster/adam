@@ -8,6 +8,22 @@ pub const MEMORY_DOCUMENT_HEADER: &str = "<!-- eve-memory-file-v1 lastAllocatedI
 const MEMORY_DOCUMENT_HEADER_SUFFIX: &str = " -->\n";
 /// Per-entry UTF-8 byte cap after whitespace normalization (`MAX_ENTRY_BYTES` in eve).
 pub const MAX_ENTRY_BYTES: usize = 2_048;
+/// JS's `Number.MAX_SAFE_INTEGER` (`2^53 - 1`), eve's ceiling for an allocated memory index.
+pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// Formats `value` with `en-US` thousands separators, matching the error messages eve builds
+/// with `Number.prototype.toLocaleString("en-US")`.
+pub fn with_thousands_separator(value: usize) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().rev().enumerate() {
+        if index != 0 && index % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped.chars().rev().collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("Memory backend returned an invalid versioned memory document.")]
@@ -96,7 +112,11 @@ fn parse_last_allocated_index(text: &str) -> Result<i64, InvalidMemoryDocument> 
     if text.starts_with('0') || text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return Err(InvalidMemoryDocument);
     }
-    text.parse::<i64>().map_err(|_| InvalidMemoryDocument)
+    let value: i64 = text.parse().map_err(|_| InvalidMemoryDocument)?;
+    if value > MAX_SAFE_INTEGER {
+        return Err(InvalidMemoryDocument);
+    }
+    Ok(value)
 }
 
 /// `^(\d+): (.+)$`.
@@ -129,7 +149,7 @@ pub fn format_memory_document(document: &FileMemoryDocument) -> String {
 }
 
 pub fn next_memory_index(last_allocated_index: i64) -> Result<i64, String> {
-    if last_allocated_index >= i64::MAX - 1 {
+    if last_allocated_index >= MAX_SAFE_INTEGER {
         return Err("Memory has no available index.".to_string());
     }
     Ok(last_allocated_index + 1)
@@ -143,7 +163,8 @@ pub fn normalize_memory_text(value: &str) -> Result<String, String> {
     }
     if collapsed.len() > MAX_ENTRY_BYTES {
         return Err(format!(
-            "Memory text exceeds the {MAX_ENTRY_BYTES}-byte limit after whitespace normalization."
+            "Memory text exceeds the {}-byte limit after whitespace normalization.",
+            with_thousands_separator(MAX_ENTRY_BYTES)
         ));
     }
     Ok(collapsed)

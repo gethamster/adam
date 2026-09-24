@@ -20,18 +20,69 @@ pub const SHOPIFY_UCP_CHANNEL_TEMPLATE: &str = r#"//! Channel: ucp (Shopify Univ
 //! The storefront domain comes from `SHOPIFY_STORE_DOMAIN`, written to `.env.local`
 //! by the same setup. Shopify cannot reach localhost, so `adam dev` serves the example
 //! agent profile; expose `/.well-known/ucp` with a tunnel to test your own profile.
+//!
+//! The served profile advertises checkout, fulfillment, buyer-consent, discount, cart
+//! and catalog capabilities for anonymous shoppers, matching eve's template exactly; it
+//! never advertises order placement, since anonymous traffic cannot place orders.
 
 adam::export!(
     adam::channel::define_channel::define_channel(
         adam::channel::define_channel::ChannelDefinition::<()>::new(vec![
             adam::channel::routes::get("/.well-known/ucp", |_request, _args| async {
                 let store_domain = std::env::var("SHOPIFY_STORE_DOMAIN").unwrap_or_default();
-                Ok(adam::channel::http::ChannelResponse::ok_json(
-                    &adam::serde_json::json!({
-                        "version": "2025-01",
-                        "storefront": { "domain": store_domain },
-                    }),
-                ))
+                let profile = adam::serde_json::json!({
+                    "ucp": {
+                        "version": "2026-04-08",
+                        "services": {
+                            "dev.ucp.shopping": [{
+                                "version": "2026-04-08",
+                                "spec": "https://ucp.dev/2026-04-08/specification/overview",
+                                "transport": "mcp",
+                                "schema": "https://ucp.dev/2026-04-08/services/shopping/mcp.openrpc.json",
+                            }],
+                        },
+                        "capabilities": {
+                            "dev.ucp.shopping.checkout": [{ "version": "2026-04-08" }],
+                            "dev.ucp.shopping.fulfillment": [{
+                                "version": "2026-04-08",
+                                "extends": ["dev.ucp.shopping.checkout", "dev.ucp.shopping.cart"],
+                            }],
+                            "dev.ucp.shopping.buyer_consent": [{
+                                "version": "2026-04-08",
+                                "extends": "dev.ucp.shopping.checkout",
+                            }],
+                            "dev.ucp.shopping.discount": [{
+                                "version": "2026-04-08",
+                                "extends": ["dev.ucp.shopping.checkout", "dev.ucp.shopping.cart"],
+                            }],
+                            "dev.ucp.shopping.cart": [{
+                                "version": "2026-04-08",
+                                "spec": "https://ucp.dev/2026-04-08/specification/cart",
+                                "schema": "https://ucp.dev/2026-04-08/schemas/shopping/cart.json",
+                            }],
+                            "dev.ucp.shopping.catalog.search": [{
+                                "version": "2026-04-08",
+                                "spec": "https://ucp.dev/2026-04-08/specification/catalog/search",
+                                "schema": "https://ucp.dev/2026-04-08/schemas/shopping/catalog_search.json",
+                            }],
+                            "dev.ucp.shopping.catalog.lookup": [{
+                                "version": "2026-04-08",
+                                "spec": "https://ucp.dev/2026-04-08/specification/catalog/lookup",
+                                "schema": "https://ucp.dev/2026-04-08/schemas/shopping/catalog_lookup.json",
+                            }],
+                            "dev.shopify.catalog": [{
+                                "version": "2026-04-08",
+                                "spec": "https://shopify.dev/docs/agents/catalog/storefront-catalog",
+                                "schema": "https://shopify.dev/ucp/schemas/2026-04-08/shopify_catalog.json",
+                                "extends": ["dev.ucp.shopping.catalog.lookup", "dev.ucp.shopping.catalog.search"],
+                            }],
+                        },
+                        "payment_handlers": {},
+                    },
+                    "storefront": { "domain": store_domain },
+                });
+                Ok(adam::channel::http::ChannelResponse::ok_json(&profile)
+                    .with_header("cache-control", "public, max-age=300"))
             }),
         ]),
     )

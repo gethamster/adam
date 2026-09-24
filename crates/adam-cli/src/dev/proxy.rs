@@ -474,6 +474,39 @@ mod tests {
         assert!(!stamped.contains("forged"));
     }
 
+    /// eve: "stamps Node request headers used by WebSocket upgrades". eve's `Headers` and
+    /// `IncomingHttpHeaders` cases collapse to one Rust representation: this exercises
+    /// `stamp_client_address` directly, the same mutate-in-place function `handle` runs on every
+    /// forwarded request -- including the `is_upgrade` branch -- before dispatch, so there is
+    /// nothing upgrade-specific left to port separately.
+    #[test]
+    fn stamps_node_request_headers_used_by_websocket_upgrades() {
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert(
+            DEVELOPMENT_CLIENT_ADDRESS_HEADER,
+            hyper::header::HeaderValue::from_static("203.0.113.7"),
+        );
+        headers.insert(
+            DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
+            hyper::header::HeaderValue::from_static("forged"),
+        );
+
+        stamp_client_address(&mut headers, "127.0.0.1:9".parse().unwrap(), Some("secret"));
+
+        assert_eq!(
+            headers.get(DEVELOPMENT_CLIENT_ADDRESS_HEADER).unwrap(),
+            "127.0.0.1"
+        );
+        let signature = headers
+            .get(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER)
+            .unwrap();
+        assert_ne!(signature, "forged");
+        assert_eq!(
+            signature,
+            sign_client_address("127.0.0.1", "secret").as_str()
+        );
+    }
+
     /// The runtime-artifacts suspend/resume routes are the supervisor's, not the worker's.
     #[tokio::test]
     async fn answers_the_runtime_artifacts_routes_itself() {

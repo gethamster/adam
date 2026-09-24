@@ -168,6 +168,16 @@ pub fn shopify_setup() -> SetupIntegration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SetupError;
+    use crate::ask::{headless_asker, with_answers};
+    use crate::deploy::DeployResolution;
+    use crate::env::MapEnv;
+    use crate::integrations::shared::environment::IntegrationSetupEnvironment;
+    use crate::integrations::shared::ui::{CreateSetupContextsInput, create_setup_contexts};
+    use crate::prompter::PlainPrompter;
+    use crate::step::Signal;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     #[test]
     fn normalizes_a_pasted_storefront_url() {
@@ -213,5 +223,138 @@ mod tests {
         assert_eq!(integration.kind, "shopify");
         assert_eq!(integration.label, "Shopify");
         assert_eq!(integration.hint, None);
+    }
+
+    // ---- prepare/apply integration (eve setup/integrations/shopify/setup.test.ts) ----
+
+    fn contexts(
+        answers: BTreeMap<String, serde_json::Value>,
+    ) -> crate::integrations::types::SetupContexts {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app_root = dir.keep();
+        let (plain, _out) = PlainPrompter::scripted::<_, String>([]);
+        let asker = with_answers(headless_asker(), answers, Arc::new(MapEnv::new()));
+        create_setup_contexts(CreateSetupContextsInput {
+            app_root,
+            project_root: None,
+            asker,
+            environment: IntegrationSetupEnvironment::available(DeployResolution::Unresolved),
+            prompter: Arc::new(plain),
+            resolve_deploy_target: Arc::new(|_kind| {
+                Box::pin(async { Ok(DeployResolution::Unresolved) })
+            }),
+            signal: Signal::none(),
+            force: false,
+            begin_external_action: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn requires_the_shopify_storefront_domain() {
+        let contexts = contexts(BTreeMap::new());
+        let error = prepare_shopify_setup(&contexts.prepare)
+            .await
+            .expect_err("interaction required");
+        assert!(matches!(error, SetupError::InteractionRequired(_)));
+    }
+
+    #[tokio::test]
+    async fn strips_the_protocol_and_path_from_a_storefront_url() {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "shopify.store-domain".to_string(),
+            serde_json::json!("https://shop.example.com/products"),
+        );
+        let contexts = contexts(answers);
+        let plan = prepare_shopify_setup(&contexts.prepare)
+            .await
+            .expect("prepares");
+        assert_eq!(plan.store_domain, "shop.example.com");
+    }
+
+    #[tokio::test]
+    async fn rejects_an_invalid_storefront_domain_after_normalization() {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "shopify.store-domain".to_string(),
+            serde_json::json!("https:///products"),
+        );
+        let contexts = contexts(answers);
+        let error = prepare_shopify_setup(&contexts.prepare)
+            .await
+            .expect_err("invalid domain");
+        assert_eq!(
+            error.to_string(),
+            "Enter a valid Shopify storefront domain."
+        );
+    }
+
+    #[tokio::test]
+    async fn writes_the_storefront_environment_and_a_ucp_channel_containing_the_anonymous_profile()
+    {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "shopify.store-domain".to_string(),
+            serde_json::json!(" shop.example.com "),
+        );
+        let contexts = contexts(answers);
+        let plan = prepare_shopify_setup(&contexts.prepare)
+            .await
+            .expect("prepares");
+
+        let completion = apply_shopify_setup(plan, &contexts.apply, &DefaultShopifySetupDeps)
+            .await
+            .expect("applies");
+        assert_eq!(
+            completion,
+            RegistrySetupCompletion {
+                facts: vec![RegistrySetupFact {
+                    label: "Store domain".to_string(),
+                    value: "shop.example.com".to_string(),
+                    kind: Some(RegistrySetupFactKind::Text),
+                }],
+                deployment_required: true,
+            }
+        );
+
+        let env_text = std::fs::read_to_string(contexts.apply.project_root.join(".env.local"))
+            .expect("read .env.local");
+        assert!(env_text.contains("SHOPIFY_STORE_DOMAIN=shop.example.com"));
+
+        let channel_text = std::fs::read_to_string(
+            contexts
+                .apply
+                .app_root
+                .join(SHOPIFY_UCP_CHANNEL_RELATIVE_PATH),
+        )
+        .expect("read channel");
+        assert!(channel_text.contains("\"dev.ucp.shopping.cart\""));
+        assert!(channel_text.contains("routes::get(\"/.well-known/ucp\""));
+        assert!(channel_text.contains("\"cache-control\", \"public, max-age=300\""));
+    }
+
+    #[tokio::test]
+    async fn does_not_advertise_order_support_for_anonymous_traffic() {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "shopify.store-domain".to_string(),
+            serde_json::json!("shop.example.com"),
+        );
+        let contexts = contexts(answers);
+        let plan = prepare_shopify_setup(&contexts.prepare)
+            .await
+            .expect("prepares");
+        apply_shopify_setup(plan, &contexts.apply, &DefaultShopifySetupDeps)
+            .await
+            .expect("applies");
+
+        let channel_text = std::fs::read_to_string(
+            contexts
+                .apply
+                .app_root
+                .join(SHOPIFY_UCP_CHANNEL_RELATIVE_PATH),
+        )
+        .expect("read channel");
+        assert!(!channel_text.contains("dev.ucp.shopping.order"));
     }
 }
