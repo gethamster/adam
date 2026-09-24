@@ -21,6 +21,7 @@ pub struct RuntimeCompilerArtifactPaths {
     pub discovery_manifest_path: String,
     pub discovery_directory_path: String,
     pub module_map_path: String,
+    pub sandbox_prepared_artifacts_path: String,
 }
 
 /// Resolves the stable artifact paths for one application root (`.adam/`).
@@ -36,6 +37,7 @@ pub fn resolve_runtime_compiler_artifact_paths(app_root: &str) -> RuntimeCompile
         discovery_manifest_path: format!("{discovery}/agent-discovery-manifest.json"),
         discovery_directory_path: discovery,
         module_map_path: format!("{compile}/module-map.json"),
+        sandbox_prepared_artifacts_path: format!("{compile}/sandbox-prepared-artifacts.json"),
         compile_directory_path: compile,
     }
 }
