@@ -305,7 +305,8 @@ pub async fn add_local_registry_item(
 
     // Shares the catalog fetch and its five-minute cache with `search_registry`, rather than
     // reading the registry index twice.
-    let entries = load_registry_index(&dependencies.index_url, dependencies.now_ms).await?;
+    let abort = dependencies.abort.clone().unwrap_or_default();
+    let entries = load_registry_index(&dependencies.index_url, dependencies.now_ms, &abort).await?;
     let Some(entry) = entries.iter().find(|entry| entry.address == address) else {
         return Err(SelfModificationError::new(format!(
             "No item in the configured adam registry is published at \"{address}\". Check the address before trying again."
@@ -426,7 +427,8 @@ pub async fn add_production_registry_item(
 ) -> Result<ProductionRegistryAddResult, SelfModificationError> {
     let address = input.address;
     assert_official_registry_address(address)?;
-    let entries = load_registry_index(&official_registry_index_url(), input.now_ms).await?;
+    let abort = input.abort.clone().unwrap_or_default();
+    let entries = load_registry_index(&official_registry_index_url(), input.now_ms, &abort).await?;
     if !entries.iter().any(|entry| entry.address == address) {
         return Err(SelfModificationError::new(format!(
             "No official adam registry item is published at \"{address}\"."
