@@ -1,12 +1,16 @@
-//! Ported from `execution/sandbox/bindings/just-bash.scenario.test.ts`.
+//! Ported from `execution/sandbox/bindings/just-bash.scenario.test.ts` (18 cases as of eve HEAD
+//! 8565550; the file previously carried template prune/touch cases too, moved out by eve #3271 —
+//! those are ported separately below from the file's older version, and the same rules now cover
+//! adam's shell and process template directories).
 //!
 //! eve's `just-bash` backend (a JS bash interpreter over a virtual filesystem) is replaced in adam
 //! by the `shell` backend (a pure-Rust bash interpreter over a jailed session directory; see
 //! `docs/sandbox.md`, decision 10). The session-surface, template and seeding cases run against
 //! it 1:1, as are the template prune/touch cases (from the file's version before eve #3271, which
 //! moved them out; the same rules now cover adam's shell and process template directories). Not
-//! ported: the custom-filesystem and custom-command cases (adam's shell backend takes no authored
-//! filesystem or command factories).
+//! ported: "composes a custom filesystem alongside the workspace", "applies the filesystem
+//! factory only to live sessions", and "forwards custom commands to live sessions" (adam's shell
+//! backend takes no authored filesystem or command factories by design).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -536,9 +540,9 @@ async fn writes_seed_files_before_bootstrap_and_captures_bootstrap_outputs() {
     );
 }
 
-/// "does not repair an existing session directory with later seed files"
+/// "rejects existing session state from a different prepared artifact"
 #[tokio::test]
-async fn does_not_repair_an_existing_session_directory_with_later_seed_files() {
+async fn rejects_existing_session_state_from_a_different_prepared_artifact() {
     let app_root = tempfile::tempdir().unwrap();
     let backend = ShellBackend;
     backend
@@ -570,13 +574,14 @@ async fn does_not_repair_an_existing_session_directory_with_later_seed_files() {
         Some("tpl-seeded-later-next"),
     );
     input.existing_metadata = Some(state.metadata);
-    let seeded = backend.create(input).await.unwrap();
-    let result = seeded
-        .session()
-        .run(SandboxRunOptions::shell("find . -type f | wc -l"))
-        .await
-        .unwrap();
-    assert_eq!(result.stdout.trim(), "0");
+    let error = match backend.create(input).await {
+        Ok(_) => panic!("expected create to reject state from a different prepared artifact"),
+        Err(error) => error,
+    };
+    assert!(
+        error.to_string().contains("incompatible"),
+        "unexpected error: {error}"
+    );
 }
 
 /// `just-bash-runtime.integration.test.ts`: "disposes the interpreter and removes the session root"
