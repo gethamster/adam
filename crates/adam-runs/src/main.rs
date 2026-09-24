@@ -1,0 +1,112 @@
+// Server bootstrap reads process configuration before any deterministic workflow runs.
+#![allow(clippy::disallowed_methods)]
+
+use std::collections::HashMap;
+use std::env;
+use std::error::Error;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use adam_runs::auth::{Grant, JwksAuthorizer};
+use adam_runs::http::{ActionPolicy, SignalsProjectToken};
+use adam_runs::reconcile::{PreviewReconciler, ReleasesClient};
+use adam_runs::{HordeClient, RunApi, RunStore, router};
+use base64::Engine as _;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let database = required("ADAM_RUNS_DATABASE")?;
+    let issuer = required("ADAM_RUNS_OIDC_ISSUER")?;
+    let audience = required("ADAM_RUNS_OIDC_AUDIENCE")?;
+    let jwks_url = required("ADAM_RUNS_OIDC_JWKS_URL")?;
+    let grants: Vec<Grant> = serde_json::from_str(&required("ADAM_RUNS_GRANTS_JSON")?)?;
+    let bind: SocketAddr = env::var("ADAM_RUNS_BIND")
+        .unwrap_or_else(|_| "0.0.0.0:8080".to_string())
+        .parse()?;
+    let store = RunStore::open(database).await?;
+    let authorizer = JwksAuthorizer::new(issuer, audience, jwks_url, grants)?;
+    authorizer.preflight().await?;
+    let signing_key = base64::engine::general_purpose::STANDARD
+        .decode(required("ADAM_RUNS_ACCEPTANCE_HMAC_KEY")?)?;
+    if signing_key.len() != 32 {
+        return Err("ADAM_RUNS_ACCEPTANCE_HMAC_KEY must decode to 32 bytes".into());
+    }
+    let mut api = RunApi::new(store.clone(), Arc::new(authorizer)).with_acceptance_key(signing_key);
+    if let Ok(token) = env::var("ADAM_RUNS_AGENT_TOKEN") {
+        if token.len() < 32 {
+            return Err("ADAM_RUNS_AGENT_TOKEN must be at least 32 bytes".into());
+        }
+        api = api.with_agent_lookup_token(token);
+    }
+    let signals_tokens = env::var("ADAM_RUNS_SIGNALS_PROJECT_TOKENS_JSON").ok();
+    let action_policies = env::var("ADAM_RUNS_ACTION_POLICIES_JSON").ok();
+    match (signals_tokens, action_policies) {
+        (Some(tokens), Some(policies)) => {
+            let tokens: Vec<SignalsProjectToken> = serde_json::from_str(&tokens)?;
+            let policies: Vec<ActionPolicy> = serde_json::from_str(&policies)?;
+            api = api.with_signals(tokens, policies);
+        }
+        (None, None) => {}
+        _ => {
+            return Err(
+                "both Signals token and policy settings must be configured together".into(),
+            );
+        }
+    }
+    let releases = match (
+        env::var("ADAM_RUNS_RELEASES_API_URL").ok(),
+        env::var("ADAM_RUNS_RELEASES_API_TOKEN").ok(),
+    ) {
+        (Some(base), Some(token)) => Some(Arc::new(ReleasesClient::new(base, token)?)),
+        (None, None) => None,
+        _ => return Err("both Releases settings must be configured together".into()),
+    };
+    if let Some(releases) = &releases {
+        api = api.with_releases(releases.clone());
+    }
+    match (
+        env::var("ADAM_RUNS_HORDE_BRIDGE_URL").ok(),
+        env::var("ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON").ok(),
+    ) {
+        (Some(base), Some(tokens)) => {
+            let tokens: HashMap<String, String> = serde_json::from_str(&tokens)?;
+            let horde = HordeClient::new(&base, tokens)?;
+            tokio::spawn(adam_runs::horde::deliver_pending_forever(
+                store.clone(),
+                horde.clone(),
+            ));
+            let horde = Arc::new(horde);
+            if let Some(releases) = &releases {
+                let reconciler = PreviewReconciler::new(
+                    Arc::new(store.clone()),
+                    horde.clone(),
+                    releases.clone(),
+                );
+                tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(20));
+                    loop {
+                        interval.tick().await;
+                        if let Err(error) = reconciler.reconcile_once().await {
+                            tracing::warn!(%error, "preview reconciliation cycle failed");
+                        }
+                    }
+                });
+            }
+            api = api.with_horde(horde);
+        }
+        (None, None) => {}
+        _ => return Err("both Horde bridge settings must be configured together".into()),
+    }
+    let app = router(api);
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+fn required(name: &'static str) -> Result<String, Box<dyn Error>> {
+    let value = env::var(name)?;
+    if value.trim().is_empty() {
+        return Err(format!("{name} must not be empty").into());
+    }
+    Ok(value)
+}
