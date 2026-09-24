@@ -1,4 +1,34 @@
 //! Tools (`tools/definition.ts`, `tools/model-output.ts`, `tools/workflow-definition.ts`, `tools/dynamic.ts`).
+//!
+//! `tools/workflow-definition.test.ts`'s 7 cases are all **adapted** (no Rust equivalent), for two
+//! reasons:
+//!
+//! - "infers input, output, and the workflow context", "exposes only step-safe capabilities on
+//!   WorkflowStepToolContext", "provides progress yields and receipt projections for background
+//!   workflows", and "keeps workflow capabilities off ordinary tools and top-level exports" are
+//!   `expectTypeOf`/`@ts-expect-error` compile-time assertions that `WorkflowToolContext` (not
+//!   plain `ToolContext`) is required to reach `agent`/`agents`/`ask`, and that a step body sees a
+//!   narrower `WorkflowStepToolContext` without them. adam enforces the same shape structurally,
+//!   checked by `cargo build`/`cargo doc` rather than a runtime test: [`WorkflowToolContext`]
+//!   requires [`ToolContext`], which has no `agent`/`agents`/`ask` methods, and
+//!   [`WorkflowToolContext::step`]'s body (`WorkflowStepFn`) takes no context parameter at all — a
+//!   stronger guarantee than eve's narrowed type, since the capability is absent by construction.
+//!   The one runtime assertion embedded in these cases, `isWorkflowToolDefinition(...)`, is
+//!   [`ToolExecution::is_workflow`], already exercised by every test that builds a
+//!   [`ToolExecution::Workflow`] or [`ToolExecution::Background`] value.
+//! - "rejects an uncompiled workflow tool rather than running it inline" and the `it.each` pair
+//!   "rejects a workflow executor in defineTool"/"rejects a workflow executor in bare object" test
+//!   eve's two-phase JS bundler consistency check between the `defineWorkflowTool()` brand and a
+//!   separately bundler-stamped `execute.workflowId`
+//!   (`internal/authored-definition/schema-backed.ts`'s `normalizeToolDefinition`). adam's
+//!   [`ToolExecution`] is a single enum (`Workflow`/`Background` vs. `Inline`/`BackgroundInline`),
+//!   so a "branded but uncompiled" or "compiled but unbranded" state cannot be constructed — the
+//!   mismatch these cases check for is structurally impossible. The one sub-case with a real adam
+//!   analog — a background executor authored without going through the workflow-tool path — is
+//!   already ported, under its correct eve title, in
+//!   `adam-compiler/tests/authored_definition.rs::rejects_workflow_executors_during_compilation`
+//!   (that title belongs to a different eve file,
+//!   `authored-module-loader.scenario.test.ts`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

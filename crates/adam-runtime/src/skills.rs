@@ -1,5 +1,12 @@
 //! Skill prompt section and sandbox-backed skill access (`execution/skills/instructions.ts`,
-//! `runtime/skills/*`).
+//! `runtime/skills/sandbox-access.ts`).
+//!
+//! eve deleted `runtime/skills/sandbox-access.ts` and its test in `da906b62`
+//! ("feat(eve)!: skills - serve dynamic skills without a sandbox and remove getSkill (#3669)",
+//! 2026-09-23) in favor of a no-sandbox dynamic-skill mechanism (`hasFiles`, `defineDynamic`, an
+//! always-symbolic skill root). adam has not migrated to that model yet; this module still ports
+//! the deleted sandbox-backed functions and their tests. Migrating away from the sandbox-backed
+//! design is tracked as a follow-up, out of scope here.
 
 use std::sync::Arc;
 
@@ -251,6 +258,275 @@ pub fn validate_skill_relative_path(relative_path: &str) -> Result<(), BoxError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    use adam_definitions::BoxStream;
+    use adam_definitions::sandbox::{
+        SandboxBackendSessionState, SandboxCommandResult, SandboxDeleteOptions,
+        SandboxNetworkPolicy, SandboxProcess, SandboxRemovePathOptions, SandboxRunOptions,
+        SandboxSpawnOptions,
+    };
+    use bytes::Bytes;
+    use parking_lot::Mutex;
+
+    const HOME_PROBE_COMMAND: &str = "printf '%s\\n' \"$HOME\"";
+
+    /// An in-memory sandbox that only answers the `$HOME` probe and file reads, ported from
+    /// eve's `#internal/testing/mocks/mock-sandbox.js`.
+    struct FakeSandbox {
+        id: String,
+        files: Mutex<BTreeMap<String, String>>,
+        home: Option<String>,
+    }
+
+    impl FakeSandbox {
+        fn new(id: &str, home: Option<&str>) -> Arc<Self> {
+            Arc::new(Self {
+                id: id.to_string(),
+                files: Mutex::new(BTreeMap::new()),
+                home: home.map(str::to_string),
+            })
+        }
+        fn with_file(self: Arc<Self>, path: &str, content: &str) -> Arc<Self> {
+            self.files
+                .lock()
+                .insert(path.to_string(), content.to_string());
+            self
+        }
+    }
+
+    impl SandboxSession for FakeSandbox {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn resolve_path(&self, path: &str) -> String {
+            path.to_string()
+        }
+        fn run(
+            &self,
+            options: SandboxRunOptions,
+        ) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
+            let command = options.shell_command().unwrap_or("").to_string();
+            Box::pin(async move {
+                if command == HOME_PROBE_COMMAND {
+                    return Ok(match &self.home {
+                        Some(home) => SandboxCommandResult {
+                            exit_code: 0,
+                            stdout: format!("{home}\n"),
+                            stderr: String::new(),
+                        },
+                        None => SandboxCommandResult {
+                            exit_code: 1,
+                            stdout: String::new(),
+                            stderr: String::new(),
+                        },
+                    });
+                }
+                Ok(SandboxCommandResult {
+                    exit_code: 127,
+                    stdout: String::new(),
+                    stderr: format!("fake sandbox: unknown command {command}"),
+                })
+            })
+        }
+        fn spawn(
+            &self,
+            _options: SandboxSpawnOptions,
+        ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
+            Box::pin(async { Err("spawn unsupported".into()) })
+        }
+        fn read_file(
+            &self,
+            _path: &str,
+        ) -> BoxFuture<'_, Result<Option<BoxStream<'static, Result<Bytes, BoxError>>>, BoxError>>
+        {
+            Box::pin(async { Ok(None) })
+        }
+        fn read_binary_file(&self, path: &str) -> BoxFuture<'_, Result<Option<Bytes>, BoxError>> {
+            let path = path.to_string();
+            Box::pin(
+                async move { Ok(self.files.lock().get(&path).map(|c| Bytes::from(c.clone()))) },
+            )
+        }
+        fn read_text_file(
+            &self,
+            options: SandboxReadTextFileOptions,
+        ) -> BoxFuture<'_, Result<Option<String>, BoxError>> {
+            Box::pin(async move { Ok(self.files.lock().get(&options.path).cloned()) })
+        }
+        fn write_file(
+            &self,
+            _path: &str,
+            _data: BoxStream<'static, Result<Bytes, BoxError>>,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Err("write_file unsupported".into()) })
+        }
+        fn write_binary_file(
+            &self,
+            _path: &str,
+            _data: Bytes,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Err("write_binary_file unsupported".into()) })
+        }
+        fn write_text_file(
+            &self,
+            _path: &str,
+            _text: String,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Err("write_text_file unsupported".into()) })
+        }
+        fn remove_path(
+            &self,
+            _options: SandboxRemovePathOptions,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Err("remove_path unsupported".into()) })
+        }
+        fn set_network_policy(
+            &self,
+            _policy: SandboxNetworkPolicy,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct FakeSkillHandle(String);
+    impl SkillHandle for FakeSkillHandle {
+        fn name(&self) -> &str {
+            &self.0
+        }
+        fn file(&self, _relative_path: &str) -> Box<dyn SkillFile> {
+            struct Missing;
+            impl SkillFile for Missing {
+                fn bytes(&self) -> BoxFuture<'_, Result<Vec<u8>, BoxError>> {
+                    Box::pin(async { Err("missing".into()) })
+                }
+                fn text(&self) -> BoxFuture<'_, Result<String, BoxError>> {
+                    Box::pin(async { Err("missing".into()) })
+                }
+            }
+            Box::new(Missing)
+        }
+    }
+
+    struct FakeSandboxAccess(Arc<FakeSandbox>);
+
+    impl SandboxAccess for FakeSandboxAccess {
+        fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>> {
+            Box::pin(async {
+                Ok(SandboxBackendSessionState {
+                    backend_name: "fake".into(),
+                    metadata: Default::default(),
+                    session_key: "fake".into(),
+                })
+            })
+        }
+        fn get(&self) -> BoxFuture<'_, Result<Option<Arc<dyn SandboxSession>>, BoxError>> {
+            Box::pin(async { Ok(Some(self.0.clone() as Arc<dyn SandboxSession>)) })
+        }
+        fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn skill_handle(&self, identifier: &str) -> Box<dyn SkillHandle> {
+            Box::new(FakeSkillHandle(identifier.to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_skill_md_from_the_sandbox_and_strips_frontmatter() {
+        let sandbox = FakeSandbox::new("sandbox-reads-skill-md", Some("/home/agent")).with_file(
+            "/home/agent/.agents/skills/research/SKILL.md",
+            "---\nname: research\ndescription: x\n---\n# Research\n",
+        );
+        let access = FakeSandboxAccess(sandbox);
+
+        let instructions = load_skill_from_sandbox(&access, "research", &[])
+            .await
+            .expect("skill instructions");
+        assert_eq!(instructions, "# Research\n");
+    }
+
+    #[tokio::test]
+    async fn does_not_read_an_ordinary_workspace_skills_subtree_when_home_is_usable() {
+        let sandbox = FakeSandbox::new("sandbox-ignores-workspace-fallback", Some("/home/agent"))
+            .with_file("/workspace/skills/research/SKILL.md", "# Research\n");
+        let access = FakeSandboxAccess(sandbox);
+
+        let error = load_skill_from_sandbox(&access, "research", &[])
+            .await
+            .expect_err("no SKILL.md under the HOME skill root");
+        assert_eq!(
+            error.to_string(),
+            "No skill named \"research\" at /home/agent/.agents/skills/research/SKILL.md."
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_the_legacy_workspace_skill_path_when_home_is_unavailable() {
+        let sandbox = FakeSandbox::new("sandbox-legacy-workspace-path", None)
+            .with_file("/workspace/skills/research/SKILL.md", "# Research\n");
+        let access = FakeSandboxAccess(sandbox);
+
+        let instructions = load_skill_from_sandbox(&access, "research", &[])
+            .await
+            .expect("skill instructions");
+        assert_eq!(instructions, "# Research\n");
+    }
+
+    #[tokio::test]
+    async fn throws_when_the_skill_is_missing() {
+        let sandbox = FakeSandbox::new("sandbox-missing-skill", Some("/home/agent"));
+        let access = FakeSandboxAccess(sandbox);
+
+        let error = load_skill_from_sandbox(&access, "missing", &[])
+            .await
+            .expect_err("no such skill");
+        assert!(
+            error.to_string().starts_with("No skill named \"missing\""),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_available_skill_names_when_the_requested_id_is_missing() {
+        let sandbox = FakeSandbox::new("sandbox-available-names-hint", Some("/home/agent"));
+        let access = FakeSandboxAccess(sandbox);
+        let available = vec![
+            "custom__talk-like-a-dog".to_string(),
+            "research".to_string(),
+        ];
+
+        let error = load_skill_from_sandbox(&access, "talk-like-a-dog", &available)
+            .await
+            .expect_err("no such skill");
+        assert!(
+            error
+                .to_string()
+                .ends_with("Available skills: custom__talk-like-a-dog, research."),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_text_and_bytes_relative_to_the_skill_root() {
+        let sandbox = FakeSandbox::new("sandbox-skill-handle-reads", Some("/home/agent"))
+            .with_file(
+                "/home/agent/.agents/skills/research/references/catalog.yml",
+                "entities: []\n",
+            );
+        let access: Arc<dyn SandboxAccess> = Arc::new(FakeSandboxAccess(sandbox));
+        let handle = create_sandbox_skill_handle(access, "research").expect("skill handle");
+
+        assert_eq!(handle.name(), "research");
+        let file = handle.file("references/catalog.yml");
+        assert_eq!(file.text().await.expect("text"), "entities: []\n");
+        assert_eq!(
+            file.bytes().await.expect("bytes"),
+            "entities: []\n".as_bytes()
+        );
+    }
 
     #[test]
     fn strips_frontmatter_and_validates_ids() {
