@@ -852,6 +852,14 @@ fn mock_http_server(responses: Vec<String>) -> String {
 /// (Vercel-only, not ported: see the module doc), so this drops that argument and asserts the part
 /// that carries over — a `--url` invocation posts one turn to the remote target and prints the
 /// resumable JSON result (`adam invoke` has no TUI seam to start in the first place).
+///
+/// Also ports eve `cli/application-command.test.ts`'s "supports command-local conditional
+/// resolution": `dir` has no adam project (no `Cargo.toml`), yet the invocation succeeds, which
+/// proves [`invoke::run`](adam_cli::invoke::run) skipped `resolve_project` for the `--url` target
+/// (eve realizes the same skip through `agentCommand`'s `targetsLocalAgent` requirement callback;
+/// adam has no `applicationCommand`/`agentCommand` wrapper object — see the
+/// `cli/agent-command.test.ts` row for the same architectural collapse — so `invoke::run` inlines
+/// the conditional resolution directly).
 #[test]
 fn runs_a_fresh_remote_task_without_starting_the_tui() {
     let host = mock_http_server(vec![

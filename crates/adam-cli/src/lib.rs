@@ -28,6 +28,7 @@ pub mod registry_add;
 pub mod registry_cmd;
 pub mod set;
 pub mod setup_tui_bridge;
+pub mod shutdown;
 pub mod start;
 pub mod telemetry;
 pub mod trace_detail;
