@@ -15,6 +15,11 @@
 //! [`super::super::runner`] folds into [`DeployUnavailableReason::ForeignLink`]
 //! instead of aborting the whole setup, mirroring how eve downgrades rather
 //! than aborts on an auth failure.
+//!
+//! `environment.test.ts`'s "reports the credential choice when logged out" is **adapted**: eve's
+//! Vercel CLI-state taxonomy (`logged-out`/`cli-missing`/`unavailable`) has no adam counterpart
+//! (see `self_modification/setup.rs`'s module doc) — every deploy target here is read from local
+//! config, with no login gate to report as logged out.
 
 use crate::deploy::DeployResolution;
 
@@ -95,6 +100,8 @@ mod tests {
     use super::*;
     use crate::deploy::DeployTargetKind;
 
+    /// eve: "keeps authenticated and unlinked as an available Vercel setup" (hand-checked: adam's
+    /// probe has no separate auth axis, so this is the same "unresolved -> available" case).
     #[test]
     fn keeps_an_unresolved_target_as_available() {
         let environment = integration_setup_environment(DeployResolution::Unresolved);

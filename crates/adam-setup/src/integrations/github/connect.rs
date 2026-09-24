@@ -13,6 +13,12 @@
 //! connector's `data.slug`) has no adam analog — the generated channel module already carries the
 //! bot's display name (see `github/setup.rs`'s `render_github_channel`), so no separate app-slug
 //! lookup is needed.
+//!
+//! `connect.test.ts`'s cases both exercise `parseCreatedGitHubConnector`/
+//! `provisionGitHubConnector` and the `vercel connect create/attach github` CLI calls — adam's
+//! GitHub Connect step never goes through a Vercel-Connect-shaped connector, so every case is
+//! **adapted**: "parses an app-scoped GitHub connector"; "creates the connector and replaces its
+//! trigger".
 
 use std::sync::Arc;
 

@@ -11,6 +11,12 @@
 //! `DefaultLinqSetupDeps::connector_deps` can wire in. [`LINQ_TRIGGER_PATH`] and
 //! [`LINQ_TRIGGER_EVENTS`] are ported verbatim; eve's connector-list JSON parsing has no adam
 //! analog.
+//!
+//! `connect.test.ts`'s cases both exercise `parseCreatedLinqConnector`/`provisionLinqConnector`
+//! and the `vercel connect create linq --data @-` CLI call — adam's Linq Connect step never goes
+//! through a Vercel-Connect-shaped connector, so every case is **adapted**: "parses the
+//! provisioned phone number"; "creates a connector for an existing Linq account without exposing
+//! its token in argv".
 
 use std::sync::Arc;
 

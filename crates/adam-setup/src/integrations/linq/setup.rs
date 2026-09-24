@@ -15,6 +15,12 @@
 //! provisions a line through Vercel's Linq partnership, which adam cannot do,
 //! so it points the user at Linq's own sign-up and continues with the new
 //! account's partner token.
+//!
+//! `setup.test.ts`'s "prepares a managed Linq account by default" is **adapted**: eve resolves a
+//! fully-defaulted plan needing no partner token, because a new Vercel-Connect-provisioned line
+//! needs no credentials until Vercel finishes provisioning it; adam's "new account" branch always
+//! needs one pasted manually before `prepare` can return a plan, so there is no equivalent
+//! zero-input default.
 
 use std::sync::Arc;
 
@@ -565,6 +571,9 @@ mod tests {
         ]
     }
 
+    /// eve: "fetches an existing Linq account's agent phone numbers" (this test's prepare half —
+    /// `deps.list_phone_numbers` is called with the trimmed token, and the account it returns is
+    /// what apply below stores).
     #[tokio::test]
     async fn validates_the_partner_token_then_stores_the_account_and_writes_the_channel() {
         let deps = FakeDeps::default();
