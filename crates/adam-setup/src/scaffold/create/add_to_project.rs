@@ -33,6 +33,7 @@ use crate::scaffold::files::{WriteFileOptions, write_text_file};
 use crate::scaffold::update::manifest::{ManifestPatch, patch_cargo_manifest};
 use crate::scaffold::workspace_root::{
     WorkspaceRootMutation, apply_workspace_configuration, is_workspace_member,
+    patch_workspace_root_manifest,
 };
 use crate::toolchain::RustToolchainOverride;
 use crate::{SetupError, SetupResult};
@@ -183,18 +184,25 @@ pub async fn add_agent_to_project(
     let workspace_configuration =
         apply_workspace_configuration(options.project_root, None, options.workspace_root_mutations)
             .await?;
+    // A workspace member's own `rust-version` was left alone above; the ancestor workspace root
+    // is the one that needs reconciling instead (eve `patchWorkspaceRootPackageJson`).
+    let (root_manifest_path, root_patch_result) =
+        patch_workspace_root_manifest(options.project_root, Some(&rust_version)).await?;
 
     let mut configuration_files_changed = Vec::new();
     if patch_result.changed {
         configuration_files_changed.push(manifest_path);
     }
     configuration_files_changed.extend(workspace_configuration.files_written);
+    configuration_files_changed.extend(root_manifest_path);
 
     Ok(AddAgentToProjectResult {
         files_written,
         configuration_files_changed,
         dependencies_added,
-        rust_version_override: patch_result.rust_version_override,
+        rust_version_override: patch_result
+            .rust_version_override
+            .or(root_patch_result.rust_version_override),
         manual_steps,
     })
 }
@@ -222,6 +230,53 @@ mod tests {
     fn manifest(dir: &tempfile::TempDir) -> toml::Value {
         toml::from_str(&std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read"))
             .expect("valid toml")
+    }
+
+    /// Regression: adding an agent to an existing crate that is already a member of an ancestor
+    /// cargo workspace used to reconcile `rust-version` nowhere at all — not on the member's own
+    /// manifest (correctly skipped, since a member inherits the workspace's toolchain) and not on
+    /// the ancestor's either, unlike the fresh-scaffold path
+    /// ([`crate::scaffold::create::project::scaffold_base_project`]), which already calls
+    /// `patch_workspace_root_manifest`.
+    #[tokio::test]
+    async fn adding_to_an_ancestor_workspace_member_reconciles_the_ancestors_rust_version() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"host\"]\n",
+        )
+        .expect("seed root");
+        let project_root = root.path().join("host");
+        std::fs::create_dir_all(&project_root).expect("mkdir");
+        std::fs::write(
+            project_root.join("Cargo.toml"),
+            "[package]\nname = \"host\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("seed host");
+
+        let result = add_agent_to_project(options(&project_root))
+            .await
+            .expect("add");
+
+        let root_manifest = root.path().join("Cargo.toml");
+        assert!(
+            result.configuration_files_changed.contains(&root_manifest),
+            "{result:?}"
+        );
+        let root_text = std::fs::read_to_string(&root_manifest).expect("read root");
+        assert!(root_text.contains("rust-version"), "{root_text}");
+        // The member's own manifest still declares no `rust-version`: it inherits the
+        // ancestor's.
+        let child_text: toml::Value = toml::from_str(
+            &std::fs::read_to_string(project_root.join("Cargo.toml")).expect("read"),
+        )
+        .expect("valid toml");
+        assert!(
+            child_text
+                .get("package")
+                .and_then(|package| package.get("rust-version"))
+                .is_none()
+        );
     }
 
     #[tokio::test]

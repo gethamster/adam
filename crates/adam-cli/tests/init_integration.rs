@@ -5,10 +5,35 @@
 //! eve injects `runInitCommand`'s dependencies (package-manager install, git, the dev-server
 //! spawn, coding-agent detection); adam runs the `adam` binary, where "no terminal" is stdin from
 //! `/dev/null` (so init never spawns `adam dev`), a coding agent is a `CLAUDECODE` marker, and an
-//! install failure is an `--adam-path` that holds no adam checkout. Cases that exercise npm/pnpm/
-//! yarn/bun specifics (lockfiles, `pnpm-workspace.yaml`, node engines, `packageManager`, npm log
-//! filtering, `EVE_INIT_PACKAGE_SPEC`) or eve's live progress row and TUI handoff have no adam
-//! counterpart: adam scaffolds one cargo package and installs with `cargo fetch`.
+//! install failure is an `--adam-path` that holds no adam checkout.
+//!
+//! 37 of eve's 56 cases are ported (this file's tests, plus `adam-setup`'s own scaffold/workspace
+//! tests for the cargo-workspace equivalents). The rest have no adam counterpart and are adapted:
+//!
+//! - npm/pnpm/yarn/bun package-manager selection, lockfile detection and `packageManager`/engines
+//!   specifics, since adam has exactly one package manager (`cargo`): "uses an explicit init
+//!   package spec for fresh project scaffolds", "uses an explicit init package spec when adding
+//!   to an existing project", "scaffolds a fresh named project with the ancestor packageManager
+//!   before npx", "adds an agent to an existing pnpm project directory", "replaces an open node
+//!   engine range with the scaffolded major" (`rust-version` is a single version, not a range, so
+//!   a compatible existing value is left untouched with no warning), "adds an agent to an existing
+//!   project with the ancestor package manager", "derives the agent dev handoff command from the
+//!   existing project's own manager", "hands off to pnpm dev without extra configuration",
+//!   "scaffolds a fresh project owned by the invoking manager %s without package-manager pins",
+//!   "scaffolds a fresh named project with the ancestor %s lockfile before the launcher",
+//!   "scaffolds a fresh %s workspace member without nested root-only package fields", "drives an
+//!   existing %s project with its own manager and no pnpm policy".
+//! - Web Chat/Vercel specifics, since adam's Web Chat scaffold is pure template generation with no
+//!   failure mode and no pnpm/npm configuration to branch on: "adds Web Chat under an unclaimed
+//!   pnpm workspace directory without nested workspace policy", "adds Web Chat to an npm-owned
+//!   fresh scaffold without pnpm configuration", "adds Web Chat without Vercel configuration and
+//!   preserves the invoking eve dependency", "removes the staged project when Web Chat scaffolding
+//!   fails".
+//! - eve's live progress row and TUI first-chat handoff, DI-mocked in eve through
+//!   `runInitCommand`'s injected dependencies; adam's black-box CLI test harness has no equivalent
+//!   seam: "clears progress before ending init on %s", "hands init through model connection to
+//!   first chat (connected=%s)", "keeps init inline with the shell command (%j)", "keeps %s output
+//!   behind one native progress row".
 #![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
@@ -111,6 +136,55 @@ fn host_project(parent: &Path) -> PathBuf {
 /// A scratch directory that is not an adam checkout, so `cargo fetch` cannot resolve adam.
 fn broken_checkout() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
+}
+
+/// A host cargo package whose manifest is authored in full, for cases that need to control a
+/// declared `rust-version` or dependency the fixed [`host_project`] template does not vary.
+fn host_project_with_manifest(parent: &Path, manifest: &str) -> PathBuf {
+    let root = parent.join("host-app");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    root.canonicalize().unwrap()
+}
+
+/// A `cargo` stand-in on `CARGO`, for cases that need to control install output or exit status
+/// without a real network fetch (eve's `createFakePnpmEnvironment`). Every invocation runs
+/// `body`; a bare [`FakeCargo::new`] also answers a `cargo metadata` ancestor-workspace probe
+/// with an empty, well-formed response so a scaffold under a real ancestor workspace does not
+/// fail on an unrecognized probe.
+struct FakeCargo {
+    _dir: tempfile::TempDir,
+    program: PathBuf,
+}
+
+impl FakeCargo {
+    fn new() -> Self {
+        Self::with_body(
+            "if [ \"$1\" = metadata ]; then printf '%s' '{\"workspace_members\":[],\"packages\":[]}'; fi\nexit 0",
+        )
+    }
+
+    fn with_body(body: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("cargo");
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Self { _dir: dir, program }
+    }
+}
+
+fn init_with_cargo(cwd: &Path, args: &[&str], cargo: &FakeCargo) -> Output {
+    adam(cwd)
+        .env("CARGO", &cargo.program)
+        .arg("init")
+        .args(args)
+        .output()
+        .expect("run adam init")
 }
 
 #[test]
@@ -372,6 +446,19 @@ fn reports_agent_file_conflicts_before_writing_anything() {
     assert_eq!(read(root.join("agent/instructions.md")), "existing\n");
 }
 
+/// eve's "refuses an invalid host package.json before writing agent files": adam's cargo-native
+/// equivalent is a `Cargo.toml` that does not parse as TOML.
+#[test]
+fn refuses_an_invalid_host_manifest_before_writing_agent_files() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("host-app");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package\nname = \"host-app\"\n").unwrap();
+    let output = failed(&init(&root, &["."]));
+    assert!(output.contains("is not valid TOML"), "{output}");
+    assert!(!root.join("agent").exists());
+}
+
 #[test]
 fn refuses_channel_web_when_targeting_an_existing_project() {
     let parent = tempfile::tempdir().unwrap();
@@ -450,4 +537,281 @@ fn preserves_an_existing_host_after_install_failure_and_prints_the_retry_command
     assert!(root.join("agent/agent.rs").is_file());
     assert!(read(root.join("Cargo.toml")).contains("adam"));
     assert!(output.contains("Created agent/agent.rs"), "{output}");
+}
+
+#[test]
+fn scaffolds_without_starting_development_when_non_interactive() {
+    let parent = tempfile::tempdir().unwrap();
+    let output = succeeded(&init(parent.path(), &["agent"]));
+    // The exact headless hand-off text (eve's "pnpm exec eve dev --no-ui"), not just a loose
+    // mention of `adam dev`.
+    assert!(output.contains("adam dev --no-ui"), "{output}");
+}
+
+#[test]
+fn does_not_offer_self_modification_when_launched_by_a_coding_agent() {
+    let parent = tempfile::tempdir().unwrap();
+    succeeded(&agent_init(parent.path(), &["my-agent"]));
+}
+
+#[test]
+fn reports_a_recoverable_git_commit_failure_without_failing_init() {
+    let parent = tempfile::tempdir().unwrap();
+    // No global Git identity is reachable: an empty `HOME`, no inherited `GIT_AUTHOR_*`/
+    // `GIT_COMMITTER_*` overrides, and system config disabled, so `git commit` fails while
+    // `init`/`add` (which need no identity) still succeed.
+    let home = tempfile::tempdir().unwrap();
+    let mut command = adam(parent.path());
+    command
+        .env("HOME", home.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
+        .arg("init")
+        .arg("my-agent");
+    let output = succeeded(&command.output().expect("run adam init"));
+
+    let project = parent.path().join("my-agent");
+    assert!(project.join(".git").is_dir());
+    assert!(
+        output.contains("Git initialization failed during commit:"),
+        "{output}"
+    );
+    assert!(
+        output.contains("the initial commit is optional"),
+        "{output}"
+    );
+    assert!(
+        output.contains("configure Git identity and run:"),
+        "{output}"
+    );
+    assert!(
+        output.contains("commit -m \"Initial commit from adam\""),
+        "{output}"
+    );
+}
+
+#[test]
+fn overrides_an_incompatible_existing_rust_version_declaration_and_warns() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = host_project_with_manifest(
+        parent.path(),
+        "[package]\nname = \"host-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.50\"\n\n[dependencies]\n",
+    );
+    let output = succeeded(&init(&root, &["."]));
+    assert!(
+        read(root.join("Cargo.toml")).contains("rust-version = \"1.98\""),
+        "{}",
+        read(root.join("Cargo.toml"))
+    );
+    assert!(
+        output.contains("Overrode Cargo.toml rust-version from \"1.50\" to \"1.98\""),
+        "{output}"
+    );
+}
+
+/// eve's "scaffolds a fresh pnpm workspace member without nested workspace policy": adam's
+/// cargo-native equivalent is an ancestor `[workspace]` whose `members` glob already claims the
+/// new crate, so no detached `[workspace]` stanza is written and the ancestor's `rust-version`
+/// is reconciled instead.
+#[test]
+fn scaffolds_a_fresh_cargo_workspace_member_when_the_ancestor_already_claims_it() {
+    let workspace_root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        workspace_root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"apps/*\"]\n",
+    )
+    .unwrap();
+    let apps = workspace_root.path().join("apps");
+    std::fs::create_dir_all(&apps).unwrap();
+    let cargo = FakeCargo::new();
+
+    succeeded(&init_with_cargo(&apps, &["my-agent"], &cargo));
+
+    let project = apps.join("my-agent");
+    let manifest = read(project.join("Cargo.toml"));
+    assert!(!manifest.contains("[workspace]"), "{manifest}");
+    let root_manifest = read(workspace_root.path().join("Cargo.toml"));
+    assert!(root_manifest.contains("apps/*"), "{root_manifest}");
+    assert!(root_manifest.contains("rust-version"), "{root_manifest}");
+}
+
+/// eve's "scaffolds under an unclaimed pnpm workspace directory by adding a package pattern":
+/// the ancestor workspace exists but its glob does not reach the new directory, so a membership
+/// pattern is added to the ancestor's own manifest instead of detaching the child.
+#[test]
+fn scaffolds_under_an_unclaimed_ancestor_cargo_workspace_by_adding_a_member_pattern() {
+    let workspace_root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        workspace_root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"examples/*\"]\n",
+    )
+    .unwrap();
+    let agents_dir = workspace_root.path().join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    let cargo = FakeCargo::new();
+
+    succeeded(&init_with_cargo(&agents_dir, &["my-agent"], &cargo));
+
+    let project = agents_dir.join("my-agent");
+    let manifest = read(project.join("Cargo.toml"));
+    assert!(!manifest.contains("[workspace]"), "{manifest}");
+    let root_manifest = read(workspace_root.path().join("Cargo.toml"));
+    assert!(root_manifest.contains("agents/*"), "{root_manifest}");
+    assert!(root_manifest.contains("rust-version"), "{root_manifest}");
+}
+
+/// eve's "adds an agent to an existing pnpm workspace member without nested root-only policy":
+/// adding to an existing crate that is already an ancestor-workspace member reconciles the
+/// ancestor's `rust-version` rather than the member's own (which inherits it).
+#[test]
+fn adds_an_agent_to_an_existing_project_that_is_an_ancestor_workspace_member() {
+    let workspace_root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        workspace_root.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"apps/*\"]\n",
+    )
+    .unwrap();
+    let project_root = workspace_root.path().join("apps/host-app");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::write(
+        project_root.join("Cargo.toml"),
+        "[package]\nname = \"host-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n",
+    )
+    .unwrap();
+    let cargo = FakeCargo::new();
+
+    succeeded(&init_with_cargo(&project_root, &["."], &cargo));
+
+    assert!(!read(project_root.join("Cargo.toml")).contains("rust-version"));
+    let root_manifest = read(workspace_root.path().join("Cargo.toml"));
+    assert!(root_manifest.contains("rust-version"), "{root_manifest}");
+}
+
+#[test]
+fn categorizes_a_missing_package_manager_without_collecting_process_output() {
+    let parent = tempfile::tempdir().unwrap();
+    let output = adam(parent.path())
+        .env("CARGO", "/nonexistent/adam-test-cargo-binary")
+        .arg("init")
+        .arg("my-agent")
+        .output()
+        .expect("run adam init");
+    let output = failed(&output);
+    assert!(
+        output.contains("was not found. Install it before running this step."),
+        "{output}"
+    );
+    assert!(!parent.path().join("my-agent").exists());
+}
+
+/// eve's "replays only the actionable npm error, dropping silly/verbose/http/timing noise",
+/// adapted to cargo's own progress noise (`Updating`/`Downloading`/`Compiling`/…).
+#[test]
+fn replays_only_the_actionable_cargo_error_dropping_noise() {
+    let parent = tempfile::tempdir().unwrap();
+    let cargo = FakeCargo::with_body(
+        "echo '    Updating crates.io index'\n\
+         echo '  Downloading crates ...'\n\
+         echo 'error: failed to resolve dependency tree' >&2\n\
+         exit 1",
+    );
+
+    let output = failed(&init_with_cargo(parent.path(), &["my-agent"], &cargo));
+
+    assert!(
+        output.contains("Failed to install dependencies"),
+        "{output}"
+    );
+    assert!(
+        output.contains("error: failed to resolve dependency tree"),
+        "{output}"
+    );
+    assert!(!output.contains("Updating crates.io index"), "{output}");
+    assert!(!output.contains("Downloading crates"), "{output}");
+}
+
+/// eve's "replays only the final npm detail lines when filtering leaves no error": with no
+/// actionable line at all, the bounded noise tail itself is shown, truncated.
+#[test]
+fn replays_only_the_final_cargo_detail_lines_when_filtering_leaves_no_error() {
+    let parent = tempfile::tempdir().unwrap();
+    let cargo = FakeCargo::with_body(
+        "i=0\nwhile [ $i -lt 25 ]; do echo \"Downloading crate $i\"; i=$((i+1)); done\nexit 1",
+    );
+
+    let output = failed(&init_with_cargo(parent.path(), &["my-agent"], &cargo));
+
+    assert!(
+        output.contains("Failed to install dependencies"),
+        "{output}"
+    );
+    assert!(
+        output.contains("Earlier install output omitted"),
+        "{output}"
+    );
+    assert!(!output.contains("Downloading crate 0\n"), "{output}");
+    assert!(output.contains("Downloading crate 24"), "{output}");
+}
+
+#[test]
+fn streams_init_phases_and_package_manager_output_as_debug_logs() {
+    let parent = tempfile::tempdir().unwrap();
+    let cargo = FakeCargo::with_body("echo 'Progress: resolved 62, reused 62, done'\nexit 0");
+
+    let output = succeeded(
+        &adam(parent.path())
+            .env("CARGO", &cargo.program)
+            .env("EVE_LOG_LEVEL", "debug")
+            .arg("init")
+            .arg("my-agent")
+            .output()
+            .expect("run adam init"),
+    );
+
+    assert!(output.contains("[eve:init] creating agent"), "{output}");
+    assert!(
+        output.contains("[eve:init] installing dependencies with cargo"),
+        "{output}"
+    );
+    assert!(
+        output.contains("[eve:init] Progress: resolved 62, reused 62, done"),
+        "{output}"
+    );
+    assert!(
+        output.contains("[eve:init] initializing git repository"),
+        "{output}"
+    );
+    assert!(
+        output.contains("[eve:init] dependencies installed"),
+        "{output}"
+    );
+}
+
+#[test]
+fn reports_a_failed_install_as_failed_under_debug() {
+    let parent = tempfile::tempdir().unwrap();
+    let cargo = FakeCargo::with_body("exit 1");
+
+    let output = failed(
+        &adam(parent.path())
+            .env("CARGO", &cargo.program)
+            .env("EVE_LOG_LEVEL", "debug")
+            .arg("init")
+            .arg("my-agent")
+            .output()
+            .expect("run adam init"),
+    );
+
+    assert!(
+        output.contains("[eve:init] dependency installation failed"),
+        "{output}"
+    );
+    assert!(
+        !output.contains("[eve:init] dependencies installed"),
+        "{output}"
+    );
 }

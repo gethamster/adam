@@ -99,6 +99,37 @@ fn rejects_a_development_official_registry_override() {
     }
 }
 
+/// Ports eve `registry.test.ts` "reads registry configuration from a workspace package while
+/// targeting its agent": eve reads the namespace-mapping config from the workspace root's
+/// `package.json` even while `appRoot` targets a member. adam has no mocked
+/// `resolveEveProjectContext`, so this exercises [`config_for`] against a real directory tree: an
+/// `agents/<name>` member has no `Cargo.toml` of its own ([`crate::project::package_root`]'s
+/// existing convention, used elsewhere by `adam build`), and this branch found and fixed a real
+/// gap — `config_for` read `app_root.join("Cargo.toml")` directly, so a workspace member's install
+/// silently used default (empty) registry config instead of the workspace root's.
+#[tokio::test]
+async fn reads_registry_configuration_from_a_workspace_root_while_targeting_its_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"project\"\n\n[package.metadata.adam.registries]\n\"@acme\" = \"https://example.com/r/{name}.json\"\n",
+    )
+    .unwrap();
+    let member = root.join("agents").join("support");
+    std::fs::create_dir_all(&member).unwrap();
+
+    let (_, config, cargo_toml) = config_for(&member).await.unwrap();
+
+    assert_eq!(cargo_toml, root.join("Cargo.toml"));
+    assert_eq!(
+        config.registries.get("@acme"),
+        Some(&RegistrySource::Url(
+            "https://example.com/r/{name}.json".to_string()
+        ))
+    );
+}
+
 #[tokio::test]
 async fn adds_namespace_mappings_to_cargo_toml() {
     let io = FakeIo::new();
