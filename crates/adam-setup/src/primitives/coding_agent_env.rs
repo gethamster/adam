@@ -71,4 +71,17 @@ mod tests {
         assert!(in_coding_agent(&MapEnv::new().with("REPL_ID", "x")));
         assert!(!in_coding_agent(&MapEnv::new().with("PATH", "/usr/bin")));
     }
+
+    /// eve: "does not mutate the input"
+    #[test]
+    fn does_not_mutate_the_input() {
+        let env: BTreeMap<String, String> = [
+            ("NODE_ENV".to_string(), "test".to_string()),
+            ("CLAUDECODE".to_string(), "1".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        without_coding_agent_markers(&env);
+        assert_eq!(env.get("CLAUDECODE").map(String::as_str), Some("1"));
+    }
 }

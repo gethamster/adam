@@ -44,3 +44,4 @@ unicode-width.workspace = true
 pretty_assertions.workspace = true
 wiremock.workspace = true
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }

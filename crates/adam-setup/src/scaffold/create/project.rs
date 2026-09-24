@@ -7,6 +7,14 @@
 //! Rust toolchain ([`crate::toolchain::REQUIRED_RUST_VERSION`]) both already
 //! come from *this* binary's own build, so they are inherently in lockstep —
 //! there is no separate contract type to resolve.
+//!
+//! eve's "authors a ChatGPT subscription model with the stable API" is
+//! **adapted**: eve's scaffold calls a special `chatgpt(id)` JS constructor to
+//! signal ChatGPT-subscription auth at codegen time. `agent.rs.jinja` always
+//! emits a plain `model: "{{ model }}"` string literal for every provider;
+//! ChatGPT-subscription auth is instead resolved by the model-id prefix at
+//! runtime by `adam-model`'s broker (HANDOFF's "Codex token broker"), so a
+//! scaffold-time special-cased constructor would be an unneeded abstraction.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -476,6 +484,7 @@ mod tests {
         }
     }
 
+    /// eve: "derives the provider slug from the model id prefix"
     #[test]
     fn model_provider_slug_takes_the_prefix() {
         assert_eq!(
@@ -486,6 +495,14 @@ mod tests {
         assert_eq!(model_provider_slug(""), "anthropic");
     }
 
+    /// eve: "falls back to anthropic for an id without a provider prefix"
+    #[test]
+    fn model_provider_slug_falls_back_without_a_prefix() {
+        assert_eq!(model_provider_slug(""), "anthropic");
+        assert_eq!(model_provider_slug("/model-only"), "anthropic");
+    }
+
+    /// eve: "derives the env var name, uppercased with non-alphanumerics folded"
     #[test]
     fn byok_env_var_uppercases_and_suffixes() {
         assert_eq!(
@@ -496,11 +513,22 @@ mod tests {
             byok_provider_env_var("my-provider/x"),
             "MY_PROVIDER_API_KEY"
         );
+        assert_eq!(
+            byok_provider_env_var("meta.llama/model"),
+            "META_LLAMA_API_KEY"
+        );
     }
 
     #[test]
     fn byok_env_var_prefixes_a_leading_digit() {
         assert_eq!(byok_provider_env_var("9x/model"), "_9X_API_KEY");
+    }
+
+    /// eve: "keeps generated source valid for hostile provider prefixes"
+    #[test]
+    fn stays_source_safe_for_hostile_provider_prefixes() {
+        assert_eq!(model_provider_slug("we\"ird lab/model"), "weirdlab");
+        assert_eq!(byok_provider_env_var("01ai/model"), "_01AI_API_KEY");
     }
 
     #[tokio::test]

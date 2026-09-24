@@ -53,6 +53,10 @@ pub struct PackageProcessStdoutCollector {
     max_captured_bytes: usize,
     stdout: String,
     captured_bytes: usize,
+    /// Trailing bytes of an incomplete UTF-8 sequence carried over from the
+    /// previous `write`, so a multi-byte character split across two chunks
+    /// (a real piped child's stdout can end a read anywhere) decodes intact.
+    pending: Vec<u8>,
 }
 
 impl PackageProcessStdoutCollector {
@@ -66,12 +70,32 @@ impl PackageProcessStdoutCollector {
             max_captured_bytes,
             stdout: String::new(),
             captured_bytes: 0,
+            pending: Vec::new(),
         }
     }
 
     /// Appends a chunk, stopping at the byte budget on a character boundary.
+    ///
+    /// eve: "preserves split UTF-8 code points"
     pub fn write(&mut self, chunk: &[u8]) {
-        let text = String::from_utf8_lossy(chunk);
+        let mut combined = std::mem::take(&mut self.pending);
+        combined.extend_from_slice(chunk);
+        let text = match std::str::from_utf8(&combined) {
+            Ok(text) => text.to_string(),
+            Err(error) => match error.error_len() {
+                // The tail is an incomplete-but-valid-so-far sequence: process
+                // the valid prefix now and stash the rest for the next chunk.
+                None => {
+                    let remainder = combined.split_off(error.valid_up_to());
+                    self.pending = remainder;
+                    std::str::from_utf8(&combined)
+                        .expect("valid_up_to bounds a valid UTF-8 prefix")
+                        .to_string()
+                }
+                // A genuinely invalid byte, not just a boundary split.
+                Some(_) => String::from_utf8_lossy(chunk).into_owned(),
+            },
+        };
         for character in text.chars() {
             let character_bytes = character.len_utf8();
             if self.captured_bytes + character_bytes > self.max_captured_bytes {
@@ -106,6 +130,7 @@ mod tests {
         }
     }
 
+    /// eve: "distinguishes every termination kind from success"
     #[test]
     fn result_succeeded_only_for_a_zero_exit() {
         let ok = PackageManagerProcessResult {
@@ -123,9 +148,22 @@ mod tests {
             termination: PackageManagerProcessTermination::Signal {
                 signal: "SIGTERM".to_string(),
             },
-            ..ok
+            ..ok.clone()
         };
         assert!(!result_succeeded(&signalled));
+        let aborted = PackageManagerProcessResult {
+            termination: PackageManagerProcessTermination::Aborted { reason: None },
+            ..ok.clone()
+        };
+        assert!(!result_succeeded(&aborted));
+        let spawn_error = PackageManagerProcessResult {
+            termination: PackageManagerProcessTermination::SpawnError {
+                code: Some("ENOENT".to_string()),
+                message: "missing".to_string(),
+            },
+            ..ok
+        };
+        assert!(!result_succeeded(&spawn_error));
     }
 
     #[test]
@@ -136,12 +174,24 @@ mod tests {
         assert_eq!(result.stdout, "abcd");
     }
 
+    /// eve: "bounds captured stdout without splitting a UTF-8 code point"
     #[test]
     fn never_splits_a_multibyte_character_at_the_budget() {
         let mut collector = PackageProcessStdoutCollector::with_limit(command(), 4);
         collector.write("aa\u{00e9}\u{00e9}".as_bytes());
         let result = collector.result(PackageManagerProcessTermination::Exit { code: 0 });
         assert_eq!(result.stdout, "aa\u{00e9}");
+    }
+
+    /// eve: "preserves split UTF-8 code points"
+    #[test]
+    fn preserves_a_utf8_code_point_split_across_two_writes() {
+        let mut collector = PackageProcessStdoutCollector::new(command());
+        let encoded = "ready \u{1f680}\n".as_bytes();
+        collector.write(&encoded[..8]);
+        collector.write(&encoded[8..]);
+        let result = collector.result(PackageManagerProcessTermination::Exit { code: 0 });
+        assert_eq!(result.stdout, "ready \u{1f680}\n");
     }
 
     #[test]
