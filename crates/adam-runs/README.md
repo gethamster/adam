@@ -1,0 +1,88 @@
+# Adam Runs API
+
+`adam-runs-server` keeps the branch, feedback, preview, and release view of a Run.
+It is independently runnable. A background loop reads Horde's current signed
+checkpoint through the private bridge, asks Releases to build its preview, and
+records only a matching response. Horde owns branch integration. The separate
+`branch-agent` conversational host calls its authenticated lookup API and does
+not read the Runs database.
+
+Build the container with the Adam repository as context:
+
+```sh
+docker build -f crates/adam-runs/Dockerfile -t adam-runs .
+```
+
+The container listens on port 8080, answers `GET /healthz` with 204, and stores
+SQLite at `/runs/runs.db`. Mount `/runs` on persistent storage. All data routes
+require an OIDC bearer token with a matching explicit grant. Required environment:
+
+| Variable | Purpose |
+| --- | --- |
+| `ADAM_RUNS_DATABASE` | SQLite path (`/runs/runs.db` in the image) |
+| `ADAM_RUNS_OIDC_ISSUER` | Exact token issuer |
+| `ADAM_RUNS_OIDC_AUDIENCE` | Exact token audience |
+| `ADAM_RUNS_OIDC_JWKS_URL` | HTTPS JWKS endpoint |
+| `ADAM_RUNS_GRANTS_JSON` | JSON array of explicit subject/project grants |
+| `ADAM_RUNS_BIND` | Optional listen address, default `0.0.0.0:8080` |
+| `ADAM_RUNS_HORDE_BRIDGE_URL` | Private Horde adapter URL, HTTPS or Kubernetes service DNS HTTP |
+| `ADAM_RUNS_HORDE_PROJECT_TOKENS_JSON` | Map of project IDs to per-project bridge bearer tokens, supplied from a secret |
+| `ADAM_RUNS_ACCEPTANCE_HMAC_KEY` | Required STANDARD-base64 32-byte key shared only with Releases |
+| `ADAM_RUNS_RELEASES_API_URL` | Private Releases API base URL |
+| `ADAM_RUNS_RELEASES_API_TOKEN` | Private Releases bearer token |
+| `ADAM_RUNS_AGENT_TOKEN` | Dedicated 32+ byte sidecar lookup token shared with branch-agent |
+| `ADAM_RUNS_SIGNALS_PROJECT_TOKENS_JSON` | Optional project-bound Signals token array, paired with action policies |
+| `ADAM_RUNS_ACTION_POLICIES_JSON` | Optional exact tenant/project/policy/kind/repo allowlist |
+
+Example grants: `[{"subject":"user-123","tenant_id":"team","project_id":"adam","roles":["contributor","approver"]}]`. Roles are `reader`, `contributor`, `operator`, `approver`, `routine-policy`, and `release`. Reader may inspect a Run, contributor may add feedback, operator may register a Run, approver or routine-policy may accept a ready checkpoint, and release may request promotion. A valid token without a grant has no access. The service verifies the JWT signature, issuer, audience, expiration, and not-before time against JWKS. Internal sidecar lookups use a separate secret and recheck the caller subject against these grants.
+
+The API uses canonical branch refs, such as `refs/heads/horde/run-123`:
+
+| Method and path | Purpose |
+| --- | --- |
+| `PUT /adam/v1/runs/{run_id}` | Register a Run with `tenant_id`, `project_id`, `thread_id`, `brief_id`, `branch_ref`, `head_commit_sha`, and `idempotency_key` |
+| `GET /adam/v1/runs/{run_id}?tenant_id=…&project_id=…` | Read its current head, preview, and feedback |
+| `POST /adam/v1/runs/{run_id}/feedback` | Add immutable feedback with `feedback_id`, `target_commit_sha`, `body`, optional `path`/`line`, and `idempotency_key` |
+| `POST /adam/v1/runs/{run_id}/accept` | Sign acceptance of the current validated preview after an `approver` or `routine-policy` grant authorizes the actor |
+| `POST /adam/v1/runs/{run_id}/promote` | Check current Horde checkpoint and live main, call Releases with signed proof, close only on verified success |
+| `GET /adam/v1/runs/{run_id}/events` | Cursor-replay durable Run events (`after`, `limit`) |
+| `PUT /adam/v1/action-intents/{intent_id}` | Signals policy-gated, idempotent Horde Run request |
+
+All write bodies include `tenant_id` and `project_id`; reads use query parameters.
+The verified token's `sub` is the feedback actor. Feedback must target a checkpoint
+previously recorded as a head, and the response computes `stale` against the
+current head. Preview updates preserve the first successful URL for the Run.
+When the Horde bridge is configured, feedback is stored first and then sent as an
+idempotent `steer` message, with the branch and target commit in `refs`. The
+response marks it `delivered`. If the bridge fails, the record remains `pending`
+and the API returns 502; repeating the same feedback request retries delivery
+without duplicating the comment or Horde message. Without a configured bridge,
+feedback remains `pending` for offline use. Horde must verify Git ancestry and
+fast-forward policy before publishing a head update. A head update is never itself
+proof that a push was safe.
+
+Acceptance input binds `commit_sha`, `validation_id`, `preview_id`, and
+`artifact_digest` to the Run. Adam refuses to sign if any value differs from
+the current head, its validation, or its ready preview, or if feedback delivery
+is still pending. The response `{payload_b64,signature_hex,algorithm}` signs
+the exact decoded JSON bytes with HMAC-SHA256 over
+`adam-run-acceptance-v1\0` followed by those bytes. The payload includes
+tenant, project, Thread, Brief, Run, branch, commit, validation, preview,
+digest, `decision: "accept"`, verified actor ID, and server `accepted_at`.
+Releases verifies the signature and live source/digest bindings before promotion.
+The digest is a complete immutable OCI image reference such as
+`registry.example/app@sha256:<64 hexadecimal characters>`. Preview URLs are
+private Cloud Run URLs; the Run response labels their `access_state` as `private`.
+An authenticated per-Run hostname gateway is still required for browser access
+to arbitrary preview software.
+
+Signals intent tokens are configured as
+`[{"tenant_id":"team","project_id":"adam","token":"<32+ byte secret>"}]`, with
+policies such as
+`[{"tenant_id":"team","project_id":"adam","policy_id":"repair","kind":"run","repo":"/registered/repo"}]`.
+The PUT body contains `tenant_id`, `project_id`, `thread_id`, `brief_id`,
+`kind` (`brief` or `run`), `source_finding_id`, `policy_id`, `objective`, and
+`repo`. The intent ID becomes Horde's stable request ID. Both kinds currently
+require an existing Brief ID; this endpoint does not create a Brief narrative.
+The repo must be an absolute local path registered to the project and mounted in
+the Horde controller; external Git URLs are not valid `repo` values here.

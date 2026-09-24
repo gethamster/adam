@@ -58,9 +58,34 @@ mod tests {
         assert!(validate_project_name(&"a".repeat(101)).is_some());
     }
 
+    /// eve title: "normalizes a valid project name".
     #[test]
     fn parse_trims_and_refuses() {
         assert_eq!(parse_project_name("  agent  ").expect("valid"), "agent");
         assert!(parse_project_name("Agent").is_err());
+    }
+
+    /// eve title: "rejects %j as a project name", the exact parameterized
+    /// values `["", ".", "..", "../escape", "nested/agent", "My-Agent", "my agent"]`.
+    #[test]
+    fn rejects_eves_exact_unsafe_name_table() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "nested/agent",
+            "My-Agent",
+            "my agent",
+        ] {
+            assert!(
+                validate_project_name(name).is_some(),
+                "expected {name:?} to be rejected"
+            );
+            assert!(
+                parse_project_name(name).is_err(),
+                "expected {name:?} to fail parsing"
+            );
+        }
     }
 }

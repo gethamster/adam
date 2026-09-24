@@ -94,16 +94,6 @@ mod tests {
             hash,
             hash_telemetry_project(&identity(), "git@example.com:acme/app.git")
         );
-        assert_ne!(
-            hash,
-            hash_telemetry_project(
-                &TelemetryIdentity {
-                    project_salt: "other".into(),
-                    ..identity()
-                },
-                "git@example.com:acme/app.git"
-            )
-        );
     }
 
     #[test]
@@ -130,5 +120,93 @@ mod tests {
         assert!(is_ephemeral_telemetry_environment(&|key| {
             (key == "CI").then(|| "true".to_string())
         }));
+    }
+
+    #[cfg(test)]
+    mod eve_port_tests {
+        //! Port of `cli/telemetry/identity.test.ts`.
+
+        use std::process::Command;
+
+        use super::*;
+
+        /// "uses the repository environment variable before the working directory": a directory
+        /// with no git remote falls back to the passed `repository_url` over its own path.
+        #[test]
+        fn uses_the_repository_environment_variable_before_the_working_directory() {
+            let dir = tempfile::tempdir().unwrap();
+            let project_id = resolve_telemetry_project_id(
+                &identity(),
+                dir.path(),
+                Some("https://example.com/environment.git".into()),
+            );
+            assert_eq!(
+                project_id,
+                hash_telemetry_project(&identity(), "https://example.com/environment.git")
+            );
+        }
+
+        /// "uses the working directory when no repository identifier is available": no git
+        /// remote and no `repository_url` falls back to the working directory itself.
+        #[test]
+        fn uses_the_working_directory_when_no_repository_identifier_is_available() {
+            let dir = tempfile::tempdir().unwrap();
+            let project_id = resolve_telemetry_project_id(&identity(), dir.path(), None);
+            assert_eq!(
+                project_id,
+                hash_telemetry_project(&identity(), &dir.path().display().to_string())
+            );
+        }
+
+        /// "uses different hashes for different salts".
+        #[test]
+        fn uses_different_hashes_for_different_salts() {
+            assert_ne!(
+                hash_telemetry_project(&identity(), "project"),
+                hash_telemetry_project(
+                    &TelemetryIdentity {
+                        project_salt: "other_salt".into(),
+                        ..identity()
+                    },
+                    "project"
+                )
+            );
+        }
+
+        /// "uses the Git remote before environment and working-directory fallbacks":
+        /// `git_remote` shells out for real, so this drives it against a real temp git repo with
+        /// a configured `origin` remote, proving the remote wins over both `repository_url` and
+        /// the directory path.
+        #[test]
+        fn uses_the_git_remote_before_environment_and_working_directory_fallbacks() {
+            let dir = tempfile::tempdir().unwrap();
+            let run = |args: &[&str]| {
+                let status = Command::new("git")
+                    .args(args)
+                    .current_dir(dir.path())
+                    .status()
+                    .expect("run git");
+                assert!(status.success(), "git {args:?} failed");
+            };
+            run(&["init", "--quiet"]);
+            run(&[
+                "remote",
+                "add",
+                "origin",
+                "git@example.com:owner/project.git",
+            ]);
+
+            let project_id = resolve_telemetry_project_id(
+                &identity(),
+                dir.path(),
+                Some("https://example.com/environment.git".into()),
+            );
+
+            assert_eq!(
+                project_id,
+                hash_telemetry_project(&identity(), "git@example.com:owner/project.git")
+            );
+            assert_ne!(project_id, "git@example.com:owner/project.git");
+        }
     }
 }

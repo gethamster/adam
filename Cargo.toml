@@ -82,6 +82,7 @@ adam-extension = { path = "crates/adam-extension" }
 adam-self-modification = { path = "crates/adam-self-modification" }
 adam-setup = { path = "crates/adam-setup" }
 adam-web = { path = "crates/adam-web" }
+adam-runs = { path = "crates/adam-runs" }
 
 # serialization
 serde = { version = "1", features = ["derive"] }
