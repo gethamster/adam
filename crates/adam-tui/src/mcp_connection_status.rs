@@ -361,6 +361,104 @@ mod tests {
         assert!(tracker.current().is_empty());
     }
 
+    /// A [`Sleeper`] whose `sleep()` resolves only when the test explicitly releases its gate,
+    /// letting a test drive the tracker's automatic periodic re-probe deterministically (no wall
+    /// clock, matching eve's fake timers).
+    struct GatedSleeper {
+        gate: tokio::sync::Notify,
+    }
+
+    impl GatedSleeper {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                gate: tokio::sync::Notify::new(),
+            })
+        }
+    }
+
+    impl Sleeper for GatedSleeper {
+        fn sleep(
+            &self,
+            _duration: Duration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+            Box::pin(self.gate.notified())
+        }
+    }
+
+    /// Reports `down_reason` for its url until `available` flips, then reachable (eve's mutable
+    /// `datadogAvailable` closure variable).
+    struct FlippableProbe {
+        down_reason: BTreeMap<String, String>,
+        available: Arc<AtomicBool>,
+    }
+
+    impl McpConnectionProbe for FlippableProbe {
+        fn probe(&self, url: String, _cancel: CancelSignal) -> RemoteFuture<'_, Option<String>> {
+            let reason = self.down_reason.get(&url).cloned();
+            let available = Arc::clone(&self.available);
+            Box::pin(async move {
+                if available.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    reason
+                }
+            })
+        }
+    }
+
+    /// `probes at boot and refreshes the cached warning during the session`.
+    #[tokio::test]
+    async fn probes_at_boot_and_refreshes_the_cached_warning_during_the_session() {
+        let Some((slug, url)) = adam_catalog::catalog().connections().find_map(|entry| {
+            Some((
+                entry.slug.clone(),
+                entry.connection.as_ref()?.mcp.as_ref()?.url.clone(),
+            ))
+        }) else {
+            // No MCP-backed catalog connection in this build; nothing to exercise.
+            return;
+        };
+        let mut down_reason = BTreeMap::new();
+        down_reason.insert(url.clone(), format!("{url} is not reachable (HTTP 404)."));
+        let available = Arc::new(AtomicBool::new(false));
+        let sleeper = GatedSleeper::new();
+        let snapshots = Arc::new(StdMutex::new(Vec::new()));
+        let snapshots_for_closure = Arc::clone(&snapshots);
+        let tracker = create_mcp_connection_status_tracker(McpConnectionStatusTrackerOptions {
+            on_change: Box::new(move |reasons| snapshots_for_closure.lock().unwrap().push(reasons)),
+            probe: Arc::new(FlippableProbe {
+                down_reason,
+                available: Arc::clone(&available),
+            }),
+            interval: DEFAULT_PROBE_INTERVAL,
+            sleeper: Arc::clone(&sleeper) as Arc<dyn Sleeper>,
+        });
+
+        // The boot probe is the caller's own `refresh()` call (`setInterval` alone does not probe
+        // at t=0).
+        tracker.refresh();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            tracker.current().get(&slug).map(String::as_str),
+            Some(format!("{url} is not reachable (HTTP 404).")).as_deref()
+        );
+        assert_eq!(snapshots.lock().unwrap().len(), 1);
+
+        // The endpoint recovers, then the interval elapses: the periodic re-probe picks it up
+        // without another manual `refresh()` call.
+        available.store(true, Ordering::SeqCst);
+        sleeper.gate.notify_one();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert!(tracker.current().is_empty());
+        assert_eq!(snapshots.lock().unwrap().len(), 2);
+
+        tracker.dispose();
+    }
+
     #[tokio::test]
     async fn dispose_stops_future_changes() {
         let snapshots = Arc::new(StdMutex::new(Vec::new()));

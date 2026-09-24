@@ -591,6 +591,7 @@ fn normalize_api_result(result: TrustedSourcesApiResult) -> Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vercel_trusted_sources_policy::EnvironmentSlugSet;
     use std::sync::Mutex;
 
     fn deployment_target(project_id: &str, environment: &str) -> VerifiedDeploymentTarget {
@@ -886,5 +887,152 @@ mod tests {
         .await;
         assert_eq!(preparation, TrustedSourcePreparation::Cancelled);
         assert_eq!(api.calls.lock().unwrap().len(), 1);
+    }
+
+    /// `re-reads the target policy immediately before patching`.
+    #[tokio::test]
+    async fn re_reads_the_target_policy_immediately_before_patching() {
+        let api = ScriptedApi::new(vec![
+            ok(
+                serde_json::from_str(&project_response("prj_target", "inbound", &[], None))
+                    .unwrap(),
+            ),
+            ok(serde_json::from_str(&project_response(
+                "prj_target",
+                "inbound",
+                &[],
+                Some(serde_json::json!({
+                    "projects": { "prj_other": { "label": "concurrent rule" } },
+                })),
+            ))
+            .unwrap()),
+            ok(serde_json::json!({"id": "prj_target"})),
+        ]);
+        let prompter: Arc<dyn Prompter> = Arc::new(FixedPrompter("continue"));
+
+        let preparation = prepare_trusted_source_access(PrepareTrustedSourceAccessInput {
+            workspace_root: "/repo".into(),
+            target: deployment_target("prj_target", "production"),
+            prompter,
+            signal: None,
+            api: Arc::clone(&api) as Arc<dyn TrustedSourcesApiClient>,
+        })
+        .await;
+        let grant = match preparation {
+            TrustedSourcePreparation::Approved { grant } => grant,
+            other => panic!("expected approved, got {other:?}"),
+        };
+
+        let application = apply_trusted_source_access(ApplyTrustedSourceAccessInput {
+            workspace_root: "/repo".into(),
+            grant,
+            signal: None,
+            api: Arc::clone(&api) as Arc<dyn TrustedSourcesApiClient>,
+        })
+        .await;
+        assert_eq!(
+            application,
+            TrustedSourceApplication::Updated {
+                target_project_name: "inbound".into()
+            }
+        );
+
+        let calls = api.calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        let patch_field = calls[2]
+            .args
+            .iter()
+            .find(|arg| arg.starts_with("trustedSources="))
+            .expect("trustedSources field present on the PATCH call");
+        assert!(
+            patch_field.contains(r#""prj_other":{"label":"concurrent rule"}"#),
+            "the PATCH must carry the concurrently-written prj_other entry the second read \
+             surfaced, not the stale policy prepare() saw: {patch_field}"
+        );
+    }
+
+    /// `serializes Trusted Sources through the SDK contract`.
+    #[tokio::test]
+    async fn serializes_trusted_sources_through_the_sdk_contract() {
+        let api = ScriptedApi::new(vec![
+            ok(serde_json::from_str(&project_response(
+                "prj_target",
+                "inbound",
+                &[],
+                Some(serde_json::json!({
+                    "projects": {
+                        "prj_other": {
+                            "label": "existing policy",
+                            "futureProjectField": "discard",
+                        },
+                    },
+                    "futureTopLevelField": "discard",
+                })),
+            ))
+            .unwrap()),
+            ok(serde_json::json!({"id": "prj_target"})),
+        ]);
+
+        let application = apply_trusted_source_access(ApplyTrustedSourceAccessInput {
+            workspace_root: "/repo".into(),
+            grant: TrustedSourceGrant {
+                owner_id: "team_test".into(),
+                project_id: "prj_target".into(),
+                project_name: "inbound".into(),
+                target_environment: "production".into(),
+            },
+            signal: None,
+            api: Arc::clone(&api) as Arc<dyn TrustedSourcesApiClient>,
+        })
+        .await;
+        assert_eq!(
+            application,
+            TrustedSourceApplication::Updated {
+                target_project_name: "inbound".into()
+            }
+        );
+
+        let mut expected = TrustedSourcesPolicy::default();
+        expected.projects.insert(
+            "prj_other".into(),
+            ProjectTrustedSourcesEntry {
+                custom_allow: None,
+                label: Some("existing policy".into()),
+            },
+        );
+        expected.projects.insert(
+            "prj_target".into(),
+            ProjectTrustedSourcesEntry {
+                custom_allow: Some(vec![
+                    TrustedSourceEnvironmentRule {
+                        from: EnvironmentSlugSet::of("production"),
+                        to: EnvironmentSlugSet::of("production"),
+                    },
+                    TrustedSourceEnvironmentRule {
+                        from: EnvironmentSlugSet::of("preview"),
+                        to: EnvironmentSlugSet::of("preview"),
+                    },
+                    TrustedSourceEnvironmentRule {
+                        from: EnvironmentSlugSet::of("development"),
+                        to: EnvironmentSlugSet::of("preview"),
+                    },
+                    TrustedSourceEnvironmentRule {
+                        from: EnvironmentSlugSet::of("development"),
+                        to: EnvironmentSlugSet::of("production"),
+                    },
+                ]),
+                label: None,
+            },
+        );
+        let expected_field = format!("trustedSources={}", trusted_sources_to_json(&expected));
+
+        let calls = api.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(
+            calls[1].args.contains(&expected_field),
+            "future-only fields (futureProjectField, futureTopLevelField) must be dropped, and \
+             the untouched prj_other entry keeps only its label: {:?}",
+            calls[1].args
+        );
     }
 }

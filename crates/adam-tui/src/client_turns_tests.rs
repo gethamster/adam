@@ -753,3 +753,86 @@ fn a_local_dev_client_claims_the_interactive_terminal_and_a_remote_one_does_not(
     let remote = development_client_headers(Vec::new(), false);
     assert!(!remote.iter().any(|(name, _)| name == hint));
 }
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+/// `passes explicit headers to %s TUI client requests` (remote): the caller's `authorization`
+/// and `x-tenant` pass through unchanged, and `adam-tui/<version>` is appended to (not dropped
+/// from) the caller's `User-Agent`.
+#[test]
+fn passes_explicit_headers_to_remote_tui_client_requests() {
+    let headers = development_client_headers(
+        vec![
+            (
+                "authorization".to_string(),
+                "Basic dGVzdDpzZWNyZXQ=".to_string(),
+            ),
+            ("User-Agent".to_string(), "caller/1.0".to_string()),
+            ("x-tenant".to_string(), "acme".to_string()),
+        ],
+        false,
+    );
+    assert_eq!(
+        header(&headers, "authorization"),
+        Some("Basic dGVzdDpzZWNyZXQ=")
+    );
+    assert_eq!(header(&headers, "x-tenant"), Some("acme"));
+    let user_agent = header(&headers, "user-agent").expect("user-agent header");
+    assert!(
+        user_agent.starts_with("caller/1.0 adam-tui/"),
+        "unexpected user-agent: {user_agent}"
+    );
+    let hint = adam_protocol::dev_client_address::LOCAL_DEV_INTERACTIVE_CLIENT_HEADER;
+    assert!(
+        !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(hint))
+    );
+}
+
+/// `passes explicit headers to %s TUI client requests` (local): same header contract as the
+/// remote case, plus the interactive-client hint a local target always gets.
+#[test]
+fn passes_explicit_headers_to_local_tui_client_requests() {
+    let headers = development_client_headers(
+        vec![
+            (
+                "authorization".to_string(),
+                "Basic dGVzdDpzZWNyZXQ=".to_string(),
+            ),
+            ("User-Agent".to_string(), "caller/1.0".to_string()),
+            ("x-tenant".to_string(), "acme".to_string()),
+        ],
+        true,
+    );
+    assert_eq!(
+        header(&headers, "authorization"),
+        Some("Basic dGVzdDpzZWNyZXQ=")
+    );
+    assert_eq!(header(&headers, "x-tenant"), Some("acme"));
+    let user_agent = header(&headers, "user-agent").expect("user-agent header");
+    assert!(
+        user_agent.starts_with("caller/1.0 adam-tui/"),
+        "unexpected user-agent: {user_agent}"
+    );
+    let hint = adam_protocol::dev_client_address::LOCAL_DEV_INTERACTIVE_CLIENT_HEADER;
+    assert_eq!(header(&headers, hint), Some("1"));
+}
+
+/// `creates a fresh client and defers session creation until the first prompt`: each
+/// `ClientTurnSource::for_server` call (what `run_tui` makes per invocation) is an independent
+/// client with no session until a turn is dispatched.
+#[test]
+fn each_for_server_call_builds_an_independent_client_with_no_session() {
+    let server = server(&[], Vec::new());
+    let first = source(server.clone());
+    let second = source(server);
+    assert_eq!(first.session_id(), None);
+    assert_eq!(second.session_id(), None);
+    assert!(!Arc::ptr_eq(&first.sessions, &second.sessions));
+}
