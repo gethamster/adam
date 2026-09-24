@@ -13,8 +13,21 @@ pub fn photon_setup() -> SetupIntegration {
         "Photon",
         Some("Messages through Photon"),
         None,
-        |context| async move { super::setup_flow::prepare_photon_setup(&context).await },
-        |plan, context| async move { super::setup_flow::apply_photon_setup(plan, &context).await },
+        |context| async move {
+            super::setup_flow::prepare_photon_setup(
+                &context,
+                &super::management::PhotonApi::default(),
+            )
+            .await
+        },
+        |plan, context| async move {
+            super::setup_flow::apply_photon_setup(
+                plan,
+                &context,
+                &super::management::PhotonApi::default(),
+            )
+            .await
+        },
     )
 }
 

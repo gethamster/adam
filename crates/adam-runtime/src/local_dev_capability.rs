@@ -426,3 +426,7 @@ mod tests {
 #[cfg(test)]
 #[path = "local_dev_capability_eve_tests.rs"]
 mod eve_tests;
+
+#[cfg(test)]
+#[path = "dev_client_address_eve_tests.rs"]
+mod dev_client_address_eve_tests;

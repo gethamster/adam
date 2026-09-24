@@ -537,3 +537,7 @@ fn blocker_id(kind: &str, parent_work_id: &str, request_id: &str) -> String {
 #[cfg(test)]
 #[path = "session_activity_projection_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "activity_events_tests.rs"]
+mod activity_events_tests;

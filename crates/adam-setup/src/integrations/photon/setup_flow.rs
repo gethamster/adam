@@ -13,6 +13,12 @@
 //! them back through `adam::channels::credential("photon")`. With
 //! `ADAM_SETUP_SKIP_CREDENTIAL_VALIDATION` set, an existing project is adopted
 //! without calling Photon.
+//!
+//! `setup-flow.test.ts`'s "requires a linked project for Connect" and "routes unavailable
+//! Connect setup through the project resolver" are **adapted**: both exercise eve's
+//! `credentials: "vercel"` path through `resolveVercelProject`, but [`PhotonCredentials`] has
+//! only `Managed` and `Environment` — there is no "vercel" credential id to reach, since adam's
+//! managed path resolves through the OAuth broker/vault instead of a linked Vercel project.
 
 use std::sync::Arc;
 
@@ -233,7 +239,10 @@ fn render_photon_channel(
 }
 
 /// eve `preparePhotonSetup`.
-pub async fn prepare_photon_setup(context: &SetupPrepareContext) -> SetupResult<PhotonSetupPlan> {
+pub async fn prepare_photon_setup(
+    context: &SetupPrepareContext,
+    api: &PhotonApi,
+) -> SetupResult<PhotonSetupPlan> {
     let agent_name = context
         .app_root
         .file_name()
@@ -279,7 +288,7 @@ pub async fn prepare_photon_setup(context: &SetupPrepareContext) -> SetupResult<
             project_secret,
         } => {
             context.signal.throw_if_aborted()?;
-            find_dedicated_photon_line(&PhotonApi::default(), project_id, project_secret).await?
+            find_dedicated_photon_line(api, project_id, project_secret).await?
         }
     };
     let phone_number = match dedicated_line {
@@ -307,6 +316,7 @@ pub async fn prepare_photon_setup(context: &SetupPrepareContext) -> SetupResult<
 async fn resolve_photon_project(
     plan: &PhotonSetupPlan,
     context: &SetupApplyContext,
+    api: &PhotonApi,
 ) -> SetupResult<PhotonManagedProject> {
     if let PhotonProjectChoice::Existing {
         project_id,
@@ -322,7 +332,7 @@ async fn resolve_photon_project(
             ));
         }
         return super::management::use_photon_project(
-            &PhotonApi::default(),
+            api,
             project_id,
             project_secret,
             plan.dedicated_line.as_deref(),
@@ -341,7 +351,7 @@ async fn resolve_photon_project(
     let presenter = Arc::clone(&context.presenter);
     let mut authorization_action = None;
     let project = super::management::provision_photon_project(
-        &PhotonApi::default(),
+        api,
         plan.photon_project_name
             .clone()
             .unwrap_or_else(|| default_project_name(&plan.agent_name))
@@ -368,8 +378,9 @@ async fn resolve_photon_project(
 pub async fn apply_photon_setup(
     plan: PhotonSetupPlan,
     context: &SetupApplyContext,
+    api: &PhotonApi,
 ) -> SetupResult<RegistrySetupCompletion> {
-    let managed = resolve_photon_project(&plan, context).await?;
+    let managed = resolve_photon_project(&plan, context, api).await?;
     // eve cleans the freshly provisioned project up when anything after it
     // fails, so a half-finished setup never leaves an orphan behind.
     match apply_with_project(&plan, context, &managed).await {
@@ -541,7 +552,16 @@ async fn register_webhook(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ask::{headless_asker, with_answers};
     use crate::deploy::{DeployResolution, DeployTargetKind};
+    use crate::env::MapEnv;
+    use crate::integrations::shared::ui::{CreateSetupContextsInput, create_setup_contexts};
+    use crate::prompter::PlainPrompter;
+    use crate::step::Signal;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn available() -> IntegrationSetupEnvironment {
         IntegrationSetupEnvironment::Available {
@@ -612,5 +632,212 @@ mod tests {
         assert!(rendered.contains(IMESSAGE_PROJECT_SECRET_ENV));
         assert!(rendered.contains(IMESSAGE_WEBHOOK_SECRET_ENV));
         assert!(!rendered.contains("process.env"));
+    }
+
+    // ---- prepare/apply integration (eve setup/integrations/photon/setup-flow.test.ts) -------
+
+    fn contexts(
+        answers: BTreeMap<String, serde_json::Value>,
+        environment: IntegrationSetupEnvironment,
+    ) -> crate::integrations::types::SetupContexts {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app_root = dir.keep();
+        let (plain, _out) = PlainPrompter::scripted::<_, String>([]);
+        let asker = with_answers(headless_asker(), answers, Arc::new(MapEnv::new()));
+        create_setup_contexts(CreateSetupContextsInput {
+            app_root,
+            project_root: None,
+            asker,
+            environment,
+            prompter: Arc::new(plain),
+            resolve_deploy_target: Arc::new(|_kind| {
+                Box::pin(async { Ok(DeployResolution::Unresolved) })
+            }),
+            signal: Signal::none(),
+            force: false,
+            begin_external_action: None,
+        })
+    }
+
+    /// A [`PhotonApi`] against a mock server for both hosts, with the device-token poll delay
+    /// skipped instead of slept (eve's `delay: vi.fn(async () => {})`).
+    fn mock_api(server: &MockServer) -> PhotonApi {
+        PhotonApi::new(&server.uri(), &server.uri())
+            .with_delay(Arc::new(|_duration: Duration| Box::pin(async {})))
+    }
+
+    async fn mount_device_code_and_token(server: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path("/api/auth/device/code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "device_code": "device-code",
+                "user_code": "ABCD-1234",
+                "verification_uri_complete": "https://app.photon.codes/device?code=ABCD-1234",
+                "expires_in": 600,
+                "interval": 1,
+            })))
+            .expect(1)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/auth/device/token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "access_token": "dashboard-token" })),
+            )
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    async fn mount_project_and_secret(server: &MockServer, project_id: &str, secret: &str) {
+        Mock::given(method("POST"))
+            .and(path("/api/projects"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": project_id })),
+            )
+            .expect(1)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/api/projects/{project_id}/regenerate-secret"
+            )))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "projectSecret": secret })),
+            )
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    async fn mount_register_user(server: &MockServer, project_id: &str, assigned: &str) {
+        Mock::given(method("POST"))
+            .and(path(format!("/projects/{project_id}/users/")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "succeed": true,
+                "data": { "assignedPhoneNumber": assigned },
+            })))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    fn portable_and_unresolved() -> IntegrationSetupEnvironment {
+        IntegrationSetupEnvironment::available(DeployResolution::Unresolved)
+    }
+
+    /// eve: "collects all decisions before mutation".
+    #[tokio::test]
+    async fn collects_all_decisions_before_mutation() {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "photon-credentials".to_string(),
+            serde_json::json!("portable"),
+        );
+        answers.insert(
+            "photon-project-source".to_string(),
+            serde_json::json!("create"),
+        );
+        let contexts = contexts(answers, portable_and_unresolved());
+
+        // No mock server is running, so a real Photon call would fail with a connection
+        // error, not `InteractionRequired` — this proves `provision_photon_project` (eve
+        // `provisionProject`) and the channel write (eve `writeTextFile`) are never reached.
+        let error = prepare_photon_setup(&contexts.prepare, &PhotonApi::default())
+            .await
+            .expect_err("interaction required before any mutation");
+        assert!(matches!(error, crate::SetupError::InteractionRequired(_)));
+    }
+
+    /// eve: "applies a portable plan".
+    #[tokio::test]
+    async fn applies_a_portable_plan() {
+        let server = MockServer::start().await;
+        mount_device_code_and_token(&server).await;
+        mount_project_and_secret(&server, "photon", "secret").await;
+        mount_register_user(&server, "photon", "+15550000000").await;
+        let api = mock_api(&server);
+
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "photon-credentials".to_string(),
+            serde_json::json!("portable"),
+        );
+        answers.insert(
+            "photon-project-source".to_string(),
+            serde_json::json!("create"),
+        );
+        answers.insert(
+            "photon-project-name".to_string(),
+            serde_json::json!("Agent Messages"),
+        );
+        answers.insert(
+            "photon-phone-number".to_string(),
+            serde_json::json!("+15551234567"),
+        );
+        let contexts = contexts(answers, portable_and_unresolved());
+
+        let plan = prepare_photon_setup(&contexts.prepare, &api)
+            .await
+            .expect("prepares");
+        assert_eq!(plan.photon_project_name.as_deref(), Some("Agent Messages"));
+
+        apply_photon_setup(plan, &contexts.apply, &api)
+            .await
+            .expect("applies");
+
+        let env_text = std::fs::read_to_string(contexts.apply.project_root.join(".env.local"))
+            .expect("read .env.local");
+        assert!(env_text.contains("IMESSAGE_PROJECT_ID=photon"));
+        assert!(env_text.contains("IMESSAGE_PROJECT_SECRET=secret"));
+    }
+
+    /// eve: "uses an existing dedicated project without asking for an operator number".
+    #[tokio::test]
+    async fn uses_an_existing_dedicated_project_without_asking_for_an_operator_number() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/projects/project-id/lines/route"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "succeed": true,
+                "data": { "line": { "phoneNumber": "+15550000000" } },
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = mock_api(&server);
+
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "photon-credentials".to_string(),
+            serde_json::json!("portable"),
+        );
+        answers.insert(
+            "photon-project-source".to_string(),
+            serde_json::json!("existing"),
+        );
+        answers.insert(
+            "photon-project-id".to_string(),
+            serde_json::json!("project-id"),
+        );
+        answers.insert(
+            "photon-project-secret".to_string(),
+            serde_json::json!("project-secret"),
+        );
+        let contexts = contexts(answers, portable_and_unresolved());
+
+        let plan = prepare_photon_setup(&contexts.prepare, &api)
+            .await
+            .expect("prepares");
+        assert_eq!(plan.dedicated_line.as_deref(), Some("+15550000000"));
+        assert_eq!(plan.phone_number, None);
+
+        // No register-user mock is mounted, so if `apply` asked Photon to register an
+        // operator number, this would fail loudly instead of silently passing.
+        apply_photon_setup(plan, &contexts.apply, &api)
+            .await
+            .expect("applies without registering an operator number");
     }
 }
