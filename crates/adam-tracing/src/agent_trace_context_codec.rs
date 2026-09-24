@@ -114,6 +114,7 @@ fn serialize_invocation(state: &AgentInvocationTraceState) -> Value {
         "callId": state.call_id,
         "channelAudience": state.channel_audience.map(|a| a.as_str()),
         "kind": invocation_kind_str(state.kind),
+        "name": state.name,
         "parent": trace_context_to_json(&state.parent),
         "parentActionCallId": state.parent_action_call_id,
         "recordOutputs": state.record_outputs,
@@ -377,8 +378,8 @@ fn deserialize_action(value: &Value) -> Option<AgentActionTraceState> {
 }
 
 fn deserialize_invocation(value: &Value) -> Option<AgentInvocationTraceState> {
-    // An invocation carries no `name` of its own (`serialize_invocation` never writes one), so
-    // read the shared action fields without requiring it.
+    // Reuses the action parser for the fields the two share; a durable blob written before the
+    // invocation `name` field existed has none, so it falls back to empty rather than failing.
     let mut shared = value.clone();
     if let Some(object) = shared.as_object_mut() {
         object
@@ -396,6 +397,7 @@ fn deserialize_invocation(value: &Value) -> Option<AgentInvocationTraceState> {
     Some(AgentInvocationTraceState {
         attempt_index: action.attempt_index,
         call_id: action.call_id,
+        name: action.name,
         channel_audience: action.channel_audience,
         kind,
         parent: action.parent,
@@ -630,6 +632,7 @@ mod tests {
             call_id: "c1".into(),
             channel_audience: None,
             kind: AgentInvocationKind::SubagentCall,
+            name: "child".into(),
             parent: InstrumentationTraceContext {
                 is_remote: None,
                 trace_id: "0".repeat(32),

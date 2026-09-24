@@ -3875,6 +3875,7 @@ fn nested_invocation(
         call_id: call_id.into(),
         channel_audience: anchor.channel_audience,
         kind,
+        name: String::new(),
         parent,
         parent_action_call_id: "workflow".into(),
         record_outputs: None,
