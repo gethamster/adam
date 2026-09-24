@@ -189,3 +189,96 @@ pub fn build_memory_agent_project(input: MemoryAgentProjectInput) -> MemoryAgent
 fn toml_string(value: &str) -> String {
     serde_json::to_string(value).expect("json string")
 }
+
+#[cfg(test)]
+mod eve_port_tests {
+    //! Port of `internal/testing/memory-agent-source.test.ts`.
+
+    use super::*;
+    use crate::project_source::{ProjectSource, ProjectSourceEntryKind};
+
+    #[test]
+    fn assembles_nested_app_and_agent_roots_with_a_synthetic_package_json_marker() {
+        let project = build_memory_agent_project(MemoryAgentProjectInput::default().agent_files([
+            ("instructions.md", "You are a test assistant."),
+            ("tools/weather.ts", "export default {};"),
+        ]));
+
+        assert_eq!(project.app_root, "/memory/app");
+        assert_eq!(project.agent_root, "/memory/app/agent");
+        assert!(
+            project
+                .source
+                .read_text_file("/memory/app/package.json")
+                .unwrap()
+                .contains("memory-agent")
+        );
+        assert_eq!(
+            project
+                .source
+                .read_text_file("/memory/app/agent/instructions.md")
+                .unwrap(),
+            "You are a test assistant."
+        );
+        assert_eq!(
+            project.source.stat("/memory/app/agent/tools"),
+            ProjectSourceEntryKind::Directory
+        );
+    }
+
+    #[test]
+    fn materializes_flat_layouts_without_an_agent_subdirectory() {
+        let project = build_memory_agent_project(
+            MemoryAgentProjectInput::default()
+                .agent_files([("instructions.md", "")])
+                .flat(true),
+        );
+
+        assert_eq!(project.agent_root, project.app_root);
+        assert_eq!(
+            project.source.stat("/memory/app/instructions.md"),
+            ProjectSourceEntryKind::File
+        );
+    }
+
+    #[test]
+    fn registers_explicit_empty_agent_directories_so_listings_include_them() {
+        let project = build_memory_agent_project(
+            MemoryAgentProjectInput::default()
+                .agent_directories(["connections"])
+                .agent_files([("instructions.md", "")]),
+        );
+
+        assert_eq!(
+            project.source.stat("/memory/app/agent/connections"),
+            ProjectSourceEntryKind::Directory
+        );
+        let entries = project.source.read_directory("/memory/app/agent").unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.name == "connections" && entry.is_directory())
+        );
+    }
+
+    #[test]
+    fn allows_omitting_the_auto_authored_package_json_for_no_agent_found_cases() {
+        let project = build_memory_agent_project(
+            MemoryAgentProjectInput::default()
+                .app_files([("README.md", "not an agent")])
+                .omit_package_json(true),
+        );
+
+        assert_eq!(
+            project.source.stat("/memory/app/package.json"),
+            ProjectSourceEntryKind::Missing
+        );
+        assert_eq!(
+            project
+                .source
+                .read_text_file("/memory/app/README.md")
+                .unwrap(),
+            "not an agent"
+        );
+    }
+}

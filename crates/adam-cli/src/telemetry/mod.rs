@@ -310,6 +310,8 @@ pub fn canonical_command(argv: &[String]) -> &'static str {
 pub trait TelemetryHost: Send + Sync {
     fn env(&self, key: &str) -> Option<String>;
     fn read_preference(&self) -> TelemetryPreference;
+    /// Persists the opt-in/opt-out choice (`adam telemetry enable|disable`).
+    fn set_preference_enabled(&self, enabled: bool) -> anyhow::Result<()>;
     fn read_or_create_identity(&self) -> anyhow::Result<TelemetryIdentity>;
     fn create_identity(&self) -> TelemetryIdentity;
     fn is_ephemeral(&self) -> bool;
@@ -344,6 +346,10 @@ impl TelemetryHost for SystemTelemetryHost {
     }
     fn read_preference(&self) -> TelemetryPreference {
         read_telemetry_preference(preference_path().as_deref())
+    }
+    fn set_preference_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+        let path = preference_path().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+        set_telemetry_enabled(&path, enabled)
     }
     fn read_or_create_identity(&self) -> anyhow::Result<TelemetryIdentity> {
         let path = preference_path().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
@@ -609,37 +615,47 @@ impl CliTelemetry {
     }
 }
 
-/// `adam telemetry status`.
-pub fn status() -> anyhow::Result<i32> {
-    let preference = SystemTelemetryHost.read_preference();
-    println!(
+/// `adam telemetry status` (`showEveTelemetryStatus`), against an injected host and log sink.
+pub fn status_with(host: &dyn TelemetryHost, log: &mut dyn FnMut(&str)) -> anyhow::Result<i32> {
+    let preference = host.read_preference();
+    log(&format!(
         "Telemetry status: {}",
         if preference.enabled {
             "Enabled"
         } else {
             "Disabled"
         }
-    );
+    ));
     Ok(0)
 }
 
-fn set_enabled(enabled: bool) -> anyhow::Result<()> {
-    let path = preference_path().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
-    set_telemetry_enabled(&path, enabled)
+/// `adam telemetry status`.
+pub fn status() -> anyhow::Result<i32> {
+    status_with(&SystemTelemetryHost, &mut |line| println!("{line}"))
+}
+
+/// `adam telemetry enable` (`enableEveTelemetry`), against an injected host and log sink.
+pub fn enable_with(host: &dyn TelemetryHost, log: &mut dyn FnMut(&str)) -> anyhow::Result<i32> {
+    host.set_preference_enabled(true)?;
+    log("Telemetry collection enabled.");
+    Ok(0)
 }
 
 /// `adam telemetry enable`.
 pub fn enable() -> anyhow::Result<i32> {
-    set_enabled(true)?;
-    println!("Telemetry collection enabled.");
+    enable_with(&SystemTelemetryHost, &mut |line| println!("{line}"))
+}
+
+/// `adam telemetry disable` (`disableEveTelemetry`), against an injected host and log sink.
+pub fn disable_with(host: &dyn TelemetryHost, log: &mut dyn FnMut(&str)) -> anyhow::Result<i32> {
+    host.set_preference_enabled(false)?;
+    log("Telemetry collection disabled. No data will be collected from this machine.");
     Ok(0)
 }
 
 /// `adam telemetry disable`.
 pub fn disable() -> anyhow::Result<i32> {
-    set_enabled(false)?;
-    println!("Telemetry collection disabled. No data will be collected from this machine.");
-    Ok(0)
+    disable_with(&SystemTelemetryHost, &mut |line| println!("{line}"))
 }
 
 /// The hidden `adam telemetry flush <payload>` command the detached child runs.

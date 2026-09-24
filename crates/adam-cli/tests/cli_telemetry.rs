@@ -18,6 +18,7 @@ use adam_cli::telemetry::preference::TelemetryPreference;
 use adam_cli::telemetry::{
     CliTelemetry, CommandOutcome, DevTarget, DevUi, SetupFailureCode, SetupFlow, SetupStep,
     SetupStepEvent, SetupTerminalEvent, SetupTerminalResult, TelemetryHost, canonical_command,
+    disable_with, enable_with, status_with,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -42,6 +43,7 @@ struct FakeHost {
     stderr: Mutex<Vec<String>>,
     spawns: Mutex<Vec<SpawnCall>>,
     ids: AtomicUsize,
+    preference_enabled_calls: Mutex<Vec<bool>>,
 }
 
 impl Default for FakeHost {
@@ -64,6 +66,7 @@ impl Default for FakeHost {
             stderr: Mutex::default(),
             spawns: Mutex::default(),
             ids: AtomicUsize::new(0),
+            preference_enabled_calls: Mutex::default(),
         }
     }
 }
@@ -99,6 +102,10 @@ impl TelemetryHost for FakeHost {
     fn read_preference(&self) -> TelemetryPreference {
         self.read_preference_calls.fetch_add(1, Ordering::SeqCst);
         self.preference
+    }
+    fn set_preference_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+        self.preference_enabled_calls.lock().push(enabled);
+        Ok(())
     }
     fn read_or_create_identity(&self) -> anyhow::Result<TelemetryIdentity> {
         self.identity_calls.fetch_add(1, Ordering::SeqCst);
@@ -453,4 +460,29 @@ fn ignores_asynchronous_child_process_errors() {
     telemetry.track_command("info");
     telemetry.flush();
     assert_eq!(host.spawns.lock().len(), 1);
+}
+
+// Port of `cli/telemetry/command.test.ts`.
+
+#[test]
+fn reports_the_durable_preference() {
+    let host = FakeHost {
+        preference: TelemetryPreference {
+            enabled: false,
+            notified: true,
+        },
+        ..FakeHost::default()
+    };
+    let mut lines = Vec::new();
+    status_with(&host, &mut |line| lines.push(line.to_string())).expect("status");
+    assert_eq!(lines, vec!["Telemetry status: Disabled".to_string()]);
+}
+
+#[test]
+fn updates_the_durable_preference() {
+    let host = FakeHost::default();
+    let mut lines = Vec::new();
+    enable_with(&host, &mut |line| lines.push(line.to_string())).expect("enable");
+    disable_with(&host, &mut |line| lines.push(line.to_string())).expect("disable");
+    assert_eq!(*host.preference_enabled_calls.lock(), vec![true, false]);
 }
