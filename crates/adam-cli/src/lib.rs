@@ -22,6 +22,7 @@ pub mod invoke;
 pub mod link;
 pub mod live_row;
 pub mod logs;
+pub mod output_publication;
 pub mod project;
 pub mod registry_add;
 pub mod registry_cmd;
