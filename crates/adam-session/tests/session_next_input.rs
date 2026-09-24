@@ -125,6 +125,20 @@ fn send_message_value(text: &str) -> JsonValue {
     json!({ "kind": "send", "payload": { "message": text } })
 }
 
+/// eve's `authorizationCallbackPayload`, as it arrives raw off the inbox.
+fn authorization_read_value(attempt_id: &str) -> JsonValue {
+    json!({
+        "kind": "authorization-callback",
+        "payloads": [{
+            "authorizationCallback": {
+                "attemptId": attempt_id,
+                "callback": { "method": "GET", "params": { "code": "abc" } },
+                "connectionName": "weather",
+            },
+        }],
+    })
+}
+
 /// An `agent-settled` envelope a task delivers for a child it owns: no model-visible message, so
 /// `route_task_envelope` consumes it entirely (`payload == DeliverPayload::default()` after the
 /// `task` field is stripped) without it ever reaching `route_deliver_to_children`.
@@ -177,6 +191,10 @@ struct Children {
     scripted: Mutex<VecDeque<RoutedDelivery>>,
     route_calls: Mutex<usize>,
     agent_request_calls: Mutex<usize>,
+    /// The `session_state` argument observed on each `route_deliver_to_children` call, in call
+    /// order, so a test can assert later calls see the transition an earlier call's scripted
+    /// response applied (eve's `mock.calls[1]?.[0].sessionState`).
+    observed_states: Mutex<Vec<adam_session::durable_session_store::DurableSessionState>>,
 }
 
 impl Children {
@@ -194,16 +212,27 @@ impl Children {
     fn agent_request_call_count(&self) -> usize {
         *self.agent_request_calls.lock().unwrap()
     }
+
+    fn observed_state(
+        &self,
+        call_index: usize,
+    ) -> adam_session::durable_session_store::DurableSessionState {
+        self.observed_states.lock().unwrap()[call_index].clone()
+    }
 }
 
 impl ChildSessionRuntime for Children {
     fn route_deliver_to_children<'a>(
         &'a self,
         _serialized_context: &'a JsonObject,
-        _session_state: &'a adam_session::durable_session_store::DurableSessionState,
+        session_state: &'a adam_session::durable_session_store::DurableSessionState,
         delivery: DeliverHookPayload,
     ) -> adam_definitions::BoxFuture<'a, adam_session::error::SessionResult<RoutedDelivery>> {
         *self.route_calls.lock().unwrap() += 1;
+        self.observed_states
+            .lock()
+            .unwrap()
+            .push(session_state.clone());
         let scripted = self.scripted.lock().unwrap().pop_front();
         Box::pin(
             async move { Ok(scripted.unwrap_or_else(|| RoutedDelivery::passthrough(delivery))) },
@@ -583,5 +612,239 @@ async fn routes_intervening_child_settlement_before_releasing_the_completion_coh
             .as_str()
             .unwrap()
             .contains("task_1 (")
+    );
+}
+
+/// eve `execution/session/next-input.test.ts`: "cancels indexed tasks and keeps waiting for
+/// ordinary parked activity". eve asserts the mocked `cancelAllIndexedSessionTasksStep` was
+/// called with the cursor's own serialized context and session state; adam has no such seam
+/// (`cancel_all_indexed_session_tasks` is the real function, not mockable), so this drives it for
+/// real against a session with no indexed tasks (a no-op — it returns immediately when the task
+/// index is empty) and asserts the higher-level, user-observable behavior both versions agree
+/// on: the cancellation is consumed and the wait continues to resolve the buffered authorization
+/// callback.
+#[tokio::test]
+async fn cancels_indexed_tasks_and_keeps_waiting_for_ordinary_parked_activity() {
+    let world = world();
+    let handle = support::start_ctx(&world.engine, "owner-1", move |ctx| async move {
+        let inbox = SessionInbox::new(ctx.clone(), "session-1");
+        inbox
+            .claim_session_hook(TOKEN)
+            .await
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        inbox
+            .restore(vec![
+                json!({ "kind": "cancel", "tasks": true }),
+                authorization_read_value("attempt-1"),
+            ])
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        let state = create_durable_session_state(&adam_harness::types::HarnessSession {
+            session_id: "session".into(),
+            ..Default::default()
+        });
+        let mut cursor =
+            SessionStateCursor::new(inbox.clone(), ctx.writable(None), JsonObject::new(), state);
+        let mut queue = SessionInputQueue::new();
+        let children = Children::default();
+        let options = NextTurnOptions {
+            expected_attempt_ids: ["attempt-1".to_string()].into(),
+            ..Default::default()
+        };
+        let next = inbox
+            .with_pump(next_turn_delivery(
+                &ctx,
+                &inbox,
+                &mut cursor,
+                &mut queue,
+                &children,
+                "owner-1",
+                &options,
+            ))
+            .await
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        Ok(json!({
+            "isAuthorizationResume":
+                matches!(next, NextTurnInstruction::AuthorizationResume { .. }),
+        }))
+    })
+    .await;
+    world.drive("owner-1", 50).await;
+    let result = handle.return_value().await.expect("owner run");
+
+    assert_eq!(result["isAuthorizationResume"], true, "{result}");
+}
+
+/// eve `execution/session/next-input.test.ts`: "resumes authorization after a consumed no-op
+/// cancel". A cancel command with no active turn and no task effect is consumed without
+/// producing a parent turn; the wait continues and the buffered authorization callback still
+/// resumes.
+#[tokio::test]
+async fn resumes_authorization_after_a_consumed_no_op_cancel() {
+    let world = world();
+    let handle = support::start_ctx(&world.engine, "owner-1", move |ctx| async move {
+        let inbox = SessionInbox::new(ctx.clone(), "session-1");
+        inbox
+            .claim_session_hook(TOKEN)
+            .await
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        inbox
+            .restore(vec![
+                json!({ "kind": "cancel" }),
+                authorization_read_value("attempt-1"),
+            ])
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        let state = create_durable_session_state(&adam_harness::types::HarnessSession {
+            session_id: "session".into(),
+            ..Default::default()
+        });
+        let mut cursor =
+            SessionStateCursor::new(inbox.clone(), ctx.writable(None), JsonObject::new(), state);
+        let mut queue = SessionInputQueue::new();
+        let children = Children::default();
+        let options = NextTurnOptions {
+            expected_attempt_ids: ["attempt-1".to_string()].into(),
+            ..Default::default()
+        };
+        let next = inbox
+            .with_pump(next_turn_delivery(
+                &ctx,
+                &inbox,
+                &mut cursor,
+                &mut queue,
+                &children,
+                "owner-1",
+                &options,
+            ))
+            .await
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        Ok(json!({
+            "isAuthorizationResume":
+                matches!(next, NextTurnInstruction::AuthorizationResume { .. }),
+        }))
+    })
+    .await;
+    world.drive("owner-1", 50).await;
+    let result = handle.return_value().await.expect("owner run");
+
+    assert_eq!(result["isAuthorizationResume"], true, "{result}");
+}
+
+/// eve `execution/session/next-input.test.ts`: "reports session closure while waiting for
+/// authorization". No hook is claimed, so the inbox is already closed: the owner's very first
+/// read reports closure instead of resolving the open authorization challenge.
+#[tokio::test]
+async fn reports_session_closure_while_waiting_for_authorization() {
+    let world = world();
+    let handle = support::start_ctx(&world.engine, "owner-1", move |ctx| async move {
+        let inbox = SessionInbox::new(ctx.clone(), "session-1");
+        let state = create_durable_session_state(&adam_harness::types::HarnessSession {
+            session_id: "session".into(),
+            ..Default::default()
+        });
+        let mut cursor =
+            SessionStateCursor::new(inbox.clone(), ctx.writable(None), JsonObject::new(), state);
+        let mut queue = SessionInputQueue::new();
+        let children = Children::default();
+        let options = NextTurnOptions {
+            expected_attempt_ids: ["attempt-1".to_string()].into(),
+            ..Default::default()
+        };
+        let next = inbox
+            .with_pump(next_turn_delivery(
+                &ctx,
+                &inbox,
+                &mut cursor,
+                &mut queue,
+                &children,
+                "owner-1",
+                &options,
+            ))
+            .await
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        Ok(json!({ "isClosed": matches!(next, NextTurnInstruction::Closed) }))
+    })
+    .await;
+    world.drive("owner-1", 50).await;
+    let result = handle.return_value().await.expect("owner run");
+
+    assert_eq!(result["isClosed"], true, "{result}");
+}
+
+/// eve `execution/session/next-input.test.ts`: "carries retired proxy state through fully
+/// routed parked deliveries". The first delivery is fully consumed by routing and its returned
+/// session-state transition (`hasProxyInputRequests: false`) is applied to the cursor before the
+/// second delivery is routed; the second routing call must observe that already-retired state,
+/// not a stale copy.
+#[tokio::test]
+async fn carries_retired_proxy_state_through_fully_routed_parked_deliveries() {
+    let world = world();
+    let handle = support::start_ctx(&world.engine, "owner-1", move |ctx| async move {
+        let inbox = SessionInbox::new(ctx.clone(), "session-1");
+        inbox
+            .claim_session_hook(TOKEN)
+            .await
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        inbox
+            .restore(vec![
+                send_message_value("child response"),
+                send_message_value("parent turn"),
+            ])
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        let state = create_durable_session_state(&adam_harness::types::HarnessSession {
+            session_id: "session".into(),
+            ..Default::default()
+        });
+        let mut retired = state.clone();
+        retired.has_proxy_input_requests = false;
+        let mut cursor =
+            SessionStateCursor::new(inbox.clone(), ctx.writable(None), JsonObject::new(), state);
+        let mut queue = SessionInputQueue::new();
+        let children = Children::scripted(vec![
+            RoutedDelivery::Remainder {
+                transition: adam_session::child_session_runtime::SessionStateTransition {
+                    serialized_context: None,
+                    session_state: Some(retired.clone()),
+                },
+                remainder: None,
+            },
+            RoutedDelivery::Remainder {
+                transition: Default::default(),
+                remainder: Some(message("parent turn")),
+            },
+        ]);
+        let next = inbox
+            .with_pump(next_turn_delivery(
+                &ctx,
+                &inbox,
+                &mut cursor,
+                &mut queue,
+                &children,
+                "owner-1",
+                &NextTurnOptions::default(),
+            ))
+            .await
+            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        let delivery = match next {
+            NextTurnInstruction::Turn(selection) => {
+                serde_json::to_value(selection.delivery).unwrap_or_default()
+            }
+            other => json!({ "unexpected": format!("{other:?}") }),
+        };
+        let second_call_state = children.observed_state(1);
+        Ok(json!({
+            "delivery": delivery,
+            "routeCalls": children.route_call_count(),
+            "secondCallSawRetiredState": second_call_state == retired,
+        }))
+    })
+    .await;
+    world.drive("owner-1", 50).await;
+    let result = handle.return_value().await.expect("owner run");
+
+    assert_eq!(result["routeCalls"], 2, "{result}");
+    assert_eq!(result["secondCallSawRetiredState"], true, "{result}");
+    assert_eq!(
+        result["delivery"]["payloads"][0]["message"], "parent turn",
+        "{result}"
     );
 }
