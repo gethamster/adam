@@ -640,6 +640,26 @@ fn now_ms() -> f64 {
 // carrying exactly the same facts (model id, finish reason, usage, provider metadata). This
 // module derives the same four instrumentation events from those, so the `agent.step` and
 // `chat <model>` spans and their usage attributes are byte-identical to eve's.
+//
+// `instrumentation/ai-sdk-telemetry.ts` (`ai-sdk-telemetry.test.ts`) is the sibling module that
+// wraps the npm `ai` package's own pluggable `Telemetry` plugin surface: a
+// `globalThis.AI_SDK_TELEMETRY_INTEGRATIONS` array any third-party npm code can push onto,
+// `registerTelemetry` from `ai`, and a `Proxy` over whichever `Telemetry` object is passed that
+// intercepts `onError`/`onToolExecutionEnd` and replaces error content with a generic message
+// before the AI SDK's own OTel integration exports a span. adam has no `ai` npm dependency and no
+// equivalent pluggable global telemetry-integration registry for third-party code to extend, and
+// adam's error sanitization happens the other way around: policy decides the projected error
+// content *before* the span call (`adam-tracing::agent_span_error::record_agent_span_error`,
+// exercised end-to-end with a real OTel exporter by
+// `agent_otel_provider_eve_ports.rs`, which ports `tracing/agent-otel-provider.test.ts`), not by
+// proxying a third-party SDK plugin's callbacks. All 6 titles are **adapted** (JS/npm/`ai`-SDK-
+// plugin-only, no Rust equivalent):
+// - "is empty when nothing has registered"
+// - "reports the integrations in registration order"
+// - "warns once when eve's integration cannot be identity-matched"
+// - "replaces only eve's OTel integration in error-safe mode"
+// - "replaces operation and tool errors without changing correlation"
+// - "keeps sentinel errors out of real OpenTelemetry spans"
 // -------------------------------------------------------------------------------------------
 
 /// The provider half of a model id (`anthropic/claude-sonnet-4` -> `anthropic`).

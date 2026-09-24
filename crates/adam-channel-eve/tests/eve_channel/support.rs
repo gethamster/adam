@@ -17,7 +17,9 @@ use adam_channel::channel_operations::create_channel_operations;
 use adam_channel::compiled_channel::Channel;
 use adam_channel::cross_channel_receive::create_cross_channel_to_fn;
 use adam_channel::http::{ChannelRequest, ChannelResponse};
-use adam_channel::route_context::{RouteSessionCreator, RouteSessionInput, TypeMap};
+use adam_channel::route_context::{
+    RemoteAgentStreamHeadersResolver, RouteSessionCreator, RouteSessionInput, TypeMap,
+};
 use adam_channel::routes::{RouteDefinition, RouteHandlerArgs};
 use adam_channel::runtime::{EventStream, ResolvedContinuation, RunHandle, RunInput, Runtime};
 use adam_channel::session::{SessionHandleMetadata, create_attach_session_fn};
@@ -249,6 +251,9 @@ pub struct Harness {
     pub created: Arc<Mutex<Vec<RouteSessionInput>>>,
     /// When set, session creation fails with this message.
     pub create_error: Arc<Mutex<Option<&'static str>>>,
+    /// When set, installed as the `RemoteAgentStreamHeadersResolver` extension (eve's
+    /// `attachRemoteAgentStreamHeadersResolver`).
+    pub resolve_headers: Mutex<Option<RemoteAgentStreamHeadersResolver>>,
 }
 
 impl Harness {
@@ -262,11 +267,17 @@ impl Harness {
             }),
             created: Arc::default(),
             create_error: Arc::default(),
+            resolve_headers: Mutex::new(None),
         }
     }
 
     pub fn with_active_session(self, session_id: &str) -> Self {
         *self.runtime.active_session.lock() = Some(session_id.to_string());
+        self
+    }
+
+    pub fn with_resolve_headers(self, resolver: RemoteAgentStreamHeadersResolver) -> Self {
+        *self.resolve_headers.lock() = Some(resolver);
         self
     }
 
@@ -297,6 +308,9 @@ impl Harness {
                 })
             }
         }));
+        if let Some(resolver) = self.resolve_headers.lock().clone() {
+            extensions.insert(resolver);
+        }
         RouteHandlerArgs {
             from: operations.from,
             resolve_session: operations.resolve_session,
