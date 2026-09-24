@@ -172,6 +172,57 @@ fn rejects_a_late_input_request_after_parent_settlement() {
     assert_eq!(recorded, RecordedTaskInputRequest::Rejected);
 }
 
+/// eve: "records a narrowed remote response route for a claimed remote child".
+#[test]
+fn records_a_narrowed_remote_response_route_for_a_claimed_remote_child() {
+    let session = session_with_task(None);
+    let handle_store = AgentHandleStore {
+        handles: vec![AgentHandle::Claimed {
+            identity: AgentIdentity {
+                id: "agent-1".to_string(),
+                name: "export".to_string(),
+                node_id: "node-1".to_string(),
+            },
+            operation_id: "operation-1".to_string(),
+            call_id: None,
+            address: AgentAddress::Remote {
+                session_id: "remote-session".to_string(),
+                url: "https://remote.example".to_string(),
+                callback_base_url: "https://parent.example".to_string(),
+                credential_resolver: None,
+            },
+            owner_id: "task-1".to_string(),
+        }],
+        extra: JsonObject::new(),
+    };
+    let state = set_agent_handle_store(session.state.as_ref(), &handle_store)
+        .expect("sets the fixture agent handle store");
+    let session = HarnessSession {
+        state: Some(state),
+        ..session
+    };
+    let session_state = create_durable_session_state(&session);
+
+    let mut delivery = request_delivery("remote-req");
+    delivery.reply_to = "eve:eve:op:0123456789abcdef0123456789abcdef".to_string();
+
+    let recorded = record_task_input_request(&delivery, &session_state).expect("record succeeds");
+    let RecordedTaskInputRequest::Accepted { session_state, .. } = recorded else {
+        panic!("expected the request to be accepted");
+    };
+
+    let proxy = get_proxy_input_requests(session_state.session_state());
+    let entry = proxy
+        .get("task-1:remote-req")
+        .expect("the parent-namespaced route is recorded");
+    assert_eq!(
+        entry.child_response_url.as_deref(),
+        Some(
+            "https://remote.example/eve/v1/task-input/eve%3Atask-input%3A0123456789abcdef0123456789abcdef"
+        )
+    );
+}
+
 #[test]
 fn rejects_a_request_for_an_unknown_task() {
     // No fixture task is registered under "task-1", matching eve's

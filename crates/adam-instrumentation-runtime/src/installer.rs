@@ -3,6 +3,16 @@
 //! [`boot_instrumentation`] is the composition of the compiled `instrumentation/<n>.*` slots into
 //! a process runtime, and [`install_runtime_session_instrumentation`] is what makes every durable
 //! turn step bind itself to it.
+//!
+//! eve registers providers at run time into a `globalThis` slot registry with async `setup`
+//! contexts, Vercel/Agent Runs seeding and later-file disables (`instrumentation/providers.ts`,
+//! tested by `instrumentation/providers.test.ts`); adam links `instrumentation/<n>.rs` exports at
+//! compile time and [`boot_instrumentation`] composes them once, so the registry cases have no
+//! counterpart. This also covers `instrumentation/providers-production.scenario.test.ts`'s "keeps
+//! authored local traces inert beside Agent Runs" (Vercel `agent-runs()` seeding on `VERCEL_ENV`)
+//! and `instrumentation/providers.integration.test.ts`'s "awaits setup in slot order while event
+//! handlers overlap" (the registry's async-setup-ordering/event-overlap semantics): both are the
+//! same run-time registry architecture with nothing to port against.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

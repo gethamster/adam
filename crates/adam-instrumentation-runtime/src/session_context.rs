@@ -17,7 +17,8 @@ use adam_instrumentation::principal_summary::{
     InstrumentationPrincipals, read_instrumentation_principals,
 };
 use adam_protocol::conversation::{
-    ConversationContext, ConversationContextFallback, resolve_conversation_context,
+    ConversationContext, ConversationContextFallback, ConversationEnvironment,
+    resolve_conversation_context,
 };
 use adam_protocol::instrumentation::{
     ForwardedTraceAssertion, InstrumentationContentContext, read_instrumentation_decision,
@@ -82,6 +83,15 @@ pub struct InstrumentationSessionContext {
 pub fn read_instrumentation_session_context(
     context: &ContextContainer,
 ) -> InstrumentationSessionContext {
+    read_instrumentation_session_context_from(context, resolve_instrumentation_environment())
+}
+
+/// [`read_instrumentation_session_context`] over an explicit deployment environment, so tests can
+/// exercise a development read without mutating the process environment.
+pub fn read_instrumentation_session_context_from(
+    context: &ContextContainer,
+    environment: ConversationEnvironment,
+) -> InstrumentationSessionContext {
     let stored_trace_seed = context.get(&SESSION_TRACE_SEED_KEY).cloned();
     let resolved_trace_state = stored_trace_seed
         .as_ref()
@@ -108,7 +118,6 @@ pub fn read_instrumentation_session_context(
     let forwarded_trace_policy = trace_seed
         .as_ref()
         .and_then(|seed| seed.forwarded_trace_policy);
-    let environment = resolve_instrumentation_environment();
     let conversation = resolve_conversation_context(
         context.get(&CONVERSATION_CONTEXT_KEY),
         &ConversationContextFallback {
@@ -215,9 +224,10 @@ mod tests {
 
 /// 1:1 ports of eve's `instrumentation/session-context.test.ts`.
 ///
-/// Not ported here: "resolves legacy sessions consistently in development" stubs `EVE_DEV`,
-/// and the environment is read from the process environment (`dev_environment`), which a
-/// parallel test cannot set without racing this crate's other tests.
+/// "resolves legacy sessions consistently in development" stubs `EVE_DEV`; rather than racing
+/// this crate's other tests over the process environment, it calls
+/// [`read_instrumentation_session_context_from`] with an explicit
+/// [`ConversationEnvironment::Development`], the same seam `dev_environment`'s own tests use.
 #[cfg(test)]
 mod eve_ports {
     use super::*;
@@ -354,6 +364,37 @@ mod eve_ports {
         assert_eq!(
             principal(&principals.initiator_principal),
             json!({ "type": "user" })
+        );
+    }
+
+    #[test]
+    fn resolves_legacy_sessions_consistently_in_development() {
+        let mut context = ContextContainer::new();
+        context.set(
+            &CHANNEL_INSTRUMENTATION_KEY,
+            ChannelInstrumentationProjection {
+                channel_type: None,
+                kind: "channel:test".into(),
+                metadata: JsonObject::new(),
+            },
+        );
+        context.set(&AUTH_KEY, current());
+        context.set(&MODE_KEY, adam_protocol::run_mode::RunMode::Task);
+
+        let read = read_instrumentation_session_context_from(
+            &context,
+            ConversationEnvironment::Development,
+        );
+
+        assert_eq!(
+            serde_json::to_value(&read.conversation).unwrap(),
+            json!({
+                "audience": "unknown",
+                "channel": { "kind": "channel:test" },
+                "environment": "development",
+                "mode": "task",
+                "principalType": "service",
+            })
         );
     }
 }
