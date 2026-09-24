@@ -1053,11 +1053,13 @@ fn register_tool(
 mod tests {
     use super::*;
     use adam_protocol::message::{
-        ActionsRequestedData, ReasoningAppendedData, SessionFailedData, SessionWaitingData,
-        stamp_test_event,
+        ActionsRequestedData, AuthorizationCompletedData, AuthorizationOutcome,
+        AuthorizationRequiredData, ReasoningAppendedData, SessionFailedData, SessionWaitingData,
+        SubagentRemoteInfo, stamp_test_event,
     };
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use tokio::sync::mpsc;
 
     fn called(call_id: &str, turn_id: &str) -> SubagentCalledData {
         SubagentCalledData {
@@ -1113,6 +1115,10 @@ mod tests {
         )
     }
 
+    fn session_completed(index: usize) -> StreamEvent {
+        event(StreamEventBody::SessionCompleted, index)
+    }
+
     async fn settle_async_work() {
         for _ in 0..12 {
             tokio::task::yield_now().await;
@@ -1165,10 +1171,21 @@ mod tests {
         batches: Mutex<VecDeque<Vec<StreamEvent>>>,
         opened_paths: Mutex<Vec<String>>,
         opened: AtomicU64,
+        signals: Mutex<Vec<CancelSignal>>,
     }
     impl ScriptedChildStreamSource {
         fn push_batch(&self, events: Vec<StreamEvent>) {
             self.batches.lock().push_back(events);
+        }
+
+        /// The `CancelSignal` passed to the most recent `open()` call, so a test can assert it is
+        /// cancelled once its boundary event has been processed (eve's "aborts a cloned open
+        /// child stream" cases: [`SubagentPump::run_pump_loop`] cancels this same signal whenever
+        /// it exits, and [`ClientChildStreamSource`] threads it straight into the production
+        /// fetch/NDJSON-read, so cancelling it here is the production-equivalent effect of eve
+        /// aborting the underlying transport).
+        fn last_signal(&self) -> Option<CancelSignal> {
+            self.signals.lock().last().cloned()
         }
     }
     impl ChildStreamSource for ScriptedChildStreamSource {
@@ -1181,6 +1198,7 @@ mod tests {
         {
             self.opened_paths.lock().push(path.to_string());
             self.opened.fetch_add(1, Ordering::SeqCst);
+            self.signals.lock().push(signal.clone());
             let batch = self.batches.lock().pop_front();
             match batch {
                 Some(events) => Box::pin(futures::stream::iter(
@@ -1195,6 +1213,112 @@ mod tests {
                     ))
                 })),
             }
+        }
+    }
+
+    /// One connection handed back by [`PushableChildStreamSource::register`] (eve's return value
+    /// from `pushableChildStream()`): a test pushes events into it independent of when `open()`
+    /// is actually called, since an unbounded channel buffers sends made before a receiver exists.
+    struct PushableChildStream {
+        sender: mpsc::UnboundedSender<StreamEvent>,
+        receiver: Mutex<Option<mpsc::UnboundedReceiver<StreamEvent>>>,
+    }
+
+    impl PushableChildStream {
+        fn new() -> Arc<Self> {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            Arc::new(Self {
+                sender,
+                receiver: Mutex::new(Some(receiver)),
+            })
+        }
+
+        /// Delivers `event`; a no-op once the stream has ended (cancelled, or its receiver was
+        /// never taken because `open()` was never called for this path).
+        fn push(&self, event: StreamEvent) {
+            let _ = self.sender.send(event);
+        }
+    }
+
+    /// A live per-path connection a test can push into after `open()` has been called — eve's
+    /// `pushableChildStream()`. Unlike [`ScriptedChildStreamSource`], the stream does not end when
+    /// a scripted batch runs out: it stays "open" (mirroring an unresolved `ReadableStream`) until
+    /// the test drops its sender or the `CancelSignal` passed to `open()` cancels. Needed wherever
+    /// a test must observe pump state *between* `begin()` and the child stream's first event —
+    /// with `ScriptedChildStreamSource`, a fully-queued batch is available the instant `open()` is
+    /// called, so [`crate::run_loop::spawn_eager`]'s eager first poll would run the whole batch to
+    /// completion synchronously, before the test's own next line executes; a channel that starts
+    /// empty gives that first poll a genuine suspension point, matching eve's `fetch` being
+    /// asynchronous.
+    #[derive(Default)]
+    struct PushableChildStreamSource {
+        streams: Mutex<HashMap<String, Arc<PushableChildStream>>>,
+        opened_paths: Mutex<Vec<String>>,
+    }
+
+    impl PushableChildStreamSource {
+        /// Registers a stream at `path` a test can push events into.
+        fn register(&self, path: &str) -> Arc<PushableChildStream> {
+            let stream = PushableChildStream::new();
+            self.streams.lock().insert(path.to_string(), stream.clone());
+            stream
+        }
+
+        fn opened_paths(&self) -> Vec<String> {
+            self.opened_paths.lock().clone()
+        }
+    }
+
+    impl ChildStreamSource for PushableChildStreamSource {
+        fn open<'a>(
+            &'a self,
+            path: &'a str,
+            _start_index: i64,
+            signal: CancelSignal,
+        ) -> Pin<Box<dyn Stream<Item = Result<StreamEvent, ChildStreamError>> + Send + 'a>>
+        {
+            self.opened_paths.lock().push(path.to_string());
+            let Some(stream) = self.streams.lock().get(path).cloned() else {
+                return Box::pin(futures::stream::once(async move {
+                    Err::<StreamEvent, ChildStreamError>(ChildStreamError::Other(format!(
+                        "no pushable stream registered for {path}"
+                    )))
+                }));
+            };
+            let Some(receiver) = stream.receiver.lock().take() else {
+                return Box::pin(futures::stream::once(async move {
+                    Err::<StreamEvent, ChildStreamError>(ChildStreamError::Other(format!(
+                        "stream at {path} is already open"
+                    )))
+                }));
+            };
+            Box::pin(futures::stream::unfold(
+                (receiver, signal),
+                |(mut receiver, signal)| async move {
+                    tokio::select! {
+                        biased;
+                        () = signal.cancelled() => None,
+                        item = receiver.recv() => item.map(|event| (Ok(event), (receiver, signal))),
+                    }
+                },
+            ))
+        }
+    }
+
+    /// A [`crate::env::Sleeper`] whose sleeps never resolve, so a reconnect-backoff wait can only
+    /// end through cancellation — never through the delay itself elapsing. Needed because
+    /// [`crate::env::ManualSleeper`] resolves instantly: paired with an empty-batch source, an
+    /// instant sleeper lets the reconnect loop spin through a second `open()` call inside
+    /// [`crate::run_loop::spawn_eager`]'s single synchronous poll, which is not what eve's
+    /// fake-timer test models (`fetch` called exactly once, then never again once `abortAll()`
+    /// lands). `NeverSleeper` reproduces the genuine suspension point after the first fetch that
+    /// `spawn_eager` needs in order to hand off to `tokio::spawn`.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct NeverSleeper;
+
+    impl crate::env::Sleeper for NeverSleeper {
+        fn sleep(&self, _duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(futures::future::pending())
         }
     }
 
@@ -1292,11 +1416,66 @@ mod tests {
     async fn resumes_from_the_prior_cursor_on_a_repeated_call() {
         let source = Arc::new(ScriptedChildStreamSource::default());
         source.push_batch(vec![boundary(0)]);
+        source.push_batch(vec![
+            event(
+                StreamEventBody::ActionsRequested(ActionsRequestedData {
+                    actions: vec![RuntimeActionRequest::ToolCall {
+                        call_id: "registry-add".to_string(),
+                        input: adam_protocol::json::JsonObject::new(),
+                        tool_name: "registry_add".to_string(),
+                    }],
+                    presentation: None,
+                    sequence: 1,
+                    step_index: 0,
+                    turn_id: "child-turn-2".to_string(),
+                }),
+                1,
+            ),
+            event(
+                StreamEventBody::ActionResult(ActionResultData {
+                    error: None,
+                    presentation: None,
+                    result: RuntimeActionResult::ToolResult(
+                        adam_protocol::action_types::ToolResultActionResult {
+                            call_id: "registry-add".to_string(),
+                            is_error: None,
+                            kind: adam_protocol::action_types::ToolResultKind,
+                            output: serde_json::json!({
+                                "status": "needs-terminal",
+                                "address": "channel/slack",
+                            }),
+                            tool_name: "registry_add".to_string(),
+                        },
+                    ),
+                    sequence: 2,
+                    status: ActionResultStatus::Completed,
+                    step_index: 0,
+                    turn_id: "child-turn-2".to_string(),
+                }),
+                2,
+            ),
+            session_completed(3),
+        ]);
         let view = Arc::new(RecordingView::default());
-        let pump = pump(source.clone(), view.clone());
+        let called_back: Arc<Mutex<Vec<(String, String, JsonValue)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let called_back_writer = called_back.clone();
+        let pump = SubagentPump::new(SubagentPumpOptions {
+            source: Some(source.clone()),
+            view: Some(view.clone()),
+            format_action_result_error: Arc::new(|_| "failed".to_string()),
+            on_tool_completed: Some(Arc::new(move |name, tool, output| {
+                let called_back_writer = called_back_writer.clone();
+                Box::pin(async move {
+                    called_back_writer.lock().push((name, tool, output));
+                })
+            })),
+            sleeper: Arc::new(crate::env::ManualSleeper),
+        });
 
         let mut first = called("call-1", "turn-1");
         first.child_session_id = "conversation-child".to_string();
+        first.name = "self-modification__agent".to_string();
         pump.begin(&first);
         settle_async_work().await;
         assert_eq!(
@@ -1304,15 +1483,23 @@ mod tests {
             &[("call-1".to_string(), true)]
         );
 
-        source.push_batch(vec![boundary(1)]);
         let mut second = called("call-2", "turn-2");
         second.child_session_id = "conversation-child".to_string();
+        second.name = "self-modification__agent".to_string();
         pump.begin(&second);
         settle_async_work().await;
 
         let paths = source.opened_paths.lock().clone();
         assert_eq!(paths[0], "/eve/v1/children/call-1/stream");
         assert_eq!(paths[1], "/eve/v1/children/call-2/stream?startIndex=1");
+        assert_eq!(
+            called_back.lock().as_slice(),
+            &[(
+                "self-modification__agent".to_string(),
+                "registry_add".to_string(),
+                serde_json::json!({"status": "needs-terminal", "address": "channel/slack"}),
+            )]
+        );
     }
 
     #[tokio::test]
@@ -1389,6 +1576,341 @@ mod tests {
                 JsonValue::String("needs-terminal".to_string())
             )]
         );
+    }
+
+    /// eve's "closes live sections and stops stale child output after cancellation".
+    #[tokio::test]
+    async fn closes_live_sections_and_stops_stale_child_output_after_cancellation() {
+        let source = Arc::new(PushableChildStreamSource::default());
+        let stream = source.register("/eve/v1/children/call-1/stream");
+        let view = Arc::new(RecordingView::default());
+        let pump = SubagentPump::new(SubagentPumpOptions {
+            source: Some(source),
+            view: Some(view.clone()),
+            format_action_result_error: Arc::new(|_| "failed".to_string()),
+            on_tool_completed: None,
+            sleeper: Arc::new(crate::env::ManualSleeper),
+        });
+
+        pump.begin(&called("call-1", "turn-1"));
+        stream.push(reasoning("**Searching for current events**", 0));
+        settle_async_work().await;
+        assert!(
+            view.upsert_step
+                .lock()
+                .iter()
+                .any(|update| update.call_id == "call-1" && !update.finalized)
+        );
+
+        // The parent turn is cancelled: sections settle and the stream stops.
+        pump.settle_cancelled_turn("turn-1");
+        assert_eq!(
+            view.complete.lock().as_slice(),
+            &[("call-1".to_string(), true)]
+        );
+        assert!(
+            view.upsert_step
+                .lock()
+                .iter()
+                .any(|update| update.call_id == "call-1" && update.finalized)
+        );
+
+        // A child still flushing output after the cancel paints nothing.
+        let updates_after_settle = view.upsert_step.lock().len();
+        stream.push(reasoning("stale output", 1));
+        settle_async_work().await;
+        assert_eq!(view.upsert_step.lock().len(), updates_after_settle);
+
+        // The parent's late `subagent.completed` fallback settles as a no-op.
+        let completions = view.complete.lock().len();
+        pump.settle("call-1");
+        assert_eq!(view.complete.lock().len(), completions);
+    }
+
+    /// eve's "keeps the section open until the child stream reaches its own boundary".
+    #[tokio::test]
+    async fn keeps_the_section_open_until_the_child_stream_reaches_its_own_boundary() {
+        let source = Arc::new(PushableChildStreamSource::default());
+        let stream = source.register("/eve/v1/children/call-1/stream");
+        let view = Arc::new(RecordingView::default());
+        let pump = SubagentPump::new(SubagentPumpOptions {
+            source: Some(source),
+            view: Some(view.clone()),
+            format_action_result_error: Arc::new(|_| "failed".to_string()),
+            on_tool_completed: None,
+            sleeper: Arc::new(crate::env::ManualSleeper),
+        });
+
+        pump.begin(&called("call-1", "turn-1"));
+        pump.background("call-1");
+
+        assert_eq!(view.background.lock().as_slice(), &["call-1".to_string()]);
+        assert!(view.complete.lock().is_empty());
+
+        stream.push(reasoning("still working", 0));
+        stream.push(boundary(1));
+        settle_async_work().await;
+
+        assert!(
+            view.upsert_step
+                .lock()
+                .iter()
+                .any(|update| update.call_id == "call-1" && update.reasoning == "still working")
+        );
+        assert_eq!(
+            view.complete.lock().as_slice(),
+            &[("call-1".to_string(), true)]
+        );
+    }
+
+    /// eve's "reopens after parent completion and upgrades at the child boundary".
+    #[tokio::test]
+    async fn reopens_after_parent_completion_and_upgrades_at_the_child_boundary() {
+        let source = Arc::new(PushableChildStreamSource::default());
+        let stream = source.register("/eve/v1/children/call-1/stream");
+        let view = Arc::new(RecordingView::default());
+        let pump = SubagentPump::new(SubagentPumpOptions {
+            source: Some(source),
+            view: Some(view.clone()),
+            format_action_result_error: Arc::new(|_| "failed".to_string()),
+            on_tool_completed: None,
+            sleeper: Arc::new(crate::env::ManualSleeper),
+        });
+
+        pump.begin(&called("call-1", "turn-1"));
+        pump.settle("call-1");
+        assert_eq!(
+            view.complete.lock().as_slice(),
+            &[("call-1".to_string(), false)]
+        );
+        pump.begin(&called("call-1", "turn-1"));
+        assert_eq!(view.begin.lock().len(), 1);
+
+        stream.push(reasoning("delayed output", 0));
+        stream.push(boundary(1));
+        settle_async_work().await;
+
+        assert_eq!(view.begin.lock().len(), 2);
+        assert!(
+            view.upsert_step
+                .lock()
+                .iter()
+                .any(|update| update.call_id == "call-1" && update.reasoning == "delayed output")
+        );
+        assert_eq!(
+            view.complete.lock().last(),
+            Some(&("call-1".to_string(), true))
+        );
+    }
+
+    /// eve's `it.each` "aborts a cloned open child stream at $type", run once per boundary type.
+    async fn assert_aborts_open_child_stream_at_boundary(boundary_event: StreamEvent) {
+        let source = Arc::new(ScriptedChildStreamSource::default());
+        source.push_batch(vec![boundary_event]);
+        let view = Arc::new(RecordingView::default());
+        let pump = pump(source.clone(), view.clone());
+
+        pump.begin(&called("call-1", "turn-1"));
+        settle_async_work().await;
+
+        assert_eq!(
+            view.complete.lock().as_slice(),
+            &[("call-1".to_string(), true)]
+        );
+        assert_eq!(source.opened.load(Ordering::SeqCst), 1);
+        let signal = source.last_signal().expect("open() captured a signal");
+        assert!(signal.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn aborts_a_cloned_open_child_stream_at_session_waiting() {
+        assert_aborts_open_child_stream_at_boundary(boundary(0)).await;
+    }
+
+    #[tokio::test]
+    async fn aborts_a_cloned_open_child_stream_at_session_completed() {
+        assert_aborts_open_child_stream_at_boundary(session_completed(0)).await;
+    }
+
+    #[tokio::test]
+    async fn aborts_a_cloned_open_child_stream_at_session_failed() {
+        assert_aborts_open_child_stream_at_boundary(failed_boundary(0)).await;
+    }
+
+    /// eve's "does not let a repeated call consume the previous call's trailing boundary".
+    #[tokio::test]
+    async fn does_not_let_a_repeated_call_consume_the_previous_calls_trailing_boundary() {
+        let source = Arc::new(PushableChildStreamSource::default());
+        let first_stream = source.register("/eve/v1/children/call-1/stream");
+        let second_stream = source.register("/eve/v1/children/call-2/stream?startIndex=1");
+        let view = Arc::new(RecordingView::default());
+        let pump = SubagentPump::new(SubagentPumpOptions {
+            source: Some(source.clone()),
+            view: Some(view.clone()),
+            format_action_result_error: Arc::new(|_| "failed".to_string()),
+            on_tool_completed: None,
+            sleeper: Arc::new(crate::env::ManualSleeper),
+        });
+
+        let mut first = called("call-1", "turn-1");
+        first.child_session_id = "conversation-child".to_string();
+        let mut second = called("call-2", "turn-2");
+        second.child_session_id = "conversation-child".to_string();
+
+        pump.begin(&first);
+        settle_async_work().await;
+        pump.settle("call-1");
+        pump.begin(&second);
+        settle_async_work().await;
+
+        assert_eq!(source.opened_paths().len(), 1);
+
+        second_stream.push(reasoning("second turn", 1));
+        second_stream.push(session_completed(2));
+        first_stream.push(boundary(0));
+        settle_async_work().await;
+        settle_async_work().await;
+
+        assert_eq!(source.opened_paths().len(), 2);
+        assert!(
+            view.upsert_step
+                .lock()
+                .iter()
+                .any(|update| update.call_id == "call-2" && update.reasoning == "second turn")
+        );
+        assert_eq!(
+            source.opened_paths()[1],
+            "/eve/v1/children/call-2/stream?startIndex=1"
+        );
+    }
+
+    /// eve's "leaves connection authorization events to the parent runner".
+    #[tokio::test]
+    async fn leaves_connection_authorization_events_to_the_parent_runner() {
+        let source = Arc::new(ScriptedChildStreamSource::default());
+        source.push_batch(vec![
+            event(
+                StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
+                    attempt_id: None,
+                    authorization: None,
+                    candidate_id: None,
+                    description: "Authorize stub-mcp".to_string(),
+                    name: "stub-mcp".to_string(),
+                    sequence: 1,
+                    step_index: 0,
+                    turn_id: "child-turn".to_string(),
+                    webhook_url: None,
+                }),
+                0,
+            ),
+            event(
+                StreamEventBody::AuthorizationCompleted(AuthorizationCompletedData {
+                    attempt_id: None,
+                    authorization: None,
+                    candidate_id: None,
+                    name: "stub-mcp".to_string(),
+                    outcome: AuthorizationOutcome::Authorized,
+                    reason: None,
+                    sequence: 2,
+                    step_index: 0,
+                    turn_id: "child-turn".to_string(),
+                }),
+                1,
+            ),
+            boundary(2),
+        ]);
+        let view = Arc::new(RecordingView::default());
+        let pump = pump(source, view.clone());
+
+        pump.begin(&called("call-1", "turn-1"));
+        settle_async_work().await;
+
+        assert_eq!(
+            view.complete.lock().as_slice(),
+            &[("call-1".to_string(), true)]
+        );
+        assert!(view.upsert_step.lock().is_empty());
+        assert!(view.upsert_tool.lock().is_empty());
+    }
+
+    /// eve's "reopens an exhausted source at its cursor without replaying output".
+    #[tokio::test]
+    async fn reopens_an_exhausted_source_at_its_cursor_without_replaying_output() {
+        let source = Arc::new(ScriptedChildStreamSource::default());
+        let first = reasoning("looked up ", 0);
+        let second = reasoning("the forecast", 1);
+        source.push_batch(vec![first.clone()]);
+        source.push_batch(vec![first, second, boundary(2)]);
+        let view = Arc::new(RecordingView::default());
+        let pump = pump(source.clone(), view.clone());
+
+        pump.begin(&called("call-1", "turn-1"));
+        settle_async_work().await;
+        settle_async_work().await;
+
+        assert_eq!(
+            source.opened_paths.lock().as_slice(),
+            &[
+                "/eve/v1/children/call-1/stream".to_string(),
+                "/eve/v1/children/call-1/stream?startIndex=1".to_string(),
+            ]
+        );
+        assert_eq!(
+            view.upsert_step.lock().last().unwrap().reasoning,
+            "looked up the forecast"
+        );
+        assert_eq!(
+            view.complete.lock().as_slice(),
+            &[("call-1".to_string(), true)]
+        );
+    }
+
+    /// eve's "uses the parent-authored child path and never the remote URL".
+    #[tokio::test]
+    async fn uses_the_parent_authored_child_path_and_never_the_remote_url() {
+        let source = Arc::new(ScriptedChildStreamSource::default());
+        source.push_batch(vec![boundary(0)]);
+        let pump = pump(source.clone(), Arc::new(RecordingView::default()));
+
+        let mut remote_call = called("remote-call", "turn-1");
+        remote_call.child_stream_path =
+            "/eve/v1/session/parent/subagents/remote-call/child/stream".to_string();
+        remote_call.remote = Some(SubagentRemoteInfo {
+            resolver_id: None,
+            url: "https://remote.example/private".to_string(),
+        });
+
+        pump.begin(&remote_call);
+        settle_async_work().await;
+
+        let paths = source.opened_paths.lock().clone();
+        assert_eq!(
+            paths,
+            vec!["/eve/v1/session/parent/subagents/remote-call/child/stream".to_string()]
+        );
+        assert!(paths.iter().all(|path| !path.contains("remote.example")));
+    }
+
+    /// eve's "does not reopen after abortAll".
+    #[tokio::test]
+    async fn does_not_reopen_after_abort_all() {
+        let source = Arc::new(ScriptedChildStreamSource::default());
+        source.push_batch(vec![]);
+        let view = Arc::new(RecordingView::default());
+        let pump = SubagentPump::new(SubagentPumpOptions {
+            source: Some(source.clone()),
+            view: Some(view),
+            format_action_result_error: Arc::new(|_| "failed".to_string()),
+            on_tool_completed: None,
+            sleeper: Arc::new(NeverSleeper),
+        });
+
+        pump.begin(&called("call-1", "turn-1"));
+        settle_async_work().await;
+        pump.abort_all();
+        settle_async_work().await;
+
+        assert_eq!(source.opened.load(Ordering::SeqCst), 1);
     }
 
     #[test]

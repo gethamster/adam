@@ -5,9 +5,9 @@ crate and match its version exactly; read `README.md` first, then the guide
 for what you're adding, such as `connections`, `channels/slack`, or the
 integration guide for the credential flow.
 
-Before implementing an integration yourself, use `adam registry search
-<query>` or `adam registry list` to discover available integrations. Inspect
-one with `adam registry view <item>`, then install it with `adam add <item>`.
+Before implementing an integration yourself, use `adam registry search <query>`
+or `adam registry list` to discover available integrations. Inspect one with
+`adam registry view <item>`, then install it with `adam add <item>`.
 
 - Put the purpose in `agent/instructions.md` (the always-on system prompt),
   replacing the scaffold's placeholder with what the user said the agent
