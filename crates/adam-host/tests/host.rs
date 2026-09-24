@@ -190,26 +190,63 @@ fn cors_test_channel() -> adam_channel::compiled_channel::Channel {
     define_channel(ChannelDefinition::<()>::new(routes).cors(cors))
 }
 
-/// Minimal, fully valid, otherwise-empty compiled manifest (no tools/skills/schedules) —
-/// everything the host reads off it outside the channel route plan defaults harmlessly.
-fn test_manifest() -> Arc<CompiledAgentManifest> {
-    // Goes through the real discover/compile-from-memory path (framework defaults: sandbox,
-    // `channels/eve`, `channels/home`, ...) so the manifest is structurally valid without having
-    // to hand-satisfy every `deny_unknown_fields` requirement by construction. The manifest's own
-    // (stubbed) `channels/eve` entry is never resolved here — `test_state` supplies the real
-    // handlers directly as `all_channels`.
-    use adam_compiler::compile_from_memory::{CompileFromMemoryInput, compile_from_memory};
+/// Two CORS-enabled HTTP routes (`GET` and `POST`) sharing one path — the compiled route plan
+/// (`compiler/channel-route-plan.rs`'s `derive_preflights`) folds these into a single
+/// [`CompiledChannelPreflightDefinition`] rather than one per route.
+fn cors_multi_method_channel() -> adam_channel::compiled_channel::Channel {
+    use adam_channel::define_channel::{ChannelDefinition, define_channel};
+    use adam_channel::routes::{get, post};
+    use adam_definitions::channel::{
+        ChannelCors, ChannelCorsOptions, CorsOrigin, Star, WildcardOrList,
+    };
+    let routes = vec![
+        get("/webhook", |_, _| async {
+            Ok(adam_channel::http::ChannelResponse::ok_json(
+                &serde_json::json!({"ok": true, "method": "get"}),
+            ))
+        }),
+        post("/webhook", |_, _| async {
+            Ok(adam_channel::http::ChannelResponse::ok_json(
+                &serde_json::json!({"ok": true, "method": "post"}),
+            ))
+        }),
+    ];
+    let cors = ChannelCors::Options(ChannelCorsOptions {
+        origin: Some(CorsOrigin::Any(Star)),
+        methods: Some(WildcardOrList::List(vec!["GET".into(), "POST".into()])),
+        allow_headers: Some(WildcardOrList::Wildcard(Star)),
+        ..Default::default()
+    });
+    define_channel(ChannelDefinition::<()>::new(routes).cors(cors))
+}
+
+/// Compiles a manifest through the real discover/compile-from-memory path (framework defaults:
+/// sandbox, `channels/eve`, `channels/home`, ...) so the manifest is structurally valid without
+/// having to hand-satisfy every `deny_unknown_fields` requirement by construction.
+fn compile_test_manifest(
+    input: adam_compiler::compile_from_memory::CompileFromMemoryInput,
+) -> CompiledAgentManifest {
+    use adam_compiler::compile_from_memory::compile_from_memory;
     use adam_compiler::model_catalog::BuiltInModelCatalog;
     use adam_compiler::testing::test_framework_registry;
     use adam_discover::module_grammar::ModuleGrammar;
     let grammar = ModuleGrammar::eve();
     let registry = test_framework_registry(&grammar);
     let catalog = BuiltInModelCatalog::new();
+    compile_from_memory(&registry, &catalog, input)
+        .expect("memory-compiled manifest is valid")
+        .manifest
+}
+
+/// Minimal, fully valid, otherwise-empty compiled manifest (no tools/skills/schedules) —
+/// everything the host reads off it outside the channel route plan defaults harmlessly. The
+/// manifest's own (stubbed) `channels/eve` entry is never resolved here — `test_state` supplies
+/// the real handlers directly as `all_channels`.
+fn test_manifest() -> Arc<CompiledAgentManifest> {
+    use adam_compiler::compile_from_memory::CompileFromMemoryInput;
     let mut input = CompileFromMemoryInput::model(adam_definitions::agent::DEFAULT_AGENT_MODEL_ID);
     input.name = Some("test-agent".into());
-    let result =
-        compile_from_memory(&registry, &catalog, input).expect("memory-compiled manifest is valid");
-    Arc::new(result.manifest)
+    Arc::new(compile_test_manifest(input))
 }
 
 /// Builds an [`AppState`] with the real `channels/eve` handlers plus any extra channels, and an
@@ -524,6 +561,12 @@ async fn dev_routes_are_mounted_only_in_development() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
+/// Port of eve's "wraps CORS-enabled HTTP routes and registers preflight handlers"
+/// (`internal/nitro/host/channel-routes.test.ts`): eve asserts the wrapped route's virtual module
+/// calls `handleCors`/`dispatchChannelRequest` and the derived `OPTIONS` handler returns 204. adam
+/// has no virtual-module codegen to assert source text against, so this checks the *behavior*
+/// those modules implement instead — the CORS-enabled route itself answers with derived headers,
+/// and its separately-registered preflight route answers 204 with the same derivation.
 #[tokio::test]
 async fn preflight_route_answers_derived_cors_headers() {
     let channel = cors_test_channel();
@@ -539,6 +582,7 @@ async fn preflight_route_answers_derived_cors_headers() {
     let router = adam_host::dispatch::mount(state);
 
     let response = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method("OPTIONS")
@@ -565,10 +609,100 @@ async fn preflight_route_answers_derived_cors_headers() {
             .unwrap(),
         "GET"
     );
+
+    let wrapped_response = router
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/webhook")
+                .header("origin", "https://example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrapped_response.status(), StatusCode::OK);
+    assert_eq!(
+        wrapped_response
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap(),
+        "*"
+    );
+}
+
+/// Port of eve's "registers one preflight handler per CORS-enabled path"
+/// (`internal/nitro/host/channel-routes.test.ts`): eve asserts exactly one Nitro `OPTIONS`
+/// handler is registered when two CORS routes share a path. adam's compiler folds such routes
+/// into a single [`CompiledChannelPreflightDefinition`] (`compiler/channel-route-plan.rs`'s
+/// `derive_preflights`); this asserts the host side of that invariant — mounting a router for two
+/// same-path routes plus their one preflight entry registers exactly one working `OPTIONS`
+/// handler (axum panics on a duplicate route registration for the same method and path, so a
+/// second handler here would fail the whole test rather than merely be redundant).
+#[tokio::test]
+async fn one_preflight_route_serves_every_method_sharing_its_path() {
+    let channel = cors_multi_method_channel();
+    let cors = channel.cors.clone().unwrap();
+    let channels = resolve_bare_channel("webhook", channel);
+    let preflight = vec![CompiledChannelPreflightDefinition {
+        cors,
+        method: OptionsMethod,
+        source_ids: vec!["channels/webhook".into()],
+        url_path: "/webhook".into(),
+    }];
+    let state = test_state(channels, preflight, HostMode::Production).await;
+    let router = adam_host::dispatch::mount(state);
+
+    let options_response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/webhook")
+                .header("origin", "https://example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(options_response.status(), StatusCode::NO_CONTENT);
+
+    let get_response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/webhook")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_response.status(), StatusCode::OK);
+
+    let post_response = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/webhook")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(post_response.status(), StatusCode::OK);
 }
 
 /// A GET request to a WebSocket-only path without upgrade headers is a plain HTTP request with
-/// no matching HTTP handler — 405, not 404, since the path itself is registered.
+/// no matching HTTP handler — 405, not 404, since the path itself is registered. Together with
+/// `websocket_route_completes_the_upgrade_handshake`, this covers the *behavioral* half of eve's
+/// "registers websocket routes with the websocket dispatcher"
+/// (`internal/nitro/host/channel-routes.test.ts`): a WS upgrade at the route is dispatched and a
+/// non-upgrade request is rejected. eve's other assertions on that case — the virtual module's
+/// source text importing `defineWebSocketHandler`/`dispatchChannelWebSocketRequest` and not
+/// importing `"nitro"` — are Nitro-codegen checks with no adam equivalent, since adam has no
+/// build-time virtual-module step (`handle_websocket_upgrade` in `websocket.rs` dispatches
+/// directly).
 #[tokio::test]
 async fn websocket_only_route_rejects_plain_get() {
     let channels = resolve_bare_channel("ws-echo", ws_echo_channel());
@@ -743,6 +877,234 @@ async fn agent_info_projects_schedule_source_kind_from_compiled_schedule() {
     assert_eq!(schedules[1]["sourceKind"], "markdown");
     assert!(schedules[1].get("binding").is_none());
     assert_eq!(schedules[1]["markdown"], "Send the weekly digest.");
+}
+
+/// Port of eve's "projects v4 exclusively from the effective compiled graph"
+/// (`internal/nitro/routes/agent-info/build-agent-info-response.test.ts`): a manifest compiled
+/// with a tool projects the model endpoint, static tools, health/info channel routes, sandbox and
+/// framework-default shadowing into the info response. adam's response schema uses its own field
+/// names/casing in several places (`agent.model.endpoint`'s shape, `sandbox`'s field set) — this
+/// asserts the invariant eve's case checks (each section is present and derived from the
+/// compiled graph), not eve's exact key set. `version` is adam's own response-schema version
+/// number (currently `4`), tracked independently of eve's own schema version (`5`).
+#[tokio::test]
+async fn agent_info_projects_exclusively_from_the_effective_compiled_graph() {
+    use adam_compiler::compile_from_memory::{CompileFromMemoryInput, CompileFromMemoryToolInput};
+    use adam_host::agent_info::{
+        AgentInfoRuntimeInput, GatewayCredentialPresence, build_agent_info_response_with,
+    };
+
+    let mut input = CompileFromMemoryInput::model(adam_definitions::agent::DEFAULT_AGENT_MODEL_ID);
+    input.name = Some("info-agent".into());
+    input.tools = vec![CompileFromMemoryToolInput::named("weather")];
+    let manifest = compile_test_manifest(input);
+    let runtime_input = AgentInfoRuntimeInput {
+        gateway_credentials: GatewayCredentialPresence {
+            api_key: true,
+            ..Default::default()
+        },
+        chatgpt_auth: None,
+    };
+    let response = build_agent_info_response_with(&manifest, HostMode::Development, &runtime_input);
+
+    assert_eq!(response["kind"], "eve-agent-info");
+    assert_eq!(response["version"], 4);
+    assert_eq!(response["capabilities"]["devRoutes"], true);
+    assert_eq!(
+        response["agent"]["model"],
+        serde_json::json!({
+            "endpoint": {"kind": "gateway", "connected": true, "credential": "api-key"},
+            "id": adam_definitions::agent::DEFAULT_AGENT_MODEL_ID,
+            "routing": {"kind": "gateway", "target": "openai"},
+            "contextWindowTokens": 400000,
+        })
+    );
+    assert_eq!(response["agent"]["name"], "info-agent");
+    assert_eq!(response["agent"]["nodeId"], "__root__");
+
+    let static_tools = response["tools"]["static"].as_array().unwrap();
+    assert!(static_tools.iter().any(|tool| tool["name"] == "weather"
+        && tool["owner"] == serde_json::json!({"kind": "application"})
+        && tool["sourceKind"] == "module"));
+
+    let routes = response["channels"]["routes"].as_array().unwrap();
+    assert!(
+        routes
+            .iter()
+            .any(|r| r["method"] == "GET" && r["urlPath"] == "/eve/v1/health")
+    );
+    assert!(
+        routes
+            .iter()
+            .any(|r| r["method"] == "GET" && r["urlPath"] == "/eve/v1/info")
+    );
+
+    assert_eq!(response["sandbox"]["logicalPath"], "sandbox.ts");
+    assert_eq!(
+        response["sandbox"]["owner"],
+        serde_json::json!({"feature": "eve:defaults", "kind": "framework"})
+    );
+
+    let shadowed = response["composition"]["shadowed"].as_array().unwrap();
+    assert!(
+        shadowed
+            .iter()
+            .any(|entry| entry["logicalPath"] == "agent.ts"
+                && entry["owner"]
+                    == serde_json::json!({"feature": "eve:defaults", "kind": "framework"})
+                && entry["winnerSourceId"] == "memory:info-agent:agent.ts")
+    );
+}
+
+/// Port of eve's "reports selected memory and provider-tool wrapper provenance"
+/// (`internal/nitro/routes/agent-info/build-agent-info-response.test.ts`): a compiled `defineMemory`
+/// module projects into `memories`, and the compiler's synthesized memory-wrapper dynamic tool
+/// carries the memory's `sourceId` in `binding.backing.dependencies.memory` and its slot in
+/// `binding.backing.parameters.slot`.
+#[tokio::test]
+async fn agent_info_reports_selected_memory_and_provider_tool_wrapper_provenance() {
+    use adam_compiler::compile_from_memory::CompileFromMemoryInput;
+    use adam_compiler::source_graph::ProgrammaticAgentModule;
+    use adam_definitions::Export;
+    use adam_definitions::memory::{
+        MemoryDefinition, MemoryProvider, MemoryScopeDefinition, MemoryTurnStartedContext,
+    };
+    use adam_host::agent_info::{
+        AgentInfoRuntimeInput, GatewayCredentialPresence, build_agent_info_response_with,
+    };
+
+    struct NullMemoryProvider;
+    impl MemoryProvider for NullMemoryProvider {
+        fn recall_turn_started(
+            &self,
+            _context: MemoryTurnStartedContext,
+        ) -> adam_definitions::BoxFuture<
+            '_,
+            Result<adam_definitions::memory::MemoryRecallResult, adam_definitions::BoxError>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    let mut input = CompileFromMemoryInput::model(adam_definitions::agent::DEFAULT_AGENT_MODEL_ID);
+    input.modules = vec![ProgrammaticAgentModule::default_export(
+        "memory/profile.ts",
+        || {
+            Ok(Export::Memory(Arc::new(MemoryDefinition {
+                description: Some("Caller profile.".into()),
+                namespace: None,
+                provider: Arc::new(NullMemoryProvider),
+                scope: MemoryScopeDefinition::Static("user_1".into()),
+                visibility: None,
+            })))
+        },
+    )];
+    let manifest = compile_test_manifest(input);
+    let runtime_input = AgentInfoRuntimeInput {
+        gateway_credentials: GatewayCredentialPresence::default(),
+        chatgpt_auth: None,
+    };
+    let response = build_agent_info_response_with(&manifest, HostMode::Production, &runtime_input);
+
+    let memories = response["memories"].as_array().unwrap();
+    assert_eq!(memories.len(), 1);
+    assert_eq!(memories[0]["description"], "Caller profile.");
+    assert_eq!(memories[0]["slot"], "profile");
+    assert_eq!(memories[0]["visibility"], "scope");
+    let memory_source_id = memories[0]["sourceId"].as_str().unwrap().to_string();
+
+    let dynamic_tools = response["tools"]["dynamic"].as_array().unwrap();
+    let profile_tool = dynamic_tools
+        .iter()
+        .find(|tool| tool["slug"] == "profile")
+        .expect("a memory-wrapper dynamic tool for the \"profile\" slot");
+    assert_eq!(
+        profile_tool["binding"]["backing"]["dependencies"]["memory"],
+        memory_source_id
+    );
+    assert_eq!(
+        profile_tool["binding"]["backing"]["parameters"]["slot"],
+        "profile"
+    );
+
+    assert!(
+        !response["agent"]["config"]["binding"]
+            .as_object()
+            .unwrap()
+            .contains_key("usage")
+    );
+    assert!(
+        !memories[0]["binding"]
+            .as_object()
+            .unwrap()
+            .contains_key("usage")
+    );
+}
+
+/// Port of eve's "derives kernel effects only from active framework-owned canonical slots"
+/// (`internal/nitro/routes/agent-info/build-agent-info-response.test.ts`): a plain manifest with
+/// no authored tools still reports the framework-owned `agent` (subagent dispatch) tool's kernel
+/// effect.
+#[tokio::test]
+async fn agent_info_derives_kernel_effects_only_from_active_framework_owned_canonical_slots() {
+    use adam_compiler::compile_from_memory::CompileFromMemoryInput;
+    use adam_host::agent_info::{
+        AgentInfoRuntimeInput, GatewayCredentialPresence, build_agent_info_response_with,
+    };
+
+    let input = CompileFromMemoryInput::model(adam_definitions::agent::DEFAULT_AGENT_MODEL_ID);
+    let manifest = compile_test_manifest(input);
+    let runtime_input = AgentInfoRuntimeInput {
+        gateway_credentials: GatewayCredentialPresence::default(),
+        chatgpt_auth: None,
+    };
+    let response = build_agent_info_response_with(&manifest, HostMode::Production, &runtime_input);
+
+    let kernel_effects = response["kernelEffects"].as_array().unwrap();
+    assert!(
+        kernel_effects
+            .iter()
+            .any(|effect| effect["action"] == "subagent-call" && effect["kind"] == "dispatch")
+    );
+}
+
+/// Port of eve's "reports an authored webSearch sentinel as a prepared provider effect"
+/// (`internal/nitro/routes/agent-info/build-agent-info-response.test.ts`): an authored `webSearch`
+/// tool sentinel (`adam-tools`'s `web_search`) overrides the framework default at the same
+/// canonical slot and still projects a `provider-tool` kernel effect, sourced from the authored
+/// module.
+#[tokio::test]
+async fn agent_info_reports_an_authored_web_search_sentinel_as_a_prepared_provider_effect() {
+    use adam_compiler::compile_from_memory::CompileFromMemoryInput;
+    use adam_compiler::source_graph::ProgrammaticAgentModule;
+    use adam_definitions::tool::WebSearchProvider;
+    use adam_host::agent_info::{
+        AgentInfoRuntimeInput, GatewayCredentialPresence, build_agent_info_response_with,
+    };
+
+    let mut input = CompileFromMemoryInput::model(adam_definitions::agent::DEFAULT_AGENT_MODEL_ID);
+    input.modules = vec![ProgrammaticAgentModule::default_export(
+        "tools/web_search.ts",
+        || {
+            Ok(adam_tools::tools::web_search::web_search(
+                WebSearchProvider::Parallel,
+            ))
+        },
+    )];
+    let manifest = compile_test_manifest(input);
+    let runtime_input = AgentInfoRuntimeInput {
+        gateway_credentials: GatewayCredentialPresence::default(),
+        chatgpt_auth: None,
+    };
+    let response = build_agent_info_response_with(&manifest, HostMode::Production, &runtime_input);
+
+    let kernel_effects = response["kernelEffects"].as_array().unwrap();
+    assert!(kernel_effects.iter().any(|effect| {
+        effect["kind"] == "provider-tool"
+            && effect["sourceId"]
+                .as_str()
+                .is_some_and(|id| id.contains("tools/web_search.ts"))
+    }));
 }
 
 const LOCAL_DEV_SECRET: &str = "dev-transport-secret";

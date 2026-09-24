@@ -10,7 +10,7 @@
 //! - "logs rejected background tasks instead of silently swallowing them": a `wait_until` task is
 //!   a `Future<Output = ()>`, so it cannot reject; there is nothing to settle and log.
 //!
-//! The 13 request-tracing cases (`dispatchChannelRequest tracing`, `… without an OTel provider`,
+//! The 14 request-tracing cases (`dispatchChannelRequest tracing`, `… without an OTel provider`,
 //! `… with request tracing not enabled`) live in `channel_request_tracing.rs`, their own test
 //! binary, because they install process-global OTel state.
 

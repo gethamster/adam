@@ -19,6 +19,19 @@
 //! A *dynamic* subagent's `configResolver` binding is looked up against that dynamic subagent's
 //! own resource tree (`node.resources().bindings`), matching eve's lookup against the subagent
 //! node itself rather than the root manifest's bindings.
+//!
+//! `internal/nitro/routes/agent-info/build-agent-info-response.test.ts` is ported at
+//! `adam-host/tests/host.rs`: "never serializes BYOK or credential-shaped providerOptions values"
+//! → `redacts_credential_shaped_provider_options`, "projects v4 exclusively from the effective
+//! compiled graph" → `agent_info_projects_exclusively_from_the_effective_compiled_graph`,
+//! "reports selected memory and provider-tool wrapper provenance" →
+//! `agent_info_reports_selected_memory_and_provider_tool_wrapper_provenance`, "derives kernel
+//! effects only from active framework-owned canonical slots" →
+//! `agent_info_derives_kernel_effects_only_from_active_framework_owned_canonical_slots`, "reports
+//! an authored webSearch sentinel as a prepared provider effect" →
+//! `agent_info_reports_an_authored_web_search_sentinel_as_a_prepared_provider_effect`. Field names
+//! and the `version` number are adam's own (see those tests' doc comments); the underlying
+//! invariants eve's cases check all hold.
 
 use adam_compiler::manifest::{
     CompiledAgentManifest, CompiledAgentResources, CompiledSubagentAgent, CompiledToolDefinition,

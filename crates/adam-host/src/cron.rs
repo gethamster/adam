@@ -10,6 +10,18 @@
 //! The HTTP route stays wire-compatible for platforms that would rather drive scheduling
 //! themselves (a Kubernetes CronJob, Vercel Cron pointed at this deploy): the path segment is the
 //! secret exactly as in eve, minted fresh at boot.
+//!
+//! `internal/nitro/host/schedule-task-routes.test.ts` exercises eve's Nitro virtual-task-module
+//! bookkeeping (`registerScheduleTaskHandlers`/`removeScheduleTaskHandlers`/
+//! `syncScheduleTaskHandlers`): one virtual module + `scheduledTasks[cron]` entry per compiled
+//! schedule, added at build time and torn down/re-added on each dev-mode recompile. adam has no
+//! build-time module registry to bookkeep — [`CronScheduler::start`] reads the compiled manifest
+//! once per process and ticks every schedule directly — so two of its four cases port with adam's
+//! semantics (below, `tests` module) and two are **adapted** (Nitro incremental-registry
+//! bookkeeping with no adam equivalent, since `adam dev` restarts the whole worker on a recompile
+//! rather than diffing a live virtual-module map): "removes only eve-owned task entries, virtual
+//! modules, and cron mappings" and "syncs registrations and reports whether the registration set
+//! changed".
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -225,6 +237,11 @@ fn next_occurrence(cron: &Cron, after: DateTime<Utc>) -> Result<Option<DateTime<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adam_compiler::compile_from_memory::{CompileFromMemoryInput, compile_from_memory};
+    use adam_compiler::manifest::{CompiledScheduleDefinition, CompiledScheduleSourceKind};
+    use adam_compiler::model_catalog::BuiltInModelCatalog;
+    use adam_compiler::testing::test_framework_registry;
+    use adam_discover::module_grammar::ModuleGrammar;
 
     #[test]
     fn parses_standard_cron_expressions() {
@@ -234,5 +251,77 @@ mod tests {
             .with_timezone(&Utc);
         let next = next_occurrence(&cron, now).unwrap().unwrap();
         assert!(next > now);
+    }
+
+    /// Minimal, otherwise-empty compiled manifest built through the real
+    /// discover/compile-from-memory path, same as `adam-host/tests/host.rs`'s `test_manifest`.
+    fn test_manifest() -> CompiledAgentManifest {
+        let grammar = ModuleGrammar::eve();
+        let registry = test_framework_registry(&grammar);
+        let catalog = BuiltInModelCatalog::new();
+        let mut input =
+            CompileFromMemoryInput::model(adam_definitions::agent::DEFAULT_AGENT_MODEL_ID);
+        input.name = Some("test-agent".into());
+        compile_from_memory(&registry, &catalog, input)
+            .expect("memory-compiled manifest is valid")
+            .manifest
+    }
+
+    /// Port of eve's "registers virtual task handlers and cron entries for compiled schedules":
+    /// eve asserts one Nitro task + `scheduledTasks[cron]` entry per compiled schedule; adam has
+    /// no task/virtual-module registry, so the equivalent invariant is that
+    /// [`load_registrations`] returns one registration per compiled schedule, each carrying its
+    /// own schedule id and cron expression (the inputs [`CronScheduler::start`] uses to spawn one
+    /// tick task per schedule).
+    #[test]
+    fn load_registrations_returns_one_entry_per_compiled_schedule() {
+        let mut manifest = test_manifest();
+        manifest.node.resources.schedules = vec![
+            CompiledScheduleDefinition {
+                cron: "0 8 * * *".into(),
+                has_run: false,
+                logical_path: "schedules/daily-digest.mjs".into(),
+                name: "daily-digest".into(),
+                source_id: "schedules/daily-digest.mjs".into(),
+                source_kind: CompiledScheduleSourceKind::Markdown,
+                markdown: Some("Send a digest.".into()),
+                owner: None,
+            },
+            CompiledScheduleDefinition {
+                cron: "0 8 * * *".into(),
+                has_run: false,
+                logical_path: "schedules/weekly-cleanup.mjs".into(),
+                name: "weekly-cleanup".into(),
+                source_id: "schedules/weekly-cleanup.mjs".into(),
+                source_kind: CompiledScheduleSourceKind::Markdown,
+                markdown: Some("Run maintenance.".into()),
+                owner: None,
+            },
+        ];
+
+        let registrations = load_registrations(&manifest).expect("registrations resolve");
+
+        assert_eq!(registrations.len(), 2);
+        let ids: Vec<&str> = registrations
+            .iter()
+            .map(|(registration, _)| registration.schedule_id.as_str())
+            .collect();
+        assert_eq!(ids, ["daily-digest", "weekly-cleanup"]);
+        for (registration, _schedule) in &registrations {
+            assert_eq!(registration.cron, "0 8 * * *");
+            assert!(Cron::new(&registration.cron).parse().is_ok());
+        }
+    }
+
+    /// Port of eve's "does nothing when there are no registrations": a manifest with no compiled
+    /// schedules resolves to zero registrations, so `CronScheduler::start` spawns no tick tasks.
+    #[test]
+    fn load_registrations_is_empty_for_a_manifest_with_no_schedules() {
+        let manifest = test_manifest();
+        assert!(manifest.node.resources.schedules.is_empty());
+
+        let registrations = load_registrations(&manifest).expect("registrations resolve");
+
+        assert!(registrations.is_empty());
     }
 }
