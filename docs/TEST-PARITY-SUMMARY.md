@@ -15,14 +15,14 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/client | 18 | 18 | 0 | 0 | 0 | 201 | 197 |
 | eve/compiler | 16 | 12 | 0 | 3 | 1 | 117 | 101 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 13 | 10 |
-| eve/context | 19 | 7 | 10 | 2 | 0 | 197 | 165 |
+| eve/context | 19 | 13 | 5 | 0 | 1 | 198 | 177 |
 | eve/discover | 10 | 10 | 0 | 0 | 0 | 102 | 98 |
 | eve/evals | 30 | 27 | 3 | 0 | 0 | 224 | 214 |
 | eve/eve-channel | 6 | 1 | 1 | 4 | 0 | 15 | 1 |
-| eve/execution | 144 | 77 | 28 | 30 | 9 | 1092 | 779 |
+| eve/execution | 144 | 77 | 28 | 29 | 10 | 1094 | 779 |
 | eve/harness | 56 | 53 | 0 | 3 | 0 | 867 | 845 |
 | eve/instrumentation | 22 | 13 | 1 | 5 | 3 | 191 | 137 |
-| eve/internal | 142 | 35 | 10 | 20 | 77 | 1126 | 537 |
+| eve/internal | 142 | 35 | 10 | 20 | 77 | 1126 | 539 |
 | eve/models | 1 | 0 | 1 | 0 | 0 | 7 | 5 |
 | eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
 | eve/public | 106 | 83 | 6 | 3 | 14 | 1284 | 1152 |
@@ -40,4 +40,4 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/tools | 12 | 7 | 1 | 0 | 4 | 60 | 33 |
 | eve/tracing | 26 | 19 | 2 | 2 | 3 | 250 | 202 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1058 | 610 | 157 | 132 | 159 | 9572 | 7436 |
+| **all** | 1058 | 616 | 152 | 129 | 161 | 9575 | 7450 |
