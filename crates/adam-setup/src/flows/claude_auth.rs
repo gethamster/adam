@@ -12,6 +12,19 @@
 //! same shape the `claude` CLI itself uses. It shares
 //! [`crate::flows::chatgpt_auth`]'s building blocks
 //! ([`adam_oauth::pkce`], an injected [`adam_oauth::vault::TokenVault`]).
+//!
+//! eve's `setup/flows/vercel-model-login.test.ts` is **adapted in full**:
+//! every one of its 7 cases exercises Vercel account/team selection and
+//! Gateway team validation, which adam's Claude subscription sign-in has no
+//! concept of at all (no "team" anywhere in this module). The titles:
+//!
+//! - "lets an explicit login switch away from the current team (project: %s)" (`it.each([undefined, "team_b"])`, 2 cases)
+//! - "asks for a team when the CLI selection is unavailable"
+//! - "does not save a team rejected by Gateway"
+//! - "selects the only team without prompting"
+//! - "preserves the saved session when team selection is cancelled"
+//! - "lets another team be selected after Gateway rejects the first choice"
+//! - "returns the validated team and retains its slug for the footer"
 
 use std::sync::Arc;
 

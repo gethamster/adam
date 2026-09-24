@@ -158,6 +158,7 @@ pub fn parse_local_trace_segment(content: &str, expected_trace_id: &str) -> Vec<
     };
     if segment.trace_id != expected_trace_id
         || !is_span_file_name(&format!("{}.json", segment.span_id))
+        || segment.end_time_unix_nano < segment.start_time_unix_nano
     {
         return Vec::new();
     }
@@ -297,6 +298,60 @@ pub fn is_agent_turn_span(span: &LocalTraceSpan) -> bool {
             .and_then(|v| v.as_str())
             .map(str::to_string),
     })
+}
+
+fn string_span_attribute<'a>(span: &'a LocalTraceSpan, key: &str) -> Option<&'a str> {
+    span.attributes.get(key).and_then(|v| v.as_str())
+}
+
+/// A string or number attribute rendered the way `String(value)` would in eve.
+fn value_span_attribute_display(span: &LocalTraceSpan, key: &str) -> Option<String> {
+    match span.attributes.get(key)? {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// Extracts short human-facing details from a span's structural attributes (turn id, step
+/// index/attempt, action kind/name, model id) for one-line span labels. Raw values -- callers
+/// sanitize for their output surface.
+pub fn describe_local_trace_span(span: &LocalTraceSpan) -> Vec<String> {
+    let mut details = Vec::new();
+    let turn_id = string_span_attribute(span, "agent.turn.id");
+    let step_index = value_span_attribute_display(span, "agent.step.index");
+    let attempt = value_span_attribute_display(span, "agent.step.attempt");
+    let action_kind = string_span_attribute(span, "agent.action.kind");
+    let action_name = string_span_attribute(span, "agent.action.name");
+    let model = string_span_attribute(span, "agent.model.id")
+        .or_else(|| string_span_attribute(span, "gen_ai.request.model"));
+    if is_agent_turn_span(span)
+        && let Some(turn_id) = turn_id
+    {
+        details.push(turn_id.to_string());
+    }
+    if span.name == "agent.step"
+        && let Some(step_index) = &step_index
+    {
+        details.push(match &attempt {
+            Some(attempt) => format!("step {step_index}, attempt {attempt}"),
+            None => format!("step {step_index}"),
+        });
+    }
+    if span.name == "agent.action"
+        && let Some(action_name) = action_name
+    {
+        details.push(format!(
+            "{}: {action_name}",
+            action_kind.unwrap_or("action")
+        ));
+    }
+    if let Some(model) = model
+        && span.name.contains("do")
+    {
+        details.push(format!("model {model}"));
+    }
+    details
 }
 
 #[cfg(test)]

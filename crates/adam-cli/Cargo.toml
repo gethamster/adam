@@ -72,3 +72,4 @@ libc.workspace = true
 tempfile = "3"
 insta.workspace = true
 crossterm.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

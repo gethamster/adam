@@ -64,7 +64,7 @@ pub mod verified_remote;
 
 pub use agent_instructions::{
     init_agent_dev_handoff, init_agent_instructions, init_agent_ready_summary,
-    init_agent_repl_prompt,
+    init_agent_repl_prompt, init_extension_handoff, init_extension_instructions,
 };
 pub use api::{
     DeployRequest, InitRequest, IntegrationRequest, IntegrationSummary, LinkRequest, SetupServices,

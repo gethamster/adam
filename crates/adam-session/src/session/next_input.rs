@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use adam_protocol::DeliverPayload;
-use adam_tasks::cohorts::get_session_task_cohort_map;
+use adam_tasks::cohorts::{get_session_resolved_task_ids, get_session_task_cohort_map};
 
 use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery};
 use crate::error::SessionResult;
@@ -90,10 +90,14 @@ pub async fn next_turn_delivery(
             .map_err(|error| crate::error::SessionError::message(error.to_string()))?
             .into_iter()
             .collect();
+        let resolved_task_ids =
+            get_session_resolved_task_ids(cursor.session_state().session_state())
+                .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
         let selected = queue.take_next(
             &cohorts,
             &TakeNextOptions {
                 defer_deliveries: options.defer_deliveries,
+                resolved_task_ids,
                 // The policy the turn step resolved and persisted (`TaskDeliveryPolicyKey`).
                 task_delivery_policy: Some(
                     if cursor
