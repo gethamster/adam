@@ -50,3 +50,4 @@ tokio = { version = "1", features = ["full", "test-util"] }
 adam-session = { path = ".", features = ["test-seams"] }
 adam-channel-eve.workspace = true
 adam-channel-auth.workspace = true
+adam-memory.workspace = true

@@ -7,6 +7,11 @@
 //! cancelled view is queued onto this session's inbox), and the produced views are then recorded
 //! directly: session finalization closes the inbox before cancelling, so it cannot rely on the
 //! queued notifications to record outcomes.
+//!
+//! All 3 eve cases are ported in `adam-session/tests/cancel_indexed_session_tasks_step.rs`:
+//! "cancels every indexed task sequentially with the hydrated parent session", "leaves a task
+//! working when cancellation fails", "does not require runtime context when no tasks are
+//! indexed".
 
 use adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs;
 use adam_workflow::WorkflowCtx;

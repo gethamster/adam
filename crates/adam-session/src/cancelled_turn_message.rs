@@ -2,6 +2,9 @@
 //!
 //! A turn cancelled before its first model call still consumed the user's message: without this
 //! the message would vanish from history and the next turn would answer nothing.
+//!
+//! Both eve cases are ported below: "preserves the framework kind on a cancelled task delivery"
+//! and "brands a cancelled real user message as user".
 
 use adam_harness::attachment_staging::stage_attachments_to_sandbox;
 use adam_harness::messages::{
@@ -36,6 +39,55 @@ pub async fn preserve_cancelled_turn_message(
 mod tests {
     use super::*;
     use adam_protocol::UserContent;
+
+    /// Port of eve's "preserves the framework kind on a cancelled task delivery".
+    #[tokio::test]
+    async fn preserves_the_framework_kind_on_a_cancelled_task_delivery() {
+        let input = StepInput {
+            message: Some(UserContent::text("Background task task_1 completed.")),
+            framework_message_kind: Some(UserMessageKind::ExecutionBackgroundTask),
+            ..Default::default()
+        };
+        let next = preserve_cancelled_turn_message(&HarnessSession::default(), Some(&input))
+            .await
+            .unwrap();
+        assert_eq!(next.history.len(), 1);
+        match &next.history[0] {
+            adam_protocol::ModelMessage::User { kind, content, .. } => {
+                assert_eq!(*kind, Some(UserMessageKind::ExecutionBackgroundTask));
+                assert_eq!(
+                    *content,
+                    adam_protocol::UserMessageContent::Text(
+                        "Background task task_1 completed.".to_string()
+                    )
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Port of eve's "brands a cancelled real user message as user".
+    #[tokio::test]
+    async fn brands_a_cancelled_real_user_message_as_user() {
+        let input = StepInput {
+            message: Some(UserContent::text("Cancel this turn.")),
+            ..Default::default()
+        };
+        let next = preserve_cancelled_turn_message(&HarnessSession::default(), Some(&input))
+            .await
+            .unwrap();
+        assert_eq!(next.history.len(), 1);
+        match &next.history[0] {
+            adam_protocol::ModelMessage::User { kind, content, .. } => {
+                assert_eq!(*kind, Some(UserMessageKind::User));
+                assert_eq!(
+                    *content,
+                    adam_protocol::UserMessageContent::Text("Cancel this turn.".to_string())
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[tokio::test]
     async fn appends_the_delivered_message() {
