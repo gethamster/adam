@@ -472,10 +472,25 @@ impl Runtime {
             .is_some_and(|lifecycle| lifecycle.signal.is_cancelled())
     }
 
-    fn report_boot_progress(&self, event: BootProgressEvent) {
-        if let Some(report) = self.on_boot_progress.lock().as_ref() {
-            report(event);
-        }
+    /// eve's `devBootPhase`: runs `run` and reports its start and finish, timed by `clock`.
+    /// A `None` reporter just runs `run`.
+    async fn boot_phase<T>(
+        clock: &dyn crate::env::Clock,
+        phase: &str,
+        run: impl std::future::Future<Output = T>,
+        report: Option<BootProgressFn>,
+    ) -> T {
+        let Some(report) = report else {
+            return run.await;
+        };
+        let started = clock.now_ms();
+        report(BootProgressEvent::PhaseStarted(phase.to_string()));
+        let result = run.await;
+        report(BootProgressEvent::PhaseFinished {
+            phase: phase.to_string(),
+            elapsed_ms: clock.now_ms() - started,
+        });
+        result
     }
 
     /// eve's `#reportBeforeFirstPaint`: reported once, then the reporter is dropped.
@@ -506,19 +521,19 @@ impl Runtime {
             }
         } else if let Some(client) = &self.client {
             const PHASE: &str = "connecting to agent";
-            let started = self.ambient.now_ms();
-            self.report_boot_progress(BootProgressEvent::PhaseStarted(PHASE.to_string()));
-            let probe = crate::remote_connection_probe::probe_agent_info(
-                client,
-                adam_client::cancel::CancelSignal::new(),
-                &self.ambient.sleeper,
-                STARTUP_INFO_TIMEOUT,
+            let report = self.on_boot_progress.lock().clone();
+            let probe = Self::boot_phase(
+                self.ambient.clock.as_ref(),
+                PHASE,
+                crate::remote_connection_probe::probe_agent_info(
+                    client,
+                    adam_client::cancel::CancelSignal::new(),
+                    &self.ambient.sleeper,
+                    STARTUP_INFO_TIMEOUT,
+                ),
+                report,
             )
             .await;
-            self.report_boot_progress(BootProgressEvent::PhaseFinished {
-                phase: PHASE.to_string(),
-                elapsed_ms: self.ambient.now_ms() - started,
-            });
             info = probe.ok().map(|info| (*info).clone());
         }
         self.report_before_first_paint();
@@ -2290,5 +2305,85 @@ mod tests {
         options.renderer = Some(renderer);
         run(options).await.expect("run");
         assert_eq!(turns.prompts(), vec!["first", "steered"]);
+    }
+
+    // ---- devBootPhase ---------------------------------------------------------------------
+
+    /// "reports one phase to its own observer"
+    #[tokio::test]
+    async fn boot_phase_reports_one_phase_to_its_own_observer() {
+        let clock = crate::env::FixedClock::new(1_000);
+        let events: Arc<Mutex<Vec<BootProgressEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let report: BootProgressFn = {
+            let events = events.clone();
+            Arc::new(move |event| events.lock().push(event))
+        };
+
+        let result =
+            Runtime::boot_phase(&clock, "compiling agent", async { 42 }, Some(report)).await;
+
+        assert_eq!(result, 42);
+        assert_eq!(
+            events.lock().clone(),
+            vec![
+                BootProgressEvent::PhaseStarted("compiling agent".to_string()),
+                BootProgressEvent::PhaseFinished {
+                    phase: "compiling agent".to_string(),
+                    elapsed_ms: 0,
+                },
+            ]
+        );
+    }
+
+    /// "keeps concurrent observers isolated"
+    #[tokio::test]
+    async fn boot_phase_keeps_concurrent_observers_isolated() {
+        let clock = crate::env::FixedClock::new(1_000);
+        let first: Arc<Mutex<Vec<BootProgressEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let second: Arc<Mutex<Vec<BootProgressEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let first_report: BootProgressFn = {
+            let first = first.clone();
+            Arc::new(move |event| first.lock().push(event))
+        };
+        let second_report: BootProgressFn = {
+            let second = second.clone();
+            Arc::new(move |event| second.lock().push(event))
+        };
+
+        let (_, _) = tokio::join!(
+            Runtime::boot_phase(&clock, "first", async {}, Some(first_report)),
+            Runtime::boot_phase(&clock, "second", async {}, Some(second_report)),
+        );
+
+        assert_eq!(
+            first.lock().clone(),
+            vec![
+                BootProgressEvent::PhaseStarted("first".to_string()),
+                BootProgressEvent::PhaseFinished {
+                    phase: "first".to_string(),
+                    elapsed_ms: 0,
+                },
+            ]
+        );
+        assert_eq!(
+            second.lock().clone(),
+            vec![
+                BootProgressEvent::PhaseStarted("second".to_string()),
+                BootProgressEvent::PhaseFinished {
+                    phase: "second".to_string(),
+                    elapsed_ms: 0,
+                },
+            ]
+        );
+    }
+
+    /// "does not observe an uninstrumented phase"
+    #[tokio::test]
+    async fn boot_phase_does_not_observe_an_uninstrumented_phase() {
+        let clock = crate::env::FixedClock::new(1_000);
+
+        let result = Runtime::boot_phase(&clock, "orphan", async { "ok" }, None).await;
+
+        assert_eq!(result, "ok");
     }
 }

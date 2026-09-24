@@ -18,6 +18,12 @@
 //! thin check integration `connect.rs` modules call before telling a
 //! provider's own API (or the user) that URL: it succeeds once the agent is
 //! actually deployed and fails, honestly, before that.
+//!
+//! adapted (both of eve's cases assert the exact `connect detach`/`connect
+//! attach` CLI argument shapes against a project id, org id, and
+//! environment — arguments this module has nothing to pass, per above):
+//! "replaces a project-scoped production trigger destination"; "does not
+//! attach when detaching fails".
 
 use crate::deploy::DeployResolution;
 

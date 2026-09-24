@@ -1,4 +1,9 @@
 //! `tools/durable-callbacks.test.ts` and `context/dynamic-tool-metadata.test.ts`.
+//!
+//! hand-checked (`context/dynamic-tool-metadata.test.ts`): `fails_when_old_metadata_has_no_current_resolver_replacement`
+//! asserts both the old-step-function branch and the old-source-offset-with-wrong-resolver branch, which together
+//! cover eve's separate "fails when old step-function metadata has no current resolver replacement" and "requires a
+//! matching resolver replacement before converting source offsets" cases.
 
 use std::sync::Arc;
 

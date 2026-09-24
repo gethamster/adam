@@ -1,5 +1,5 @@
 //! Runtime-tier context keys whose codecs call back into the runtime
-//! (`runtime/sessions/runtime-context-keys.ts`).
+//! (`runtime/sessions/runtime-context-keys.ts`, `context/serialize.test.ts`).
 
 use std::sync::Arc;
 
@@ -92,4 +92,29 @@ context_key!(
 /// Typed handle for reading the bundle key without importing the key statics.
 pub fn bundle_key() -> &'static ContextKey<CompiledBundle> {
     &BUNDLE_KEY
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_context::ContextContainer;
+    use serde_json::json;
+
+    /// `context/serialize.test.ts` "deserializes adapters when the bundle registry is present in
+    /// context": `ChannelKey`'s codec rehydrates an adapter from the bundle's adapter registry.
+    #[test]
+    fn deserializes_adapters_when_the_bundle_registry_is_present_in_context() {
+        let mut ctx = ContextContainer::new();
+        ctx.set(
+            &BUNDLE_KEY,
+            Arc::new(crate::lifecycles::test_support::minimal_compiled_bundle()),
+        );
+
+        let adapter = futures::executor::block_on(
+            CHANNEL_CODEC.deserialize(json!({"kind": "http", "state": {}}), &ctx),
+        )
+        .unwrap();
+
+        assert_eq!(adapter.kind, "http");
+    }
 }
