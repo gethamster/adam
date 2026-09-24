@@ -6,12 +6,15 @@
 //! [`RunInput`] it was asked to start, answers with a fixed candidate session id, and reports a
 //! configurable continuation owner (eve's mocked `waitForCommandHookOwner`).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use adam_channel::BoxError;
 use adam_channel::runtime::{EventStream, ResolvedContinuation, RunHandle, RunInput, Runtime};
 use adam_context::keys::DynamicSubagentAgentConfig;
-use adam_protocol::{GetEventStreamOptions, SessionCommand, SessionCommandResult};
+use adam_protocol::{
+    CancelTurnResult, GetEventStreamOptions, SessionCommand, SessionCommandResult,
+};
 use async_trait::async_trait;
 use futures::StreamExt;
 
@@ -29,6 +32,10 @@ pub(crate) struct RecordingRuntime {
     pub failing: Mutex<Vec<String>>,
     /// Every `send` command `dispatch_session` accepted, with its session id.
     pub sent: Mutex<Vec<(String, SessionCommand)>>,
+    /// Session ids whose cancel always answers `no_active_turn`, never `accepted`.
+    pub always_no_active_turn: Mutex<HashSet<String>>,
+    /// Session ids that answer `no_active_turn` this many more times before `accepted`.
+    pub no_active_turn_then_accepted: Mutex<HashMap<String, u32>>,
 }
 
 #[async_trait]
@@ -78,11 +85,33 @@ impl Runtime for RecordingRuntime {
                     },
                 ))
             }
-            SessionCommand::Cancel(_) => Ok(SessionCommandResult::Cancel(
-                adam_protocol::CancelTurnResult::Accepted {
-                    session_id: session_id.to_string(),
-                },
-            )),
+            SessionCommand::Cancel(_) => {
+                let always = self
+                    .always_no_active_turn
+                    .lock()
+                    .expect("not poisoned")
+                    .contains(session_id);
+                let remaining = {
+                    let mut remaining = self
+                        .no_active_turn_then_accepted
+                        .lock()
+                        .expect("not poisoned");
+                    match remaining.get_mut(session_id) {
+                        Some(count) if *count > 0 => {
+                            *count -= 1;
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if always || remaining {
+                    Ok(SessionCommandResult::Cancel(CancelTurnResult::NoActiveTurn))
+                } else {
+                    Ok(SessionCommandResult::Cancel(CancelTurnResult::Accepted {
+                        session_id: session_id.to_string(),
+                    }))
+                }
+            }
             SessionCommand::Reset(_) => Ok(SessionCommandResult::Reset(
                 adam_protocol::ResetSessionResult::Reset {
                     previous_session_id: session_id.to_string(),
@@ -129,6 +158,8 @@ impl RecordingRuntimes {
                 dispatched: Mutex::new(Vec::new()),
                 failing: Mutex::new(Vec::new()),
                 sent: Mutex::new(Vec::new()),
+                always_no_active_turn: Mutex::new(HashSet::new()),
+                no_active_turn_then_accepted: Mutex::new(HashMap::new()),
             }),
             node_ids: Mutex::new(Vec::new()),
         }
