@@ -21,7 +21,12 @@ use serde::{Deserialize, Serialize};
 /// An install runs the project's build tooling, which is slow but not unbounded. The cap exists so
 /// a wedged child cannot hold the authored-source watcher suspended for the rest of the session.
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long a cancelled install's child gets to exit after a polite `SIGTERM` before it is killed
+/// outright. `run_adam_add` waits for the child to actually close rather than resolving as soon as
+/// the signal is sent, matching eve's `controlledSpawn`-observed abort semantics.
 pub const TERMINATION_GRACE: Duration = Duration::from_secs(5);
+/// How often the grace period polls the child for its exit status.
+const TERMINATION_POLL: Duration = Duration::from_millis(50);
 /// Enough to retain the terminal protocol event without accumulating child output indefinitely.
 pub const OUTPUT_LIMIT: usize = 64_000;
 /// Where `adam dev` materializes the project's own CLI.
@@ -134,7 +139,9 @@ impl AddRunner for ProcessAddRunner {
         abort: Option<CancelToken>,
     ) -> BoxFuture<'_, Result<ChildOutcome, String>> {
         Box::pin(async move {
-            let child = tokio::process::Command::new(&executable)
+            use tokio::io::AsyncReadExt;
+
+            let mut child = tokio::process::Command::new(&executable)
                 .args(&args)
                 .current_dir(&cwd)
                 .stdin(std::process::Stdio::null())
@@ -144,29 +151,93 @@ impl AddRunner for ProcessAddRunner {
                 .spawn()
                 .map_err(|error| error.to_string())?;
 
-            let wait = child.wait_with_output();
-            let output = match abort {
+            let mut stdout = child.stdout.take().expect("stdout is piped");
+            let mut stderr = child.stderr.take().expect("stderr is piped");
+            let stdout_task = tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let _ = stdout.read_to_end(&mut buf).await;
+                buf
+            });
+            let stderr_task = tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let _ = stderr.read_to_end(&mut buf).await;
+                buf
+            });
+
+            let status = match abort {
                 Some(abort) => {
                     tokio::select! {
-                        output = tokio::time::timeout(INSTALL_TIMEOUT, wait) => output
-                            .map_err(|_| "timed out".to_string())?,
-                        () = abort.cancelled() => return Err("cancelled".to_string()),
+                        result = tokio::time::timeout(INSTALL_TIMEOUT, child.wait()) => {
+                            Some(result.map_err(|_| "timed out".to_string())?)
+                        }
+                        () = abort.cancelled() => None,
                     }
                 }
-                None => tokio::time::timeout(INSTALL_TIMEOUT, wait)
-                    .await
-                    .map_err(|_| "timed out".to_string())?,
-            }
-            .map_err(|error| error.to_string())?;
+                None => Some(
+                    tokio::time::timeout(INSTALL_TIMEOUT, child.wait())
+                        .await
+                        .map_err(|_| "timed out".to_string())?,
+                ),
+            };
 
-            let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            // Cancelled: politely terminate and wait for the child to actually close (eve's
+            // abort-listener semantics) rather than settling as soon as the signal is sent.
+            let Some(status) = status else {
+                terminate_child(&mut child).await;
+                stdout_task.abort();
+                stderr_task.abort();
+                return Err("cancelled".to_string());
+            };
+            let status = status.map_err(|error| error.to_string())?;
+
+            let stdout_bytes = stdout_task.await.unwrap_or_default();
+            let stderr_bytes = stderr_task.await.unwrap_or_default();
+            let mut text = String::from_utf8_lossy(&stdout_bytes).to_string();
+            text.push_str(&String::from_utf8_lossy(&stderr_bytes));
             Ok(ChildOutcome {
-                code: output.status.code(),
+                code: status.code(),
                 output: cap_output(&text),
             })
         })
     }
+}
+
+/// Sends the child a polite `SIGTERM` and waits up to [`TERMINATION_GRACE`] for it to exit,
+/// escalating to a hard kill only if it ignores the signal.
+async fn terminate_child(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(id) = child.id() {
+        send_sigterm(id);
+    }
+    #[cfg(not(unix))]
+    let _ = child.start_kill();
+
+    let deadline = tokio::time::Instant::now() + TERMINATION_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return;
+        }
+        tokio::time::sleep(TERMINATION_POLL).await;
+    }
+}
+
+#[cfg(unix)]
+fn send_sigterm(id: u32) {
+    // This crate forbids unsafe code, so the signal is delegated to `kill(1)`, which every
+    // supported host has, rather than an unsafe `libc::kill` call.
+    let _ = std::process::Command::new("kill")
+        .arg("-TERM")
+        .arg(id.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 fn cap_output(value: &str) -> String {
@@ -594,5 +665,40 @@ mod tests {
     fn caps_retained_child_output() {
         let capped = cap_output(&"a".repeat(OUTPUT_LIMIT + 10));
         assert_eq!(capped.len(), OUTPUT_LIMIT);
+    }
+
+    /// Ported from eve's `controlledSpawn`-driven "waits for a cancelled child to close before
+    /// releasing the install": a real child that traps `SIGTERM` and takes a moment to exit proves
+    /// `ProcessAddRunner` sends the signal and then actually waits for the close, instead of
+    /// resolving as soon as the signal is sent (relying on `kill_on_drop` alone did the latter).
+    ///
+    /// The trap handler runs inside a short-sleep polling loop rather than one long foreground
+    /// `sleep`: some sandboxes do not reliably deliver a signal into a shell blocked in a single
+    /// long-running `wait4`, and this keeps the test's own timing assertion independent of that.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn waits_for_a_cancelled_child_to_close_before_releasing_the_install() {
+        let abort = CancelToken::new();
+        let install = ProcessAddRunner.run(
+            PathBuf::from("/bin/sh"),
+            vec![
+                "-c".to_string(),
+                "trap 'sleep 0.3; exit 0' TERM; while true; do sleep 0.02; done".to_string(),
+            ],
+            std::env::temp_dir(),
+            Some(abort.clone()),
+        );
+        abort.cancel();
+
+        let start = std::time::Instant::now();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), install)
+            .await
+            .expect("the install settles once the child actually closes");
+        assert_eq!(outcome, Err("cancelled".to_string()));
+        assert!(
+            start.elapsed() >= Duration::from_millis(250),
+            "expected the install to wait for the child's own exit, took {:?}",
+            start.elapsed()
+        );
     }
 }

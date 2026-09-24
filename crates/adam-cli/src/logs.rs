@@ -19,6 +19,15 @@
 //! a full session-event port at eve's per-line granularity is `logs-events.integration.test.ts`'s
 //! own scope, not this file's.
 //!
+//! hand-checked: `logs-events.integration.test.ts`'s two cases target adam's trace store instead
+//! of eve's workflow-world session-event stream (a different storage architecture; see above),
+//! so they are ported as behaviorally-equivalent guarantees against `default_read_events` rather
+//! than byte-for-byte: "returns an empty list without creating a store when none exists" ->
+//! `tests::returns_an_empty_list_without_creating_a_store_when_none_exists`; "skips runs without
+//! session streams via the listStreams prefilter" ->
+//! `tests::skips_traces_outside_the_window_without_an_expensive_read` (adam's event window plays
+//! the role of eve's `listStreams` prefilter: a trace outside it costs only a directory read).
+//!
 //! Ported eve `logs.integration.test.ts` cases: "lists logs most recent first with parsed start
 //! times", "returns an empty list when the log directory does not exist", "resolves ids, file
 //! names, transcript paths, and unambiguous prefixes", "shows the most recent log by default and
@@ -696,5 +705,68 @@ mod tests {
                 }
             ])
         );
+    }
+
+    /// hand-checked: ports eve `logs-events.integration.test.ts` "returns an empty list without
+    /// creating a store when none exists" against `default_read_events` (adam's `.adam/traces/v1`
+    /// store, not eve's workflow-world session-event stream — see this file's module doc for why
+    /// a byte-for-byte port of `readDevSessionEvents` is out of scope).
+    #[test]
+    fn returns_an_empty_list_without_creating_a_store_when_none_exists() {
+        let root = tempfile::tempdir().unwrap();
+        let window = EventWindow {
+            from: at("1970-01-01T00:00:00.000Z"),
+            to: at("2030-01-01T00:00:00.000Z"),
+        };
+
+        let events = default_read_events(root.path(), window).unwrap();
+
+        assert_eq!(events, Vec::new());
+        assert!(!root.path().join(".adam/traces/v1").exists());
+    }
+
+    /// hand-checked: ports eve `logs-events.integration.test.ts` "skips runs without session
+    /// streams via the listStreams prefilter" (adam's equivalent prefilter is the event window:
+    /// a trace whose start time falls outside it costs only the directory listing eve's test also
+    /// bounds, never an event-stream read).
+    #[test]
+    fn skips_traces_outside_the_window_without_an_expensive_read() {
+        let root = tempfile::tempdir().unwrap();
+        let trace_id = "0".repeat(32);
+        let segments =
+            adam_tracing::local_trace_span_processor::resolve_local_trace_segments_directory(
+                root.path(),
+                &trace_id,
+            );
+        std::fs::create_dir_all(&segments).unwrap();
+        let segment = adam_tracing::local_trace_span_processor::LocalSpanSegment {
+            trace_id: trace_id.clone(),
+            span_id: "a".repeat(16),
+            parent_span_id: None,
+            name: "agent.step".to_string(),
+            kind: "Internal".to_string(),
+            start_time_unix_nano: 0,
+            end_time_unix_nano: 1,
+            attributes: serde_json::Map::new(),
+            status_code: "unset".to_string(),
+            status_message: None,
+            events: Vec::new(),
+            instrumentation_scope: "adam".to_string(),
+        };
+        std::fs::write(
+            segments.join(format!("{}.json", segment.span_id)),
+            serde_json::to_vec(&segment).unwrap(),
+        )
+        .unwrap();
+
+        let started_at = std::time::Instant::now();
+        let window = EventWindow {
+            from: at("2030-01-01T00:00:00.000Z"),
+            to: at("2030-01-02T00:00:00.000Z"),
+        };
+        let events = default_read_events(root.path(), window).unwrap();
+
+        assert_eq!(events, Vec::new());
+        assert!(started_at.elapsed() < std::time::Duration::from_secs(2));
     }
 }

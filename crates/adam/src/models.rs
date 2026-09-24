@@ -1,5 +1,6 @@
 //! Model helpers (`eve/models/openai`, `eve/models/anthropic`): direct provider instances that
-//! bypass the gateway.
+//! bypass the gateway. [`openai::chatgpt`]/[`chatgpt`] and [`openai::experimental_chatgpt`] port
+//! `public/models/openai/index.ts`'s `chatgpt`/`experimental_chatgpt`.
 
 use adam_definitions::agent::{ModelApi, ModelInstance, StaticModel};
 
@@ -76,10 +77,24 @@ pub mod openai {
             provider_options: None,
         })
     }
+
+    /// [`chatgpt`] with no argument (Rust has no default parameters): the model billed to the
+    /// local ChatGPT subscription, defaulting to [`DEFAULT_CHATGPT_MODEL`].
+    pub fn chatgpt_default() -> StaticModel {
+        chatgpt(DEFAULT_CHATGPT_MODEL)
+    }
+
+    /// Deprecated alias for [`chatgpt`].
+    #[deprecated(note = "Use chatgpt().")]
+    pub fn experimental_chatgpt(model: &str) -> StaticModel {
+        chatgpt(model)
+    }
 }
 
 pub use anthropic::anthropic;
-pub use openai::{chatgpt, openai};
+#[allow(deprecated)]
+pub use openai::experimental_chatgpt;
+pub use openai::{chatgpt, chatgpt_default, openai};
 
 /// A model served by an OpenAI-compatible gateway at `base_url`; the key comes from
 /// `api_key_env`.
@@ -118,6 +133,37 @@ mod tests {
         );
         assert_eq!(openai("gpt-5.6").id(), "openai/gpt-5.6");
         assert_eq!(chatgpt("openai/gpt-5.6").id(), "codex/gpt-5.6");
+    }
+
+    // Ported from eve's `public/models/openai/index.test.ts` (`describe("chatgpt")`).
+
+    #[test]
+    fn defaults_to_gpt_5_6_luna_fast() {
+        assert_eq!(chatgpt_default().id(), "codex/gpt-5.6-luna-fast");
+    }
+
+    #[test]
+    fn creates_a_codex_served_model_from_a_bare_openai_slug() {
+        assert_eq!(chatgpt("gpt-5.5").id(), "codex/gpt-5.5");
+    }
+
+    #[test]
+    fn strips_an_openai_slash_provider_prefix() {
+        assert_eq!(chatgpt("openai/gpt-5.5").id(), "codex/gpt-5.5");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "chatgpt serves OpenAI models through the local ChatGPT login; received \"anthropic/claude-sonnet-4.6\"."
+    )]
+    fn rejects_a_non_openai_provider_qualified_id() {
+        chatgpt("anthropic/claude-sonnet-4.6");
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn keeps_the_deprecated_alias_working() {
+        assert_eq!(experimental_chatgpt("gpt-5.5").id(), "codex/gpt-5.5");
     }
 }
 
