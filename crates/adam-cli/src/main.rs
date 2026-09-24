@@ -1111,3 +1111,42 @@ fn finish(outcome: anyhow::Result<i32>) -> ! {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    fn command_paths(command: &clap::Command, parent: &str, paths: &mut BTreeSet<String>) {
+        let path = if parent.is_empty() {
+            command.get_name().to_string()
+        } else {
+            format!("{parent}:{}", command.get_name())
+        };
+        paths.insert(path.clone());
+        for child in command.get_subcommands() {
+            command_paths(child, &path, paths);
+        }
+    }
+
+    /// eve `cli/run.test.ts`: "keeps telemetry's command allowlist aligned with registered
+    /// commands". eve's commander program includes hidden subcommands in `program.commands`, so
+    /// its check unions the telemetry allowlist with `internalCliCommandPaths`; clap's
+    /// `get_subcommands()` is the same (`#[command(hide = true)]` only affects `--help`), so
+    /// `telemetry:flush` shows up on both sides once unioned in here.
+    #[test]
+    fn keeps_telemetrys_command_allowlist_aligned_with_registered_commands() {
+        let mut registered = BTreeSet::new();
+        for command in Cli::command().get_subcommands() {
+            command_paths(command, "", &mut registered);
+        }
+        let mut allowlisted: BTreeSet<String> = super::telemetry::command_input_paths()
+            .map(str::to_string)
+            .collect();
+        allowlisted.insert("telemetry:flush".to_string());
+        assert_eq!(registered, allowlisted);
+    }
+}
