@@ -5,6 +5,25 @@
 //! dependency at image-build/unit-install time) and then hand off to the platform tool
 //! (`docker build`/`systemctl`) a human runs, rather than adam silently doing anything
 //! irreversible (starting a system service, touching `/etc`) on the user's behalf.
+//!
+//! Ports eve `cli/commands/deploy.integration.test.ts`'s two command-level gates
+//! (`deploy_accepts_a_single_agent_and_refuses_a_non_agent` ≈ "refuses a directory without an eve
+//! agent", `deploy_refuses_one_member_of_a_workspace_and_names_the_root` ≈ "refuses to deploy one
+//! member of a workspace").
+//!
+//! Adapted (no adam/Rust equivalent), titles as in eve's `cli/commands/deploy.integration.test.ts`:
+//! - "points an unlinked non-interactive run at eve link": eve's non-interactive deploy detects an
+//!   unlinked Vercel project and tells the caller to run `eve link` first; adam's deploy targets
+//!   (docker, systemd) have no link/unlink state to detect.
+//! - "deploys a linked project headlessly and reports the production URL": Vercel production
+//!   deploy API call and URL reporting; adam's targets report a local image tag or unit path, not
+//!   a hosted URL.
+//! - "passes the deploy tracing default to interactive linking" (`test.each`): asserts the
+//!   `traceSampling` default eve's interactive `linkProject` receives; adam has no Vercel link
+//!   step to pass tracing configuration into.
+//! - "non-interactive deploy: existing=$existing traceSampling=$traceSampling" (`test.each`):
+//!   Vercel project-resolution-by-name-or-id and trace-sampling-drain-config specifics with no
+//!   adam target concept.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
