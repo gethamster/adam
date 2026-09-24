@@ -2372,6 +2372,179 @@ mod tests {
             let decoded: SetupWireQuestion = serde_json::from_str(&encoded).expect("decode");
             assert_eq!(decoded, wire);
         }
+
+        #[test]
+        fn projects_selects_to_stable_option_ids_without_runtime_values() {
+            let value = json!({ "internal": true });
+            let wire = setup_question_to_wire(&AnyQuestion::Single(
+                Question::select(
+                    "mode",
+                    "Mode?",
+                    vec![SelectOption::new("managed", "Managed", value.clone())],
+                )
+                .recommended(value)
+                .required(true),
+            ))
+            .expect("wire");
+            assert_eq!(
+                wire,
+                SetupWireQuestion::Select {
+                    key: "mode".to_string(),
+                    message: "Mode?".to_string(),
+                    required: true,
+                    recommended: Some("managed".to_string()),
+                    options: vec![SetupWireOption {
+                        id: "managed".to_string(),
+                        label: "Managed".to_string(),
+                        hint: None,
+                        disabled: None,
+                        disabled_reason: None,
+                        locked: None,
+                        locked_reason: None,
+                    }],
+                }
+            );
+            assert!(
+                !serde_json::to_string(&wire)
+                    .expect("encode")
+                    .contains("internal")
+            );
+        }
+
+        #[test]
+        fn projects_confirms_and_ordinary_text_without_runtime_behavior() {
+            let confirm_wire = setup_question_to_wire(&AnyQuestion::Single(
+                Question::confirm("deploy", "Deploy?")
+                    .recommended(true)
+                    .required(true),
+            ))
+            .expect("wire");
+            assert_eq!(
+                confirm_wire,
+                SetupWireQuestion::Confirm {
+                    key: "deploy".to_string(),
+                    message: "Deploy?".to_string(),
+                    required: true,
+                    recommended: Some(true),
+                }
+            );
+
+            let text_wire = setup_question_to_wire(&AnyQuestion::Single(
+                Question::text("name", "Name?").placeholder("my-agent"),
+            ))
+            .expect("wire");
+            assert_eq!(
+                text_wire,
+                SetupWireQuestion::Text {
+                    key: "name".to_string(),
+                    message: "Name?".to_string(),
+                    required: false,
+                    placeholder: Some("my-agent".to_string()),
+                    sensitive: false,
+                }
+            );
+        }
+
+        #[test]
+        fn projects_editable_selects_to_separate_stable_keys() {
+            let standard = json!({ "internal": "standard" });
+            let custom = json!({ "internal": "custom" });
+            let question = EditableSelectQuestion {
+                key: "project".to_string(),
+                message: "Project?".to_string(),
+                options: vec![
+                    SelectOption::new("standard", "Standard", standard),
+                    SelectOption::new("custom", "Custom", custom.clone()),
+                ],
+                recommended: Some(custom.clone()),
+                required: true,
+                editable: EditableSpec {
+                    key: "project-name".to_string(),
+                    value: custom,
+                    label: "Project name".to_string(),
+                    recommended: "my-project".to_string(),
+                    validate: None,
+                },
+            };
+            let wire = setup_question_to_wire(&AnyQuestion::Editable(question)).expect("wire");
+            assert_eq!(
+                wire,
+                SetupWireQuestion::EditableSelect {
+                    key: "project".to_string(),
+                    message: "Project?".to_string(),
+                    required: true,
+                    recommended: Some("custom".to_string()),
+                    options: vec![
+                        SetupWireOption {
+                            id: "standard".to_string(),
+                            label: "Standard".to_string(),
+                            hint: None,
+                            disabled: None,
+                            disabled_reason: None,
+                            locked: None,
+                            locked_reason: None,
+                        },
+                        SetupWireOption {
+                            id: "custom".to_string(),
+                            label: "Custom".to_string(),
+                            hint: None,
+                            disabled: None,
+                            disabled_reason: None,
+                            locked: None,
+                            locked_reason: None,
+                        },
+                    ],
+                    editable: SetupWireEditable {
+                        key: "project-name".to_string(),
+                        option_id: "custom".to_string(),
+                        label: "Project name".to_string(),
+                        recommended: "my-project".to_string(),
+                    },
+                }
+            );
+            assert!(
+                !serde_json::to_string(&wire)
+                    .expect("encode")
+                    .contains("internal")
+            );
+        }
+
+        #[test]
+        fn rejects_recommendations_that_are_not_represented_by_an_option_id() {
+            let known = json!({ "id": "known" });
+            let unknown = json!({ "id": "unknown" });
+            let error = setup_question_to_wire(&AnyQuestion::Single(
+                Question::select(
+                    "mode",
+                    "Mode?",
+                    vec![SelectOption::new("known", "Known", known)],
+                )
+                .recommended(unknown),
+            ))
+            .expect_err("invalid");
+            assert_eq!(
+                error.to_string(),
+                "Question \"mode\" has a recommendation that is not one of its options."
+            );
+        }
+
+        #[test]
+        fn exposes_only_the_environment_name_for_sensitive_questions() {
+            let wire = setup_question_to_wire(&AnyQuestion::Single(
+                Question::secret("token", "Token", "TOKEN").required(true),
+            ))
+            .expect("wire");
+            assert_eq!(
+                wire,
+                SetupWireQuestion::Environment {
+                    key: "token".to_string(),
+                    message: "Token".to_string(),
+                    required: true,
+                    variable: "TOKEN".to_string(),
+                    sensitive: true,
+                }
+            );
+        }
     }
 
     // ---- option lookup (eve question-options.ts) -------------------------
