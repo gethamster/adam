@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use adam_channel::runtime::{Runtime, RuntimeExt};
+use adam_channel::runtime::Runtime;
 use adam_context::keys::{
     ACTIVITY_OBSERVER_KEY, AUTH_KEY, CAPABILITIES_KEY, CHANNEL_INSTRUMENTATION_KEY,
     CONVERSATION_CONTEXT_KEY, CONVERSATION_ID_KEY, INITIATOR_AUTH_KEY,
@@ -20,7 +20,7 @@ use adam_harness::handles::store::{AgentAddress, AgentHandle};
 use adam_harness::proxy_input_requests::{AnswerHookRoute, ProxyInputRequest};
 use adam_harness::types::{HarnessSession, SessionStateMap};
 use adam_protocol::{
-    CancelCommand, DeliverHookPayload, HookPayload, JsonObject, JsonValue, RuntimeActionResult,
+    DeliverHookPayload, HookPayload, JsonObject, JsonValue, RuntimeActionResult,
     RuntimeActionResultHookPayload, SubagentAuthorizationEventHookPayload, SubagentChildResult,
     SubagentDispatchFailure, SubagentInputRequestHookPayload, SubagentResult,
     TaskAgentRequestDelivery, TokenUsage, TurnCaller, TurnReplyTo, WorkflowToolAgentRequest,
@@ -316,33 +316,15 @@ impl ChildSessionRuntime for SubagentChildRuntime {
 
     fn cancel_descendant_turns<'a>(
         &'a self,
-        _serialized_context: &'a JsonObject,
+        serialized_context: &'a JsonObject,
         session_state: &'a DurableSessionState,
     ) -> BoxFuture<'a, SessionResult<()>> {
-        Box::pin(async move {
-            for handle in Self::handles(session_state) {
-                let Some(address) = handle.address() else {
-                    continue;
-                };
-                if address.is_remote() {
-                    // A remote child's cancellation needs its resolved credentials; the task tier
-                    // performs it through `tools::task_cancel`.
-                    continue;
-                }
-                if let Err(error) = self
-                    .runtime_for(Some(&handle.identity().node_id))
-                    .cancel_session(address.session_id(), CancelCommand::default())
-                    .await
-                {
-                    tracing::warn!(
-                        agent_id = %handle.identity().id,
-                        %error,
-                        "failed to cancel a descendant turn"
-                    );
-                }
-            }
-            Ok(())
-        })
+        Box::pin(crate::cancel_descendant_turns::cancel_descendant_turns(
+            &self.config,
+            self.http(),
+            serialized_context,
+            session_state,
+        ))
     }
 
     fn terminate_child_sessions<'a>(
