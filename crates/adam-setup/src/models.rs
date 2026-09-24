@@ -10,6 +10,10 @@
 //! flags are curated to drive [`crate::boxes::select_model`] and
 //! [`crate::boxes::model_capabilities`] the way the fetched catalog drove
 //! eve's.
+//!
+//! adapted (Vercel CLI User-Agent identification; adam's catalog needs no
+//! network round trip to fetch, so there is no request to attach a header
+//! to): "identifies eve on the Vercel-authenticated catalog request".
 
 use std::collections::HashSet;
 

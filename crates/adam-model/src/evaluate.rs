@@ -5,6 +5,7 @@
 //! under `adam dev` go to the gateway's evaluation-model endpoint); otherwise it asks a language
 //! model for a JSON answer that matches the questions' schema and validates it locally.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_context::{MODEL_RESOLVER_KEY_NAME, get_context};
@@ -142,6 +143,13 @@ pub struct EvaluateInput {
     pub state: JsonValue,
     pub questions: IndexMap<String, EvaluationQuestion>,
     pub abort: Option<CancelToken>,
+    /// Extra request headers, forwarded unchanged onto the built [`ModelRequest`] (eve's
+    /// `evaluate({ headers })`).
+    pub headers: BTreeMap<String, String>,
+    /// Provider-namespaced options, forwarded unchanged onto the built [`ModelRequest`] (eve's
+    /// `evaluate({ providerOptions })`). eve's `maxRetries` has no adam equivalent (`ModelRequest`
+    /// has no retry knob; `evaluate_with` never retries) so it is dropped rather than carried here.
+    pub provider_options: Option<JsonObject>,
 }
 
 impl EvaluateInput {
@@ -151,6 +159,8 @@ impl EvaluateInput {
             state,
             questions,
             abort: None,
+            headers: BTreeMap::new(),
+            provider_options: None,
         }
     }
 }
@@ -159,6 +169,8 @@ impl EvaluateInput {
 pub struct EvaluateResult {
     pub answers: IndexMap<String, EvaluationAnswer>,
     pub usage: ModelUsage,
+    /// Provider-reported metadata passed through unchanged (eve's `result.providerMetadata`).
+    pub provider_metadata: Option<JsonObject>,
 }
 
 /// Evaluates typed questions about a state with a language model.
@@ -234,6 +246,11 @@ pub async fn evaluate_with(
     model: &dyn crate::LanguageModel,
     input: &EvaluateInput,
 ) -> ModelResult<EvaluateResult> {
+    // eve's `evaluate` races provider I/O against the abort signal; an already-aborted signal
+    // never reaches `doEvaluate`. adam's model calls have no such built-in race, so check first.
+    if input.abort.as_ref().is_some_and(CancelToken::is_cancelled) {
+        return Err(ModelError::Aborted);
+    }
     let schema = answers_schema(&input.questions);
     let mut request = ModelRequest::new(vec![ModelMessage::user_text(render_prompt(input))]);
     request.system = vec![SystemMessage::new(SYSTEM_PROMPT)];
@@ -244,6 +261,8 @@ pub async fn evaluate_with(
     });
     request.temperature = Some(0.0);
     request.abort = input.abort.clone();
+    request.headers = input.headers.clone();
+    request.provider_options = input.provider_options.clone();
     let result = model.generate(request).await?;
     let raw = result
         .content
@@ -260,6 +279,7 @@ pub async fn evaluate_with(
     Ok(EvaluateResult {
         answers,
         usage: result.usage,
+        provider_metadata: result.provider_metadata,
     })
 }
 

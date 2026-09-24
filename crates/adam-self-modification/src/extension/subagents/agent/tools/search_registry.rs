@@ -9,6 +9,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use adam_definitions::context::CancelToken;
 use adam_definitions::tool::{ToolDefinition, ToolOutcome};
 use adam_protocol::{JsonObject, JsonValue};
 use adam_registry::address::{
@@ -407,10 +408,13 @@ pub fn clear_registry_index_cache() {
     *CACHE.lock() = None;
 }
 
-/// Fetches and caches the registry index for five minutes.
+/// Fetches and caches the registry index for five minutes. `abort` is combined with the fetch
+/// timeout (eve's `AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(FETCH_TIMEOUT_MS)])`), so
+/// a cancelled turn does not leave the in-flight registry fetch running to its own timeout.
 pub async fn load_registry_index(
     url: &str,
     now_ms: u64,
+    abort: &CancelToken,
 ) -> Result<Vec<CatalogEntry>, crate::SelfModificationError> {
     if let Some(cached) = CACHE.lock().as_ref()
         && cached.url == url
@@ -427,7 +431,7 @@ pub async fn load_registry_index(
         Some(served) => {
             served.map_err(|error| crate::SelfModificationError::new(error.to_string()))?
         }
-        None => fetch_registry_index(url).await?,
+        None => fetch_registry_index(url, abort).await?,
     };
     let entries = parse_registry_index(&value);
     *CACHE.lock() = Some(CachedIndex {
@@ -438,14 +442,23 @@ pub async fn load_registry_index(
     Ok(entries)
 }
 
-async fn fetch_registry_index(url: &str) -> Result<JsonValue, crate::SelfModificationError> {
-    let response = reqwest::Client::new()
+async fn fetch_registry_index(
+    url: &str,
+    abort: &CancelToken,
+) -> Result<JsonValue, crate::SelfModificationError> {
+    let request = reqwest::Client::new()
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .timeout(FETCH_TIMEOUT)
-        .send()
-        .await
-        .map_err(|error| crate::SelfModificationError::new(error.to_string()))?;
+        .send();
+    let response = tokio::select! {
+        result = request => result.map_err(|error| crate::SelfModificationError::new(error.to_string()))?,
+        () = abort.cancelled() => {
+            return Err(crate::SelfModificationError::new(
+                "The turn was cancelled before the adam registry responded.",
+            ));
+        }
+    };
     if !response.status().is_success() {
         return Err(crate::SelfModificationError::new(format!(
             "Could not read the adam registry ({}).",
@@ -587,6 +600,7 @@ pub async fn execute_search_registry(
     url: Result<String, AddressError>,
     now_ms: u64,
     sandbox: Option<&dyn SourceFileSandbox>,
+    abort: &CancelToken,
 ) -> SearchRegistryResult {
     let url = match url {
         Ok(url) => url,
@@ -601,7 +615,7 @@ pub async fn execute_search_registry(
         }
     };
     let mut errors = Vec::new();
-    let entries = match load_registry_index(&url, now_ms).await {
+    let entries = match load_registry_index(&url, now_ms, abort).await {
         Ok(entries) => entries,
         Err(error) => {
             errors.push(SearchRegistryError {
@@ -646,6 +660,7 @@ pub fn search_registry(env: Arc<dyn SandboxEnv>) -> ToolDefinition {
                     configured_registry_index_url(env.as_ref()),
                     crate::extension::now_ms(),
                     sandbox.as_deref(),
+                    ctx.abort(),
                 )
                 .await;
                 Ok(ToolOutcome::Value(adam_tools::to_output(&result)?))
@@ -1097,7 +1112,7 @@ mod tests {
     #[tokio::test]
     async fn loads_the_embedded_registry_index_offline() {
         let _cache = CACHE_TEST_LOCK.lock().await;
-        let entries = load_registry_index(&official_registry_index_url(), 0)
+        let entries = load_registry_index(&official_registry_index_url(), 0, &CancelToken::new())
             .await
             .expect("embedded index");
         assert!(
@@ -1163,6 +1178,7 @@ mod tests {
             Ok(format!("{}/registry.json", server.uri())),
             0,
             Some(&source),
+            &CancelToken::new(),
         )
         .await;
         assert_eq!(result.errors, Vec::new());
@@ -1196,6 +1212,7 @@ mod tests {
             Ok(format!("{}/registry.json", server.uri())),
             0,
             Some(&UnreadableSource),
+            &CancelToken::new(),
         )
         .await;
         assert_eq!(result.total, 1);
@@ -1210,8 +1227,14 @@ mod tests {
         clear_registry_index_cache();
         let server = index_server(503).await;
         let url = format!("{}/registry.json", server.uri());
-        let result =
-            execute_search_registry(SearchRegistryInput::default(), Ok(url.clone()), 0, None).await;
+        let result = execute_search_registry(
+            SearchRegistryInput::default(),
+            Ok(url.clone()),
+            0,
+            None,
+            &CancelToken::new(),
+        )
+        .await;
         assert_eq!(
             result.errors,
             vec![SearchRegistryError {
@@ -1233,6 +1256,7 @@ mod tests {
             resolve_registry_index_url(Some("ftp://example.com/r")),
             0,
             None,
+            &CancelToken::new(),
         )
         .await;
         assert_eq!(result.errors.len(), 1);
@@ -1255,10 +1279,69 @@ mod tests {
                 Ok(url.clone()),
                 0,
                 None,
+                &CancelToken::new(),
             )
             .await;
         }
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        clear_registry_index_cache();
+    }
+
+    #[tokio::test]
+    async fn combines_the_turn_abort_signal_with_the_registry_timeout() {
+        let _cache = CACHE_TEST_LOCK.lock().await;
+        clear_registry_index_cache();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/registry.json"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(index())
+                    .set_delay(std::time::Duration::from_secs(2)),
+            )
+            .mount(&server)
+            .await;
+        let url = format!("{}/registry.json", server.uri());
+
+        // Not cancelled: the fetch is unaffected by the combined signal.
+        let never_cancelled = CancelToken::new();
+        let uncancelled = execute_search_registry(
+            SearchRegistryInput::default(),
+            Ok(url.clone()),
+            0,
+            None,
+            &never_cancelled,
+        );
+        let start = std::time::Instant::now();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), uncancelled)
+            .await
+            .expect("uncancelled search settles");
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert!(start.elapsed() >= std::time::Duration::from_secs(2));
+        clear_registry_index_cache();
+
+        // Cancelled mid-flight: the combined signal aborts the request well before the mock's
+        // artificial delay elapses, instead of waiting out the registry's own timeout.
+        let abort = CancelToken::new();
+        let cancel = abort.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            cancel.cancel();
+        });
+        let start = std::time::Instant::now();
+        let result =
+            execute_search_registry(SearchRegistryInput::default(), Ok(url), 0, None, &abort).await;
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(result.errors.len(), 1);
+        assert!(
+            result.errors[0].message.contains("cancelled"),
+            "{:?}",
+            result.errors[0]
+        );
         clear_registry_index_cache();
     }
 }

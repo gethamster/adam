@@ -175,6 +175,8 @@ fn resolver(
                     state,
                     questions,
                     abort: ctx.abort.clone(),
+                    headers: Default::default(),
+                    provider_options: None,
                 },
             )
             .await?;

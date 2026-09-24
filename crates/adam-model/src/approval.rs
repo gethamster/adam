@@ -74,6 +74,8 @@ async fn auto_approval(
         state: json!({ "action": { "input": input, "tool": context.tool_name } }),
         questions,
         abort: Some(abort),
+        headers: Default::default(),
+        provider_options: None,
     });
     let result = tokio::select! {
         result = evaluation => result,

@@ -1,4 +1,6 @@
-//! The value `define_channel` returns (`channel/compiled-channel.ts`).
+//! The value `define_channel` returns (`channel/compiled-channel.ts`), plus the `isChannel`
+//! narrowing helper (`public/channels/index.ts`, re-exported by `public/instrumentation/index.ts`
+//! for `agent/instrumentation/` authors).
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -214,3 +216,24 @@ pub fn normalize_channel_definition<'a>(
         .into()
     })
 }
+
+/// A channel projection carried by an instrumentation event or a dynamic-resolver context
+/// (`InstrumentationChannel`, `public/channels/index.ts`). `kind` is absent for the
+/// `DynamicResolveContext.channel` shape when the resolver has not yet attached a channel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstrumentationChannelInput {
+    pub kind: Option<String>,
+    pub metadata: JsonObject,
+}
+
+/// Narrows an instrumentation channel input to a specific `agent/channels/*` value by comparing
+/// its `kind` against the target's compiler-stamped identity (`isChannel`). The comparison is by
+/// stamped kind, not by reference, so a separately evaluated copy of the same authored channel
+/// still matches.
+pub fn is_channel(input: &InstrumentationChannelInput, target: &CompiledChannel) -> bool {
+    input.kind.as_deref() == get_channel_instrumentation_kind(target).as_deref()
+}
+
+#[cfg(test)]
+#[path = "compiled_channel_eve_ports.rs"]
+mod eve_ports;

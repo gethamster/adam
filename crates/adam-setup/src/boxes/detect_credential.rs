@@ -209,6 +209,28 @@ mod tests {
         );
     }
 
+    /// eve `detect-ai-gateway.integration.test.ts` "keeps project resolution separate from
+    /// API-key detection": a linked deploy target must not influence credential detection.
+    #[tokio::test]
+    async fn keeps_project_resolution_separate_from_api_key_detection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let boxed = erase(DetectCredential::new(std::sync::Arc::new(
+            FakeKeyring::new(),
+        )));
+        let state = SetupState {
+            project: crate::deploy::DeployResolution::Linked {
+                target: crate::deploy::DeployTargetKind::Docker,
+                name: "agent".to_string(),
+            },
+            ..state_with_project_path(&dir.path().display().to_string())
+        };
+
+        let next = run_headless(&[boxed], state, &NullSink, &RunnerOptions::new())
+            .await
+            .expect("headless run");
+        assert_eq!(next.credential_store, ResolvedCredentialStore::Unresolved);
+    }
+
     #[tokio::test]
     async fn is_skipped_while_the_project_path_is_unresolved() {
         let boxed = erase(DetectCredential::new(std::sync::Arc::new(

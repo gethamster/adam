@@ -8,6 +8,12 @@
 //! the stage name and reason, but repository metadata already created is
 //! left in place rather than rolled back, matching eve's "never destroy
 //! useful Git state" comment.
+//!
+//! Ports `init-git.scenario.test.ts`'s two cases: "skips initialization when Git metadata already
+//! exists" -> `tests::skips_when_git_metadata_already_exists`; "retains an initialized repository
+//! when the initial commit fails" -> `adam-setup/tests/git_init_without_identity.rs`'s
+//! `retains_an_initialized_repository_when_the_initial_commit_fails`, isolated into its own test
+//! binary because it mutates process-global Git identity env vars (see that file's doc comment).
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -228,15 +234,31 @@ mod tests {
         git(dir, &["config", "user.name", "Test"]);
     }
 
+    /// Ports eve's `init-git.scenario.test.ts` case "skips initialization when Git metadata
+    /// already exists", including its check that the pre-existing `.git` contents are left
+    /// untouched.
     #[test]
     fn skips_when_git_metadata_already_exists() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir(dir.path().join(".git")).expect("mkdir .git");
+        let git_path = dir.path().join(".git");
+        std::fs::create_dir(&git_path).expect("mkdir .git");
+        std::fs::write(git_path.join("keep"), "preexisting\n").expect("write keep");
+
         assert_eq!(
             try_initialize_git(dir.path()),
             GitInitResult::Skipped {
                 reason: GitInitSkipReason::ExistingMetadata
             }
+        );
+
+        let entries: Vec<_> = std::fs::read_dir(&git_path)
+            .expect("read .git")
+            .map(|entry| entry.expect("entry").file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(entries, vec!["keep".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(git_path.join("keep")).unwrap(),
+            "preexisting\n"
         );
     }
 
