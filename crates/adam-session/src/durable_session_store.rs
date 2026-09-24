@@ -3,6 +3,8 @@
 //! `DurableSessionState` is the one value the session workflow carries between steps: the
 //! session snapshot plus the small projections the workflow body needs without taking a step
 //! boundary (identity, continuation token, `hasProxyInputRequests`, `emissionState`).
+//!
+//! All 3 `execution/durable-session-store.test.ts` cases are ported in this module's tests.
 
 use adam_context::emission_state::{HarnessEmissionState, get_harness_emission_state};
 use adam_definitions::sandbox::SandboxBackendSessionState;
@@ -139,6 +141,90 @@ mod tests {
             continuation_token: "http:1".into(),
             ..Default::default()
         }
+    }
+
+    /// Port of eve's "embeds the durable session and its workflow projections together".
+    #[test]
+    fn embeds_the_durable_session_and_its_workflow_projections_together() {
+        use adam_compiler::manifest::CompiledRuntimeModelReference;
+        use adam_context::keys::RuntimeModelReference;
+        use adam_definitions::agent::ModelRouting;
+        use adam_harness::types::{CompactionConfig, SessionAgent, SessionToolDefinition};
+
+        fn model(id: &str) -> RuntimeModelReference {
+            RuntimeModelReference {
+                model: CompiledRuntimeModelReference {
+                    id: id.into(),
+                    routing: ModelRouting::External {
+                        provider: "test".into(),
+                    },
+                    context_window_tokens: Some(200_000),
+                    max_output_tokens: None,
+                    provider_options: None,
+                    source: None,
+                },
+                reasoning: None,
+            }
+        }
+
+        let session = HarnessSession {
+            agent: SessionAgent {
+                compaction_model_reference: Some(model("compaction-model")),
+                model_reference: Some(model("test-model")),
+                system: "test system".into(),
+                tools: vec![SessionToolDefinition {
+                    name: "test".into(),
+                    description: String::new(),
+                    input_schema: Some(
+                        serde_json::json!({ "type": "object" })
+                            .as_object()
+                            .cloned()
+                            .unwrap(),
+                    ),
+                    output_schema: None,
+                    extra: JsonObject::new(),
+                }],
+                ..SessionAgent::default()
+            },
+            compaction: CompactionConfig {
+                last_known_input_tokens: Some(100),
+                last_known_prompt_message_count: Some(3),
+                recent_window_size: 10,
+                threshold: 180_000,
+                threshold_percent: None,
+            },
+            continuation_token: "alias".into(),
+            history: vec![adam_protocol::ModelMessage::User {
+                content: adam_protocol::UserMessageContent::Text("hi".into()),
+                kind: Some(adam_protocol::UserMessageKind::User),
+                metadata: None,
+                provider_options: None,
+            }],
+            session_id: "session".into(),
+            ..HarnessSession::default()
+        };
+
+        let state = create_durable_session_state(&session);
+
+        assert_eq!(state.version, DURABLE_SESSION_VERSION);
+        assert_eq!(state.session_id, "session");
+        assert_eq!(state.continuation_token, "alias");
+        assert!(!state.has_proxy_input_requests);
+        assert_eq!(state.emission_state, HarnessEmissionState::default());
+        assert_eq!(
+            state.snapshot,
+            DurableSessionSnapshot {
+                session: crate::session::project_to_durable_session(&session),
+            }
+        );
+        // eve's `toBe`: reading the checkpoint returns the embedded snapshot itself.
+        assert_eq!(&read_durable_session(&state).unwrap(), state.session());
+        assert_eq!(
+            state.session().agent,
+            DurableSessionAgent {
+                system: "test system".into(),
+            }
+        );
     }
 
     #[test]

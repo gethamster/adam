@@ -1439,6 +1439,7 @@ dependencies = [
  "adam-context",
  "adam-definitions",
  "adam-harness",
+ "adam-memory",
  "adam-model",
  "adam-protocol",
  "adam-runtime",

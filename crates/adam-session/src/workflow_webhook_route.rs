@@ -5,6 +5,14 @@
 //! out `/.well-known/workflow/v1/webhook/:token`. Any HTTP method on that path resumes the
 //! parked body with the serialized request ([`WebhookRequest`]) and answers with the hook's
 //! static `respondWith` response, else `202 Accepted`.
+//!
+//! `execution/workflow-webhook-route.test.ts`'s 5 cases: 4 are ported in this module's tests.
+//! Adapted: "materializes lazy server headers before Workflow serializes the request" — eve
+//! guards against a Next.js `Request` whose `headers` getter returns a lazily-iterable `Headers`
+//! subclass that throws on `.entries()` but not on its own `Symbol.iterator`, and must snapshot
+//! it through that raw iterator before Workflow serializes the request. [`ChannelRequest::headers`]
+//! is an eagerly materialized map with no such lazy-proxy failure mode, so there is nothing to
+//! guard.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -252,6 +260,52 @@ mod tests {
             gone.body_json::<JsonValue>().unwrap(),
             serde_json::json!({ "error": "Webhook not pending.", "ok": false })
         );
+    }
+
+    #[tokio::test]
+    async fn lets_unexpected_failures_surface() {
+        let registry = WorkflowRegistry::new();
+        let id = workflow_id("adam", "webhookFailureTest");
+        registry.register_fn(id.clone(), move |ctx: WorkflowCtx, _input: JsonValue| {
+            Box::pin(async move {
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some("tok".to_string()),
+                    is_webhook: true,
+                    ..HookOptions::default()
+                });
+                hook.get_conflict().await?;
+                let payload = hook.next().await?;
+                Ok::<_, WorkflowError>(payload)
+            })
+        });
+        // The 4th `create_event` call is the resume's own delivery event (start, hook creation,
+        // and the park each post one first); failing it surfaces a plain storage error, not the
+        // route's `HookNotFound` -> 404 mapping.
+        let chaos = Arc::new(adam_workflow::testing::ChaosStore::new(
+            Arc::new(MemoryStore::new()),
+            4,
+            adam_workflow::testing::ChaosMode::BeforeCommit,
+        ));
+        let engine = Engine::new(
+            chaos.clone(),
+            registry,
+            EngineConfig {
+                park_after: std::time::Duration::ZERO,
+                ..EngineConfig::for_deployment("test")
+            },
+        );
+        let run = engine
+            .start(&id, JsonValue::Null, StartOptions::default())
+            .await
+            .unwrap();
+        engine.execute_once(run.run_id()).await.unwrap();
+
+        let error =
+            handle_workflow_webhook_request(&engine, &post("https://x/", ""), &route(Some("tok")))
+                .await
+                .expect_err("an unrelated storage failure surfaces instead of a 404");
+
+        assert!(error.to_string().contains("chaos"), "{error}");
     }
 
     #[tokio::test]
