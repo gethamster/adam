@@ -186,6 +186,16 @@ fn truncate_one_line(value: &str) -> String {
     format!("{truncated}…")
 }
 
+/// Ports eve `execution/sandbox/logging-session.test.ts`'s
+/// `describe("createLoggingSandboxSession")`: "logs preparation commands and file operations
+/// without logging contents" (adam: "bootstrap", its own internal naming for the same hook —
+/// HANDOFF pins wire names, not internal identifiers), "wraps the original session when no
+/// logger is provided", "fails preparation when a run command exits with code 1", and
+/// "truncates preparation failure stdout and stderr" (scaled to [`MAX_DIAGNOSTIC_LINES`] rather
+/// than eve's `MAX_OUTPUT_LINES` since adam-sandbox cannot depend on adam-tools's truncation
+/// budget). eve's "redacts brokered credential values from network policy logs" has no adam
+/// counterpart: eve dropped its `setNetworkPolicy` wrapper upstream, but adam still has one
+/// (functionality ahead of, not behind, eve).
 #[cfg(test)]
 mod tests {
     use adam_definitions::sandbox::{InternalSandboxSession, SandboxProcess};
@@ -194,7 +204,30 @@ mod tests {
     use super::*;
     use crate::session_builder::build_sandbox_session;
 
-    struct FakePrimitives;
+    struct FakePrimitives {
+        exit_code: i32,
+        stdout: String,
+        stderr: String,
+    }
+
+    impl FakePrimitives {
+        fn success() -> Self {
+            Self {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            }
+        }
+
+        fn failure(exit_code: i32, stdout: impl Into<String>, stderr: impl Into<String>) -> Self {
+            Self {
+                exit_code,
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            }
+        }
+    }
+
     impl InternalSandboxSession for FakePrimitives {
         fn id(&self) -> &str {
             "s1"
@@ -204,16 +237,14 @@ mod tests {
         }
         fn spawn(
             &self,
-            options: SandboxSpawnOptions,
+            _options: SandboxSpawnOptions,
         ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
-            Box::pin(async move {
-                let exit_code = if options.shell_command() == Some("fail") {
-                    1
-                } else {
-                    0
-                };
-                Ok(Box::new(FakeProcess { exit_code }) as Box<dyn SandboxProcess>)
-            })
+            let process = FakeProcess {
+                exit_code: self.exit_code,
+                stdout: Bytes::from(self.stdout.clone()),
+                stderr: Bytes::from(self.stderr.clone()),
+            };
+            Box::pin(async move { Ok(Box::new(process) as Box<dyn SandboxProcess>) })
         }
         fn read_file(
             &self,
@@ -245,13 +276,15 @@ mod tests {
 
     struct FakeProcess {
         exit_code: i32,
+        stdout: Bytes,
+        stderr: Bytes,
     }
     impl SandboxProcess for FakeProcess {
         fn stdout(&self) -> BoxStream<'_, Result<Bytes, BoxError>> {
-            futures::stream::empty::<Result<Bytes, BoxError>>().boxed()
+            futures::stream::iter(vec![Ok(self.stdout.clone())]).boxed()
         }
         fn stderr(&self) -> BoxStream<'_, Result<Bytes, BoxError>> {
-            futures::stream::empty::<Result<Bytes, BoxError>>().boxed()
+            futures::stream::iter(vec![Ok(self.stderr.clone())]).boxed()
         }
         fn write_stdin(&self, _bytes: Bytes) -> BoxFuture<'_, Result<(), BoxError>> {
             Box::pin(async { Ok(()) })
@@ -269,28 +302,119 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn logs_and_passes_through_successful_run() {
-        let session = build_sandbox_session(std::sync::Arc::new(FakePrimitives));
-        let messages = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    async fn logs_bootstrap_commands_and_file_operations_without_logging_contents() {
+        let session = build_sandbox_session(Arc::new(FakePrimitives::success()));
+        let messages = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let messages2 = messages.clone();
         let logging = create_logging_sandbox_session(
             session,
-            Some(std::sync::Arc::new(move |m: &str| {
-                messages2.lock().push(m.to_string());
+            Some(Arc::new(move |m: &str| {
+                messages2.lock().push(m.to_string())
             })),
         );
-        let result = logging.run(SandboxRunOptions::shell("ok")).await.unwrap();
-        assert_eq!(result.exit_code, 0);
-        assert!(messages.lock()[0].starts_with("bootstrap run:"));
+
+        logging
+            .run(SandboxRunOptions::shell("echo secret-value"))
+            .await
+            .unwrap();
+        logging
+            .write_text_file("/workspace/config.txt", "do-not-log".to_string())
+            .await
+            .unwrap();
+        logging
+            .write_binary_file("asset.bin", Bytes::from_static(&[1, 2, 3]))
+            .await
+            .unwrap();
+        logging
+            .remove_path(SandboxRemovePathOptions {
+                path: "old.txt".to_string(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            messages.lock().clone(),
+            vec![
+                "bootstrap run: echo secret-value".to_string(),
+                "bootstrap write text file: /workspace/config.txt (10 chars)".to_string(),
+                "bootstrap write binary file: asset.bin (3 bytes)".to_string(),
+                "bootstrap remove path: old.txt".to_string(),
+            ]
+        );
+        assert!(!messages.lock().join("\n").contains("do-not-log"));
+    }
+
+    #[tokio::test]
+    async fn wraps_the_original_session_when_no_logger_is_provided() {
+        let session = build_sandbox_session(Arc::new(FakePrimitives::success()));
+        let wrapped = create_logging_sandbox_session(session.clone(), None);
+        assert!(!Arc::ptr_eq(&session, &wrapped));
     }
 
     #[tokio::test]
     async fn fails_run_on_bootstrap_failure_exit_code() {
-        let session = build_sandbox_session(std::sync::Arc::new(FakePrimitives));
+        let session = build_sandbox_session(Arc::new(FakePrimitives::failure(
+            1,
+            "installing package\n",
+            "install failed\nmissing package\n",
+        )));
         let logging = create_logging_sandbox_session(session, None);
-        let error = logging.run(SandboxRunOptions::shell("fail")).await;
-        assert!(error.is_err());
-        assert!(error.unwrap_err().to_string().contains("bootstrap failed"));
+
+        let error = logging
+            .run(SandboxRunOptions::shell("pnpm install --frozen-lockfile"))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            [
+                "Sandbox bootstrap failed because sandbox.run command exited with code 1:",
+                "pnpm install --frozen-lockfile",
+                "",
+                "stdout:",
+                "installing package\n",
+                "",
+                "stderr:",
+                "install failed\nmissing package\n",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn truncates_bootstrap_failure_stdout_and_stderr() {
+        let stdout = (1..=MAX_DIAGNOSTIC_LINES + 2)
+            .map(|i| format!("stdout {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let stderr = (1..=MAX_DIAGNOSTIC_LINES + 3)
+            .map(|i| format!("stderr {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let session = build_sandbox_session(Arc::new(FakePrimitives::failure(1, stdout, stderr)));
+        let logging = create_logging_sandbox_session(session, None);
+
+        let error = logging
+            .run(SandboxRunOptions::shell("python -m pip install packages"))
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+
+        assert!(message.contains(&format!(
+            "[stdout truncated: showing last {MAX_DIAGNOSTIC_LINES} of {} lines]",
+            MAX_DIAGNOSTIC_LINES + 2
+        )));
+        assert!(message.contains("stdout 3"));
+        assert!(message.contains(&format!("stdout {}", MAX_DIAGNOSTIC_LINES + 2)));
+        assert!(!message.contains("stdout 1\n"));
+        assert!(message.contains(&format!(
+            "[stderr truncated: showing last {MAX_DIAGNOSTIC_LINES} of {} lines]",
+            MAX_DIAGNOSTIC_LINES + 3
+        )));
+        assert!(message.contains("stderr 4"));
+        assert!(message.contains(&format!("stderr {}", MAX_DIAGNOSTIC_LINES + 3)));
+        assert!(!message.contains("stderr 1\n"));
     }
 
     #[test]

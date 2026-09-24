@@ -155,6 +155,9 @@ pub async fn apply_session_cancellation(
             input.children,
         )
         .await?;
+        input
+            .queue
+            .discard_stale_notifications(input.cursor.session_state().session_state());
     }
     if let Some(task_id) = &command.task_id {
         input.queue.cancel_task(task_id);

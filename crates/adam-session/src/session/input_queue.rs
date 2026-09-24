@@ -238,6 +238,17 @@ impl SessionInputQueue {
         });
     }
 
+    /// After cancellation records outcomes directly on session state, a queued notification for
+    /// one of those tasks is stale: the parent already recorded and will report the outcome
+    /// through its own path, so delivering the queued notification too would tell the model
+    /// twice (`discardStaleNotifications`).
+    pub fn discard_stale_notifications(&mut self, state: Option<&adam_protocol::JsonObject>) {
+        self.entries.retain(|entry| match entry.as_delivery() {
+            None => true,
+            Some((delivery, _)) => !is_stale_notification(delivery, state),
+        });
+    }
+
     /// Takes every admitted steering delivery, coalesced into one turn.
     pub fn take_steering(
         &mut self,
@@ -524,6 +535,43 @@ fn task_delivery_id(delivery: &DeliverHookPayload) -> Option<String> {
     })
 }
 
+/// Task delivery ids are `<taskId>` or `<taskId>:<event>`; derived task ids never contain `:`.
+fn task_id_of_delivery(delivery_id: &str) -> &str {
+    delivery_id
+        .split_once(':')
+        .map_or(delivery_id, |(id, _)| id)
+}
+
+fn is_notification_only(delivery: &DeliverHookPayload) -> bool {
+    delivery
+        .payloads
+        .iter()
+        .all(|payload| payload.task.is_none())
+}
+
+/// The parent already recorded this task's outcome, so the delivery cannot notify the model
+/// again (`hasRecordedTaskOutcome`).
+fn has_recorded_task_outcome(
+    delivery: &DeliverHookPayload,
+    state: Option<&adam_protocol::JsonObject>,
+) -> bool {
+    let Some(delivery_id) = &delivery.task_delivery_id else {
+        return false;
+    };
+    let task_id = task_id_of_delivery(delivery_id);
+    adam_tasks::workflow_tool_runs::find_background_workflow_tool_run(state, task_id)
+        .ok()
+        .flatten()
+        .is_some_and(|entry| entry.task.outcome.is_some())
+}
+
+fn is_stale_notification(
+    delivery: &DeliverHookPayload,
+    state: Option<&adam_protocol::JsonObject>,
+) -> bool {
+    is_notification_only(delivery) && has_recorded_task_outcome(delivery, state)
+}
+
 fn terminal_cohort(delivery: &DeliverHookPayload, cohorts: &TaskCohorts) -> Option<String> {
     let task_id = terminal_task_id(delivery)?;
     cohorts.get(&task_id).cloned()
@@ -546,7 +594,10 @@ fn terminal_task_id(delivery: &DeliverHookPayload) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adam_protocol::{SessionAuthContext, TurnCaller, TurnReplyTo, UserContent};
+    use adam_protocol::{
+        AuthAttributeValue, ChannelDeliveryMetadata, ChannelDeliveryMetadataEntry,
+        SessionAuthContext, TurnCaller, TurnReplyTo, UserContent,
+    };
 
     fn message(text: &str) -> DeliverHookPayload {
         DeliverHookPayload {
@@ -567,6 +618,74 @@ mod tests {
             principal_type: "user".into(),
             subject: None,
         }))
+    }
+
+    /// eve's `slackAuth(principalId)`.
+    fn slack_auth(principal_id: &str) -> SessionAuthContext {
+        SessionAuthContext {
+            attributes: [
+                (
+                    "scopes".to_string(),
+                    AuthAttributeValue::Many(vec!["read".into()]),
+                ),
+                (
+                    "team".to_string(),
+                    AuthAttributeValue::One("support".into()),
+                ),
+            ]
+            .into(),
+            authenticator: "slack".into(),
+            issuer: Some("workspace".into()),
+            principal_id: principal_id.into(),
+            principal_type: "user".into(),
+            subject: Some(principal_id.into()),
+        }
+    }
+
+    /// eve's `authenticatedDelivery(message, auth)`.
+    fn authenticated_delivery(text: &str, auth: SessionAuthContext) -> DeliverHookPayload {
+        DeliverHookPayload {
+            auth: Some(Some(auth)),
+            delivery_metadata: Some(vec![ChannelDeliveryMetadataEntry {
+                metadata: ChannelDeliveryMetadata {
+                    accepted_deployment_id: None,
+                    channel_kind: "slack".into(),
+                    channel_name: "slack".into(),
+                    delivery_id: text.into(),
+                    request_id: None,
+                    request_trace_context: None,
+                },
+                payload_index: 0,
+            }]),
+            turn_policy: Some(TurnPolicy::Queue),
+            ..message(text)
+        }
+    }
+
+    /// eve's `authorizationCallbackPayload` (one payload, one attempt).
+    fn authorization_payload(attempt_id: &str) -> DeliverPayload {
+        DeliverPayload {
+            extra: serde_json::from_value(serde_json::json!({
+                "authorizationCallback": {
+                    "attemptId": attempt_id,
+                    "callback": { "method": "GET", "params": { "code": "abc" } },
+                    "connectionName": "weather",
+                },
+            }))
+            .unwrap(),
+            ..Default::default()
+        }
+    }
+
+    fn take_turn(queue: &mut SessionInputQueue) -> DeliverHookPayload {
+        match queue
+            .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+            .unwrap()
+            .unwrap()
+        {
+            SessionInputSelection::Turn(turn) => turn.delivery,
+            other => panic!("{other:?}"),
+        }
     }
 
     fn caller(call_id: &str, task_id: Option<&str>) -> TurnCaller {
@@ -724,6 +843,8 @@ mod tests {
         assert_eq!(queue.pending_count(), 1);
     }
 
+    /// eve `execution/session/next-input.test.ts`: "considers a sole pumped delivery an idle
+    /// handoff candidate".
     #[test]
     fn a_lone_fresh_callerless_delivery_is_handoff_eligible() {
         let mut queue = SessionInputQueue::new();
@@ -742,6 +863,289 @@ mod tests {
             SessionInputSelection::Turn(turn) => assert!(turn.handoff_eligible),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "does not hand off the first delivery in a
+    /// buffered burst". Two messages are already queued (as eve's scripted inbox has two reads
+    /// buffered ahead of any pump), so the first taken is neither fresh nor alone.
+    #[test]
+    fn does_not_hand_off_the_first_delivery_in_a_buffered_burst() {
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_delivery(message("first"));
+        queue.enqueue_delivery(message("second"));
+        let selection = queue
+            .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+            .unwrap()
+            .unwrap();
+        match selection {
+            SessionInputSelection::Turn(turn) => {
+                assert!(!turn.handoff_eligible);
+                assert_eq!(
+                    turn.delivery.payloads[0].message,
+                    Some(UserContent::text("first"))
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(queue.pending_count(), 1);
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "batches adjacent queued deliveries with
+    /// equivalent auth".
+    #[test]
+    fn batches_adjacent_queued_deliveries_with_equivalent_auth() {
+        let auth = SessionAuthContext {
+            attributes: [
+                (
+                    "scopes".to_string(),
+                    AuthAttributeValue::Many(vec!["read".into(), "write".into()]),
+                ),
+                (
+                    "team".to_string(),
+                    AuthAttributeValue::One("support".into()),
+                ),
+            ]
+            .into(),
+            authenticator: "slack".into(),
+            issuer: Some("workspace".into()),
+            principal_id: "bob".into(),
+            principal_type: "user".into(),
+            subject: Some("bob-subject".into()),
+        };
+        let first = authenticated_delivery("first", auth.clone());
+        let second = authenticated_delivery("second", auth.clone());
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_delivery(first.clone());
+        queue.enqueue_delivery(second.clone());
+        let selection = queue
+            .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+            .unwrap()
+            .unwrap();
+        match selection {
+            SessionInputSelection::Turn(turn) => {
+                assert_eq!(turn.delivery.auth, Some(Some(auth)));
+                assert_eq!(
+                    turn.delivery.payloads,
+                    [first.payloads.clone(), second.payloads.clone()].concat()
+                );
+                let metadata = turn.delivery.delivery_metadata.expect("delivery metadata");
+                assert_eq!(metadata.len(), 2);
+                assert_eq!(metadata[0].payload_index, 0);
+                assert_eq!(metadata[1].payload_index, 1);
+                assert_eq!(metadata[1].metadata.delivery_id, "second");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "reports a sole conversation delivery with its
+    /// single admission".
+    #[test]
+    fn reports_a_sole_conversation_delivery_with_its_single_admission() {
+        let mut queue = SessionInputQueue::new();
+        let delivery = message("continue on the accepting deployment");
+        queue.enqueue_delivery(delivery.clone());
+        let selection = queue
+            .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+            .unwrap()
+            .unwrap();
+        match selection {
+            SessionInputSelection::Turn(turn) => {
+                assert_eq!(turn.delivery, delivery);
+                assert!(!turn.handoff_eligible);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "keeps different principals in FIFO turns
+    /// without regrouping later messages".
+    #[test]
+    fn keeps_different_principals_in_fifo_turns_without_regrouping_later_messages() {
+        let alice = slack_auth("alice");
+        let bob = slack_auth("bob");
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_delivery(authenticated_delivery("alice-1", alice.clone()));
+        queue.enqueue_delivery(authenticated_delivery("alice-2", alice.clone()));
+        queue.enqueue_delivery(authenticated_delivery("bob", bob));
+        queue.enqueue_delivery(authenticated_delivery("alice-3", alice));
+
+        let first = take_turn(&mut queue);
+        assert_eq!(first.payloads.len(), 2);
+        assert_eq!(
+            first.payloads[0].message,
+            Some(UserContent::text("alice-1"))
+        );
+        assert_eq!(
+            first.payloads[1].message,
+            Some(UserContent::text("alice-2"))
+        );
+
+        let second = take_turn(&mut queue);
+        assert_eq!(second.payloads[0].message, Some(UserContent::text("bob")));
+
+        let third = take_turn(&mut queue);
+        assert_eq!(
+            third.payloads[0].message,
+            Some(UserContent::text("alice-3"))
+        );
+
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "does not batch when auth context changes: %j"
+    /// (`authenticator`, `issuer`, `principalType`, `subject`, `attributes`).
+    #[test]
+    fn does_not_batch_when_auth_context_changes() {
+        let base = slack_auth("alice");
+        let variants: Vec<SessionAuthContext> = vec![
+            SessionAuthContext {
+                authenticator: "other".into(),
+                ..base.clone()
+            },
+            SessionAuthContext {
+                issuer: Some("other".into()),
+                ..base.clone()
+            },
+            SessionAuthContext {
+                principal_type: "service".into(),
+                ..base.clone()
+            },
+            SessionAuthContext {
+                subject: Some("other".into()),
+                ..base.clone()
+            },
+            SessionAuthContext {
+                attributes: [(
+                    "scopes".to_string(),
+                    AuthAttributeValue::Many(vec!["write".into()]),
+                )]
+                .into(),
+                ..base.clone()
+            },
+        ];
+        for changed in variants {
+            let mut queue = SessionInputQueue::new();
+            let first = authenticated_delivery("first", base.clone());
+            let second = authenticated_delivery("second", changed);
+            queue.enqueue_delivery(first.clone());
+            queue.enqueue_delivery(second);
+            let selection = queue
+                .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+                .unwrap()
+                .unwrap();
+            match selection {
+                SessionInputSelection::Turn(turn) => assert_eq!(turn.delivery, first),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(queue.pending_count(), 1);
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "does not batch deliveries with auth %j"
+    /// (`null`, `undefined`).
+    #[test]
+    fn does_not_batch_deliveries_with_missing_or_null_auth() {
+        for auth in [None, Some(None)] {
+            let mut queue = SessionInputQueue::new();
+            let first = DeliverHookPayload {
+                auth: auth.clone(),
+                ..message("first")
+            };
+            let second = DeliverHookPayload {
+                auth,
+                ..message("second")
+            };
+            queue.enqueue_delivery(first.clone());
+            queue.enqueue_delivery(second);
+            let selection = queue
+                .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+                .unwrap()
+                .unwrap();
+            match selection {
+                SessionInputSelection::Turn(turn) => assert_eq!(turn.delivery, first),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(queue.pending_count(), 1);
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "surfaces an authorization callback as its own
+    /// instruction".
+    #[test]
+    fn surfaces_an_authorization_callback_as_its_own_instruction() {
+        let mut queue = SessionInputQueue::new();
+        let payload = authorization_payload("attempt-1");
+        queue.enqueue_authorization(std::slice::from_ref(&payload));
+        let expected: BTreeSet<String> = ["attempt-1".to_string()].into();
+        let selection = queue
+            .take_next(
+                &TaskCohorts::new(),
+                &TakeNextOptions {
+                    expected_attempt_ids: expected,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        match selection {
+            SessionInputSelection::AuthorizationResume { payloads } => {
+                assert_eq!(payloads, vec![payload])
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "does not let buffered deliveries bypass a
+    /// ready authorization callback".
+    #[test]
+    fn does_not_let_buffered_deliveries_bypass_a_ready_authorization_callback() {
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_delivery(message("later"));
+        queue.enqueue_authorization(&[authorization_payload("attempt-1")]);
+        let expected: BTreeSet<String> = ["attempt-1".to_string()].into();
+        let selection = queue
+            .take_next(
+                &TaskCohorts::new(),
+                &TakeNextOptions {
+                    expected_attempt_ids: expected,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            selection,
+            SessionInputSelection::AuthorizationResume { .. }
+        ));
+        assert_eq!(queue.pending_count(), 1);
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "buffers task deliveries until the
+    /// authorization callback arrives".
+    #[test]
+    fn buffers_task_deliveries_until_the_authorization_callback_arrives() {
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_delivery(message("deferred"));
+        queue.enqueue_authorization(&[authorization_payload("attempt-1")]);
+        let expected: BTreeSet<String> = ["attempt-1".to_string()].into();
+        let selection = queue
+            .take_next(
+                &TaskCohorts::new(),
+                &TakeNextOptions {
+                    defer_deliveries: true,
+                    expected_attempt_ids: expected,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            selection,
+            SessionInputSelection::AuthorizationResume { .. }
+        ));
+        assert_eq!(queue.pending_count(), 1);
     }
 
     #[test]
@@ -777,6 +1181,87 @@ mod tests {
             },
             None
         ));
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "discards a held completion when session
+    /// cancellation records the remaining task". eve exercises this through
+    /// `applySessionCancellation` with a mocked `cancelAllIndexedSessionTasksStep`; adam's
+    /// `apply_session_cancellation` (`admission.rs`) is not mockable, so this tests the queue
+    /// method it now calls, `discard_stale_notifications`, directly with the session state shape
+    /// cancellation leaves behind: a task whose outcome is already recorded even though the
+    /// queue never observed a "ready" notification settle its cohort. This is the bug the row's
+    /// history already flags for a sibling case ("releases a cohort when cancellation is already
+    /// recorded without waiting for its echo"): adam's `apply_session_cancellation` called
+    /// `cancel_all_indexed_session_tasks` but never purged the queue's own stale notification
+    /// afterwards, unlike eve's `discardStaleNotifications`; fixed here by adding it.
+    #[test]
+    fn discards_a_held_completion_when_session_cancellation_records_the_remaining_task() {
+        use adam_protocol::{SessionAuth, TaskMetadata, TaskResultOutput, TaskView, TaskViewState};
+        use adam_tasks::workflow_tool_runs::{
+            BackgroundWorkflowToolRun, TaskAgentDispatchContext, WorkflowTaskPayload,
+            WorkflowToolRunAddress, WorkflowToolRunOrigin, record_workflow_task_view,
+            register_workflow_tool_run,
+        };
+
+        let metadata = || TaskMetadata {
+            kind: "subagent".into(),
+            name: "worker".into(),
+            extra: Default::default(),
+        };
+        let entry = BackgroundWorkflowToolRun {
+            call_id: "task_0".into(),
+            tool_name: "worker".into(),
+            origin: WorkflowToolRunOrigin {
+                turn_id: "turn-1".into(),
+                step_index: 0,
+                extra: Default::default(),
+            },
+            address: WorkflowToolRunAddress {
+                run_id: "task_0".into(),
+                hook_token: "task_0".into(),
+                extra: Default::default(),
+            },
+            task: WorkflowTaskPayload {
+                task_id: "task_0".into(),
+                metadata: metadata(),
+                dispatch_context: TaskAgentDispatchContext {
+                    auth: SessionAuth::default(),
+                    session_dynamic_subagent_selections: None,
+                    turn_dynamic_subagent_selections: None,
+                },
+                activity_work_identity: None,
+                cohort_id: Some("task_0".into()),
+                outcome: None,
+                extra: Default::default(),
+            },
+            extra: Default::default(),
+        };
+        let state = register_workflow_tool_run(None, entry.into()).expect("registers");
+        // `cancelAllIndexedSessionTasksStep`/`cancel_all_indexed_session_tasks` records the
+        // outcome directly on session state, independent of the queue's own notification.
+        let state = record_workflow_task_view(
+            state.as_ref(),
+            &TaskView {
+                task_id: "task_0".into(),
+                metadata: metadata(),
+                usage: None,
+                state: TaskViewState::Completed {
+                    last_output: TaskResultOutput {
+                        output_type: Default::default(),
+                        data: serde_json::json!("done"),
+                    },
+                },
+            },
+        )
+        .expect("records");
+
+        let mut queue = SessionInputQueue::new();
+        // A "held" completion notification for task_0, queued before its cohort barrier
+        // resolved.
+        queue.enqueue_delivery(terminal("task_0", "completed"));
+        queue.discard_stale_notifications(state.as_ref());
+
+        assert_eq!(queue.pending_count(), 0);
     }
 
     #[test]
