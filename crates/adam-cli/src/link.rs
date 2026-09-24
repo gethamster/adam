@@ -176,6 +176,20 @@ mod tests {
     }
 
     #[test]
+    fn creates_a_project_through_the_shared_flow_and_reports_success() {
+        let dir = agent_project();
+        let bridge = RecordingBridge::default();
+        let options = LinkOptions::default();
+        let code = run_link_command(dir.path(), &bridge, &options, || true).unwrap();
+        assert_eq!(code, 0);
+        let links = bridge.links.lock().unwrap();
+        assert_eq!(links.len(), 1);
+        assert!(links[0].target.is_none());
+        assert!(links[0].project.is_none());
+        assert!(!links[0].non_interactive);
+    }
+
+    #[test]
     fn a_non_interactive_link_skips_the_terminal_gate() {
         let dir = agent_project();
         let bridge = RecordingBridge::default();
