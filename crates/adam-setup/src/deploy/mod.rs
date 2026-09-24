@@ -211,3 +211,39 @@ pub fn deploy_resolution_from_result(
         _ => resolution,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// eve title: "does not carry deployment metadata across project ids"
+    /// (`setup/project-resolution.test.ts`).
+    #[test]
+    fn does_not_carry_deployment_metadata_across_project_ids() {
+        let current = DeployResolution::Deployed {
+            target: DeployTargetKind::Docker,
+            name: "prj_old".to_string(),
+            production_url: "https://old-agent.example".to_string(),
+        };
+        let next = DeployResolution::Linked {
+            target: DeployTargetKind::Docker,
+            name: "prj_new".to_string(),
+        };
+        assert_eq!(merge_deploy_resolution(current, next.clone()), next);
+    }
+
+    /// eve title: "keeps prior project state when a deployment attempt
+    /// fails" (`setup/project-resolution.test.ts`).
+    #[test]
+    fn keeps_prior_project_state_when_a_deployment_attempt_fails() {
+        let resolution = DeployResolution::Deployed {
+            target: DeployTargetKind::Docker,
+            name: "prj_demo".to_string(),
+            production_url: "https://old-agent.example".to_string(),
+        };
+        assert_eq!(
+            deploy_resolution_from_result(resolution.clone(), false, None),
+            resolution
+        );
+    }
+}

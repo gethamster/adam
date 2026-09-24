@@ -214,11 +214,23 @@ pub async fn validate_gateway_api_key(
     api_key: &str,
     signal: &Signal,
 ) -> SetupResult<GatewayKeyValidation> {
+    validate_gateway_api_key_against(
+        adam_model::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL,
+        api_key,
+        signal,
+    )
+    .await
+}
+
+/// [`validate_gateway_api_key`] against an injectable base URL, so tests can
+/// point it at a `wiremock` server instead of the real AI Gateway.
+async fn validate_gateway_api_key_against(
+    base_url: &str,
+    api_key: &str,
+    signal: &Signal,
+) -> SetupResult<GatewayKeyValidation> {
     signal.throw_if_aborted()?;
-    let url = format!(
-        "{}/models",
-        adam_model::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL
-    );
+    let url = format!("{base_url}/models");
     let client = match reqwest::Client::builder()
         .timeout(VALIDATION_TIMEOUT)
         .build()
@@ -292,6 +304,8 @@ mod tests {
         );
     }
 
+    /// eve title: "rethrows when the caller's signal aborted (not a verdict
+    /// on the key)".
     #[tokio::test]
     async fn rethrows_when_the_caller_cancelled_before_validating() {
         let (signal, aborter) = Signal::new();
@@ -300,5 +314,58 @@ mod tests {
             .await
             .expect_err("cancelled");
         assert!(error.is_cancellation());
+    }
+
+    /// eve title: "is valid when the gateway accepts the key". eve also
+    /// asserts the AI-SDK-internal custom-fetch wrapper attaches a
+    /// `User-Agent: eve/...` header; adam calls the gateway directly through
+    /// `reqwest` with no such wrapper to test, so that half is adapted.
+    #[tokio::test]
+    async fn is_valid_when_the_gateway_accepts_the_key() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/models"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"object": "list", "data": []})),
+            )
+            .mount(&server)
+            .await;
+        let (signal, _aborter) = Signal::new();
+        let result = validate_gateway_api_key_against(&server.uri(), "sk-good", &signal)
+            .await
+            .expect("validated");
+        assert_eq!(result, GatewayKeyValidation::Valid);
+    }
+
+    /// eve title: "is invalid on an authentication rejection (401 /
+    /// authentication_error)".
+    #[tokio::test]
+    async fn is_invalid_on_an_authentication_rejection() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/models"))
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let (signal, _aborter) = Signal::new();
+        let result = validate_gateway_api_key_against(&server.uri(), "sk-bad", &signal)
+            .await
+            .expect("validated");
+        assert!(matches!(result, GatewayKeyValidation::Invalid { .. }));
+    }
+
+    /// eve title: "is inconclusive on a non-auth failure (offline, timeout)".
+    #[tokio::test]
+    async fn is_inconclusive_on_a_non_auth_failure() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let closed_addr = listener.local_addr().expect("addr");
+        drop(listener);
+        let (signal, _aborter) = Signal::new();
+        let result =
+            validate_gateway_api_key_against(&format!("http://{closed_addr}"), "sk-x", &signal)
+                .await
+                .expect("validated");
+        assert!(matches!(result, GatewayKeyValidation::Inconclusive { .. }));
     }
 }

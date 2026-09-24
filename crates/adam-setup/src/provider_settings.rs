@@ -263,6 +263,8 @@ mod tests {
         );
     }
 
+    /// eve title: "stores one normalized provider selection under .eve"
+    /// (adam's equivalent path is `.adam/provider.json`).
     #[tokio::test]
     async fn stores_one_normalized_provider_selection_under_dot_adam() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -287,6 +289,12 @@ mod tests {
         assert_eq!(read_provider_settings(dir.path()).await, None);
     }
 
+    /// eve title: "compares connection, team, and key source before deciding
+    /// whether activation is needed". Ports the key-source half exactly
+    /// (`GatewayKey`+`Secret` vs `Environment`); the eve case's team/Vercel
+    /// selection assertions (`vercel`, `vercel-cli`, `teamId`) have no adam
+    /// analogue — `ProviderSelection`/`ProviderSettings` carry no team fields
+    /// at all (see the module doc comment).
     #[tokio::test]
     async fn compares_selection_and_key_source_before_deciding_whether_activation_is_needed() {
         let dir = tempfile::tempdir().expect("tempdir");
