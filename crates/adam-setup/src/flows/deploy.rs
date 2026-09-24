@@ -3,6 +3,41 @@
 //! Interactive deployment prepares CLI access before linking or deploying.
 //! Non-interactive deployment never installs tools and never starts a browser
 //! login: an unlinked directory is refused before any effect.
+//!
+//! Ports of eve `setup/flows/deploy.test.ts`: all 8 cases are accounted for.
+//! 3 were already ported under different names (each test's doc comment
+//! quotes the eve title it ports): "blocks a local ChatGPT subscription model
+//! before Vercel effects" ↔ `tests::reports_a_local_model_before_touching_anything`;
+//! "refuses an unlinked non-interactive run before any effect" ↔
+//! `tests::refuses_an_unlinked_directory_without_a_tty`; "deploys headlessly
+//! when linked, passing the non-interactive vercel flags" ↔
+//! `tests::deploys_a_linked_directory_headlessly`. "does not deploy when
+//! login is %s" (`failed`/`unavailable`) splits: the `unavailable` half is
+//! `tests::an_unreachable_target_is_an_error` (`DeployPreflight::Unavailable`
+//! → `Err`); the `failed` half has no distinct adam preflight variant, because
+//! adam's `ToolMissing`/`LoggedOut` branches return a structured recoverable
+//! result instead of throwing — a deliberate architecture difference (adam's
+//! targets are self-hosted Docker/Fly/SSH, not a Vercel account login), not a
+//! gap. 4 new tests port the remaining cases: "deploys an already-linked
+//! project without asking anything" ↔
+//! `tests::deploys_an_already_linked_directory_interactively_without_asking_anything`;
+//! "logs in, links, and deploys from an unlinked directory" ↔
+//! `tests::logs_in_links_and_deploys_from_an_unlinked_directory`; "cancels
+//! before project selection when Vercel login is cancelled" ↔
+//! `tests::cancels_before_provisioning_when_the_cli_install_is_cancelled`
+//! (adam has no separate Vercel login step, so the closest equivalent
+//! cancellation point is the CLI install that stands in for it); "installs
+//! the missing CLI and logs in before deploying an already-linked project" ↔
+//! `tests::installs_the_missing_cli_and_deploys_an_already_linked_project`.
+//! The last two needed [`DeployFlowDeps::install_cli`], a seam threaded into
+//! the flow's one [`run_install_cli_flow`] call (previously hardcoded to real
+//! defaults with no signal), which also fixed a bug: a caller's cancellation
+//! signal was never forwarded into the CLI-install sub-flow, so it could never
+//! observe an abort. eve re-runs its login flow after a successful CLI
+//! install; adam does not re-run `preflight` afterward, which is fine because
+//! `run_install_cli_flow`'s own re-probe after install already confirms the
+//! binary now resolves, subsuming eve's re-check (adam has no separate
+//! account-login step for it to re-verify).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,7 +62,9 @@ use crate::step::{AnySetupBox, Signal, erase};
 use crate::{SetupError, SetupResult};
 
 use super::in_project::{in_project_setup_state_with, prompter_sink};
-use super::install_cli::{InstallCliOptions, InstallCliResult, run_install_cli_flow};
+use super::install_cli::{
+    InstallCliDeps, InstallCliOptions, InstallCliResult, run_install_cli_flow,
+};
 
 /// How the flow ended (eve `DeployFlowResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +104,9 @@ pub struct DeployFlowDeps {
     pub resolve_provisioning: ResolveProvisioningDeps,
     pub link_project: LinkProjectDeps,
     pub deploy_project: DeployProjectDeps,
+    /// Injected for the CLI-install sub-flow the `ToolMissing { tool: "adam" }`
+    /// branch runs, so tests can drive it deterministically.
+    pub install_cli: InstallCliDeps,
 }
 
 impl std::fmt::Debug for DeployFlowDeps {
@@ -112,6 +152,7 @@ impl Default for DeployFlowDeps {
             resolve_provisioning: ResolveProvisioningDeps::default(),
             link_project: LinkProjectDeps::default(),
             deploy_project: DeployProjectDeps::default(),
+            install_cli: InstallCliDeps::default(),
         }
     }
 }
@@ -190,11 +231,11 @@ pub async fn run_deploy_flow(options: DeployFlowOptions) -> SetupResult<DeployFl
         match (deps.preflight)(target, app_root.clone()).await {
             DeployPreflight::Ready => {}
             DeployPreflight::ToolMissing { tool, command } if tool == "adam" => {
-                let install = run_install_cli_flow(InstallCliOptions::new(
-                    app_root.clone(),
-                    Arc::clone(&prompter),
-                ))
-                .await?;
+                let mut install_options =
+                    InstallCliOptions::new(app_root.clone(), Arc::clone(&prompter))
+                        .with_deps(deps.install_cli.clone());
+                install_options.signal = signal.clone();
+                let install = run_install_cli_flow(install_options).await?;
                 if install == InstallCliResult::Cancelled {
                     return Ok(DeployFlowResult::Cancelled);
                 }
@@ -331,6 +372,7 @@ mod tests {
         dir
     }
 
+    /// "refuses an unlinked non-interactive run before any effect"
     #[tokio::test]
     async fn refuses_an_unlinked_directory_without_a_tty() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -347,6 +389,7 @@ mod tests {
         assert_eq!(result, DeployFlowResult::NeedsLink);
     }
 
+    /// "blocks a local ChatGPT subscription model before Vercel effects"
     #[tokio::test]
     async fn reports_a_local_model_before_touching_anything() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -363,6 +406,7 @@ mod tests {
         assert_eq!(result, DeployFlowResult::LocalModel);
     }
 
+    /// "deploys headlessly when linked, passing the non-interactive vercel flags"
     #[tokio::test]
     async fn deploys_a_linked_directory_headlessly() {
         let dir = linked_dir();
@@ -424,6 +468,9 @@ mod tests {
         );
     }
 
+    /// "does not deploy when login is unavailable" (half of "does not deploy
+    /// when login is %s"; the `failed` half has no distinct adam preflight
+    /// variant — see this module's doc comment)
     #[tokio::test]
     async fn an_unreachable_target_is_an_error() {
         let dir = linked_dir();
@@ -448,5 +495,226 @@ mod tests {
         .await
         .expect_err("unreachable");
         assert!(error.to_string().contains("no host"));
+    }
+
+    /// "deploys an already-linked project without asking anything"
+    #[tokio::test]
+    async fn deploys_an_already_linked_directory_interactively_without_asking_anything() {
+        let dir = linked_dir();
+        let result = run_deploy_flow(
+            DeployFlowOptions::new(dir.path(), Arc::new(HeadlessPrompter::stdout()))
+                .interactive(true)
+                .with_deps(flow_deps(
+                    DeployResolution::Linked {
+                        target: DeployTargetKind::Docker,
+                        name: "agent".to_string(),
+                    },
+                    DeployOutcome {
+                        deployed: true,
+                        production_url: Some("https://agent.example".to_string()),
+                        detail: None,
+                    },
+                )),
+        )
+        .await
+        .expect("flow");
+        assert_eq!(
+            result,
+            DeployFlowResult::Deployed {
+                production_url: Some("https://agent.example".to_string())
+            }
+        );
+    }
+
+    /// A prompter that always answers a question's own recommended value
+    /// (mirrors [`crate::ask`]'s prefill: [`Prompter::text`] returns
+    /// `default_value`, [`Prompter::select`] returns `initial_value`), so an
+    /// unlinked target's driver questions (e.g. Docker's image tag and port)
+    /// resolve deterministically without scripting an answer per question.
+    #[derive(Default)]
+    struct RecommendedPrompter {
+        log: RecordingLog,
+    }
+
+    #[derive(Default)]
+    struct RecordingLog;
+
+    impl crate::prompter::PrompterLog for RecordingLog {
+        fn message(&self, _text: &str) {}
+        fn info(&self, _text: &str) {}
+        fn success(&self, _text: &str) {}
+        fn warning(&self, _text: &str) {}
+        fn error(&self, _text: &str) {}
+        fn command_output(&self, _text: &str) {}
+    }
+
+    #[async_trait::async_trait]
+    impl Prompter for RecommendedPrompter {
+        async fn text(&self, opts: crate::prompter::TextOptions) -> SetupResult<String> {
+            Ok(opts.default_value.unwrap_or_default())
+        }
+
+        async fn password(&self, _opts: crate::prompter::PasswordOptions) -> SetupResult<String> {
+            Ok(String::new())
+        }
+
+        async fn select(&self, opts: crate::prompter::SingleSelectOptions) -> SetupResult<String> {
+            Ok(opts.initial_value.unwrap_or_default())
+        }
+
+        async fn select_many(
+            &self,
+            _opts: crate::prompter::MultiSelectOptions,
+        ) -> SetupResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn note(&self, _message: &str, _title: Option<&str>, _tone: crate::prompter::NoteTone) {}
+        fn intro(&self, _title: &str, _subtitle: Option<&str>) {}
+        fn outro(&self, _message: &str) {}
+
+        fn log(&self) -> &dyn crate::prompter::PrompterLog {
+            &self.log
+        }
+    }
+
+    /// "logs in, links, and deploys from an unlinked directory"
+    #[tokio::test]
+    async fn logs_in_links_and_deploys_from_an_unlinked_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let production_url = "https://agent.example".to_string();
+        let deps = flow_deps(
+            DeployResolution::Unresolved,
+            DeployOutcome {
+                deployed: true,
+                production_url: Some(production_url.clone()),
+                detail: None,
+            },
+        );
+        let result = run_deploy_flow(
+            DeployFlowOptions::new(dir.path(), Arc::new(RecommendedPrompter::default()))
+                .interactive(true)
+                .with_deps(deps),
+        )
+        .await
+        .expect("flow");
+        assert_eq!(
+            result,
+            DeployFlowResult::Deployed {
+                production_url: Some(production_url)
+            }
+        );
+        let link = crate::deploy::read_deploy_link(dir.path())
+            .expect("read link")
+            .expect("linked");
+        assert_eq!(link.target, DeployTargetKind::Docker);
+    }
+
+    /// "cancels before project selection when Vercel login is cancelled"
+    /// (adam has no separate Vercel login step; the closest equivalent
+    /// cancellation point is the CLI install that stands in for it — see this
+    /// module's doc comment)
+    #[tokio::test]
+    async fn cancels_before_provisioning_when_the_cli_install_is_cancelled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (signal, aborter) = Signal::new();
+        let mut deps = flow_deps(DeployResolution::Unresolved, DeployOutcome::default());
+        deps.preflight = Arc::new(|_kind, _root| {
+            Box::pin(async {
+                DeployPreflight::ToolMissing {
+                    tool: "adam".to_string(),
+                    command: "cargo install adam-cli --locked".to_string(),
+                }
+            })
+        });
+        deps.install_cli = InstallCliDeps {
+            probe: Arc::new(|| Box::pin(async { false })),
+            install: Arc::new(move |_root, _upgrade| {
+                let aborter = aborter.clone();
+                Box::pin(async move {
+                    aborter.abort();
+                    (false, Vec::new())
+                })
+            }),
+        };
+        // Never invoked: the flow must return `Cancelled` before it builds
+        // the provisioning/link/deploy box chain.
+        deps.resolve_provisioning = ResolveProvisioningDeps {
+            detect_deploy_resolution: Arc::new(|_root| {
+                panic!("resolve_provisioning must not run once the CLI install is cancelled")
+            }),
+            target_ready: Arc::new(|_kind, _root| {
+                panic!("resolve_provisioning must not run once the CLI install is cancelled")
+            }),
+        };
+        deps.link_project = LinkProjectDeps {
+            write_deploy_link: Arc::new(|_root, _link| {
+                panic!("link_project must not run once the CLI install is cancelled")
+            }),
+            detect_deploy_resolution: Arc::new(|_root| {
+                panic!("link_project must not run once the CLI install is cancelled")
+            }),
+        };
+        deps.deploy_project = DeployProjectDeps {
+            deploy: Arc::new(|_link, _root, _headless| {
+                panic!("deploy_project must not run once the CLI install is cancelled")
+            }),
+            ..deps.deploy_project.clone()
+        };
+
+        let mut options = DeployFlowOptions::new(dir.path(), Arc::new(HeadlessPrompter::stdout()))
+            .interactive(true)
+            .with_deps(deps);
+        options.signal = signal;
+        let result = run_deploy_flow(options).await.expect("flow");
+        assert_eq!(result, DeployFlowResult::Cancelled);
+    }
+
+    /// "installs the missing CLI and logs in before deploying an already-linked project"
+    #[tokio::test]
+    async fn installs_the_missing_cli_and_deploys_an_already_linked_project() {
+        let dir = linked_dir();
+        let production_url = "https://agent.example".to_string();
+        let mut deps = flow_deps(
+            DeployResolution::Linked {
+                target: DeployTargetKind::Docker,
+                name: "agent".to_string(),
+            },
+            DeployOutcome {
+                deployed: true,
+                production_url: Some(production_url.clone()),
+                detail: None,
+            },
+        );
+        deps.preflight = Arc::new(|_kind, _root| {
+            Box::pin(async {
+                DeployPreflight::ToolMissing {
+                    tool: "adam".to_string(),
+                    command: "cargo install adam-cli --locked".to_string(),
+                }
+            })
+        });
+        let probes = Arc::new(std::sync::Mutex::new(vec![false, true].into_iter()));
+        deps.install_cli = InstallCliDeps {
+            probe: Arc::new(move || {
+                let next = probes.lock().expect("lock").next().unwrap_or(true);
+                Box::pin(async move { next })
+            }),
+            install: Arc::new(|_root, _upgrade| Box::pin(async { (true, Vec::new()) })),
+        };
+
+        let result = run_deploy_flow(
+            DeployFlowOptions::new(dir.path(), Arc::new(HeadlessPrompter::stdout()))
+                .interactive(true)
+                .with_deps(deps),
+        )
+        .await
+        .expect("flow");
+        assert_eq!(
+            result,
+            DeployFlowResult::Deployed {
+                production_url: Some(production_url)
+            }
+        );
     }
 }
