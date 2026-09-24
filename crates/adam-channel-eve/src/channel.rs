@@ -6,7 +6,7 @@ use adam_channel::audience::AudienceContext;
 use adam_channel::compiled_channel::Channel;
 use adam_channel::define_channel::{ChannelDefinition, define_channel};
 use adam_channel::forwarded_principal::{
-    ResolveForwardedPrincipalInput, resolve_forwarded_principal,
+    ForwardedAssertion, ResolveForwardedPrincipalInput, resolve_forwarded_principal,
 };
 use adam_channel::http::{
     ChannelRequest, ChannelResponse, Outcome, json_error, json_error_with_id,
@@ -268,7 +268,7 @@ async fn create_session_route(
             } else {
                 let mut accepted = forwarded.accepted();
                 if !accepted && let Some(trusted) = &input.trusted_forwarders {
-                    match trusted(&auth_result).await {
+                    match trusted(&auth_result, &ForwardedAssertion { principal: None }).await {
                         Ok(value) => accepted = value,
                         Err(error) => {
                             let error_id = uuid::Uuid::new_v4().to_string();

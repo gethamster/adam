@@ -80,7 +80,7 @@ pub fn __adam_default() -> adam::Export {
             authenticate_observer(),
             authenticate_default_user(),
         ])
-        .trusted_forwarders(trusted_forwarders(|forwarder| async move {
+        .trusted_forwarders(trusted_forwarders(|forwarder, _assertion| async move {
             Ok(forwarder.principal_id == "router-app")
         })),
     )

@@ -23,19 +23,40 @@ pub struct ForwardedPrincipal {
     pub initiator: Option<SessionAuthContext>,
 }
 
-/// Authorizes which transport-authenticated forwarders may assert a forwarded principal.
-/// Receives the *verified* route-auth principal (who is asserting), never the forwarded
-/// identity.
-pub type TrustedForwarders =
-    Arc<dyn Fn(&SessionAuthContext) -> BoxFuture<'static, Result<bool, BoxError>> + Send + Sync>;
+/// What a forwarder asks the receiving deployment to adopt, passed to [`TrustedForwarders`] next
+/// to the verified forwarder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardedAssertion {
+    /// The session principals the forwarder asserts, present when it forwards a principal and
+    /// absent when only remote parent lineage is being trusted. Both contexts are already
+    /// stamped with [`FORWARDED_BY_ATTRIBUTE`], and `initiator` is `current` when the sender
+    /// omitted it.
+    pub principal: Option<ForwardedAssertionPrincipal>,
+}
+
+/// The stamped session principals a forwarder asserts (see [`ForwardedAssertion::principal`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardedAssertionPrincipal {
+    pub current: SessionAuthContext,
+    pub initiator: SessionAuthContext,
+}
+
+/// Authorizes a transport-authenticated forwarder to supply eve delegation context. Receives the
+/// *verified* route-auth principal (who is asserting) and the principals it asserts, so a
+/// receiver can limit each forwarder to the identities it may speak for.
+pub type TrustedForwarders = Arc<
+    dyn Fn(&SessionAuthContext, &ForwardedAssertion) -> BoxFuture<'static, Result<bool, BoxError>>
+        + Send
+        + Sync,
+>;
 
 /// Builds a [`TrustedForwarders`] from an async predicate.
 pub fn trusted_forwarders<F, Fut>(f: F) -> TrustedForwarders
 where
-    F: Fn(SessionAuthContext) -> Fut + Send + Sync + 'static,
+    F: Fn(SessionAuthContext, ForwardedAssertion) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<bool, BoxError>> + Send + 'static,
 {
-    Arc::new(move |forwarder| Box::pin(f(forwarder.clone())))
+    Arc::new(move |forwarder, assertion| Box::pin(f(forwarder.clone(), assertion.clone())))
 }
 
 /// Result of parsing the `forwardedPrincipal` body field.
@@ -85,8 +106,11 @@ pub struct ResolveForwardedPrincipalInput<'a> {
 
 /// Gates the `forwardedPrincipal` body field and resolves the effective session principals.
 /// Returns the failure response on rejection: 403 when the channel accepts no forwarded
-/// principal or the predicate refuses the forwarder, 400 on a malformed payload, 500 when the
-/// authored predicate fails. Accepted contexts are stamped with [`FORWARDED_BY_ATTRIBUTE`].
+/// principal or the predicate refuses the forwarder or what it asserts, 400 on a malformed
+/// payload, 500 when the authored predicate fails. Accepted contexts are stamped with
+/// [`FORWARDED_BY_ATTRIBUTE`] before the predicate runs, so it can restrict which identity types
+/// a trusted forwarder may speak for and a custom `onMessage` always sees the transport forwarder
+/// on the replaced principal.
 pub async fn resolve_forwarded_principal(
     input: ResolveForwardedPrincipalInput<'_>,
 ) -> Result<ResolvedForwardedPrincipal, ChannelResponse> {
@@ -107,7 +131,18 @@ pub async fn resolve_forwarded_principal(
             return Err(json_error(StatusCode::BAD_REQUEST, message));
         }
     };
-    let accepted = match trusted(input.forwarder).await {
+    let current = stamp_forwarded_by(&parsed.current, &input.forwarder.principal_id);
+    let initiator = match &parsed.initiator {
+        None => current.clone(),
+        Some(initiator) => stamp_forwarded_by(initiator, &input.forwarder.principal_id),
+    };
+    let assertion = ForwardedAssertion {
+        principal: Some(ForwardedAssertionPrincipal {
+            current: current.clone(),
+            initiator: initiator.clone(),
+        }),
+    };
+    let accepted = match trusted(input.forwarder, &assertion).await {
         Ok(accepted) => accepted,
         Err(error) => {
             let error_id = uuid::Uuid::new_v4().to_string();
@@ -130,11 +165,6 @@ pub async fn resolve_forwarded_principal(
             "Caller is not authorized to assert a forwarded principal.",
         ));
     }
-    let current = stamp_forwarded_by(&parsed.current, &input.forwarder.principal_id);
-    let initiator = match &parsed.initiator {
-        None => current.clone(),
-        Some(initiator) => stamp_forwarded_by(initiator, &input.forwarder.principal_id),
-    };
     Ok(ResolvedForwardedPrincipal::Accepted {
         auth: current,
         initiator_auth: initiator,
@@ -398,9 +428,49 @@ mod tests {
         assert_eq!(response.status, StatusCode::FORBIDDEN);
     }
 
+    /// A predicate can restrict which identity types a trusted forwarder may speak for by
+    /// inspecting `assertion.principal`, and sees it already stamped with
+    /// [`FORWARDED_BY_ATTRIBUTE`] (eve's `channel/forwarded-principal.ts` calls
+    /// `trustedForwarders` with the assertion stamped, not the raw parsed body).
+    #[tokio::test]
+    async fn predicate_sees_the_stamped_assertion_and_may_restrict_asserted_identity_types() {
+        let trusted = trusted_forwarders(|f, assertion| async move {
+            let principal = assertion.principal.expect("a principal assertion");
+            Ok(f.principal_id == "svc"
+                && principal.current.authenticator == "slack-webhook"
+                && principal.current.attributes.get(FORWARDED_BY_ATTRIBUTE)
+                    == Some(&AuthAttributeValue::One("svc".into())))
+        });
+        let payload = body(serde_json::json!({
+            "current": { "attributes": {}, "authenticator": "slack-webhook", "principalId": "U1", "principalType": "user" }
+        }));
+        let resolved = resolve_forwarded_principal(ResolveForwardedPrincipalInput {
+            trusted_forwarders: Some(&trusted),
+            forwarder: &forwarder(),
+            payload: &payload,
+        })
+        .await
+        .unwrap();
+        assert!(resolved.accepted());
+
+        // The same predicate refuses an asserted identity type it may not speak for.
+        let payload = body(serde_json::json!({
+            "current": { "attributes": {}, "authenticator": "app", "principalId": "app", "principalType": "service" }
+        }));
+        let response = resolve_forwarded_principal(ResolveForwardedPrincipalInput {
+            trusted_forwarders: Some(&trusted),
+            forwarder: &forwarder(),
+            payload: &payload,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+    }
+
     #[tokio::test]
     async fn accepts_and_stamps_forwarded_by() {
-        let trusted = trusted_forwarders(|f| async move { Ok(f.principal_id == "svc") });
+        let trusted =
+            trusted_forwarders(|f, _assertion| async move { Ok(f.principal_id == "svc") });
         let payload = body(serde_json::json!({
             "current": { "attributes": { "eve:forwarded-by": "spoofed", "team": ["a"] }, "authenticator": "slack-webhook", "principalId": "U1", "principalType": "user" }
         }));
@@ -427,7 +497,7 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_payloads_are_400_and_refusals_403() {
-        let trusted = trusted_forwarders(|_| async { Ok(false) });
+        let trusted = trusted_forwarders(|_, _| async { Ok(false) });
         let payload = body(serde_json::json!({ "current": { "authenticator": "x" }, "extra": 1 }));
         let response = resolve_forwarded_principal(ResolveForwardedPrincipalInput {
             trusted_forwarders: Some(&trusted),
