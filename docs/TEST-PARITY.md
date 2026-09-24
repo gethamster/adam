@@ -378,7 +378,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 |---|---:|---|---:|---|---|
 | `execution/activity-cohort.test.ts` | 1 | `adam-session/src/activity_cohort.rs` | 1 | ported | claude/test-port-subagents-2: the activity cohort itself was ported (adam never wrote `ActivityRootTurnIdKey`/`ActivityPendingBlockersKey`); eve's fixture callback gains the `method` adam's typed `AuthorizationCallback` requires |
 | `execution/activity-collector.test.ts` | 3 | `adam-session/src/activity_collector.rs` | 0 | partial | no case maps by name; cited adam files hold 1 tests of their own. missing: "flushes the final buffered snapshot when the activity stream closes"; "expires with a pending hook read (debouncing: %s)"; "marks only presentation revision advances as changed" |
-| `execution/activity-events.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
+| `execution/activity-events.test.ts` | 8 | `adam-session/src/session_activity_projection.rs` | 8 | ported | this branch: all 8 cases ported as direct unit tests of `project_activity_events` |
 | `execution/activity-route.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
 | `execution/activity-work.test.ts` | 4 | `adam-subagents/src/activity_work.rs` | 0 | partial | no case maps by name; cited adam files hold 3 tests of their own. missing: "derives root work from the active root turn"; "preserves immediate parent and root-turn lineage for nested work"; "keeps colon-containing root tuples distinct"; "keeps colon-containing child tuples distinct" |
 | `execution/agent-messaging.scenario.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
@@ -723,7 +723,7 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 | `internal/structural-tests/file-length.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `internal/structural-tests/runtime-boundary.test.ts` | 1 | — | 0 | missing | no adam module cites this source |
 | `internal/testing/app-harness.integration.test.ts` | 3 | — | 0 | missing | no adam module cites this source |
-| `internal/testing/events.test.ts` | 8 | — | 0 | missing | no adam module cites this source |
+| `internal/testing/events.test.ts` | 8 | `adam-test-runtime/src/lib.rs` | 8 | ported | this branch: `contains_event_sequence` and `TurnCapture::dispose` ported; UTF-8 preservation folded into the multi-turn capture test since `TurnCapture` consumes typed events rather than raw NDJSON bytes (byte framing covered by `adam_protocol::ndjson`) |
 | `internal/testing/memory-agent-source.test.ts` | 4 | `adam-discover/src/project_source.rs`, `adam-discover/tests/project_integration.rs` | 2 | partial | missing: "materializes flat layouts without an agent/ subdirectory"; "allows omitting the auto-authored package.json for 'no agent found' cases" |
 | `internal/testing/mocks/mock-skill.integration.test.ts` | 2 | — | 0 | missing | no adam module cites this source |
 | `internal/testing/mocks/mocks.test.ts` | 12 | `adam-test-runtime/src/mocks.rs`, `adam-test-runtime/src/mocks_eve_tests.rs` | 11 | ported | this branch: `mock_tool` and `mock_sandbox` ported to `adam-test-runtime`; 11 cases by name. Not portable: "rejects producer metadata outside the input response contract" (`ChannelSource::respond` takes typed `InputResponse`s, so the extra `kind` is a type error; the wire rejection is `runtime/input/types` "rejects channel-local metadata") |
