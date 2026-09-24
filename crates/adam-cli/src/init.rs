@@ -642,6 +642,7 @@ fn run_init(
         // install with a `preserve` failure policy, no git init, then the same handoff (minus
         // `--onboard`).
         println!("Adding agent...");
+        init_logger().debug("adding agent", None);
         tracker.init_step(SetupStep::Scaffold);
         let added = block_on(adam_setup::scaffold::add_agent_to_project(
             adam_setup::scaffold::AddAgentToProjectOptions {
@@ -725,6 +726,7 @@ fn run_init(
     let workspace_member = adam_setup::primitives::has_ancestor_workspace(&scaffold_destination);
 
     println!("Creating agent...");
+    init_logger().debug("creating agent", None);
     tracker.init_step(SetupStep::Scaffold);
     let scaffold_result = block_on(adam_setup::scaffold::scaffold_base_project(
         adam_setup::scaffold::ScaffoldBaseProjectOptions {
@@ -786,6 +788,7 @@ fn run_init(
     }
 
     println!("Initializing Git...");
+    init_logger().debug("initializing git repository", None);
     tracker.init_step(SetupStep::InitializeGit);
     let git_result = adam_setup::scaffold::try_initialize_git(&target);
     println!(
@@ -803,16 +806,30 @@ fn run_init(
     hand_off(&options, &target, true)
 }
 
+/// eve's `initLog` (`createLogger("init")`).
+fn init_logger() -> adam_tracing::logging::Logger {
+    adam_tracing::logging::create_logger("init")
+}
+
 /// Dependency install: eve's `runPackageManagerInstall` (`npm install`) becomes `cargo fetch`
 /// here, run through the same setup-owned subprocess machinery
 /// (`adam_setup::primitives::run_cargo_install`) with a bounded diagnostics tail
 /// (`init-install.ts`'s `createInstallDiagnostics`). On failure the diagnostics are printed to
 /// stderr and `false` is returned; the caller applies its own failure policy.
 fn install_dependencies(target: &Path) -> Result<(), SetupFailureCode> {
+    let logger = init_logger();
+    logger.debug(
+        &format!(
+            "installing dependencies with {}",
+            adam_setup::package_manager::PackageManagerKind::Cargo
+        ),
+        None,
+    );
     let diagnostics = Arc::new(std::sync::Mutex::new(
         adam_setup::primitives::InstallDiagnostics::new(),
     ));
     let diagnostics_sink = Arc::clone(&diagnostics);
+    let output_logger = logger.clone();
     let install_result = block_on(adam_setup::primitives::run_cargo_install(
         target,
         &adam_setup::primitives::RunInstallOptions {
@@ -822,6 +839,7 @@ fn install_dependencies(target: &Path) -> Result<(), SetupFailureCode> {
                         if let Ok(mut diagnostics) = diagnostics_sink.lock() {
                             diagnostics.append(&line.text);
                         }
+                        output_logger.debug(&line.text, None);
                     },
                 )),
                 non_interactive: true,
@@ -835,8 +853,10 @@ fn install_dependencies(target: &Path) -> Result<(), SetupFailureCode> {
         },
     ));
     if adam_setup::primitives::package_manager_install_succeeded(&install_result) {
+        logger.debug("dependencies installed", None);
         return Ok(());
     }
+    logger.debug("dependency installation failed", None);
     let result = diagnostics.lock().map(|d| d.result()).unwrap_or_else(|_| {
         adam_setup::primitives::InstallDiagnosticsResult {
             lines: Vec::new(),

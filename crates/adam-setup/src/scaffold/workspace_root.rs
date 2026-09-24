@@ -168,29 +168,32 @@ async fn ensure_workspace_includes_project(project_root: &Path) -> SetupResult<O
 
 /// Applies adam's `rust-version` requirement to an ancestor workspace root's
 /// manifest, only when `project_root` is a member of it (eve
-/// `patchWorkspaceRootPackageJson`).
+/// `patchWorkspaceRootPackageJson`). Returns the patched manifest's path
+/// alongside the patch result, or `None` when nothing needed to change, so a
+/// caller can report the ancestor file it touched.
 pub async fn patch_workspace_root_manifest(
     project_root: &Path,
     rust_version_requirement: Option<&str>,
-) -> SetupResult<ManifestPatchResult> {
+) -> SetupResult<(Option<PathBuf>, ManifestPatchResult)> {
     if !is_workspace_member(project_root) {
-        return Ok(ManifestPatchResult::default());
+        return Ok((None, ManifestPatchResult::default()));
     }
     let Some(workspace_root) = find_claiming_workspace_root(project_root) else {
-        return Ok(ManifestPatchResult::default());
+        return Ok((None, ManifestPatchResult::default()));
     };
     let manifest_path = workspace_root.join("Cargo.toml");
     if !path_exists_sync(&manifest_path) {
-        return Ok(ManifestPatchResult::default());
+        return Ok((None, ManifestPatchResult::default()));
     }
-    patch_cargo_manifest(
+    let result = patch_cargo_manifest(
         &manifest_path,
         &ManifestPatch {
             rust_version_requirement: rust_version_requirement.map(str::to_string),
             ..ManifestPatch::default()
         },
     )
-    .await
+    .await?;
+    Ok((result.changed.then(|| manifest_path.clone()), result))
 }
 
 /// Result of [`apply_workspace_configuration`].
@@ -219,6 +222,10 @@ pub async fn apply_workspace_configuration(
     let probe_root = std::path::absolute(&probe_root).unwrap_or(probe_root);
 
     let workspace_config_path = ensure_workspace_includes_project(&probe_root).await?;
+    // Re-checked after `ensure_workspace_includes_project`: a membership pattern it just added
+    // (or already found) means the ancestor now claims this crate, so the package-manager's own
+    // configuration step must not also detach it into its own workspace.
+    let workspace_member = is_workspace_member(&probe_root);
 
     let package_manager_result =
         get_package_manager_strategy(crate::package_manager::PackageManagerKind::Cargo)
@@ -226,6 +233,7 @@ pub async fn apply_workspace_configuration(
                 project_root,
                 &PackageManagerConfigurationOptions {
                     workspace_probe_root: Some(probe_root.clone()),
+                    workspace_member,
                 },
             )?;
 
@@ -298,6 +306,73 @@ mod tests {
         assert!(!is_workspace_member(&project));
     }
 
+    /// Regression: `apply_project_configuration` used to key its detach decision only on "an
+    /// ancestor workspace exists", not on whether it actually claims the project. So a fresh
+    /// scaffold under a workspace root whose glob *already* claimed it (`apps/*` claiming
+    /// `apps/agent`) still got a detached `[workspace]` stanza written into its own manifest,
+    /// which conflicts with the membership `ensure_workspace_includes_project` just confirmed.
+    #[tokio::test]
+    async fn a_project_already_claimed_by_the_ancestor_workspace_is_not_also_detached() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"apps/*\"]\n",
+        )
+        .expect("seed");
+        let project = root.path().join("apps/agent");
+        std::fs::create_dir_all(&project).expect("mkdir");
+        std::fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = \"agent\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("seed child");
+
+        let result = apply_workspace_configuration(&project, None, None)
+            .await
+            .expect("apply");
+        assert!(result.files_written.is_empty(), "{result:?}");
+
+        let child_text = std::fs::read_to_string(project.join("Cargo.toml")).expect("read child");
+        assert!(!child_text.contains("[workspace]"), "{child_text}");
+        let root_text = std::fs::read_to_string(root.path().join("Cargo.toml")).expect("read root");
+        assert_eq!(root_text, "[workspace]\nmembers = [\"apps/*\"]\n");
+    }
+
+    /// The unclaimed counterpart: an ancestor workspace exists but its glob does not (yet) reach
+    /// the new project, so `apply_workspace_configuration` must add a membership pattern to the
+    /// ancestor, and must not detach the child either, since it is a member as of that patch.
+    #[tokio::test]
+    async fn a_project_newly_claimed_by_a_patched_ancestor_pattern_is_not_detached() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"examples/*\"]\n",
+        )
+        .expect("seed");
+        let project = root.path().join("apps/agent");
+        std::fs::create_dir_all(&project).expect("mkdir");
+        std::fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = \"agent\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("seed child");
+
+        let result = apply_workspace_configuration(&project, None, None)
+            .await
+            .expect("apply");
+        assert_eq!(
+            result.files_written,
+            vec![root.path().join("Cargo.toml")],
+            "{result:?}"
+        );
+
+        let child_text = std::fs::read_to_string(project.join("Cargo.toml")).expect("read child");
+        assert!(!child_text.contains("[workspace]"), "{child_text}");
+        let root_text = std::fs::read_to_string(root.path().join("Cargo.toml")).expect("read root");
+        assert!(root_text.contains("apps/*"), "{root_text}");
+        assert!(is_workspace_member(&project));
+    }
+
     #[tokio::test]
     async fn ensure_workspace_includes_project_appends_a_pattern() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -340,10 +415,14 @@ mod tests {
         workspace(root.path(), &["crates/*"]);
         let project = root.path().join("crates/agent");
         std::fs::create_dir_all(&project).expect("mkdir");
-        let result = patch_workspace_root_manifest(&project, Some("1.98"))
+        let (path, result) = patch_workspace_root_manifest(&project, Some("1.98"))
             .await
             .expect("patch");
         assert!(result.changed);
+        assert_eq!(
+            path.as_deref(),
+            Some(root.path().join("Cargo.toml")).as_deref()
+        );
         let text = std::fs::read_to_string(root.path().join("Cargo.toml")).expect("read");
         assert!(text.contains("rust-version = \"1.98\""));
     }
@@ -351,9 +430,10 @@ mod tests {
     #[tokio::test]
     async fn patch_workspace_root_manifest_no_op_for_a_non_member() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let result = patch_workspace_root_manifest(dir.path(), Some("1.98"))
+        let (path, result) = patch_workspace_root_manifest(dir.path(), Some("1.98"))
             .await
             .expect("patch");
         assert!(!result.changed);
+        assert!(path.is_none());
     }
 }
