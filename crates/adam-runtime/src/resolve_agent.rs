@@ -335,3 +335,92 @@ pub fn create_resolved_agent_config(config: &CompiledAgentDefinition) -> Resolve
         model,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `runtime/resolve-connection.test.ts`.
+
+    use std::sync::Arc;
+
+    use adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID;
+    use adam_compiler::module_map::CompiledModuleNodeScope;
+    use adam_compiler::namespace::ModuleNamespace;
+    use adam_definitions::connection::{
+        ConnectionAuthDefinition, ConnectionDefinition, ConnectionProtocol,
+        ConnectionToolCallDefinition, HeadersDefinition, McpClientConnectionDefinition,
+        ProvidedArgumentValue,
+    };
+    use adam_definitions::source_ref::ModuleSourceKind;
+    use indexmap::IndexMap;
+
+    use super::*;
+
+    fn module_map(source_id: &str, export: Export) -> CompiledModuleMap {
+        CompiledModuleMap {
+            nodes: IndexMap::from([(
+                ROOT_COMPILED_AGENT_NODE_ID.to_string(),
+                CompiledModuleNodeScope {
+                    modules: IndexMap::from([(
+                        source_id.to_string(),
+                        ModuleNamespace::default_export(export),
+                    )]),
+                },
+            )]),
+        }
+    }
+
+    /// eve reattaches the live authored `auth`, `headers`, and `toolCall` callbacks by reference
+    /// so a request-time resolver (which needs the calling session) is never invoked at resolve
+    /// time. adam's tool/connection definitions already carry their live closures inline (there
+    /// is no separate compiled/live split), so resolution preserving the same `Arc` is the direct
+    /// analog: the resolved connection is the export's own definition, untouched.
+    #[test]
+    fn preserves_live_mcp_callbacks_for_request_time_resolution() {
+        let auth: ConnectionAuthDefinition = ConnectionAuthDefinition::Resolver(Arc::new(|_ctx| {
+            Box::pin(async { Err("unused".into()) })
+        }));
+        let headers = HeadersDefinition::Resolver(Arc::new(|_ctx| {
+            Box::pin(async { Ok(Default::default()) })
+        }));
+        let tool_call = ConnectionToolCallDefinition {
+            provided_arguments: Some(std::collections::BTreeMap::from([(
+                "meta".to_string(),
+                ProvidedArgumentValue::Resolver(Arc::new(|_ctx| {
+                    Box::pin(async { Ok(serde_json::json!({})) })
+                })),
+            )])),
+        };
+        let connection = Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
+            url: "https://warehouse.example.com/mcp".into(),
+            protocol_version_discovery: None,
+            description: "Tenant warehouse".into(),
+            auth: Some(auth),
+            instance_key: None,
+            approval: None,
+            headers: Some(headers),
+            tool_call: Some(tool_call),
+            tools: None,
+        }));
+
+        let definition = CompiledConnectionDefinition {
+            connection_name: "warehouse".into(),
+            export_name: None,
+            logical_path: "connections/warehouse.ts".into(),
+            source_id: "connections/warehouse".into(),
+            source_kind: ModuleSourceKind,
+            description: "Tenant warehouse".into(),
+            protocol: ConnectionProtocol::Mcp,
+            url: "https://warehouse.example.com/mcp".into(),
+            vercel_connect: None,
+        };
+        let module_map = module_map(
+            &definition.source_id,
+            Export::Connection(Arc::clone(&connection)),
+        );
+
+        let resolved = resolve_connection_definition(&definition, &module_map, None)
+            .expect("resolves the connection");
+
+        assert!(Arc::ptr_eq(&resolved.definition, &connection));
+    }
+}

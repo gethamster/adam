@@ -1,8 +1,24 @@
-//! eve `execution/session/turn-step.test.ts` (`describe("runProxySubagentEventStep")`).
+//! eve `execution/session/turn-step.test.ts` (`describe("runProxySubagentEventStep")`),
+//! `subagents/auth-proxy.integration.test.ts` (`describe("subagent authorization proxy")`), and
+//! `subagents/hitl-proxy.integration.test.ts` (`describe("subagent HITL proxy → Slack-style
+//! text-approve regression (Finding #1)")`).
 //!
 //! eve's step deserializes the context against a mocked bundle; here the context is handed to
 //! [`proxy_subagent_event`] already hydrated, with a real minimal compiled bundle, and the
 //! session stream is a real run stream on a `MemoryStore`.
+//!
+//! eve splits `emitProxiedInputRequest` (adapter emission + mode-gated epilogue) out of
+//! `runProxySubagentEventStep` (context (de)serialization); `proxy_subagent_event` collapses both
+//! into one function, so `turn-step.test.ts`'s
+//! "persists adapter-state mutations from the input.requested handler onto the returned
+//! serializedContext" below already exercises the same mode-gated persistence
+//! `hitl-proxy.integration.test.ts`'s "persists adapter-state mutations across a
+//! serialize/deserialize boundary so text replies resolve against the cached batch" checks at
+//! eve's lower layer; that eve case's cached-batch text-reply resolution is exercised separately
+//! by `hitl_proxy::tests` (`routeDeliverPayload`) and `adam_harness::proxy_input_requests::tests`
+//! (multi-child upsert), which is also where
+//! `hitl-proxy.integration.test.ts`'s "proxies two descendants' HITL batches through the parent
+//! and routes each response back to the matching child" lands.
 
 use super::*;
 use adam_channel::adapter::{AdapterBehavior, ChannelAdapter};
@@ -11,7 +27,11 @@ use adam_channel::{BoxError, BoxFuture};
 use adam_context::keys::{
     AUTH_KEY, CONTINUATION_HOOK_TOKENS_KEY, SESSION_ID_KEY, SESSION_TRACE_SEED_KEY,
 };
-use adam_protocol::JsonValue;
+use adam_protocol::{
+    ApprovalCandidateData, ApprovalCandidateOutcome, ApprovalSettledData, ApprovalSettledOutcome,
+    AuthorizationCompletedData, AuthorizationOutcome, AuthorizationRequiredData,
+    ConnectionAuthorizationChallenge, JsonValue, SubagentAuthorizationEventHookPayload,
+};
 use adam_runtime::runtime_context_keys::CHANNEL_KEY;
 use adam_session::durable_session_store::create_durable_session_state;
 use adam_workflow::{MemoryStore, WorldStore};
@@ -107,6 +127,35 @@ async fn context_for(
         );
     }
     ctx.set(&CONTINUATION_TOKEN_KEY, "http:proxy-test".to_string());
+    ctx.set(&MODE_KEY, RunMode::Conversation);
+    ctx.set(&SESSION_ID_KEY, "parent-session".to_string());
+    ctx
+}
+
+/// eve's `rehydrateContext`: rebuilds the context a later step would deserialize, carrying
+/// forward the channel adapter's persisted state and the continuation token a prior handler
+/// selected. Direct construction (rather than a real serialize/deserialize round trip) sidesteps
+/// the bundled-compiled-artifacts scope the generic `BUNDLE_KEY` codec needs, which is unrelated
+/// to what this test exercises.
+async fn context_continuing(
+    behavior: Arc<dyn AdapterBehavior>,
+    state: JsonValue,
+    continuation_token: &str,
+) -> ContextContainer {
+    let bundle = crate::test_support::bundle_with(None, None, Default::default()).await;
+    let mut ctx = ContextContainer::new();
+    ctx.set(&AUTH_KEY, None);
+    ctx.set(&BUNDLE_KEY, bundle);
+    ctx.set(
+        &CHANNEL_KEY,
+        ChannelAdapter {
+            kind: "thread-context".into(),
+            state: state.as_object().cloned(),
+            behavior,
+            activity_presentation: None,
+        },
+    );
+    ctx.set(&CONTINUATION_TOKEN_KEY, continuation_token.to_string());
     ctx.set(&MODE_KEY, RunMode::Conversation);
     ctx.set(&SESSION_ID_KEY, "parent-session".to_string());
     ctx
@@ -247,5 +296,268 @@ async fn returns_every_continuation_address_claimed_by_the_input_requested_handl
     assert_eq!(
         serialized[CONTINUATION_HOOK_TOKENS_KEY.name()],
         json!(["http:proxy-test", "http:proxy-first", "http:proxy-second"])
+    );
+}
+
+/// eve: "in task mode, skips the `turn.completed` + `session.waiting` boundary so scheduled
+/// chains do not fake a wait".
+#[tokio::test]
+async fn in_task_mode_skips_the_turn_completed_session_waiting_boundary() {
+    let store = Arc::new(MemoryStore::new());
+    let mut ctx = context_for(Arc::new(Caching), false).await;
+    ctx.set(&MODE_KEY, RunMode::Task);
+    proxy_subagent_event(
+        ctx,
+        &parent_state(),
+        RunWritable::new(store.clone(), "parent-session".into(), None),
+        &hook_payload(),
+        None,
+        None,
+        true,
+    )
+    .await
+    .expect("proxied");
+    // Scheduled-task roots must not emit `session.waiting`: a proxied HITL there signals an
+    // impending `SUBAGENT_EXECUTION_FAILED`, not a client-facing park.
+    assert_eq!(event_types(&store).await, vec!["input.requested"]);
+}
+
+// -- `subagents/auth-proxy.integration.test.ts` (`describe("subagent authorization proxy")`) --
+
+/// eve's authorizationAdapter: caches the pending authorization name and aliases the
+/// continuation on `authorization.required`; records the settled outcome on
+/// `authorization.completed`.
+struct AuthorizingAliasing;
+
+impl AdapterBehavior for AuthorizingAliasing {
+    fn event_types(&self) -> Vec<&'static str> {
+        vec!["authorization.required", "authorization.completed"]
+    }
+    fn on_event<'a>(
+        &'a self,
+        event: &'a StreamEventBody,
+        ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move {
+            match event {
+                StreamEventBody::AuthorizationRequired(data) => {
+                    ctx.state
+                        .lock()
+                        .insert("pendingName".into(), json!(data.name));
+                    ctx.session
+                        .continuation()
+                        .expect("a continuation")
+                        .alias("auth-thread")?;
+                }
+                StreamEventBody::AuthorizationCompleted(data) => {
+                    let mut state = ctx.state.lock();
+                    state.remove("pendingName");
+                    state.insert("outcome".into(), json!(data.outcome));
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+}
+
+fn authorization_hook_payload(event: adam_protocol::SubagentAuthorizationEvent) -> HookPayload {
+    HookPayload::SubagentAuthorizationEvent(SubagentAuthorizationEventHookPayload {
+        call_id: "call-child".into(),
+        child_session_id: "child-session".into(),
+        event,
+        kind: Default::default(),
+        subagent_name: "researcher".into(),
+    })
+}
+
+async fn event_types(store: &Arc<MemoryStore>) -> Vec<String> {
+    let mut types = Vec::new();
+    for stream in store.list_streams("parent-session").await.expect("streams") {
+        let chunks = store
+            .stream_chunks("parent-session", &stream, 0, 10_000)
+            .await
+            .expect("chunks");
+        for chunk in chunks.chunks {
+            for line in String::from_utf8_lossy(&chunk).lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let value: JsonValue = serde_json::from_str(line).expect("event json");
+                types.push(value["type"].as_str().expect("type field").to_string());
+            }
+        }
+    }
+    types
+}
+
+/// eve: "preserves approval candidate and settlement events".
+#[tokio::test]
+async fn preserves_approval_candidate_and_settlement_events() {
+    let store = Arc::new(MemoryStore::new());
+    let candidate = authorization_hook_payload(
+        adam_protocol::SubagentAuthorizationEvent::ApprovalCandidate(ApprovalCandidateData {
+            candidate_id: "candidate-1".into(),
+            outcome: ApprovalCandidateOutcome::Pending,
+            request_id: "approval-1".into(),
+            responder_principal_id: "slack:T1:U1".into(),
+            reason: None,
+            sequence: 0,
+            step_index: 1,
+            turn_id: "child-turn".into(),
+        }),
+    );
+    let settled = authorization_hook_payload(
+        adam_protocol::SubagentAuthorizationEvent::ApprovalSettled(ApprovalSettledData {
+            outcome: ApprovalSettledOutcome::Approved,
+            request_id: "approval-1".into(),
+            responder_principal_id: "slack:T1:U1".into(),
+            sequence: 0,
+            step_index: 2,
+            turn_id: "child-turn".into(),
+        }),
+    );
+
+    proxy_subagent_event(
+        context_for(Arc::new(Aliasing), false).await,
+        &parent_state(),
+        RunWritable::new(store.clone(), "parent-session".into(), None),
+        &candidate,
+        None,
+        None,
+        false,
+    )
+    .await
+    .expect("candidate proxied");
+    proxy_subagent_event(
+        context_for(Arc::new(Aliasing), false).await,
+        &parent_state(),
+        RunWritable::new(store.clone(), "parent-session".into(), None),
+        &settled,
+        None,
+        None,
+        false,
+    )
+    .await
+    .expect("settled proxied");
+
+    // Neither event is `authorization.required`/`authorization.completed`, so neither gets the
+    // `turn.completed` + `session.waiting` epilogue pair eve reserves for those two.
+    assert_eq!(
+        event_types(&store).await,
+        vec!["approval.candidate", "approval.settled"]
+    );
+}
+
+/// eve: "preserves required/completed events as standalone parent turns".
+#[tokio::test]
+async fn preserves_required_completed_events_as_standalone_parent_turns() {
+    let store = Arc::new(MemoryStore::new());
+    let required = authorization_hook_payload(
+        adam_protocol::SubagentAuthorizationEvent::AuthorizationRequired(
+            AuthorizationRequiredData {
+                description: "Authorization required for linear".into(),
+                name: "linear".into(),
+                sequence: 0,
+                step_index: 1,
+                turn_id: "child-turn".into(),
+                attempt_id: None,
+                authorization: Some(ConnectionAuthorizationChallenge {
+                    url: Some("https://idp.example/authorize".into()),
+                    user_code: None,
+                    expires_at: None,
+                    instructions: Some("Sign in to continue.".into()),
+                    display_name: Some("Linear".into()),
+                }),
+                candidate_id: None,
+                webhook_url: Some(
+                    "https://eve.example/connections/linear/callback/child-session%3Aauth".into(),
+                ),
+            },
+        ),
+    );
+
+    let required_transition = proxy_subagent_event(
+        context_for(Arc::new(AuthorizingAliasing), false).await,
+        &parent_state(),
+        RunWritable::new(store.clone(), "parent-session".into(), None),
+        &required,
+        None,
+        None,
+        false,
+    )
+    .await
+    .expect("required proxied");
+
+    let required_session_state = required_transition
+        .session_state
+        .expect("session state advances");
+    assert_eq!(
+        required_session_state.continuation_token,
+        "http:auth-thread"
+    );
+    let serialized_required = required_transition
+        .serialized_context
+        .expect("serialized context");
+    assert_eq!(
+        serialized_required[CONTINUATION_TOKEN_KEY.name()],
+        json!("http:auth-thread")
+    );
+    assert_eq!(
+        serialized_required[CHANNEL_KEY.name()],
+        json!({ "kind": "thread-context", "state": { "pendingName": "linear" } })
+    );
+
+    let completed = authorization_hook_payload(
+        adam_protocol::SubagentAuthorizationEvent::AuthorizationCompleted(
+            AuthorizationCompletedData {
+                name: "linear".into(),
+                outcome: AuthorizationOutcome::Authorized,
+                sequence: 0,
+                step_index: 2,
+                turn_id: "child-turn".into(),
+                attempt_id: None,
+                authorization: None,
+                candidate_id: None,
+                reason: None,
+            },
+        ),
+    );
+    let rehydrated_ctx = context_continuing(
+        Arc::new(AuthorizingAliasing),
+        serialized_required[CHANNEL_KEY.name()]["state"].clone(),
+        "http:auth-thread",
+    )
+    .await;
+    let completed_transition = proxy_subagent_event(
+        rehydrated_ctx,
+        &required_session_state,
+        RunWritable::new(store.clone(), "parent-session".into(), None),
+        &completed,
+        None,
+        None,
+        false,
+    )
+    .await
+    .expect("completed proxied");
+
+    let serialized_completed = completed_transition
+        .serialized_context
+        .expect("serialized context");
+    assert_eq!(
+        serialized_completed[CHANNEL_KEY.name()],
+        json!({ "kind": "thread-context", "state": { "outcome": "authorized" } })
+    );
+
+    assert_eq!(
+        event_types(&store).await,
+        vec![
+            "authorization.required",
+            "turn.completed",
+            "session.waiting",
+            "authorization.completed",
+            "turn.completed",
+            "session.waiting",
+        ]
     );
 }

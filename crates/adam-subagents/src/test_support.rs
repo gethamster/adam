@@ -30,6 +30,8 @@ pub(crate) struct RecordingRuntime {
     pub dispatched: Mutex<Vec<String>>,
     /// Session ids whose `dispatch_session` fails.
     pub failing: Mutex<Vec<String>>,
+    /// Session ids whose `send` command reports `session_not_active` instead of `accepted`.
+    pub session_not_active: Mutex<HashSet<String>>,
     /// Every `send` command `dispatch_session` accepted, with its session id.
     pub sent: Mutex<Vec<(String, SessionCommand)>>,
     /// Session ids whose cancel always answers `no_active_turn`, never `accepted`.
@@ -78,6 +80,18 @@ impl Runtime for RecordingRuntime {
                     .lock()
                     .expect("not poisoned")
                     .push((session_id.to_string(), command));
+                if self
+                    .session_not_active
+                    .lock()
+                    .expect("not poisoned")
+                    .contains(session_id)
+                {
+                    return Ok(SessionCommandResult::Send(
+                        adam_protocol::SessionSendCommandResult::SessionNotActive {
+                            retryable: None,
+                        },
+                    ));
+                }
                 Ok(SessionCommandResult::Send(
                     adam_protocol::SessionSendCommandResult::Accepted {
                         session_id: session_id.to_string(),
@@ -157,6 +171,7 @@ impl RecordingRuntimes {
                 created: Mutex::new(Vec::new()),
                 dispatched: Mutex::new(Vec::new()),
                 failing: Mutex::new(Vec::new()),
+                session_not_active: Mutex::new(HashSet::new()),
                 sent: Mutex::new(Vec::new()),
                 always_no_active_turn: Mutex::new(HashSet::new()),
                 no_active_turn_then_accepted: Mutex::new(HashMap::new()),
