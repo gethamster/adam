@@ -111,6 +111,23 @@ fn resume() -> OwnerAgentDispatchPlanEntry {
     }
 }
 
+fn resume_with_call_id(call_id: &str) -> OwnerAgentDispatchPlanEntry {
+    OwnerAgentDispatchPlanEntry::Resume {
+        action: serde_json::from_value(json!({
+            "callId": call_id,
+            "description": "Research",
+            "input": { "message": "Find it" },
+            "kind": "subagent-call",
+            "name": "research",
+            "nodeId": "subagents/research",
+            "subagentName": "research",
+        }))
+        .unwrap(),
+        agent_id: "agent-1".into(),
+        dynamic_remote_agent: None,
+    }
+}
+
 fn start_local() -> OwnerAgentDispatchPlanEntry {
     OwnerAgentDispatchPlanEntry::Start {
         target: SubagentStartTarget::Local {
@@ -321,6 +338,105 @@ async fn reuses_one_handle_across_blocking_invocations_with_the_same_agent_id() 
         .await;
     let (agent_id, _) = dispatched(second);
     assert_eq!(agent_id, "agent-1");
+    let sent = dispatch.sent();
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|(session_id, _)| session_id == "child"));
+}
+
+/// eve: "settles each invocation once and ignores an old result after the handle is reused".
+/// Drives two full dispatch/settle cycles against the same reusable handle: each cycle's
+/// invocation gets its own `callId`, the handle returns to `available` on a parked settlement so
+/// the next cycle claims the same underlying handle, a stale settlement replayed against the
+/// reused claim never applies, and session usage accumulates across both cycles.
+#[tokio::test]
+async fn settles_each_invocation_once_and_ignores_a_stale_result_after_the_handle_is_reused() {
+    let dispatch = Dispatch::new();
+    let mut session_state = session(vec![available()], vec![]);
+    let mut previous: Option<(String, SubagentChildResult)> = None;
+
+    for (index, message) in ["first", "second"].into_iter().enumerate() {
+        let call_id = format!("workflow-call:{index}");
+        let dispatched_result = dispatch
+            .run(
+                resume_with_call_id(&call_id),
+                session_state.clone(),
+                &ContextContainer::new(),
+                "workflow-run-1",
+                &format!("reply-{index}"),
+                None,
+                None,
+            )
+            .await;
+        let (agent_id, dispatched_session) = dispatched(dispatched_result);
+        assert_eq!(agent_id, "agent-1");
+        let claimed_handles = handles(&dispatched_session);
+        assert_eq!(
+            claimed_handles.len(),
+            1,
+            "the handle is reused, not duplicated"
+        );
+        assert_eq!(claimed_handles[0]["identity"]["id"], "agent-1");
+        assert_eq!(claimed_handles[0]["ownerId"], "workflow-run-1");
+        assert_eq!(claimed_handles[0]["phase"], "claimed");
+
+        if let Some((stale_call_id, stale_result)) = previous.clone() {
+            let stale = settle_task_agent_invocation(
+                "workflow-run-1",
+                &stale_result,
+                &dispatched_session,
+                None,
+            );
+            assert!(
+                !stale.settled,
+                "a stale settlement for {stale_call_id} must not apply after the handle was reused"
+            );
+            assert_eq!(stale.session, dispatched_session);
+        }
+
+        let result: SubagentChildResult = serde_json::from_value(json!({
+            "callId": call_id,
+            "kind": "subagent-result",
+            "origin": "child",
+            "outcome": {
+                "kind": "parked",
+                "result": { "kind": "succeeded", "output": message },
+                "usageDelta": { "cacheReadTokens": 0, "cacheWriteTokens": 0, "inputTokens": 2, "outputTokens": 3 },
+            },
+            "output": message,
+            "subagentName": "research",
+        }))
+        .unwrap();
+        let settled =
+            settle_task_agent_invocation("workflow-run-1", &result, &dispatched_session, None);
+        assert!(settled.settled);
+        match settled.completion.clone().expect("completion") {
+            StreamEventBody::SubagentCompleted(data) => {
+                assert_eq!(data.call_id, call_id);
+                assert_eq!(data.subagent_name, "research");
+                assert_eq!(data.output, message);
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+
+        // Replaying the same settlement once the handle already released is a no-op.
+        let duplicate =
+            settle_task_agent_invocation("workflow-run-1", &result, &settled.session, None);
+        assert!(!duplicate.settled);
+        assert_eq!(duplicate.session, settled.session);
+
+        let usage = adam_harness::turn_tag_state::get_session_token_usage(&settled.session);
+        assert_eq!(usage.input_tokens, 2 * (index as u64 + 1));
+        assert_eq!(usage.output_tokens, 3 * (index as u64 + 1));
+
+        let released = handles(&settled.session);
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0]["phase"], "available");
+        assert_eq!(released[0]["identity"]["id"], "agent-1");
+
+        previous = Some((call_id, result));
+        session_state = settled.session;
+    }
+
     let sent = dispatch.sent();
     assert_eq!(sent.len(), 2);
     assert!(sent.iter().all(|(session_id, _)| session_id == "child"));

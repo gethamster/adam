@@ -7,11 +7,15 @@
 //! `taskActivityObserver`), so the parent's activity tree keeps one task item for the task and
 //! its child's work.
 //!
-//! Ported: the observer a local child receives on start (with and without a parent observer) and
-//! the observer a continuation rebinds the child to. Not ported: the snapshot assertions
-//! (`reduceActivityBatch` / `projectSessionActivity`), whose session-activity reducer and
-//! projection have no adam counterpart yet; and the remote variants, which `start_remote`'s own
-//! tests cover (`taskActivityObserver ?? derived`).
+//! Ported: the observer a local or remote child receives on start (with and without a parent
+//! observer), the activity snapshot that start and settlement leave behind
+//! (`reduceActivityBatch` / `projectSessionActivity`, now available from
+//! `adam_session::session_activity` / `adam_session::session_activity_projection`), and the
+//! observer + snapshot a continuation rebinds the child to, for both a completed and a cancelled
+//! task A. The remote start path is driven directly through [`start_remote_subagent`] rather than
+//! the full task-dispatch engine the local path uses (matching the level `start_remote.rs`'s own
+//! tests already exercise it at); the remote rebind path is driven directly through
+//! [`dispatch_to_claimed_agent_address`], eve's own `dispatchToClaimedAgentAddress`.
 
 #![allow(clippy::result_large_err)]
 
@@ -29,19 +33,37 @@ use adam_definitions::agent::ModelRouting;
 use adam_definitions::source_ref::ModuleSourceRef;
 use adam_harness::handles::store::{AgentAddress, AgentHandle, AgentHandleStore, AgentIdentity};
 use adam_harness::types::HarnessSession;
-use adam_protocol::activity::{ActivityWorkIdentityV1, ActivityWorkKind};
+use adam_protocol::activity::{
+    ActivityBatchV1, ActivityEventV1, ActivityVersion1, ActivityWorkIdentityV1, ActivityWorkKind,
+    ActivityWorkPhase,
+};
 use adam_protocol::{
-    ActivityObserverConfig, GetEventStreamOptions, InternalAgentInput, JsonObject, SessionCommand,
-    SessionCommandResult, SessionSendCommandResult, StreamEvent, TaskAgentRequestDelivery,
-    TaskMetadata, UserContent, WorkflowToolAgentRequest,
+    ActivityObserverConfig, GetEventStreamOptions, InternalAgentInput, JsonObject,
+    RuntimeAgentDispatchRequest, SessionCommand, SessionCommandResult, SessionParent,
+    SessionSendCommandResult, SessionTurn, StreamEvent, TaskAgentRequestDelivery, TaskMetadata,
+    TaskView, TurnCaller, TurnReplyTo, UserContent, WorkflowToolAgentRequest,
 };
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::runtime_session::BundledCompiledArtifacts;
+use adam_runtime::subagent_registry::{RuntimeRegisteredSubagent, RuntimeSubagentRegistry};
+use adam_runtime::types::{ResolvedRuntimeDelegationNode, ResolvedRuntimeRemoteAgentNode};
 use adam_session::durable_session_store::{DurableSessionState, create_durable_session_state};
+use adam_session::session_activity::{create_activity_snapshot, reduce_activity_batch};
+use adam_session::session_activity_projection::{
+    ProjectSessionActivityInput, project_session_activity,
+};
+use adam_session::tasks::child::notify::project_task_activity;
 use adam_session::workflow_registry::register_session_workflows;
 use adam_subagents::child_runtime::SubagentTierConfig;
+use adam_subagents::handle_dispatch::{
+    AgentReplyTarget, DispatchOutcome, DispatchToClaimedAgentAddress,
+    dispatch_to_claimed_agent_address,
+};
+use adam_subagents::http::{HttpRequest, HttpResponse, HttpResult, RemoteHttp};
+use adam_subagents::invocation::SubagentParentContext;
 use adam_subagents::parent_notification::bind_turn_caller_context;
 use adam_subagents::runtime::install_subagent_runtime;
+use adam_subagents::start_remote::{StartRemoteSubagent, start_remote_subagent};
 use adam_subagents::tools::invoke_preparation::OwnerAgentDispatchPlanEntry;
 use adam_subagents::tools::invoke_step::{
     AgentInvocationDispatchResult, DispatchAgentInvocation, dispatch_agent_invocation,
@@ -56,6 +78,8 @@ use adam_workflow::{Engine, EngineConfig, MemoryStore, RunReadableOptions, Workf
 use futures::StreamExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+
+const AT: &str = "2026-01-01T00:00:00.000Z";
 
 const PARENT_SESSION_ID: &str = "parent";
 const PARENT_TOKEN: &str = "parent-token";
@@ -119,6 +143,327 @@ fn task_observer(call_id: &str, label: Option<&str>) -> ActivityObserverConfig {
         session_id: None,
         turn_id: None,
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Activity snapshot (`reduceActivityBatch` / `projectSessionActivity` / `projectTaskActivity`,
+// eve's `apply` / `project` / `taskEvents` test helpers).
+// ---------------------------------------------------------------------------------------------
+
+fn stream_event(value: serde_json::Value) -> StreamEvent {
+    serde_json::from_value(value).expect("a valid stream event")
+}
+
+/// eve's `turn(type, turnId)`.
+fn turn_stream_event(kind: &str, turn_id: &str) -> StreamEvent {
+    stream_event(json!({
+        "type": kind,
+        "data": { "sequence": 0, "turnId": turn_id },
+        "meta": { "id": format!("{kind}:{turn_id}"), "at": AT },
+    }))
+}
+
+/// eve's `tool(type, turnId)`.
+fn tool_stream_event(kind: &str, turn_id: &str) -> StreamEvent {
+    let data = match kind {
+        "actions.requested" => json!({
+            "turnId": turn_id,
+            "sequence": 1,
+            "stepIndex": 0,
+            "actions": [{ "kind": "tool-call", "callId": "search-call", "toolName": "search", "input": {} }],
+        }),
+        "action.result" => json!({
+            "turnId": turn_id,
+            "sequence": 1,
+            "stepIndex": 0,
+            "status": "completed",
+            "result": {
+                "kind": "tool-result",
+                "callId": "search-call",
+                "toolName": "search",
+                "output": "Found it",
+            },
+        }),
+        other => unreachable!("unexpected tool event kind {other}"),
+    };
+    stream_event(
+        json!({ "type": kind, "data": data, "meta": { "id": format!("{kind}:{turn_id}"), "at": AT } }),
+    )
+}
+
+/// eve's `taskView(callId, status)`, the `view` argument of `taskEvents`.
+fn task_view(call_id: &str, status: &str) -> TaskView {
+    let value = match status {
+        "working" => json!({
+            "taskId": call_id,
+            "metadata": { "kind": "subagent", "name": "research" },
+            "status": "working",
+        }),
+        "completed" => json!({
+            "taskId": call_id,
+            "metadata": { "kind": "subagent", "name": "research" },
+            "status": "completed",
+            "lastOutput": { "type": "result", "data": "Done" },
+        }),
+        "cancelled" => json!({
+            "taskId": call_id,
+            "metadata": { "kind": "subagent", "name": "research" },
+            "status": "cancelled",
+        }),
+        other => unreachable!("unexpected task status {other}"),
+    };
+    serde_json::from_value(value).expect("a valid task view")
+}
+
+/// eve's `apply(snapshot, events)`.
+fn apply(
+    snapshot: &adam_protocol::activity::ActivitySnapshotV1,
+    events: Vec<ActivityEventV1>,
+) -> adam_protocol::activity::ActivitySnapshotV1 {
+    reduce_activity_batch(
+        snapshot,
+        &ActivityBatchV1 {
+            events,
+            version: ActivityVersion1,
+        },
+    )
+}
+
+/// eve's `project(event, observer, sessionId)`.
+fn project(
+    event: &StreamEvent,
+    observer: &ActivityObserverConfig,
+    session_id: &str,
+) -> Vec<ActivityEventV1> {
+    project_session_activity(ProjectSessionActivityInput {
+        event,
+        root_turn_id: None,
+        session_id,
+        suppress_root_settlement: false,
+        work_identity: observer.work_identity.as_ref(),
+    })
+}
+
+/// eve's `taskEvents(observer, status)`.
+fn task_events(observer: &ActivityObserverConfig, status: &str) -> Vec<ActivityEventV1> {
+    let call_id = observer
+        .work_identity
+        .as_ref()
+        .and_then(|work| work.call_id.as_deref())
+        .expect("a task observer carries its call id");
+    project_task_activity(Some(observer), AT, &task_view(call_id, status))
+}
+
+/// eve's `initialSnapshot()`.
+fn initial_snapshot() -> adam_protocol::activity::ActivitySnapshotV1 {
+    apply(
+        &create_activity_snapshot(),
+        project(
+            &turn_stream_event("turn.started", PARENT_TURN_ID),
+            &parent_observer(),
+            PARENT_SESSION_ID,
+        ),
+    )
+}
+
+/// Walks the snapshot through one task's child activity and settlement exactly as eve's "keeps
+/// one task item through %s child activity and settlement" does: work starts, a tool call runs
+/// under the child, the child turn completes without settling the task work, the task settles,
+/// and the parent's own turn completes.
+fn assert_keeps_one_task_item_through_child_activity_and_settlement(
+    task: &ActivityObserverConfig,
+    captured: &ActivityObserverConfig,
+) {
+    let task_work_id = task
+        .work_identity
+        .as_ref()
+        .expect("task identity")
+        .id
+        .clone();
+    let mut snapshot = apply(&initial_snapshot(), task_events(task, "working"));
+    snapshot = apply(
+        &snapshot,
+        project(
+            &turn_stream_event("turn.started", "child-turn"),
+            captured,
+            "child",
+        ),
+    );
+    snapshot = apply(
+        &snapshot,
+        project(
+            &tool_stream_event("actions.requested", "child-turn"),
+            captured,
+            "child",
+        ),
+    );
+    assert_eq!(snapshot.work.len(), 2, "{:?}", snapshot.work);
+    let work = snapshot.work.get(&task_work_id).expect("task work item");
+    assert_eq!(work.identity.kind, ActivityWorkKind::Task);
+    assert_eq!(
+        work.identity.parent_id.as_deref(),
+        Some(root_identity().id.as_str())
+    );
+    assert_eq!(work.phase, ActivityWorkPhase::Running);
+    assert_eq!(snapshot.actions.len(), 1, "{:?}", snapshot.actions);
+    let action = snapshot.actions.values().next().expect("one action");
+    assert_eq!(action.identity.parent_work_id, task_work_id);
+    assert_eq!(
+        action.phase,
+        adam_protocol::activity::ActivityActionPhase::Running
+    );
+
+    snapshot = apply(
+        &snapshot,
+        project(
+            &tool_stream_event("action.result", "child-turn"),
+            captured,
+            "child",
+        ),
+    );
+    snapshot = apply(
+        &snapshot,
+        project(
+            &turn_stream_event("turn.completed", "child-turn"),
+            captured,
+            "child",
+        ),
+    );
+    assert_eq!(
+        snapshot
+            .work
+            .get(&task_work_id)
+            .expect("task work item")
+            .phase,
+        ActivityWorkPhase::Running,
+        "the child's own turn completing does not settle the task's work"
+    );
+
+    snapshot = apply(&snapshot, task_events(task, "completed"));
+    snapshot = apply(
+        &snapshot,
+        project(
+            &turn_stream_event("turn.completed", PARENT_TURN_ID),
+            &parent_observer(),
+            PARENT_SESSION_ID,
+        ),
+    );
+    assert!(
+        snapshot
+            .work
+            .values()
+            .all(|work| work.phase == ActivityWorkPhase::Completed),
+        "{:?}",
+        snapshot.work
+    );
+    assert!(
+        snapshot
+            .actions
+            .values()
+            .all(|action| action.phase == adam_protocol::activity::ActivityActionPhase::Completed),
+        "{:?}",
+        snapshot.actions
+    );
+}
+
+/// eve's snapshot assertions in "rebinds %s child progress after task A is %s": task A's own
+/// action settles at its turn's outcome while task B's freshly rebound turn starts running, and
+/// the two tasks land at their expected terminal/running phases.
+///
+/// adam's snapshot is a `BTreeMap`, not eve's insertion-ordered object, so the two actions are
+/// matched by their `parentWorkId` rather than by position (the module doc on
+/// `adam_session::session_activity` already notes this ordering difference).
+fn assert_rebinds_child_progress_after_task_a_settles(
+    a: &ActivityObserverConfig,
+    b: &ActivityObserverConfig,
+    rebound: &ActivityObserverConfig,
+    status: &str,
+) {
+    let a_id = a
+        .work_identity
+        .as_ref()
+        .expect("task a identity")
+        .id
+        .clone();
+    let b_id = b
+        .work_identity
+        .as_ref()
+        .expect("task b identity")
+        .id
+        .clone();
+    let mut snapshot = apply(&initial_snapshot(), task_events(a, "working"));
+    snapshot = apply(
+        &snapshot,
+        project(
+            &tool_stream_event("actions.requested", "first-turn"),
+            a,
+            "child",
+        ),
+    );
+    snapshot = apply(
+        &snapshot,
+        project(
+            &tool_stream_event("action.result", "first-turn"),
+            a,
+            "child",
+        ),
+    );
+    snapshot = apply(&snapshot, task_events(a, status));
+    snapshot = apply(&snapshot, task_events(b, "working"));
+    snapshot = apply(
+        &snapshot,
+        project(
+            &turn_stream_event("turn.started", "second-turn"),
+            rebound,
+            "child",
+        ),
+    );
+    snapshot = apply(
+        &snapshot,
+        project(
+            &tool_stream_event("actions.requested", "second-turn"),
+            rebound,
+            "child",
+        ),
+    );
+
+    let expected_status = match status {
+        "completed" => ActivityWorkPhase::Completed,
+        "cancelled" => ActivityWorkPhase::Cancelled,
+        other => unreachable!("unexpected status {other}"),
+    };
+    assert_eq!(
+        snapshot.work.get(&a_id).map(|work| work.phase),
+        Some(expected_status),
+        "status={status}: {:?}",
+        snapshot.work
+    );
+    assert_eq!(
+        snapshot.work.get(&b_id).map(|work| work.phase),
+        Some(ActivityWorkPhase::Running),
+        "status={status}: {:?}",
+        snapshot.work
+    );
+    let actions: Vec<_> = snapshot.actions.values().collect();
+    assert_eq!(actions.len(), 2, "status={status}: {:?}", snapshot.actions);
+    let action_a = actions
+        .iter()
+        .find(|action| action.identity.parent_work_id == a_id)
+        .unwrap_or_else(|| panic!("status={status}: no action for task a in {actions:?}"));
+    assert_eq!(
+        action_a.phase,
+        adam_protocol::activity::ActivityActionPhase::Completed,
+        "status={status}"
+    );
+    let action_b = actions
+        .iter()
+        .find(|action| action.identity.parent_work_id == b_id)
+        .unwrap_or_else(|| panic!("status={status}: no action for task b in {actions:?}"));
+    assert_eq!(
+        action_b.phase,
+        adam_protocol::activity::ActivityActionPhase::Running,
+        "status={status}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -447,13 +792,179 @@ async fn a_local_task_child_reports_under_the_task_observer_and_stays_disabled_w
         .await
         .expect("Expected child observer");
     assert_eq!(captured, task);
-    let identity = captured.work_identity.expect("work identity");
+    let identity = captured.work_identity.clone().expect("work identity");
     assert_eq!(identity.label.as_deref(), Some("Investigator"));
     assert_eq!(identity.name.as_deref(), Some("research"));
     assert_eq!(identity.parent_id, Some(root_identity().id));
 
+    // "keeps one task item through local child activity and settlement".
+    assert_keeps_one_task_item_through_child_activity_and_settlement(&task, &captured);
+
     // "keeps local observation disabled without an observer".
     assert_eq!(start_local(&engine, "task-b", None, None).await, None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A recording `RemoteHttp` double, answering every request with a constant status/body and
+// recording the request bodies sent, so the observer/callback fields a remote start or
+// continuation request carries can be inspected the way eve inspects its mocked
+// `startRemoteAgentSession`/`continueRemoteAgentSession` call arguments.
+// ---------------------------------------------------------------------------------------------
+
+struct RecordingHttp {
+    requests: Mutex<Vec<HttpRequest>>,
+    status: u16,
+    body: String,
+}
+
+impl RecordingHttp {
+    fn constant(status: u16, body: impl Into<String>) -> Self {
+        RecordingHttp {
+            requests: Mutex::new(Vec::new()),
+            status,
+            body: body.into(),
+        }
+    }
+    fn last_body(&self) -> Option<serde_json::Value> {
+        self.requests
+            .lock()
+            .expect("not poisoned")
+            .last()?
+            .body
+            .as_deref()
+            .and_then(|body| serde_json::from_str(body).ok())
+    }
+}
+
+impl RemoteHttp for RecordingHttp {
+    fn send<'a>(
+        &'a self,
+        request: HttpRequest,
+    ) -> adam_definitions::BoxFuture<'a, HttpResult<HttpResponse>> {
+        self.requests.lock().expect("not poisoned").push(request);
+        let status = self.status;
+        let body = self.body.clone();
+        Box::pin(async move { Ok(HttpResponse { status, body }) })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Remote start: same observer/snapshot assertions, driven directly through
+// `start_remote_subagent` at the level `start_remote.rs`'s own tests already exercise it (eve's
+// own test mocks `startRemoteAgentSession`/`continueRemoteAgentSession` rather than dispatching
+// through a real engine either).
+// ---------------------------------------------------------------------------------------------
+
+fn remote_registry() -> RuntimeSubagentRegistry {
+    let mut registry = RuntimeSubagentRegistry::default();
+    registry.subagents_by_node_id.insert(
+        "remoteAgents/research".into(),
+        RuntimeRegisteredSubagent {
+            definition: ResolvedRuntimeDelegationNode::Remote(ResolvedRuntimeRemoteAgentNode {
+                name: "research".into(),
+                node_id: "remoteAgents/research".into(),
+                description: "a research agent".into(),
+                auth: None,
+                forward_principal: false,
+                headers: None,
+                output_schema: None,
+                path: "/eve/v1/session".into(),
+                tool: None,
+                url: "https://remote.example/eve/v1".into(),
+                source: ModuleSourceRef::new("agent", "remote-agents/research"),
+            }),
+            prepared: None,
+        },
+    );
+    registry
+}
+
+/// Dispatches one task-owned remote start and returns the `activityObserver` the request body
+/// carries, mirroring [`start_local`] at the boundary `start_remote_subagent` actually owns.
+async fn start_remote(
+    call_id: &str,
+    task: Option<&ActivityObserverConfig>,
+) -> Option<ActivityObserverConfig> {
+    let action = RuntimeAgentDispatchRequest::RemoteAgentCall {
+        call_id: call_id.into(),
+        description: "Research".into(),
+        input: {
+            let mut input = JsonObject::new();
+            input.insert("message".into(), json!("Find it"));
+            input
+        },
+        name: "research".into(),
+        node_id: "remoteAgents/research".into(),
+        remote_agent_name: "research".into(),
+    };
+    let parent = SubagentParentContext {
+        conversation_id: Some(PARENT_SESSION_ID.into()),
+        lineage: Some(SessionParent {
+            call_id: call_id.into(),
+            root_session_id: PARENT_SESSION_ID.into(),
+            session_id: PARENT_SESSION_ID.into(),
+            turn: SessionTurn {
+                id: PARENT_TURN_ID.into(),
+                sequence: 0,
+            },
+        }),
+        continuation_token: Some(PARENT_TOKEN.into()),
+        trace_context: None,
+        origin_audience: None,
+    };
+    let session = HarnessSession {
+        session_id: PARENT_SESSION_ID.into(),
+        continuation_token: PARENT_TOKEN.into(),
+        ..Default::default()
+    };
+    let registry = remote_registry();
+    let http = RecordingHttp::constant(
+        200,
+        json!({ "ok": true, "sessionId": "remote-session", "status": "accepted" }).to_string(),
+    );
+    // `startSubagent({ taskId })`: `activityObserver: task === undefined ? undefined :
+    // parentObserver`.
+    let parent_observer = task.map(|_| parent_observer());
+    let outcome = start_remote_subagent(StartRemoteSubagent {
+        action: &action,
+        auth: None,
+        registry: &registry,
+        callback_base_url: Some("https://parent.example"),
+        current_session: session.clone(),
+        dynamic_remote_agent: None,
+        dynamic_credentials: None,
+        initiator_auth: None,
+        parent: &parent,
+        activity_observer: parent_observer.as_ref(),
+        task_activity_observer: task,
+        session: &session,
+        task_id: Some(call_id.into()),
+        http: &http,
+    })
+    .await;
+    assert!(
+        matches!(outcome, DispatchOutcome::Called { .. }),
+        "{outcome:?}"
+    );
+    http.last_body()
+        .and_then(|body| body.get("activityObserver").cloned())
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value(value).expect("observer"))
+}
+
+#[tokio::test]
+async fn a_remote_task_child_reports_under_the_task_observer_and_stays_disabled_without_one() {
+    // "keeps one task item through remote child activity and settlement": the child is bound to
+    // the task's own work identity, exactly like the local case.
+    let task = task_observer("task-a", Some("Investigator"));
+    let captured = start_remote("task-a", Some(&task))
+        .await
+        .expect("Expected child observer");
+    assert_eq!(captured, task);
+    assert_keeps_one_task_item_through_child_activity_and_settlement(&task, &captured);
+
+    // "keeps remote observation disabled without an observer".
+    assert_eq!(start_remote("task-b", None).await, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -515,111 +1026,247 @@ impl Runtime for RecordingRuntime {
     }
 }
 
+/// eve's "rebinds %s child progress after task A is %s", the local half.
 #[tokio::test]
 async fn a_continuation_rebinds_local_child_progress_to_the_next_task() {
-    install_bundle();
-    let bundle = adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
-        &RuntimeCompiledArtifactsSource::bundled(),
-        None,
-    )
-    .await
-    .expect("bundle");
-    let original = task_observer("task-a", None);
-    let b = task_observer("task-b", None);
-
-    // Task B owns a claim on the agent task A started; its recorded identity is B's.
-    let handle = AgentHandle::Claimed {
-        identity: AgentIdentity {
-            id: "agent-1".into(),
-            name: "research".into(),
-            node_id: "root".into(),
-        },
-        operation_id: "operation-b".into(),
-        call_id: Some("task-b".into()),
-        address: AgentAddress::Local {
-            session_id: "child-session".into(),
-            continuation_token: "child-token".into(),
-        },
-        owner_id: "task-b".into(),
-    };
-    let session = parent_session(
-        vec![task_entry("task-b", b.work_identity.clone())],
-        vec![handle],
-    );
-    let activity_work_identity = task_activity_work_identity(&session, Some("task-b"));
-    assert_eq!(activity_work_identity, b.work_identity);
-
-    let ctx = adam_context::deserialize_context(parent_context(Some(&parent_observer())))
+    for status in ["completed", "cancelled"] {
+        install_bundle();
+        let bundle = adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+            &RuntimeCompiledArtifactsSource::bundled(),
+            None,
+        )
         .await
-        .expect("context");
-    let action: adam_protocol::RuntimeAgentDispatchRequest = serde_json::from_value(json!({
-        "kind": "subagent-call",
-        "callId": "task-b",
-        "description": "Research",
-        "input": { "message": "Find it" },
-        "name": "research",
-        "nodeId": "root",
-        "subagentName": "research",
-    }))
-    .expect("action");
-    let runtime = Arc::new(RecordingRuntime::default());
-    let http = adam_subagents::http::ReqwestRemoteHttp::new(reqwest::Client::new());
-    let dispatched = dispatch_agent_invocation(DispatchAgentInvocation {
-        activity_work_identity,
-        bundle: &bundle,
-        ctx: &ctx,
-        callback_base_url: Some("https://parent.example"),
-        entry: OwnerAgentDispatchPlanEntry::Resume {
-            action,
-            agent_id: "agent-1".into(),
-            dynamic_remote_agent: None,
-        },
-        owner_id: "task-b",
-        reply_to: "task-b-reply",
-        session,
-        session_id: PARENT_SESSION_ID,
-        turn_id: PARENT_TURN_ID,
-        sequence: 0,
-        task_id: Some("task-b".into()),
-        local_runtime: runtime.clone() as SharedRuntime,
-        http: &http,
-        dynamic_credentials: None,
-        start: Box::new(|_, _, _| Box::pin(async { unreachable!("a resume never starts") })),
-    })
-    .await;
-    assert!(
-        matches!(dispatched, AgentInvocationDispatchResult::Dispatched { .. }),
-        "{dispatched:?}"
-    );
+        .expect("bundle");
+        let original = task_observer("task-a", None);
+        let b = task_observer("task-b", None);
 
-    let dispatched = runtime.dispatched.lock().unwrap().clone();
-    let [SessionCommand::Send(send)] = dispatched.as_slice() else {
-        panic!("expected one send, got {dispatched:?}");
-    };
-    let caller = send.caller.clone().expect("caller");
-    assert_eq!(caller.activity_observer.as_ref(), Some(&b));
-
-    // `bindTurnCallerContextStep`: the child's next turn reports under task B.
-    let context = bind_turn_caller_context(
-        &caller,
-        json!({
-            "eve.activityObserver": original,
-            "eve.channel": {
-                "kind": adam_subagents::adapter_state::SUBAGENT_ADAPTER_KIND,
-                "state": {
-                    "callId": "task-a",
-                    "parentContinuationToken": PARENT_TOKEN,
-                    "parentSessionId": PARENT_SESSION_ID,
-                    "subagentName": "research",
-                },
+        // Task B owns a claim on the agent task A started; its recorded identity is B's.
+        let handle = AgentHandle::Claimed {
+            identity: AgentIdentity {
+                id: "agent-1".into(),
+                name: "research".into(),
+                node_id: "root".into(),
             },
+            operation_id: "operation-b".into(),
+            call_id: Some("task-b".into()),
+            address: AgentAddress::Local {
+                session_id: "child-session".into(),
+                continuation_token: "child-token".into(),
+            },
+            owner_id: "task-b".into(),
+        };
+        let session = parent_session(
+            vec![task_entry("task-b", b.work_identity.clone())],
+            vec![handle],
+        );
+        let activity_work_identity = task_activity_work_identity(&session, Some("task-b"));
+        assert_eq!(activity_work_identity, b.work_identity);
+
+        let ctx = adam_context::deserialize_context(parent_context(Some(&parent_observer())))
+            .await
+            .expect("context");
+        let action: adam_protocol::RuntimeAgentDispatchRequest = serde_json::from_value(json!({
+            "kind": "subagent-call",
+            "callId": "task-b",
+            "description": "Research",
+            "input": { "message": "Find it" },
+            "name": "research",
+            "nodeId": "root",
+            "subagentName": "research",
+        }))
+        .expect("action");
+        let runtime = Arc::new(RecordingRuntime::default());
+        let http = adam_subagents::http::ReqwestRemoteHttp::new(reqwest::Client::new());
+        let dispatched = dispatch_agent_invocation(DispatchAgentInvocation {
+            activity_work_identity,
+            bundle: &bundle,
+            ctx: &ctx,
+            callback_base_url: Some("https://parent.example"),
+            entry: OwnerAgentDispatchPlanEntry::Resume {
+                action,
+                agent_id: "agent-1".into(),
+                dynamic_remote_agent: None,
+            },
+            owner_id: "task-b",
+            reply_to: "task-b-reply",
+            session,
+            session_id: PARENT_SESSION_ID,
+            turn_id: PARENT_TURN_ID,
+            sequence: 0,
+            task_id: Some("task-b".into()),
+            local_runtime: runtime.clone() as SharedRuntime,
+            http: &http,
+            dynamic_credentials: None,
+            start: Box::new(|_, _, _| Box::pin(async { unreachable!("a resume never starts") })),
         })
-        .as_object()
-        .cloned()
-        .expect("object"),
-    )
-    .expect("bind");
-    let rebound: ActivityObserverConfig =
-        serde_json::from_value(context["eve.activityObserver"].clone()).expect("observer");
-    assert_eq!(rebound, b);
+        .await;
+        assert!(
+            matches!(dispatched, AgentInvocationDispatchResult::Dispatched { .. }),
+            "status={status}: {dispatched:?}"
+        );
+
+        let dispatched = runtime.dispatched.lock().unwrap().clone();
+        let [SessionCommand::Send(send)] = dispatched.as_slice() else {
+            panic!("status={status}: expected one send, got {dispatched:?}");
+        };
+        let caller = send.caller.clone().expect("caller");
+        assert_eq!(
+            caller.activity_observer.as_ref(),
+            Some(&b),
+            "status={status}"
+        );
+
+        // `bindTurnCallerContextStep`: the child's next turn reports under task B.
+        let context = bind_turn_caller_context(
+            &caller,
+            json!({
+                "eve.activityObserver": original,
+                "eve.channel": {
+                    "kind": adam_subagents::adapter_state::SUBAGENT_ADAPTER_KIND,
+                    "state": {
+                        "callId": "task-a",
+                        "parentContinuationToken": PARENT_TOKEN,
+                        "parentSessionId": PARENT_SESSION_ID,
+                        "subagentName": "research",
+                    },
+                },
+            })
+            .as_object()
+            .cloned()
+            .expect("object"),
+        )
+        .expect("bind");
+        let rebound: ActivityObserverConfig =
+            serde_json::from_value(context["eve.activityObserver"].clone()).expect("observer");
+        assert_eq!(rebound, b, "status={status}");
+
+        assert_rebinds_child_progress_after_task_a_settles(&original, &b, &rebound, status);
+    }
+}
+
+/// eve's "rebinds %s child progress after task A is %s", the remote half — driven directly
+/// through [`dispatch_to_claimed_agent_address`], eve's own `dispatchToClaimedAgentAddress`,
+/// rather than the full owner-invocation dispatch the local half exercises (the local half
+/// already covers that broader path; this one is specifically about the claimed-continuation
+/// delivery both kinds share).
+#[tokio::test]
+async fn a_continuation_rebinds_remote_child_progress_to_the_next_task() {
+    for status in ["completed", "cancelled"] {
+        let original = task_observer("task-a", None);
+        let b = task_observer("task-b", None);
+
+        let handle = AgentHandle::Claimed {
+            identity: AgentIdentity {
+                id: "agent-1".into(),
+                name: "research".into(),
+                node_id: "remoteAgents/research".into(),
+            },
+            operation_id: "operation-b".into(),
+            call_id: Some("task-b".into()),
+            address: AgentAddress::Remote {
+                session_id: "remote-session".into(),
+                url: "https://remote.example/eve/v1".into(),
+                callback_base_url: "https://parent.example".into(),
+                credential_resolver: None,
+            },
+            owner_id: "task-b".into(),
+        };
+        let action = RuntimeAgentDispatchRequest::RemoteAgentCall {
+            call_id: "task-b".into(),
+            description: "Research".into(),
+            input: {
+                let mut input = JsonObject::new();
+                input.insert("message".into(), json!("Find it"));
+                input
+            },
+            name: "research".into(),
+            node_id: "remoteAgents/research".into(),
+            remote_agent_name: "research".into(),
+        };
+        let session = HarnessSession {
+            session_id: PARENT_SESSION_ID.into(),
+            continuation_token: PARENT_TOKEN.into(),
+            ..Default::default()
+        };
+        let registry = remote_registry();
+        let http = RecordingHttp::constant(200, json!({ "ok": true }).to_string());
+
+        let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            activity_observer: Some(b.clone()),
+            action: &action,
+            auth: None,
+            registry: &registry,
+            dynamic_remote_agent: None,
+            dynamic_credentials: None,
+            current_session: session.clone(),
+            handle: &handle,
+            reply: AgentReplyTarget::Reply {
+                parent_token: "task-b-reply".into(),
+                task_id: Some("task-b".into()),
+            },
+            local_runtime: Arc::new(RecordingRuntime::default()) as SharedRuntime,
+            http: &http,
+        })
+        .await;
+        assert!(
+            matches!(outcome, DispatchOutcome::Called { .. }),
+            "status={status}: {outcome:?}"
+        );
+
+        // eve: `parseActivityObserverField(request.activityObserver)` +
+        // `validateActivityObserverBinding`; adam's request body carries the same observer
+        // untransformed, so a direct deserialize-and-compare is equivalent.
+        let body = http.last_body().expect("continue request body");
+        let observer_value = body
+            .get("activityObserver")
+            .cloned()
+            .filter(|value| !value.is_null())
+            .expect("activityObserver");
+        let parsed: ActivityObserverConfig =
+            serde_json::from_value(observer_value).expect("observer");
+        assert_eq!(parsed, b, "status={status}");
+
+        // eve reconstructs `caller` from the callback fields the continue request carried; adam's
+        // `RemoteAgentCallback` is the same shape.
+        let callback = &body["callback"];
+        let caller = TurnCaller {
+            activity_observer: Some(parsed),
+            call_id: callback["callId"].as_str().expect("callId").to_string(),
+            subagent_name: callback["subagentName"]
+                .as_str()
+                .expect("subagentName")
+                .to_string(),
+            task_id: callback["taskId"].as_str().map(str::to_string),
+            reply_to: TurnReplyTo::Callback {
+                token: callback["token"].as_str().expect("token").to_string(),
+                url: callback["url"].as_str().expect("url").to_string(),
+            },
+        };
+
+        // `bindTurnCallerContextStep`: the child's next turn reports under task B.
+        let context = bind_turn_caller_context(
+            &caller,
+            json!({
+                "eve.activityObserver": original,
+                "eve.channel": {
+                    "kind": adam_subagents::adapter_state::SUBAGENT_ADAPTER_KIND,
+                    "state": {
+                        "callId": "task-a",
+                        "parentContinuationToken": PARENT_TOKEN,
+                        "parentSessionId": PARENT_SESSION_ID,
+                        "subagentName": "research",
+                    },
+                },
+            })
+            .as_object()
+            .cloned()
+            .expect("object"),
+        )
+        .expect("bind");
+        let rebound: ActivityObserverConfig =
+            serde_json::from_value(context["eve.activityObserver"].clone()).expect("observer");
+        assert_eq!(rebound, b, "status={status}");
+
+        assert_rebinds_child_progress_after_task_a_settles(&original, &b, &rebound, status);
+    }
 }

@@ -1,7 +1,8 @@
 //! Cargo `[workspace] members`/`exclude` glob matching (eve
 //! `setup/scaffold/workspace-glob.ts`, which matches pnpm-workspace.yaml
 //! globs — the same `*`/`**` grammar cargo's own `members` patterns use, so
-//! the matcher ports unchanged).
+//! the matcher ports unchanged; tests ported from
+//! `setup/scaffold/workspace-glob.test.ts`).
 
 use std::path::{Path, PathBuf};
 
@@ -175,6 +176,8 @@ mod tests {
         assert!(!is_path_inside(&child, root.path()));
     }
 
+    /// eve: "derives the sibling package pattern for a nested project path"
+    /// (the one-level-deep case).
     #[test]
     fn pattern_for_project_one_level_deep() {
         let root = Path::new("/w");
@@ -184,6 +187,8 @@ mod tests {
         );
     }
 
+    /// eve: "derives the sibling package pattern for a nested project path"
+    /// (the nested case).
     #[test]
     fn pattern_for_project_nested() {
         let root = Path::new("/w");
@@ -193,6 +198,8 @@ mod tests {
         );
     }
 
+    /// eve: "derives the sibling package pattern for a nested project path"
+    /// (the at-root case).
     #[test]
     fn pattern_for_project_at_root() {
         let root = Path::new("/w");
@@ -225,6 +232,28 @@ mod tests {
         assert!(!workspace_pattern_claims_relative_path(".", "agent"));
     }
 
+    /// eve: "checks whether pattern %j claims %j" (the `it.each` table,
+    /// reproduced verbatim).
+    #[test]
+    fn pattern_claims_relative_path_table() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("apps/web", "apps/web", true),
+            ("./apps/*", "apps/web", true),
+            ("apps/*", "apps/web/nested", false),
+            ("apps/**", "apps/web/nested", true),
+            ("packages/*/fixtures", "packages/eve/fixtures", true),
+            ("packages/*/fixtures", "packages/eve/test/fixtures", false),
+        ];
+        for (pattern, relative_path, expected) in cases {
+            assert_eq!(
+                workspace_pattern_claims_relative_path(pattern, relative_path),
+                *expected,
+                "pattern {pattern:?} claims {relative_path:?}"
+            );
+        }
+    }
+
+    /// eve: "applies negative patterns after positive matches".
     #[test]
     fn patterns_claim_project_honours_negation() {
         let patterns = vec!["crates/*".to_string(), "!crates/excluded".to_string()];
