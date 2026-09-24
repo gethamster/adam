@@ -60,13 +60,6 @@ validates the rows (six columns, `matched` <= `cases`, a known status, no stale 
 
 | eve test | cases | adam module |
 |---|---:|---|
-| `execution/effective-agent-config.test.ts` | 1 | `adam-session/src/effective_agent_config.rs` |
-| `cli/telemetry/command.test.ts` | 2 | `adam-cli/src/telemetry.rs` |
-| `public/agents/auth.test.ts` | 2 | `adam-definitions/src/subagent.rs` |
-| `cli/commands/info.test.ts` | 3 | `adam-cli/src/info.rs` |
-| `cli/commands/register-integration-commands.test.ts` | 3 | `adam-cli/src/integration.rs` |
-| `internal/user-agent.test.ts` | 4 | `adam-model/src/http.rs` |
-| `eve-channel/audience.test.ts` | 1 | `adam-channel-eve/src/audience.rs` |
 
 ## Per-file map
 
