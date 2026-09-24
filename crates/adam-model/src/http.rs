@@ -14,6 +14,29 @@ const RESPONSE_BODY_SNIPPET_LIMIT: usize = 1_000;
 /// User-Agent product token sent on every model request (`internal/user-agent.ts`).
 pub const USER_AGENT: &str = concat!("eve/", env!("CARGO_PKG_VERSION"));
 
+/// Appends [`USER_AGENT`] to an existing `User-Agent` header value without discarding it, joining
+/// per RFC 9110's `product *( RWS ( product / comment ) )` grammar (`internal/user-agent.ts`'s
+/// `appendUserAgentProduct`). Skips the append when the product is already present as a
+/// whitespace-delimited token, so wrapping twice does not duplicate it.
+///
+/// eve's `withPackageUserAgent()` wraps a `fetch` implementation around this so every outbound
+/// request (sandbox, gateway) carries the token whether or not the caller already set one; adam
+/// always builds its request through [`client()`], which sets [`USER_AGENT`] as the reqwest
+/// client default, so there is no equivalent wrap-an-arbitrary-fetch seam to port
+/// (`internal/user-agent.test.ts` "delegates to globalThis.fetch when no inner fetch is
+/// supplied" is adapted for the same reason).
+pub fn append_user_agent_product(existing: Option<&str>) -> String {
+    let existing = existing.unwrap_or_default();
+    if existing.split_whitespace().any(|token| token == USER_AGENT) {
+        return existing.to_string();
+    }
+    [existing, USER_AGENT]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
@@ -136,4 +159,31 @@ pub fn truncate(text: &str, limit: usize) -> String {
         end -= 1;
     }
     format!("{}…", &text[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `internal/user-agent.test.ts` "appends the eve token to an existing user-agent".
+    #[test]
+    fn appends_the_eve_token_to_an_existing_user_agent() {
+        assert_eq!(
+            append_user_agent_product(Some("vercel/sandbox/2.2.0")),
+            format!("vercel/sandbox/2.2.0 {USER_AGENT}")
+        );
+    }
+
+    /// `internal/user-agent.test.ts` "sets the eve token as the user-agent when none is present".
+    #[test]
+    fn sets_the_eve_token_as_the_user_agent_when_none_is_present() {
+        assert_eq!(append_user_agent_product(None), USER_AGENT);
+    }
+
+    /// `internal/user-agent.test.ts` "does not append the token twice".
+    #[test]
+    fn does_not_append_the_token_twice() {
+        let once = append_user_agent_product(None);
+        assert_eq!(append_user_agent_product(Some(&once)), USER_AGENT);
+    }
 }

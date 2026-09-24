@@ -46,6 +46,9 @@ pub struct DiscoverNamedSourceDirectoryInput<'a, T> {
     pub markdown_lowerer: Option<MarkdownLowerer<'a, T>>,
     /// Validates each path segment encountered during the walk.
     pub validate_segment: Option<SegmentValidator<'a>>,
+    /// Silently skips a leaf file by name before slot collection — no diagnostic, unlike
+    /// `validate_segment`. Used by instrumentation discovery to ignore authored test files.
+    pub skip_leaf_file_name: Option<&'a dyn Fn(&str) -> bool>,
     /// When set, emit this diagnostic for any leaf file that is neither a supported authored module
     /// nor (when allowed) a markdown file.
     pub unsupported_file_code: Option<&'a str>,
@@ -75,6 +78,7 @@ impl<'a, T> DiscoverNamedSourceDirectoryInput<'a, T> {
             recursive,
             markdown_lowerer: None,
             validate_segment: None,
+            skip_leaf_file_name: None,
             unsupported_file_code: None,
             unsupported_file_message: None,
             unsupported_entry_code: None,
@@ -266,6 +270,18 @@ impl<T> Walk<'_, '_, T> {
         absolute_directory: &str,
     ) -> DiscoverResult<()> {
         let relative_directory = self.input.directory_name;
+        let filtered_entries: Vec<ProjectSourceEntry>;
+        let directory_entries: &[ProjectSourceEntry] = match self.input.skip_leaf_file_name {
+            Some(skip) => {
+                filtered_entries = directory_entries
+                    .iter()
+                    .filter(|entry| !(entry.is_file() && skip(&entry.name)))
+                    .cloned()
+                    .collect();
+                &filtered_entries
+            }
+            None => directory_entries,
+        };
         for candidates in crate::slots::collect_named_slot_candidates(
             self.cx.grammar,
             directory_entries,

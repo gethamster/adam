@@ -54,6 +54,7 @@ pub fn discover_schedule_sources(
             recursive: true,
             markdown_lowerer: Some(&lower),
             validate_segment: None,
+            skip_leaf_file_name: None,
             unsupported_file_code: Some(DISCOVER_SCHEDULE_FILE_UNSUPPORTED),
             unsupported_file_message: Some(&unsupported_file_message),
             unsupported_entry_code: None,
