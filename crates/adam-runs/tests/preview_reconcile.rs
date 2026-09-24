@@ -7,10 +7,10 @@ use std::{
 };
 
 use adam_runs::reconcile::{PreviewReconciler, ReleasesClient};
-use adam_runs::{CreateRun, HordeClient, RunScope, RunStore};
+use adam_runs::{CreateRun, FeedbackInput, HordeClient, RunScope, RunStore};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const DIGEST: &str = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const DIGEST: &str = "us-docker.pkg.dev/tenant-a/agents/preview@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
 #[derive(Clone)]
 struct MockState {
@@ -38,7 +38,7 @@ fn summary() -> Value {
     json!({"run": {
         "tenant_id":"tenant-a", "project_id":"project-a", "thread_id":"thread-a",
         "brief_id":"brief-a", "run_id":"run-a", "branch_ref":"refs/heads/horde/run-a",
-        "commit_sha":B,
+        "commit_sha":B, "head_commit_sha":B, "head_sha":B,
         "checkpoint": {
             "current":true, "commit_sha":B, "validation_id":"validation-b",
             "attestation": {
@@ -124,11 +124,17 @@ async fn release_preview(
 
 async fn release_status(
     Path(key): Path<String>,
+    Query(scope): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
     if headers
         .get("authorization")
         .is_none_or(|header| header != "Bearer release-secret-token-0123456789abcdef")
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if scope.get("tenant_id").map(String::as_str) != Some("tenant-a")
+        || scope.get("project_id").map(String::as_str) != Some("project-a")
     {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -138,6 +144,67 @@ async fn release_status(
     Ok(Json(
         json!({"idempotency_key":"prior-key","state":"succeeded"}),
     ))
+}
+
+#[tokio::test]
+async fn direct_push_advances_head_and_stales_feedback_without_a_checkpoint() {
+    let (_dir, store, scope) = fixture().await;
+    store
+        .add_feedback(
+            &scope,
+            "alice",
+            &FeedbackInput {
+                tenant_id: scope.tenant_id.clone(),
+                project_id: scope.project_id.clone(),
+                feedback_id: "feedback-a".into(),
+                idempotency_key: "feedback-a-key".into(),
+                commit_sha: A.into(),
+                body: "Please adjust this".into(),
+                path: None,
+                line: None,
+            },
+        )
+        .await
+        .unwrap();
+    let mut unvalidated = summary();
+    unvalidated["run"]["checkpoint"]["current"] = json!(false);
+    unvalidated["run"]["checkpoint"]["commit_sha"] = json!(A);
+    let state = MockState {
+        available: Arc::new(AtomicBool::new(true)),
+        wrong_commit: Arc::new(AtomicBool::new(false)),
+        preview_calls: Arc::new(AtomicUsize::new(0)),
+        summary: unvalidated,
+    };
+    let (reconciler, server) = reconciler(state.clone(), store.clone()).await;
+
+    reconciler.reconcile_once().await.unwrap();
+    let run = store.get(&scope).await.unwrap();
+    assert_eq!(run.commit_sha, B);
+    assert!(run.feedback[0].stale);
+    assert!(run.validated_sha.is_none());
+    assert!(run.preview.is_none());
+    assert_eq!(state.preview_calls.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn mismatched_summary_identity_cannot_advance_head() {
+    let (_dir, store, scope) = fixture().await;
+    let mut wrong_project = summary();
+    wrong_project["run"]["project_id"] = json!("other-project");
+    let state = MockState {
+        available: Arc::new(AtomicBool::new(true)),
+        wrong_commit: Arc::new(AtomicBool::new(false)),
+        preview_calls: Arc::new(AtomicUsize::new(0)),
+        summary: wrong_project,
+    };
+    let (reconciler, server) = reconciler(state.clone(), store.clone()).await;
+    reconciler.reconcile_once().await.unwrap();
+    let run = store.get(&scope).await.unwrap();
+    assert_eq!(run.commit_sha, A);
+    assert!(run.preview.is_none());
+    assert_eq!(state.preview_calls.load(Ordering::SeqCst), 0);
+    server.abort();
 }
 
 async fn fixture() -> (tempfile::TempDir, Arc<RunStore>, RunScope) {
@@ -265,10 +332,20 @@ async fn release_status_distinguishes_prior_write_from_missing_key() {
     let (base, server) = mock_server(state).await;
     let client = ReleasesClient::new(base, "release-secret-token-0123456789abcdef".into()).unwrap();
     assert_eq!(
-        client.get_release("prior-key").await.unwrap().unwrap()["state"],
+        client
+            .get_release("tenant-a", "project-a", "prior-key")
+            .await
+            .unwrap()
+            .unwrap()["state"],
         "succeeded"
     );
-    assert!(client.get_release("unknown-key").await.unwrap().is_none());
+    assert!(
+        client
+            .get_release("tenant-a", "project-a", "unknown-key")
+            .await
+            .unwrap()
+            .is_none()
+    );
     server.abort();
 }
 

@@ -163,9 +163,13 @@ impl ReleasesClient {
     /// Inspect an earlier promotion before retrying any uncertain remote write.
     pub async fn get_release(
         &self,
+        tenant_id: &str,
+        project_id: &str,
         idempotency_key: &str,
     ) -> Result<Option<Value>, ReconcileError> {
-        if idempotency_key.is_empty()
+        if !valid_scope_id(tenant_id)
+            || !valid_scope_id(project_id)
+            || idempotency_key.is_empty()
             || idempotency_key.len() > 128
             || !idempotency_key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
@@ -177,6 +181,9 @@ impl ReleasesClient {
         url.path_segments_mut()
             .map_err(|_| ReconcileError::InvalidReleasesConfig)?
             .extend(["v1", "releases", idempotency_key]);
+        url.query_pairs_mut()
+            .append_pair("tenant_id", tenant_id)
+            .append_pair("project_id", project_id);
         let response = self
             .client
             .get(url)
@@ -258,15 +265,13 @@ impl PreviewReconciler {
 
     async fn reconcile_run(&self, mut run: Run) -> Result<ReconcileOutcome, ReconcileError> {
         let summary = self.horde.summary(&run.project_id, &run.run_id).await?;
-        let Some(checkpoint) = SignedCheckpoint::from_summary(&summary, &run)? else {
-            return Ok(ReconcileOutcome::Skipped);
-        };
+        let head = summary_head(&summary, &run)?;
         let scope = RunScope {
             tenant_id: run.tenant_id.clone(),
             project_id: run.project_id.clone(),
             run_id: run.run_id.clone(),
         };
-        if run.commit_sha != checkpoint.commit_sha {
+        if run.commit_sha != head {
             let prior = run.commit_sha.clone();
             run = self
                 .store
@@ -276,15 +281,15 @@ impl PreviewReconciler {
                         tenant_id: run.tenant_id.clone(),
                         project_id: run.project_id.clone(),
                         expected_sha: prior.clone(),
-                        commit_sha: checkpoint.commit_sha.clone(),
-                        idempotency_key: keyed(
-                            "reconcile-head",
-                            &[&run.run_id, &prior, &checkpoint.commit_sha],
-                        ),
+                        commit_sha: head.clone(),
+                        idempotency_key: keyed("reconcile-head", &[&run.run_id, &prior, &head]),
                     },
                 )
                 .await?;
         }
+        let Some(checkpoint) = SignedCheckpoint::from_summary(&summary, &run)? else {
+            return Ok(ReconcileOutcome::Skipped);
+        };
         if run.validated_sha.as_deref() != Some(checkpoint.commit_sha.as_str())
             || run.validation_id.as_deref() != Some(checkpoint.validation_id.as_str())
         {
@@ -396,6 +401,33 @@ enum ReconcileOutcome {
     Skipped,
 }
 
+fn summary_head(summary: &Value, run: &Run) -> Result<String, ReconcileError> {
+    let summary_run = &summary["run"];
+    if summary_run["tenant_id"] != run.tenant_id
+        || summary_run["project_id"] != run.project_id
+        || summary_run["thread_id"] != run.thread_id
+        || summary_run["brief_id"] != run.brief_id
+        || summary_run["run_id"] != run.run_id
+        || summary_run["branch_ref"] != run.branch_ref
+    {
+        return Err(ReconcileError::InvalidCheckpoint);
+    }
+    let head = summary_run["head_commit_sha"]
+        .as_str()
+        .or_else(|| summary_run["head_sha"].as_str())
+        .ok_or(ReconcileError::InvalidCheckpoint)?;
+    if !valid_sha(head)
+        || ["head_commit_sha", "head_sha", "commit_sha"]
+            .iter()
+            .any(|field| {
+                !summary_run[*field].is_null() && summary_run[*field].as_str() != Some(head)
+            })
+    {
+        return Err(ReconcileError::InvalidCheckpoint);
+    }
+    Ok(head.into())
+}
+
 #[derive(Deserialize)]
 struct CheckpointPayload {
     tenant_id: String,
@@ -470,7 +502,7 @@ impl SignedCheckpoint {
             || payload.brief_id != run.brief_id
             || payload.run_id != run.run_id
             || payload.branch_ref != run.branch_ref
-            || payload.commit_sha != summary_run["commit_sha"]
+            || payload.commit_sha != run.commit_sha
             || payload.commit_sha != checkpoint["commit_sha"]
             || payload.validation_id != checkpoint["validation_id"]
             || payload.validation_id.is_empty()
@@ -533,9 +565,31 @@ fn valid_sha(sha: &str) -> bool {
 }
 
 fn valid_digest(digest: &str) -> bool {
-    digest
-        .strip_prefix("sha256:")
-        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    let Some((image, hash)) = digest.rsplit_once("@sha256:") else {
+        return false;
+    };
+    let Some((registry, repository)) = image.split_once('/') else {
+        return false;
+    };
+    image.len() <= 512
+        && !registry.is_empty()
+        && !repository.is_empty()
+        && (registry.contains('.') || registry.contains(':') || registry == "localhost")
+        && image
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b':'))
+        && !image.contains("..")
+        && !image.contains("//")
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_scope_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
 }
 
 fn valid_https_url(value: &str) -> bool {
@@ -571,4 +625,28 @@ fn cluster_service_host(host: &str) -> bool {
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_digest;
+
+    #[test]
+    fn immutable_oci_reference_requires_registry_repository_and_hash() {
+        let hash = "d".repeat(64);
+        assert!(valid_digest(&format!(
+            "us-docker.pkg.dev/tenant/preview@sha256:{hash}"
+        )));
+        for invalid in [
+            format!("sha256:{hash}"),
+            format!("preview@sha256:{hash}"),
+            format!("us-docker.pkg.dev//preview@sha256:{hash}"),
+            format!(
+                "us-docker.pkg.dev/tenant/preview:latest@sha256:{}",
+                "d".repeat(63)
+            ),
+        ] {
+            assert!(!valid_digest(&invalid), "accepted {invalid}");
+        }
+    }
 }
