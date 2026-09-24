@@ -10,4 +10,5 @@ mod on_message;
 mod run_stream_channel;
 mod session_routes;
 mod stream;
+mod subagent_stream;
 mod support;
