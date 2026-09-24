@@ -20,6 +20,8 @@ hmac = "0.12"
 sha2.workspace = true
 url = { version = "2", features = ["serde"] }
 ipnet = "2"
+futures-core = "0.3"
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+futures = "0.3"

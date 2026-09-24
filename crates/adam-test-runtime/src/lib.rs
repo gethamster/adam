@@ -14,6 +14,17 @@
 //! The compiled bundle, the model resolver and the subagent tier are process-wide in adam (as
 //! they are in a served deployment), so one [`TestRuntime`] holds a process-wide lock for its
 //! lifetime: tests of one binary that use it run one at a time, as eve's do within a file.
+//!
+//! `internal/testing/unit-guard.test.ts` self-tests eve's Vitest global setup guard, which
+//! monkey-patches `node:fs`, `node:fs/promises`, `node:child_process`, `process.chdir`, and
+//! `fetch` at runtime to throw inside unit tests, allowing only reads. Rust has no equivalent:
+//! `std::fs`/`std::process` are free functions, not a mutable global object a harness can
+//! monkey-patch the way Vitest replaces Node's built-ins, and idiomatic Rust hermeticity instead
+//! comes from per-call trait injection at each call site (as adam already does elsewhere, e.g.
+//! `SandboxEnv`, `PrewarmLockClock`), not a blanket runtime guard. All 6 cases are adapted, not
+//! ported: "blocks fs/promises write operations"; "blocks synchronous fs write operations";
+//! "blocks child_process operations"; "blocks process.chdir"; "blocks real network fetch";
+//! "allows fs reads so setup helpers and package metadata loaders still work".
 
 // The runtime executes on a live worker: bounded wall-clock polling is the only way a test can
 // observe it (eve's `waitForHook` / `waitForWorkflowToolRunTerminal` poll the same way).

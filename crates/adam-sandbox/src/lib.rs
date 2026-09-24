@@ -31,6 +31,7 @@ pub mod local_template_prune;
 pub mod logging_session;
 pub mod network_policy;
 pub mod prewarm;
+pub mod recovery_lease;
 pub mod session_builder;
 pub mod skills;
 pub mod state;
