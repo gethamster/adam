@@ -11,13 +11,9 @@ name: Release
 # `adam = { git = "https://github.com/gethamster/adam", tag = "vX.Y.Z" }`, with the tag taken from
 # the CLI's own version, so the tag must exist and match the crate versions it was built from.
 #
-# Runners: every target builds natively (no `cross`, no Docker): Apple Silicon macOS builds both
-# macOS targets (x86_64-apple-darwin is a plain rustup target there), and the Linux targets use
-# the x64 and arm64 Ubuntu 22.04 runners (22.04 keeps the glibc floor at 2.35). If arm64 hosted
-# runners are unavailable on the account's plan, switch that row to `os: ubuntu-22.04` and build
-# with `cross build` instead.
-# The build matrix stays on GitHub-hosted runners (macOS, arm64, and the 22.04 glibc floor have no
-# ARC equivalent); the light `verify` and `release` jobs run on gethamster's `gethamster-arc-small`.
+# Apple Silicon GitHub-hosted macOS builds both Darwin targets. Linux builds use Adam's
+# dedicated native x64 and arm64 ARC pools in horde-fleet. Both images use Ubuntu 22.04 to
+# preserve the glibc 2.35 floor. Verification and publishing use Adam's small ARC pool.
 
 on:
   push:
@@ -32,7 +28,7 @@ env:
 jobs:
   verify:
     name: Crate versions match the tag
-    runs-on: gethamster-arc-small
+    runs-on: adam-build-small
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +41,7 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     needs: verify
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON('{"macos-14":"macos-14","ubuntu-22.04":"adam-build-x64","ubuntu-22.04-arm":"adam-build-arm64"}')[matrix.os] }}
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +93,7 @@ jobs:
   release:
     name: Publish the GitHub Release
     needs: build
-    runs-on: gethamster-arc-small
+    runs-on: adam-build-small
     permissions:
       contents: write
     steps:

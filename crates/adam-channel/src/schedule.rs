@@ -268,3 +268,7 @@ pub fn expect_schedule_run(
         .into()),
     }
 }
+
+#[cfg(test)]
+#[path = "schedule_tests.rs"]
+mod schedule_tests;

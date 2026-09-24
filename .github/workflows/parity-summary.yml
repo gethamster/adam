@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   regenerate:
-    runs-on: gethamster-arc-small
+    runs-on: adam-build-small
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
