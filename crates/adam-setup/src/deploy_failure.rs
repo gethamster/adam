@@ -137,7 +137,7 @@ pub fn is_forbidden_failure(failure: &CaptureFailure) -> bool {
         "403",
         "forbidden",
         "not_authorized",
-        "unauthorized",
+        "team_unauthorized",
         "sso",
         "saml",
     ]
@@ -159,6 +159,8 @@ mod tests {
         }
     }
 
+    /// eve title: "normalizes a structured error returned after a zero
+    /// process exit".
     #[test]
     fn normalizes_a_zero_exit_carrying_a_structured_error() {
         let result = normalize_api_result(CaptureResult::Ok {
@@ -223,5 +225,69 @@ mod tests {
             ""
         )));
         assert!(!is_forbidden_failure(&failure("", "timeout")));
+    }
+
+    /// eve title: "classifies structured resource errors".
+    #[test]
+    fn classifies_structured_resource_errors() {
+        assert!(is_not_found_failure(&failure(
+            r#"{"error":{"code":"not_found"}}"#,
+            ""
+        )));
+        assert!(is_conflict_failure(&failure(
+            r#"{"error":{"code":"conflict"}}"#,
+            ""
+        )));
+        assert!(is_forbidden_failure(&failure(
+            r#"{"error":{"code":"forbidden"}}"#,
+            ""
+        )));
+        assert!(is_forbidden_failure(&failure(
+            r#"{"error":{"code":"team_unauthorized"}}"#,
+            ""
+        )));
+    }
+
+    /// eve title: "classifies the Vercel CLI's stderr-only resource errors".
+    #[test]
+    fn classifies_the_vercel_clis_stderr_only_resource_errors() {
+        assert!(is_not_found_failure(&failure(
+            "",
+            "Error: Project not found. (404)"
+        )));
+        assert!(is_conflict_failure(&failure(
+            "",
+            "Error: Project already exists. (409)"
+        )));
+    }
+
+    /// eve title: "does not infer an HTTP status from the process exit code or
+    /// command text". `message` deliberately plays no part in
+    /// [`api_failure_text`], so it cannot leak an unrelated exit code or
+    /// command text into the classification.
+    #[test]
+    fn does_not_infer_an_http_status_from_the_process_exit_code_or_command_text() {
+        let operational = CaptureFailure {
+            stdout: String::new(),
+            stderr: String::new(),
+            message: "vercel api /v13/deployments/preview-404.example.com exited with code 403."
+                .to_string(),
+        };
+        assert!(!is_not_found_failure(&operational));
+        assert!(!is_conflict_failure(&operational));
+        assert!(!is_forbidden_failure(&operational));
+        assert!(!is_forbidden_failure(&failure(
+            "",
+            "Project association failed."
+        )));
+    }
+
+    /// eve title: "recognizes an explicit SSO diagnostic from stderr".
+    #[test]
+    fn recognizes_an_explicit_sso_diagnostic_from_stderr() {
+        assert!(is_forbidden_failure(&failure(
+            "",
+            "This team requires SAML Single Sign-On."
+        )));
     }
 }
