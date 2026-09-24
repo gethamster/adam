@@ -36,11 +36,12 @@
 //! cases — `detects a direct aliased import`, `detects usage through a local re-export barrel`,
 //! `detects usage through an aliased multi-hop barrel chain`, `` detects usage through an `export
 //! *` barrel and a namespace import ``, `detects an import-then-re-export barrel`, and `ignores an
-//! unrelated local function named defineState` — are adapted, not ported: they all exercise eve's
-//! ECMAScript import/export barrel resolution (aliased imports, re-export chains, `export *`,
-//! namespace imports, value-level name shadowing), which has no Rust equivalent here by design —
-//! see [`crate::ast_scan`]'s module doc for why adam's macro-name matching deliberately does not
-//! attempt that kind of origin resolution.
+//! unrelated local function named defineState` — are adapted, not ported. The first five exercise
+//! eve's ECMAScript import/export barrel resolution (aliased imports, re-export chains, `export
+//! *`, namespace imports); the sixth is a same-named local binding that was never imported from
+//! `eve/context` at all. Both need the same thing adam's macro-name matching deliberately does not
+//! attempt — tracing an identifier back to where it was bound/imported, not just its spelling —
+//! see [`crate::ast_scan`]'s module doc for why.
 //!
 //! "config" is detected by checking whether `adam-extension.schema.json` exists next to the
 //! extension crate's `Cargo.toml` — the exact file `adam-build`'s `extension_with()` already reads

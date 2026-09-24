@@ -1,11 +1,13 @@
-//! Dynamic instructions dispatch (`context/dynamic-instruction-lifecycle.ts`).
+//! Dynamic instructions dispatch (`context/dynamic-instruction-lifecycle.ts`,
+//! `context/dynamic-instruction-lifecycle.test.ts`).
 //!
 //! The container plumbing (`buildDynamicInstructionMessages`, `prepareDynamicInstructionPreamble`,
 //! `drainDynamicInstructionUserMessages`) lives in `adam_context::lifecycles`; this module ports
 //! the resolver-driven dispatcher that needs the runtime's resolved resolvers.
 //!
 //! Rust's typed [`adam_definitions::instructions::DynamicInstructionsResult`] removes eve's
-//! `isBrandedInstructionsEntry` check (an unbranded return cannot compile).
+//! `isBrandedInstructionsEntry` check (an unbranded return cannot compile), so "logs and skips
+//! unbranded return values" is adapted: there is no unbranded-object runtime state to construct.
 
 use adam_context::keys::{
     DYNAMIC_INSTRUCTION_RESOLVE_MESSAGES_KEY, PENDING_DYNAMIC_INSTRUCTION_USER_MESSAGES_KEY,
@@ -300,6 +302,67 @@ mod tests {
         assert!(slots(&ctx, &TURN_DYNAMIC_INSTRUCTIONS_KEY).is_empty());
         let drained = drain_dynamic_instruction_user_messages(&mut ctx.lock());
         assert_eq!(drained.len(), 1);
+    }
+
+    /// "exposes static and session-start user history to the correct lifecycle snapshots"
+    #[tokio::test]
+    async fn exposes_static_and_session_start_user_history_to_the_correct_lifecycle_snapshots() {
+        fn message_text(message: &ModelMessage) -> String {
+            match message {
+                ModelMessage::System { content, .. } => content.clone(),
+                ModelMessage::User {
+                    content: adam_protocol::UserMessageContent::Text(text),
+                    ..
+                } => text.clone(),
+                other => panic!("unexpected message shape in snapshot: {other:?}"),
+            }
+        }
+
+        let ctx = test_context();
+        let snapshots: std::sync::Arc<parking_lot::Mutex<Vec<Vec<String>>>> = Default::default();
+        prepare_dynamic_instruction_preamble(
+            &mut ctx.lock(),
+            vec![ModelMessage::user_text("Static user.")],
+        );
+
+        let session_snapshots = std::sync::Arc::clone(&snapshots);
+        let session_resolver =
+            instructions_resolver("session", &[DynamicEvent::SessionStarted], move |_, rc| {
+                session_snapshots
+                    .lock()
+                    .push(rc.messages.iter().map(message_text).collect());
+                Ok(user_instructions("Session user."))
+            });
+        let turn_snapshots = std::sync::Arc::clone(&snapshots);
+        let turn_resolver =
+            instructions_resolver("turn", &[DynamicEvent::TurnStarted], move |_, rc| {
+                turn_snapshots
+                    .lock()
+                    .push(rc.messages.iter().map(message_text).collect());
+                Ok(user_instructions("Turn user."))
+            });
+
+        dispatch(&ctx, &[session_resolver], &session_started())
+            .await
+            .unwrap();
+        dispatch(&ctx, &[turn_resolver], &turn_started(1))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *snapshots.lock(),
+            vec![
+                vec!["Static user.".to_string()],
+                vec!["Static user.".to_string(), "Session user.".to_string()],
+            ]
+        );
+        assert_eq!(
+            drain_dynamic_instruction_user_messages(&mut ctx.lock()),
+            vec![
+                ModelMessage::framework_user(UserMessageKind::ContextInstruction, "Session user."),
+                ModelMessage::framework_user(UserMessageKind::ContextInstruction, "Turn user."),
+            ]
+        );
     }
 
     #[tokio::test]

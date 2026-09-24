@@ -1,5 +1,13 @@
 //! `context/accessors.integration.test.ts`, `context/build-base-tool-context.integration.test.ts`,
 //! `context/run-step.ts` provider lifecycle, and the session provider.
+//!
+//! adapted (`context/build-base-tool-context.integration.test.ts`, `context/accessors.integration.test.ts`):
+//! "forwards the configured environment", "accepts the configured sandbox environment", "rejects a
+//! sandbox environment that is not active for the session" all exercise eve's `SandboxEnvironment`
+//! identity matching (`getSandbox(environment)` rejecting a mismatched environment), which only
+//! `VercelSandbox` produces. adam's `SandboxAccess` has no environment concept and no Vercel Sandbox
+//! backend (see the already-adapted "prefers Vercel Sandbox when deploying on Vercel" row in
+//! `adam-sandbox/tests/default_backend.rs`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -166,6 +174,13 @@ fn nested_containers_inherit_local_dev_provenance() {
 }
 
 #[derive(Default)]
+struct FileState {
+    files: Mutex<std::collections::HashMap<String, String>>,
+    writes: Mutex<Vec<String>>,
+    removed_paths: Mutex<Vec<String>>,
+}
+
+#[derive(Default)]
 struct MockSandbox {
     id: String,
     runs: Mutex<Vec<(String, Option<CancelToken>)>>,
@@ -173,6 +188,7 @@ struct MockSandbox {
     deletes: AtomicUsize,
     supports_delete: bool,
     absent: bool,
+    file_state: Arc<FileState>,
 }
 
 struct MockSession(Arc<MockSandbox>);
@@ -216,7 +232,15 @@ impl SandboxSession for MockSession {
         &self,
         options: SandboxReadTextFileOptions,
     ) -> BoxFuture<'_, Result<Option<String>, BoxError>> {
-        Box::pin(async move { Ok(Some(format!("file content of {}", options.path))) })
+        let value = self
+            .0
+            .file_state
+            .files
+            .lock()
+            .get(&options.path)
+            .cloned()
+            .unwrap_or_else(|| format!("file content of {}", options.path));
+        Box::pin(async move { Ok(Some(value)) })
     }
     fn write_file(
         &self,
@@ -228,13 +252,23 @@ impl SandboxSession for MockSession {
     fn write_binary_file(&self, _path: &str, _data: Bytes) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async { Ok(()) })
     }
-    fn write_text_file(&self, _path: &str, _text: String) -> BoxFuture<'_, Result<(), BoxError>> {
+    fn write_text_file(&self, path: &str, text: String) -> BoxFuture<'_, Result<(), BoxError>> {
+        let resolved = self.resolve_path(path);
+        self.0.file_state.writes.lock().push(resolved);
+        self.0
+            .file_state
+            .files
+            .lock()
+            .insert(path.to_string(), text);
         Box::pin(async { Ok(()) })
     }
     fn remove_path(
         &self,
-        _options: SandboxRemovePathOptions,
+        options: SandboxRemovePathOptions,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
+        let resolved = self.resolve_path(&options.path);
+        self.0.file_state.removed_paths.lock().push(resolved);
+        self.0.file_state.files.lock().remove(&options.path);
         Box::pin(async { Ok(()) })
     }
     fn set_network_policy(
@@ -281,6 +315,7 @@ impl SandboxAccess for MockSandbox {
             }
             Ok(Some(Arc::new(MockSession(Arc::new(MockSandbox {
                 id: self.id.clone(),
+                file_state: Arc::clone(&self.file_state),
                 ..Default::default()
             }))) as Arc<dyn SandboxSession>))
         })
@@ -425,6 +460,56 @@ fn errors_when_the_sandbox_is_unavailable_or_absent() {
         error,
         "The sandbox is not available in the current authored runtime context."
     );
+}
+
+#[test]
+fn passes_file_operations_through_the_expanded_session_surface() {
+    let file_state = Arc::new(FileState::default());
+    file_state
+        .files
+        .lock()
+        .insert("note.txt".into(), "file content".into());
+    let sandbox = Arc::new(MockSandbox {
+        id: "sbx_public_sandbox_file".into(),
+        file_state: Arc::clone(&file_state),
+        ..Default::default()
+    });
+    let ctx = sandbox_ctx(Some(sandbox));
+    let content = futures::executor::block_on(scoped(ctx, async {
+        let live = build_callback_context()
+            .unwrap()
+            .get_sandbox()
+            .await
+            .unwrap();
+        let content = live
+            .read_text_file(SandboxReadTextFileOptions {
+                path: "note.txt".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        live.write_text_file("note.txt", "updated".into())
+            .await
+            .unwrap();
+        live.remove_path(SandboxRemovePathOptions {
+            path: "note.txt".into(),
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        content
+    }));
+    assert_eq!(content.as_deref(), Some("file content"));
+    assert_eq!(
+        *file_state.writes.lock(),
+        vec!["/workspace/note.txt".to_string()]
+    );
+    assert_eq!(
+        *file_state.removed_paths.lock(),
+        vec!["/workspace/note.txt".to_string()]
+    );
+    assert!(!file_state.files.lock().contains_key("note.txt"));
 }
 
 #[test]

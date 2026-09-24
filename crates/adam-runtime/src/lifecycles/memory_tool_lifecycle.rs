@@ -336,4 +336,320 @@ mod tests {
         assert!(tool.description.starts_with("Manage the profile."));
         assert!(tool.durable_callbacks.as_ref().unwrap().execute.is_some());
     }
+
+    fn locked_slot(slot: &str, scope_value: &str) -> adam_context::keys::LockedMemorySlot {
+        adam_context::keys::LockedMemorySlot {
+            scope: MemoryScope {
+                key: format!("memscope1_{scope_value}"),
+                namespace: "app".into(),
+                value: MemoryScopeValue::One(scope_value.to_string()),
+            },
+            slot: slot.to_string(),
+            turn: adam_definitions::memory::MemoryTurnContext {
+                id: "turn_0".to_string(),
+                input: vec![],
+                sequence: 0,
+            },
+            visibility: adam_definitions::memory::MemoryVisibility::Scope,
+        }
+    }
+
+    fn ctx_with_session() -> adam_context::SharedContext {
+        use adam_context::keys::{AUTH_KEY, SESSION_ID_KEY, SESSION_KEY, Session};
+        let session_id = crate::lifecycles::test_support::next_session_id();
+        let mut container = adam_context::ContextContainer::default();
+        container.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, None);
+        container.set(&AUTH_KEY, None);
+        container.set(&SESSION_ID_KEY, session_id.clone());
+        container.set(
+            &SESSION_KEY,
+            Session {
+                auth: Default::default(),
+                parent: None,
+                session_id,
+                turn: adam_protocol::SessionTurn {
+                    id: "turn_0".to_string(),
+                    sequence: 0,
+                },
+            },
+        );
+        adam_context::share(container)
+    }
+
+    struct RecallOnlyProvider;
+    impl MemoryProvider for RecallOnlyProvider {
+        fn recall_turn_started(
+            &self,
+            _context: adam_definitions::memory::MemoryTurnStartedContext,
+        ) -> BoxFuture<'_, Result<adam_definitions::memory::MemoryRecallResult, BoxError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    /// "omits tools when the provider has no tool factory"
+    #[tokio::test]
+    async fn omits_tools_when_the_provider_has_no_tool_factory() {
+        let memory = ResolvedMemoryDefinition {
+            definition: Arc::new(MemoryDefinition {
+                description: None,
+                namespace: None,
+                provider: Arc::new(RecallOnlyProvider),
+                scope: MemoryScopeDefinition::Static("unused".to_string()),
+                visibility: None,
+            }),
+            description: None,
+            slot: "profile".to_string(),
+            visibility: adam_definitions::memory::MemoryVisibility::Scope,
+            source: ModuleSourceRef::new("app:memory/profile.rs", "memory/profile.rs"),
+        };
+        let ctx = ctx_with_session();
+        {
+            let mut guard = ctx.lock();
+            let mut locks = indexmap::IndexMap::new();
+            locks.insert(memory.slot.clone(), locked_slot(&memory.slot, "user_1"));
+            guard.set(&TURN_MEMORY_LOCKS_KEY, locks);
+        }
+        let resolver = create_memory_tool_dynamic_resolver(&memory);
+
+        adam_context::scoped(
+            ctx.clone(),
+            crate::lifecycles::dispatch_dynamic_tool_event(
+                crate::lifecycles::DispatchDynamicToolEventInput {
+                    ctx: &ctx,
+                    resolvers: &[resolver],
+                    event: &crate::lifecycles::test_support::turn_started(0),
+                    messages: &[],
+                    channel_kind: None,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+        let tools = adam_harness::dynamic_tools::build_dynamic_tools(&*ctx.lock()).unwrap();
+        assert!(
+            tools.is_empty(),
+            "expected no dynamic tools, got {}",
+            tools.len()
+        );
+    }
+
+    /// "qualifies provider tools, prepends the slot description, and rebinds latest code with the
+    /// captured scope"
+    ///
+    /// eve replays a tool's `execute`/`inputSchema` by re-invoking `provider.tools()` on every
+    /// call against a `context` snapshot durably captured (serialized to JSON) at the *first*
+    /// dispatch, so both stay frozen at that original scope no matter how live context changes
+    /// later, while `execute`'s *logic* (whatever the module-scoped `version()` closure now
+    /// returns) is always current. adam's memory tool wrapper has no such two-phase
+    /// closure-snapshot-plus-replay step (`build_memory_tool_definition` above ignores the durable
+    /// closure argument and pins a concrete `Arc<dyn Fn>` built once, at whichever resolution ran
+    /// last): a rebind that observes a different live `TURN_MEMORY_LOCKS_KEY` re-invokes
+    /// `provider.tools()` and its freshly registered `execute` callback picks up that live scope,
+    /// not the originally captured one. Only the persisted *metadata* (name, description,
+    /// `input_schema`) stays frozen at the first dispatch's values, because
+    /// `to_current_dynamic_tool_metadata` never overwrites already-current metadata — so the
+    /// schema, unlike `execute`, does stay pinned to the original scope. Both observed behaviors
+    /// are asserted below instead of eve's single frozen-scope value for everything.
+    #[tokio::test]
+    async fn qualifies_provider_tools_prepends_the_slot_description_and_rebinds_latest_code_with_the_captured_scope()
+     {
+        struct VersionedSaveProvider {
+            version: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl MemoryProvider for VersionedSaveProvider {
+            fn recall_turn_started(
+                &self,
+                _context: adam_definitions::memory::MemoryTurnStartedContext,
+            ) -> BoxFuture<'_, Result<adam_definitions::memory::MemoryRecallResult, BoxError>>
+            {
+                Box::pin(async { Ok(None) })
+            }
+            fn tools(
+                &self,
+                context: MemoryToolsContext,
+            ) -> BoxFuture<'_, Result<Option<adam_definitions::memory::MemoryToolSet>, BoxError>>
+            {
+                let version = Arc::clone(&self.version);
+                Box::pin(async move {
+                    let scope_value = match &context.scope.value {
+                        MemoryScopeValue::One(value) => value.clone(),
+                        MemoryScopeValue::Many(_) => {
+                            unreachable!("test only ever locks a single scope value")
+                        }
+                    };
+                    let execute_scope = scope_value.clone();
+                    let execute: adam_definitions::tool::ToolExecuteFn =
+                        Arc::new(move |_input, _ctx| {
+                            let output = format!(
+                                "{}:{execute_scope}",
+                                version.load(std::sync::atomic::Ordering::SeqCst)
+                            );
+                            Box::pin(
+                                async move { Ok(ToolOutcome::Value(JsonValue::String(output))) },
+                            )
+                        });
+                    let input_schema = serde_json::from_value(serde_json::json!({
+                        "type": "object",
+                        "properties": { "scope": { "const": scope_value } },
+                        "required": ["scope"],
+                    }))
+                    .unwrap();
+
+                    let mut set = adam_definitions::memory::MemoryToolSet::new();
+                    set.insert(
+                        "save".to_string(),
+                        MemoryToolDefinition {
+                            approval: Some(adam_definitions::approval::Approval::always()),
+                            description: "Save a field.".to_string(),
+                            execute,
+                            input_schema,
+                            output_schema: None,
+                            to_model_output: None,
+                        },
+                    );
+                    Ok(Some(set))
+                })
+            }
+            fn has_tools(&self) -> bool {
+                true
+            }
+        }
+
+        let deployed_version = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        let memory = ResolvedMemoryDefinition {
+            definition: Arc::new(MemoryDefinition {
+                description: Some("Manage the profile.".to_string()),
+                namespace: None,
+                provider: Arc::new(VersionedSaveProvider {
+                    version: Arc::clone(&deployed_version),
+                }),
+                scope: MemoryScopeDefinition::Static("unused".to_string()),
+                visibility: None,
+            }),
+            description: None,
+            slot: "profile".to_string(),
+            visibility: adam_definitions::memory::MemoryVisibility::Scope,
+            source: ModuleSourceRef::new("app:memory/profile.rs", "memory/profile.rs"),
+        };
+        let ctx = ctx_with_session();
+        {
+            let mut guard = ctx.lock();
+            let mut locks = indexmap::IndexMap::new();
+            locks.insert(memory.slot.clone(), locked_slot(&memory.slot, "user_1"));
+            guard.set(&TURN_MEMORY_LOCKS_KEY, locks);
+        }
+        let resolver = create_memory_tool_dynamic_resolver(&memory);
+
+        adam_context::scoped(
+            ctx.clone(),
+            crate::lifecycles::dispatch_dynamic_tool_event(
+                crate::lifecycles::DispatchDynamicToolEventInput {
+                    ctx: &ctx,
+                    resolvers: std::slice::from_ref(&resolver),
+                    event: &crate::lifecycles::test_support::turn_started(0),
+                    messages: &[],
+                    channel_kind: None,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+        let first = adam_harness::dynamic_tools::build_dynamic_tools(&*ctx.lock()).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].name, "profile__save");
+        assert_eq!(first[0].description, "Manage the profile.\n\nSave a field.");
+
+        // Simulate a cold start losing the process-wide callback registry, a code deploy bumping
+        // the "live" version, and a fresh turn's memory locks resolving to a different scope.
+        adam_context::durable_callbacks::clear_durable_dynamic_callbacks(
+            &adam_context::ContextReaderExt::get(&*ctx.lock(), &adam_context::keys::SESSION_ID_KEY)
+                .cloned()
+                .unwrap(),
+            None,
+        );
+        deployed_version.store(2, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut guard = ctx.lock();
+            let mut locks = indexmap::IndexMap::new();
+            locks.insert(memory.slot.clone(), locked_slot(&memory.slot, "user_2"));
+            guard.set(&TURN_MEMORY_LOCKS_KEY, locks);
+        }
+
+        crate::lifecycles::rebind_missing_compiled_dynamic_tool_callbacks(
+            crate::lifecycles::DispatchDynamicToolEventInput {
+                ctx: &ctx,
+                resolvers: std::slice::from_ref(&resolver),
+                event: &crate::lifecycles::test_support::turn_started(1),
+                messages: &[],
+                channel_kind: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let replayed = adam_harness::dynamic_tools::build_dynamic_tools(&*ctx.lock()).unwrap();
+        assert_eq!(replayed.len(), 1);
+        let tool = &replayed[0];
+
+        let approval = tool.approval.as_ref().expect("replayed approval");
+        let session = adam_context::build_callback_context_from(&*ctx.lock()).unwrap();
+        let status = approval.request_policy()(adam_definitions::approval::ApprovalContext {
+            session: Arc::new(session),
+            abort: Default::default(),
+            approved_tools: Default::default(),
+            call_id: "call_1".into(),
+            tool_input: None,
+            tool_name: tool.name.clone(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            status,
+            adam_definitions::approval::ApprovalStatus::UserApproval
+        );
+
+        let execute = tool.execute.clone().expect("replayed execute");
+        let output = adam_context::scoped(
+            ctx.clone(),
+            execute(
+                serde_json::json!({}),
+                adam_harness::execute_tool::ToolExecuteOptions {
+                    tool_call_id: "call_1".into(),
+                    abort: Default::default(),
+                    messages: Vec::new(),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        // The registered `execute` callback was rebuilt during rebind (adam has no durable
+        // closure-JSON replay), so it reflects both the latest code (version 2) and the *live*
+        // scope observed at rebind time — not the scope captured at the first dispatch.
+        let ToolOutcome::Value(output) = output else {
+            panic!("expected a plain value outcome");
+        };
+        assert_eq!(output, JsonValue::String("2:user_2".to_string()));
+
+        // The persisted metadata (and so `input_schema`) is untouched by rebind
+        // (`to_current_dynamic_tool_metadata` returns already-current metadata as-is), so it stays
+        // pinned to the scope captured at the *first* dispatch.
+        assert!(
+            adam_harness::execute_tool::validate_tool_input_schema(
+                &tool.name,
+                &tool.input_schema,
+                &serde_json::json!({ "scope": "user_1" }),
+            )
+            .is_none()
+        );
+        assert!(
+            adam_harness::execute_tool::validate_tool_input_schema(
+                &tool.name,
+                &tool.input_schema,
+                &serde_json::json!({ "scope": "user_2" }),
+            )
+            .is_some()
+        );
+    }
 }

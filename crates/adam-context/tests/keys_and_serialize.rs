@@ -1,5 +1,9 @@
 //! `context/key.test.ts`, `context/serialize.test.ts`, `context/effective-model.test.ts`,
 //! `context/dynamic-resolve-context.test.ts`, `context/serialized-dynamic-model-selection.ts`.
+//!
+//! adapted (`context/key.test.ts`): "does not expose an initial factory" asserts a JS object has
+//! no stray `initial` property; adam's `ContextKey` is a static Rust type with no such runtime
+//! surface to probe.
 
 use std::sync::Arc;
 
@@ -129,12 +133,92 @@ impl ContextKeyCodec<String> for ThrowingCodec {
 static THROWING_CODEC: ThrowingCodec = ThrowingCodec;
 context_key!(codec static THROWING_KEY: String = "test.serialize.throwing", &THROWING_CODEC);
 
+/// Minimal thread-local tracing capture (`context/serialize.test.ts` spies on `console.error`/
+/// `console.warn`; adam logs through `tracing`), scoped to this file since adam-context cannot
+/// depend on adam-harness's shared capture helper.
+struct CaptureSubscriber {
+    events: std::sync::Arc<parking_lot::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
+}
+
+struct FieldVisitor<'a>(&'a mut std::collections::BTreeMap<String, String>);
+
+impl tracing::field::Visit for FieldVisitor<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0
+            .insert(field.name().to_string(), format!("{value:?}"));
+    }
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.insert(field.name().to_string(), value.to_string());
+    }
+}
+
+impl tracing::Subscriber for CaptureSubscriber {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = std::collections::BTreeMap::new();
+        event.record(&mut FieldVisitor(&mut fields));
+        self.events.lock().push(fields);
+    }
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
 #[test]
 fn names_the_offending_key_when_a_codec_serialize_throws() {
+    let events: std::sync::Arc<
+        parking_lot::Mutex<Vec<std::collections::BTreeMap<String, String>>>,
+    > = Default::default();
+    let guard = tracing::subscriber::set_default(CaptureSubscriber {
+        events: std::sync::Arc::clone(&events),
+    });
+
     let mut ctx = ContextContainer::new();
     ctx.set(&THROWING_KEY, "value".into());
     let error = serialize_context(&ctx).unwrap_err();
     assert_eq!(error.message(), "codec exploded");
+
+    drop(guard);
+    let logged = events.lock().iter().any(|fields| {
+        fields
+            .get("message")
+            .is_some_and(|line| line == "failed to serialize context key")
+            && fields
+                .get("key")
+                .is_some_and(|key| key == "test.serialize.throwing")
+    });
+    assert!(logged, "{:?}", events.lock());
+}
+
+#[test]
+fn warns_when_a_deserialized_key_is_not_registered() {
+    let events: std::sync::Arc<
+        parking_lot::Mutex<Vec<std::collections::BTreeMap<String, String>>>,
+    > = Default::default();
+    let guard = tracing::subscriber::set_default(CaptureSubscriber {
+        events: std::sync::Arc::clone(&events),
+    });
+
+    let mut data = JsonObject::new();
+    data.insert("test.unregistered.key".into(), json!("orphan"));
+    futures::executor::block_on(deserialize_context(data)).unwrap();
+
+    drop(guard);
+    let logged = events.lock().iter().any(|fields| {
+        fields
+            .get("message")
+            .is_some_and(|line| line == "dropping unknown context key during deserialization")
+            && fields
+                .get("key")
+                .is_some_and(|key| key == "test.unregistered.key")
+    });
+    assert!(logged, "{:?}", events.lock());
 }
 
 #[test]

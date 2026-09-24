@@ -22,7 +22,8 @@ use adam_protocol::{
 };
 
 use crate::types::{
-    ResolvedDynamicInstructionsResolver, ResolvedDynamicSkillResolver, ResolvedDynamicToolResolver,
+    ResolvedAgent, ResolvedAgentMetadata, ResolvedDynamicInstructionsResolver,
+    ResolvedDynamicSkillResolver, ResolvedDynamicToolResolver, ResolvedSandboxDefinition,
 };
 
 /// Durable dynamic callbacks are registered in a process-wide registry keyed by session id, so
@@ -212,6 +213,105 @@ pub fn dynamic_tool(description: &str, closure: JsonObject) -> Arc<ToolDefinitio
         ..Default::default()
     });
     Arc::new(definition)
+}
+
+/// A bundle with just enough structure to exercise code that only reads `adapter_registry`,
+/// `turn_agent()`, or `node_id`; the graph/module-map internals are unused placeholders.
+pub fn minimal_compiled_bundle() -> crate::compiled_agent_cache::CompiledRuntimeAgentBundle {
+    use crate::bootstrap::{RuntimeTurnAgent, RuntimeTurnAgentModel};
+    use crate::graph::{ResolvedAgentGraphBundle, ResolvedRuntimeAgentNode};
+    use crate::sandbox_registry::{RuntimeRegisteredSandbox, RuntimeSandboxRegistry};
+    use crate::workspace::WorkspaceRuntimeSpec;
+    use adam_channel::registry::{create_runtime_adapter_registry, default_framework_adapters};
+    use adam_discover::diagnostics::DiscoverDiagnosticsSummary;
+
+    let workspace_root = adam_compiler::manifest::CompiledWorkspaceResourceRoot::default();
+    let sandbox_definition = ResolvedSandboxDefinition {
+        backend: None,
+        bootstrap: None,
+        on_session: None,
+        description: None,
+        inherits_parent: false,
+        revalidation_key: None,
+        source_hash: None,
+        source: ModuleSourceRef::new("src:sandbox", "sandbox"),
+    };
+    let agent = ResolvedAgent {
+        channels: vec![],
+        config: None,
+        connections: vec![],
+        dynamic_connection_resolvers: vec![],
+        dynamic_instructions_resolvers: vec![],
+        dynamic_skill_resolvers: vec![],
+        dynamic_tool_resolvers: vec![],
+        metadata: ResolvedAgentMetadata {
+            agent_root: "/tmp/app".into(),
+            app_root: "/tmp/app".into(),
+            diagnostics_summary: DiscoverDiagnosticsSummary {
+                errors: 0,
+                warnings: 0,
+            },
+        },
+        instructions: vec![],
+        sandbox: sandbox_definition.clone(),
+        workspace_resource_root: workspace_root.clone(),
+        hooks: vec![],
+        memories: vec![],
+        skills: vec![],
+        tools: vec![],
+        workspace_spec: WorkspaceRuntimeSpec {
+            root_entries: vec![],
+        },
+    };
+    let turn_agent = RuntimeTurnAgent {
+        available_skills: vec![],
+        id: "test-agent".into(),
+        instructions: vec![],
+        initial_messages: vec![],
+        compaction_model: None,
+        node_id: None,
+        output_schema: None,
+        reasoning: None,
+        tools: vec![],
+        workspace_spec: WorkspaceRuntimeSpec {
+            root_entries: vec![],
+        },
+        model: RuntimeTurnAgentModel::Static(model_reference("test/model").model),
+    };
+    let node = Arc::new(ResolvedRuntimeAgentNode {
+        agent,
+        channels: vec![],
+        hook_registry: Default::default(),
+        node_id: "root".into(),
+        sandbox_registry: parking_lot::RwLock::new(RuntimeSandboxRegistry {
+            sandbox: RuntimeRegisteredSandbox {
+                definition: sandbox_definition,
+                workspace_resource_root: workspace_root,
+                inheritance: None,
+            },
+        }),
+        source_id: None,
+        subagent_registry: Default::default(),
+        tool_registry: Default::default(),
+        turn_agent: parking_lot::RwLock::new(turn_agent),
+    });
+    let mut nodes_by_node_id = std::collections::HashMap::new();
+    nodes_by_node_id.insert("root".to_string(), Arc::clone(&node));
+
+    crate::compiled_agent_cache::CompiledRuntimeAgentBundle {
+        adapter_registry: Arc::new(
+            create_runtime_adapter_registry(&default_framework_adapters(), &[]).unwrap(),
+        ),
+        compiled_artifacts_source: crate::artifacts_source::RuntimeCompiledArtifactsSource::bundled(
+        ),
+        graph: ResolvedAgentGraphBundle {
+            nodes_by_node_id,
+            root: Arc::clone(&node),
+        },
+        module_map: Default::default(),
+        node_id: None,
+        node,
+    }
 }
 
 /// A catalog that answers every lookup with a fixed window; dynamic model selections in the
