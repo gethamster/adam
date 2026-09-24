@@ -3,6 +3,11 @@
 //! Ids lead with a 48-bit millisecond timestamp then 80 bits of randomness in Crockford base32.
 //! Ordering holds within one generator: ids minted in the same millisecond increment the random
 //! tail, and a backwards clock pins to the last millisecond observed.
+//!
+//! `shared/ulid.test.ts`'s "throws when Web Crypto is unavailable" is **adapted**: eve's
+//! `createUlidFactory` reads `globalThis.crypto.getRandomValues`, which a test can stub away;
+//! [`SystemUlidSource`] always has OS randomness through the `rand` crate, so there is no
+//! "unavailable" state to throw on.
 
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -259,6 +264,8 @@ mod tests {
         );
     }
 
+    /// eve: "sorts later timestamps after earlier ones" and, hand-checked as also covered here,
+    /// "stays monotonic when the clock moves backwards".
     #[test]
     fn sorts_later_timestamps_after_earlier_ones_and_stays_monotonic_backwards() {
         let mut f = factory(ms("2026-07-27T00:00:00.000Z"), [0; 10]);
@@ -269,6 +276,22 @@ mod tests {
         f.source.now = ms("2026-07-27T00:00:00.000Z");
         let pinned = f.mint().unwrap();
         assert!(later < pinned);
+    }
+
+    /// eve: "isolates each generator's state from the others".
+    #[test]
+    fn isolates_each_generators_state_from_the_others() {
+        let mut settled = factory(ms("2026-07-27T00:00:05.000Z"), [0; 10]);
+        settled.mint().unwrap();
+
+        let mut fresh = factory(ms("2026-07-27T00:00:00.000Z"), [0; 10]);
+        assert!(fresh.mint().unwrap() < settled.mint().unwrap());
+    }
+
+    /// eve: "accepts values this module mints".
+    #[test]
+    fn accepts_values_this_module_mints() {
+        assert!(is_ulid(&create_ulid()));
     }
 
     #[test]

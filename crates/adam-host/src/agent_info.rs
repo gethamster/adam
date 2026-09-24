@@ -422,7 +422,7 @@ pub struct AgentInfoRuntimeInput {
     pub chatgpt_auth: Option<ChatGptEndpoint>,
 }
 
-/// `isChatGptModelRouting`.
+/// `isChatGptModelRouting` (`shared/chatgpt-model.ts`).
 fn is_chatgpt_model_routing(routing: &ModelRouting) -> bool {
     matches!(routing, ModelRouting::External { provider } if provider == "codex")
 }
@@ -852,6 +852,19 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).to_string())
         }
+    }
+
+    /// eve `shared/chatgpt-model.test.ts`: "identifies the Codex external route used by ChatGPT
+    /// models".
+    #[test]
+    fn identifies_the_codex_external_route_used_by_chatgpt_models() {
+        assert!(is_chatgpt_model_routing(&ModelRouting::External {
+            provider: "codex".into(),
+        }));
+        assert!(!is_chatgpt_model_routing(&ModelRouting::External {
+            provider: "openai".into(),
+        }));
+        assert!(!is_chatgpt_model_routing(&gateway()));
     }
 
     #[test]

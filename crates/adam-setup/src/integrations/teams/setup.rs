@@ -8,6 +8,14 @@
 //! writes **`agent/channels/teams.rs`**, which reads them back through
 //! `adam::channels::credential("teams")`. eve does not validate Teams
 //! credentials during setup (Connect creates the bot), so neither does adam.
+//!
+//! `setup/integrations/teams/setup.test.ts`'s sole case, "delegates setup to
+//! the Connect CLI and scaffolds its connector", is **adapted**: it exercises
+//! `provisionConnector` and the Vercel Connect CLI mechanism this module
+//! deliberately has no counterpart for. This module's own credential-vault
+//! flow is covered instead by
+//! `prepares_the_bot_name_and_credentials_then_stores_them_and_writes_the_channel`
+//! and its sibling tests below.
 
 use std::sync::Arc;
 

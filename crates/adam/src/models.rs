@@ -1,6 +1,7 @@
 //! Model helpers (`eve/models/openai`, `eve/models/anthropic`): direct provider instances that
 //! bypass the gateway. [`openai::chatgpt`]/[`chatgpt`] and [`openai::experimental_chatgpt`] port
-//! `public/models/openai/index.ts`'s `chatgpt`/`experimental_chatgpt`.
+//! `public/models/openai/index.ts`'s `chatgpt`/`experimental_chatgpt`, folding in
+//! `shared/chatgpt-model.ts`'s `normalizeChatGptModelId`.
 
 use adam_definitions::agent::{ModelApi, ModelInstance, StaticModel};
 
@@ -147,11 +148,18 @@ mod tests {
         assert_eq!(chatgpt("gpt-5.5").id(), "codex/gpt-5.5");
     }
 
+    /// hand-checked: also covers eve `shared/chatgpt-model.test.ts`'s "normalizes the public
+    /// helper's optional openai prefix" (`normalizeChatGptModelId(" openai/gpt-5.5 ")` ==
+    /// `"gpt-5.5"`); `chatgpt` trims and strips the same `openai/` prefix before validating.
     #[test]
     fn strips_an_openai_slash_provider_prefix() {
         assert_eq!(chatgpt("openai/gpt-5.5").id(), "codex/gpt-5.5");
     }
 
+    /// hand-checked: also covers eve `shared/chatgpt-model.test.ts`'s "normalizes the public
+    /// helper's optional openai prefix" (`normalizeChatGptModelId("anthropic/claude-sonnet-5")`
+    /// == `undefined`); adam's `chatgpt` panics instead of returning `undefined`, a deliberate
+    /// fail-fast adaptation.
     #[test]
     #[should_panic(
         expected = "chatgpt serves OpenAI models through the local ChatGPT login; received \"anthropic/claude-sonnet-4.6\"."

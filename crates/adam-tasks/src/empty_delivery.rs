@@ -27,4 +27,52 @@ mod tests {
         assert!(!has_empty_delivery_sentinel(None));
         assert!(CONDITIONAL_DELIVERY_INSTRUCTION.contains(EMPTY_DELIVERY_SENTINEL));
     }
+
+    // --- eve `shared/empty-delivery.test.ts` (both the plain and HTML-escaped sentinel forms,
+    // mirroring eve's `describe.each`) ------------------------------------------------------
+
+    const SENTINELS: [&str; 2] = [
+        EMPTY_DELIVERY_SENTINEL,
+        HTML_ESCAPED_EMPTY_DELIVERY_SENTINEL,
+    ];
+
+    /// eve: "recognizes a standalone sentinel with optional surrounding whitespace".
+    #[test]
+    fn recognizes_a_standalone_sentinel_with_optional_surrounding_whitespace() {
+        for sentinel in SENTINELS {
+            assert!(has_empty_delivery_sentinel(Some(sentinel)));
+            assert!(has_empty_delivery_sentinel(Some(&format!(
+                " \n{sentinel}\t "
+            ))));
+        }
+    }
+
+    /// eve: "preserves message content: %s".
+    #[test]
+    fn preserves_message_content() {
+        for sentinel in SENTINELS {
+            for message in [
+                format!("before {sentinel}"),
+                format!("{sentinel} after"),
+                format!("before {sentinel} after"),
+                format!("`{sentinel}`"),
+                format!("```\n{sentinel}\n```"),
+                format!("{sentinel}\n{sentinel}"),
+            ] {
+                assert!(
+                    !has_empty_delivery_sentinel(Some(&message)),
+                    "{message:?} must not count as an empty delivery"
+                );
+            }
+        }
+    }
+
+    /// eve: "rejects absent, empty, and partial sentinels".
+    #[test]
+    fn rejects_absent_empty_and_partial_sentinels() {
+        assert!(!has_empty_delivery_sentinel(Some("<eve-empty-delivery>")));
+        assert!(!has_empty_delivery_sentinel(Some("")));
+        assert!(!has_empty_delivery_sentinel(Some(" \n\t")));
+        assert!(!has_empty_delivery_sentinel(None));
+    }
 }
