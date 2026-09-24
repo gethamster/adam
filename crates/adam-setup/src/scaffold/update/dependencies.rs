@@ -1,5 +1,6 @@
 //! Ensuring runtime dependencies on an existing crate (eve
-//! `setup/scaffold/update/dependencies.ts`).
+//! `setup/scaffold/update/dependencies.ts`, tests ported from
+//! `setup/scaffold/update/dependencies.integration.test.ts`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -82,6 +83,7 @@ pub async fn ensure_package_dependencies(
 mod tests {
     use super::*;
 
+    /// eve: "adds only missing or outdated runtime dependencies".
     #[tokio::test]
     async fn adds_a_missing_dependency() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -97,6 +99,7 @@ mod tests {
         assert_eq!(mutations[0].dependencies, vec!["serde".to_string()]);
     }
 
+    /// eve: "does not report a mutation when dependencies already match".
     #[tokio::test]
     async fn leaves_an_already_matching_dependency_alone() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -115,6 +118,8 @@ mod tests {
         assert!(mutations.is_empty());
     }
 
+    /// adam-authored (eve's `package.json` has no missing-manifest case; a
+    /// scaffolded crate always has a `Cargo.toml`).
     #[tokio::test]
     async fn returns_nothing_for_a_missing_manifest() {
         let dir = tempfile::tempdir().expect("tempdir");

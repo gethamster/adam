@@ -1,5 +1,6 @@
 //! Build-time catalog of known adam connections (eve
-//! `setup/scaffold/connections/catalog.ts`).
+//! `setup/scaffold/connections/catalog.ts`, tests ported from
+//! `setup/scaffold/connections/catalog.test.ts`).
 //!
 //! Each entry drives both the `adam connections add` picker and the
 //! per-entry scaffold template. Connection *identity* (slug, label,
@@ -460,6 +461,7 @@ mod tests {
         );
     }
 
+    /// eve: "uses the provider's managed service identifier".
     #[test]
     fn curated_connect_services_use_the_providers_managed_service_identifier() {
         let linear = get_catalog_entry("linear").expect("linear");
@@ -492,6 +494,7 @@ mod tests {
         );
     }
 
+    /// eve: "returns undefined for missing or unparseable input".
     #[test]
     fn mcp_service_host_returns_none_for_missing_or_unparseable_input() {
         assert_eq!(mcp_service_host(None), None);
@@ -506,6 +509,7 @@ mod tests {
         );
     }
 
+    /// eve: "returns undefined for an unknown slug".
     #[test]
     fn get_catalog_entry_returns_none_for_an_unknown_slug() {
         assert!(get_catalog_entry("nope").is_none());

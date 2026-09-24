@@ -7,6 +7,18 @@
 //! channel, registered workflow bodies stand in for `executeWorkflowBody`, and a sink run holds
 //! the parent session's inbox and every acknowledgement hook so the store's `hook_received` log
 //! records what was notified and acknowledged, in order.
+//!
+//! `execution/tools/workflow/owner-channels.test.ts` (**adapted**, no adam
+//! counterpart) unit-tests the mocked `raceChannelReads`/`createChannelReader`
+//! primitive itself — an eve-internal fair-race-over-async-iterables
+//! scheduler used only inside eve's owner-background loop implementation.
+//! adam's owner loop has no equivalent standalone primitive to race: it drives
+//! the real run on tokio, and this file's tests exercise the resulting
+//! ordering and no-starvation guarantees at the integration level instead.
+//! eve's 4 titles: "keeps a read that lands between races for the next race
+//! to claim", "claims landed reads in array order so progress precedes an
+//! outcome", "returns the extra value when it settles before any channel",
+//! "rethrows a failed read from the race that would have claimed it".
 
 #[path = "support/mod.rs"]
 mod support;

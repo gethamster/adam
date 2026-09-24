@@ -1,6 +1,9 @@
 //! End-to-end `agent()` dispatch from a workflow tool run to its owning session
 //! (`execution/tools/subagent/task-agent-requests.test.ts` / `invoke-step.test.ts`, the dispatch
-//! half neither Rust test currently exercises).
+//! half neither Rust test currently exercises; also ports the `background=false` half of
+//! `execution/tools/subagent/invoke-origin.test.ts`'s "uses the task's creating turn after the
+//! parent advances: task=%s" — see the comment inside
+//! [`a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_back`]).
 //!
 //! A workflow tool body's `agent()` call reaches its owning session as a
 //! `WorkflowToolRunRequestMessage` carrying `agent-invoke` / `agent-settled`
@@ -10,6 +13,18 @@
 //! directly against a real engine: a "run" workflow owns the reply hook the way an authored
 //! workflow tool run would, a real local child is dispatched and driven to completion, and the
 //! settlement is applied back.
+//!
+//! The end of [`a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_back`] also
+//! ports the rest of `task-agent-requests.test.ts`: "retains existing context when replaying a
+//! dispatch result without tracing state" (the dispatch step's merged context keeps the receiving
+//! turn's auth identity untouched), "waits for notification hooks before acknowledgement and
+//! retains their state (fails: true)" (a broken context fails `subagent.completed` emission before
+//! the run is ever acknowledged), and "does not acknowledge a failed settlement" (a corrupted
+//! checkpoint version fails before the handle is even released). "reuses the settlement step's
+//! flushed trace context during workflow replay" has no async step of its own to memoize in adam
+//! — `apply_task_agent_request` (`adam-subagents/src/tools/task_agent_requests.rs`) is a pure
+//! function of its inputs, so replay safety is structural; see that module's
+//! `applying_the_same_delivery_twice_replays_identically` test.
 
 #![allow(clippy::result_large_err)]
 
@@ -242,14 +257,24 @@ fn owner_session_state() -> DurableSessionState {
 
 /// The owning session's serialized context. No `nodeId` on `eve.bundle`: the compiled bundle
 /// resolves as the full root bundle (`node_id: None`), which is what lets `agent()` self-delegate
-/// without a declared subagent registry entry.
+/// without a declared subagent registry entry. `eve.auth`/`eve.initiatorAuth` exist only so the
+/// dispatch step below can prove they survive untouched (eve's "retains existing context when
+/// replaying a dispatch result without tracing state").
 fn owner_context() -> JsonObject {
+    let receiver = serde_json::json!({
+        "attributes": {},
+        "authenticator": "test-idp",
+        "principalId": "receiver",
+        "principalType": "user",
+    });
     serde_json::json!({
         "eve.bundle": { "source": { "kind": "bundled" } },
         "eve.sessionId": OWNER_SESSION_ID,
         "eve.continuationToken": OWNER_CONTINUATION_TOKEN,
         "eve.mode": "conversation",
         "eve.channel": { "kind": "http" },
+        "eve.auth": receiver,
+        "eve.initiatorAuth": receiver,
     })
     .as_object()
     .cloned()
@@ -413,6 +438,23 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
         )
         .await
         .expect("dispatch the agent invocation");
+    // eve: "retains existing context when replaying a dispatch result without tracing state" —
+    // `apply_agent_invoke` hands back `emit_subagent_event`'s merged context unmodified, so the
+    // receiving turn's untouched auth identity survives the dispatch step.
+    let dispatched_context = transition
+        .serialized_context
+        .as_ref()
+        .expect("the dispatch step returns a merged context");
+    assert_eq!(
+        dispatched_context.get("eve.auth"),
+        owner_context().get("eve.auth"),
+        "the dispatch step must not drop the receiving turn's auth context"
+    );
+    assert_eq!(
+        dispatched_context.get("eve.initiatorAuth"),
+        owner_context().get("eve.initiatorAuth"),
+        "the dispatch step must not drop the receiving turn's initiator auth context"
+    );
     owner_state = transition
         .session_state
         .expect("dispatch records the claimed handle");
@@ -504,6 +546,185 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
         .expect("the agent-settled acknowledgement never reached the run");
     assert_eq!(ack["kind"], serde_json::json!("agent-settled"));
     assert_eq!(ack["callId"], serde_json::json!(invocation_id));
+
+    // --- eve: "uses the task's creating turn after the parent advances: task=%s" (the
+    // `background=false` half). A later blocking invocation dispatched after the owner has moved
+    // on to turn 3 carries that *current* turn — unlike a task-owned dispatch, which always
+    // forwards the task's fixed *creation* origin and cannot advance with the parent. That
+    // `background=true` half is ported in `adam-session/tests/route_task_envelope.rs`'s
+    // `dispatches_agent_invocations_against_the_parent_state_and_replies_with_immediate_errors`
+    // (asserts `turn_id == "turn-1"`, the registered task's `origin.turnId`), unreachable from
+    // this crate's tests because `adam-subagents` sits above `adam-session`.
+    let advanced_invocation_id = "call-2";
+    let advanced = agent_invoke_message_with_turn(
+        advanced_invocation_id,
+        &run_id,
+        advanced_invocation_id,
+        "turn-3",
+        2,
+    );
+    children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &owner_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &advanced,
+            true,
+        )
+        .await
+        .expect("dispatch the advanced-turn invocation");
+    let owner_events = events(&harness.engine, OWNER_SESSION_ID).await;
+    let called_again = owner_events
+        .iter()
+        .rfind(|event| event.event_type() == "subagent.called")
+        .expect("a second subagent.called");
+    let called_again_json = serde_json::to_value(called_again).expect("event json");
+    assert_eq!(
+        called_again_json["data"]["callId"],
+        serde_json::json!(advanced_invocation_id)
+    );
+    assert_eq!(
+        called_again_json["data"]["turnId"],
+        serde_json::json!("turn-3")
+    );
+    assert_eq!(called_again_json["data"]["sequence"], serde_json::json!(2));
+
+    // --- eve: "waits for notification hooks before acknowledgement and retains their state
+    // (fails: true)" — a third invocation runs to completion, but its `agent-settled` request is
+    // applied against a context missing the compiled bundle. `subagent.completed` emission fails
+    // before the run's reply hook is ever resumed, so no acknowledgement follows.
+    let failing_invocation_id = "call-3";
+    let failing_invoke =
+        agent_invoke_message(failing_invocation_id, &run_id, failing_invocation_id);
+    let transition = children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &owner_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &failing_invoke,
+            true,
+        )
+        .await
+        .expect("dispatch the third invocation");
+    let owner_state = transition
+        .session_state
+        .expect("dispatch records the third claimed handle");
+    let owner_events = events(&harness.engine, OWNER_SESSION_ID).await;
+    let called_third = owner_events
+        .iter()
+        .rfind(|event| event.event_type() == "subagent.called")
+        .expect("a third subagent.called");
+    let child_session_id =
+        serde_json::to_value(called_third).expect("event json")["data"]["childSessionId"]
+            .as_str()
+            .expect("childSessionId")
+            .to_string();
+    harness
+        .engine
+        .drive(&child_session_id)
+        .await
+        .expect("drive the third child");
+    harness.engine.drive(&run_id).await.ok();
+    let settlement = reply_payloads()
+        .iter()
+        .rev()
+        .find(|payload| {
+            payload["kind"] == serde_json::json!("runtime-action-result")
+                && payload["results"][0]["callId"] == serde_json::json!(failing_invocation_id)
+        })
+        .cloned()
+        .expect("the third child's settlement reached the run's reply hook");
+    let child_result: SubagentChildResult =
+        serde_json::from_value(settlement["results"][0].clone()).expect("subagent child result");
+
+    let has_settled_ack = || {
+        reply_payloads().iter().any(|payload| {
+            payload["kind"] == serde_json::json!("agent-settled")
+                && payload["callId"] == serde_json::json!(failing_invocation_id)
+        })
+    };
+
+    let mut broken_context = owner_context();
+    broken_context.remove("eve.bundle");
+    let settle_failing =
+        agent_settled_message(failing_invocation_id, &run_id, child_result.clone());
+    let emit_error = children
+        .apply_workflow_agent_request(
+            &broken_context,
+            &owner_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &settle_failing,
+            true,
+        )
+        .await
+        .expect_err("a missing compiled bundle fails the completion emit");
+    assert!(
+        emit_error.to_string().contains("bundle"),
+        "unexpected error: {emit_error}"
+    );
+    harness.engine.drive(&run_id).await.ok();
+    assert!(
+        !has_settled_ack(),
+        "a failed completion emit must never acknowledge the run"
+    );
+
+    // --- eve: "does not acknowledge a failed settlement" — a corrupted checkpoint version fails
+    // before the handle is even released, let alone before the run is acknowledged.
+    let mut corrupted_state = owner_state.clone();
+    corrupted_state.version += 1;
+    let settle_again = agent_settled_message(failing_invocation_id, &run_id, child_result);
+    let checkpoint_error = children
+        .apply_workflow_agent_request(
+            &owner_context(),
+            &corrupted_state,
+            &harness.engine.writable(OWNER_SESSION_ID, None),
+            &settle_again,
+            true,
+        )
+        .await
+        .expect_err("an unsupported checkpoint version fails before settlement");
+    assert!(
+        checkpoint_error.to_string().contains("checkpoint"),
+        "unexpected error: {checkpoint_error}"
+    );
+    harness.engine.drive(&run_id).await.ok();
+    assert!(
+        !has_settled_ack(),
+        "a failed settlement must never acknowledge the run"
+    );
+}
+
+fn agent_invoke_message_with_turn(
+    call_id: &str,
+    run_id: &str,
+    invocation_id: &str,
+    turn_id: &str,
+    sequence: u64,
+) -> WorkflowToolRunRequestMessage {
+    WorkflowToolRunRequestMessage {
+        from: WorkflowToolRunRef {
+            call_id: call_id.to_string(),
+            execution: WorkflowToolExecution::Blocking,
+            input: JsonObject::new(),
+            run_id: run_id.to_string(),
+            sequence,
+            step_index: 0,
+            tool_name: "helper".into(),
+            turn_id: turn_id.to_string(),
+            task_id: None,
+        },
+        reply_to: REPLY_HOOK_TOKEN.to_string(),
+        request: WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke {
+            input: InternalAgentInput {
+                agent_id: None,
+                message: UserContent::Text("draft another note".into()),
+                output_schema: None,
+                target: AGENT_TOOL_NAME.to_string(),
+            },
+            invocation_id: invocation_id.to_string(),
+        }),
+        request_coordinates: None,
+    }
 }
 
 /// The `HookPayload::RuntimeActionResult` wire shape a run's reply hook receives on a not-admitted
