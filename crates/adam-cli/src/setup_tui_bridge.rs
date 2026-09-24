@@ -1306,17 +1306,25 @@ mod tests {
         let bridge = AdamSetupTuiBridge::new(dir.path());
         let renderer = adam_tui::tui_prompter::TuiPrompter::new();
 
+        // The picker opens only after the credential vault is opened on blocking threads, so
+        // wait on real time rather than a yield count: on a loaded runner 10k yields could
+        // finish first, leaving `login` parked on an unanswered picker forever. The outer
+        // timeout turns any such stall into a failure instead of a hung test binary.
         let answer = async {
-            for _ in 0..10_000 {
+            for _ in 0..3_000 {
                 if let Some(request) = renderer.pending_select() {
                     renderer.answer_select(SetupSelectResult::Cancelled);
                     return Some(request);
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             None
         };
-        let (outcome, request) = tokio::join!(SetupBridge::login(&bridge, &renderer), answer);
+        let (outcome, request) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::join!(SetupBridge::login(&bridge, &renderer), answer)
+        })
+        .await
+        .expect("/login settles once the picker is answered");
 
         let request = request.expect("the connection picker opened");
         let labels = format!("{request:?}");
