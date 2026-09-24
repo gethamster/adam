@@ -453,6 +453,7 @@ async fn ensure_adam_channel(
         Some(crate::toolchain::REQUIRED_RUST_VERSION),
     )
     .await?
+    .1
     .rust_version_override;
 
     Ok(AdamChannelMutationResult {
