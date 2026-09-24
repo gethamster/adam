@@ -893,7 +893,9 @@ mod tests {
     use adam_context::keys::PreparedMemoryPreamble;
     use adam_context::keys::{AUTH_KEY, STATIC_MODEL_REFERENCE_KEY};
     use adam_context::keys::{SESSION_ID_KEY, SESSION_KEY, Session};
-    use adam_context::lifecycles::{prepare_memory_compaction, prepare_memory_preamble};
+    use adam_context::lifecycles::{
+        drain_memory_commit, prepare_memory_compaction, prepare_memory_preamble,
+    };
     use adam_definitions::BoxFuture;
     use adam_definitions::memory::{
         MemoryDefinition, MemoryNamespaceDefinition, MemoryScopeDefinition,
@@ -1148,6 +1150,205 @@ mod tests {
 
         assert!(projected.is_empty());
         assert!(!ctx.has(&adam_context::keys::PREPARED_MEMORY_COMPACTION_KEY));
+    }
+
+    /// A `MemoryProvider` recording `compaction.requested`/`compaction.completed` phase order
+    /// and the compaction fields each phase receives, for
+    /// `captures_before_compaction_and_recalls_again_after_the_checkpoint` below.
+    struct CompactionProvider {
+        phases: Arc<parking_lot::Mutex<Vec<String>>>,
+    }
+
+    impl adam_definitions::memory::MemoryProvider for CompactionProvider {
+        fn recall_turn_started(
+            &self,
+            _context: MemoryTurnStartedContext,
+        ) -> BoxFuture<'_, Result<MemoryRecallResult, BoxError>> {
+            Box::pin(async {
+                Ok(Some(vec![adam_definitions::memory::MemoryRecallMessage {
+                    content: "old profile".to_string(),
+                    id: Some("profile".to_string()),
+                }]))
+            })
+        }
+
+        fn capture_compaction_requested(
+            &self,
+            context: MemoryCompactionRequestedContext,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            self.phases.lock().push("compaction.requested".to_string());
+            assert_eq!(context.compaction_model_id, "openai/test");
+            assert_eq!(context.usage_input_tokens, Some(100));
+            Box::pin(async { Ok(()) })
+        }
+
+        fn recall_compaction_completed(
+            &self,
+            context: MemoryCompactionCompletedContext,
+        ) -> BoxFuture<'_, Result<MemoryRecallResult, BoxError>> {
+            self.phases.lock().push("compaction.completed".to_string());
+            assert_eq!(context.compaction_model_id, "openai/test");
+            Box::pin(async {
+                Ok(Some(vec![adam_definitions::memory::MemoryRecallMessage {
+                    content: "new profile".to_string(),
+                    id: Some("profile".to_string()),
+                }]))
+            })
+        }
+
+        fn has_capture(&self) -> bool {
+            true
+        }
+
+        fn has_compaction_recall(&self) -> bool {
+            true
+        }
+    }
+
+    /// eve's `context/memory-lifecycle.test.ts`, "captures before compaction and recalls again
+    /// after the checkpoint": the `compaction.requested` capture and `compaction.completed`
+    /// recall run in order, each sees the compaction's model id and (for the request) its input
+    /// token usage, and the recalled content replaces the prior turn's recalled content in the
+    /// checkpoint's committed history.
+    #[tokio::test]
+    async fn captures_before_compaction_and_recalls_again_after_the_checkpoint() {
+        let mut ctx = context();
+        prepare_memory_preamble(
+            &mut ctx,
+            PreparedMemoryPreamble {
+                projector: None,
+                history: vec![ModelMessage::user_text("ordinary")],
+                input: Vec::new(),
+                state: None,
+            },
+        );
+        let phases = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let memories = vec![ResolvedMemoryDefinition::new(
+            "memory/profile.rs".to_string(),
+            "profile",
+            MemoryDefinition {
+                description: None,
+                namespace: None,
+                provider: Arc::new(CompactionProvider {
+                    phases: Arc::clone(&phases),
+                }),
+                scope: MemoryScopeDefinition::Static("user_1".to_string()),
+                visibility: None,
+            },
+        )];
+
+        dispatch_memory_turn_started(TurnStartedInput {
+            abort: CancelToken::new(),
+            app_root: "/app",
+            ctx: &mut ctx,
+            event: &turn_started_event(0),
+            memories: &memories,
+            node_id: "__root__",
+            channel_kind: None,
+            instrumentation: None,
+        })
+        .await
+        .unwrap();
+        let after_turn_started = drain_memory_commit(&mut ctx).unwrap();
+        assert!(
+            after_turn_started
+                .history
+                .iter()
+                .filter_map(memory_text)
+                .any(|text| text == "old profile")
+        );
+
+        prepare_memory_compaction(
+            &mut ctx,
+            after_turn_started.history.clone(),
+            Some(after_turn_started.state.clone()),
+        );
+        let requested = CompactionRequestedData {
+            model_id: "openai/test".to_string(),
+            sequence: 0,
+            session_id: "session_1".to_string(),
+            turn_id: "turn_0".to_string(),
+            usage_input_tokens: Some(100),
+        };
+        dispatch_memory_compaction_requested(CompactionRequestedInput {
+            abort: CancelToken::new(),
+            app_root: "/app",
+            ctx: &mut ctx,
+            event: &requested,
+            memories: &memories,
+            messages: &[ModelMessage::user_text("ordinary")],
+            node_id: "__root__",
+            channel_kind: None,
+            instrumentation: None,
+        })
+        .await
+        .unwrap();
+
+        prepare_memory_compaction(
+            &mut ctx,
+            after_turn_started.history,
+            Some(after_turn_started.state),
+        );
+        let completed = CompactionCompletedData {
+            model_id: "openai/test".to_string(),
+            sequence: 0,
+            session_id: "session_1".to_string(),
+            turn_id: "turn_0".to_string(),
+        };
+        let projected = dispatch_memory_compaction_completed(CompactionCompletedInput {
+            abort: CancelToken::new(),
+            ctx: &mut ctx,
+            event: &completed,
+            memories: &memories,
+            messages: &[],
+            instrumentation: None,
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            *phases.lock(),
+            vec![
+                "compaction.requested".to_string(),
+                "compaction.completed".to_string()
+            ]
+        );
+        // The compaction-completed recall supersedes the turn-started recall's keyed record in
+        // the projected (rendered) output: "old profile" is gone, only "new profile" shows.
+        assert!(
+            projected
+                .iter()
+                .filter_map(memory_text)
+                .any(|text| text == "new profile")
+        );
+        assert!(
+            !projected
+                .iter()
+                .filter_map(memory_text)
+                .any(|text| text == "old profile")
+        );
+        assert!(!ctx.has(&adam_context::keys::PREPARED_MEMORY_COMPACTION_KEY));
+
+        // The committed history is append-only (an audit log, not a render): both the
+        // turn-started and compaction-completed recalls of "profile" remain in it, alongside the
+        // original "ordinary" message, matching eve's drainMemoryCommit(ctx)?.history having
+        // length 3.
+        let after_compaction = drain_memory_commit(&mut ctx).unwrap();
+        assert_eq!(after_compaction.history.len(), 3);
+        assert!(
+            after_compaction
+                .history
+                .iter()
+                .filter_map(memory_text)
+                .any(|text| text == "new profile")
+        );
+        assert!(
+            after_compaction
+                .history
+                .iter()
+                .filter_map(memory_text)
+                .any(|text| text == "old profile")
+        );
     }
 
     /// A `MemoryProvider` whose `capture` either records a call or fails, for exercising
@@ -1435,5 +1636,220 @@ mod tests {
         assert_eq!(valid_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(invalid_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(ctx.get(&PENDING_MEMORY_COMMIT_KEY).is_none());
+    }
+
+    /// Records every `started`/`completed` call; `failed` is unused by these cases.
+    #[derive(Default)]
+    struct RecordingInstrumentation {
+        operations: parking_lot::Mutex<Vec<InstrumentationMemoryOperation>>,
+        outcomes: parking_lot::Mutex<Vec<MemoryInstrumentationOutcome>>,
+    }
+
+    #[async_trait::async_trait]
+    impl MemoryInstrumentation for RecordingInstrumentation {
+        async fn started(&self, operation: &InstrumentationMemoryOperation) {
+            self.operations.lock().push(operation.clone());
+        }
+        async fn completed(
+            &self,
+            _operation: &InstrumentationMemoryOperation,
+            outcome: &MemoryInstrumentationOutcome,
+        ) {
+            self.outcomes.lock().push(outcome.clone());
+        }
+        async fn failed(&self, _operation: &InstrumentationMemoryOperation, _error: &str) {}
+    }
+
+    /// "instruments recalls as memory searches with validated result records"
+    #[tokio::test]
+    async fn instruments_recalls_as_memory_searches_with_validated_result_records() {
+        let mut ctx = context();
+        prepare_memory_preamble(
+            &mut ctx,
+            PreparedMemoryPreamble {
+                projector: None,
+                history: Vec::new(),
+                input: Vec::new(),
+                state: None,
+            },
+        );
+        let instrumentation = RecordingInstrumentation::default();
+        let provider = TestMemoryProvider::new(|| {
+            Some(vec![adam_definitions::memory::MemoryRecallMessage {
+                content: "The user prefers dark mode.".to_string(),
+                id: Some("preference".to_string()),
+            }])
+        });
+        let memories = vec![memory(
+            "profile",
+            MemoryScopeDefinition::Static("user_1".to_string()),
+            provider,
+        )];
+        let event = turn_started_event(0);
+
+        dispatch_memory_turn_started(TurnStartedInput {
+            abort: CancelToken::new(),
+            app_root: "/app",
+            ctx: &mut ctx,
+            event: &event,
+            memories: &memories,
+            node_id: "__root__",
+            channel_kind: None,
+            instrumentation: Some(&instrumentation),
+        })
+        .await
+        .unwrap();
+
+        let operations = instrumentation.operations.lock();
+        assert_eq!(operations.len(), 1);
+        assert_eq!(
+            operations[0],
+            InstrumentationMemoryOperation {
+                idempotency_key: "eve-memory-operation-v1:session_1:0:turn_0:turn.started:profile"
+                    .to_string(),
+                operation_name: InstrumentationMemoryOperationName::SearchMemory,
+                phase: "turn.started",
+                slot: "profile".to_string(),
+                store_id: operations[0].store_id.clone(),
+                turn_id: Some("turn_0".to_string()),
+            }
+        );
+        assert!(
+            operations[0].store_id.starts_with("memscope1_"),
+            "{}",
+            operations[0].store_id
+        );
+
+        let outcomes = instrumentation.outcomes.lock();
+        assert_eq!(
+            *outcomes,
+            vec![MemoryInstrumentationOutcome {
+                record_count: Some(1),
+                output_records: Some(vec![InstrumentationMemoryRecord {
+                    content: "The user prefers dark mode.".to_string(),
+                    id: Some("preference".to_string()),
+                }]),
+            }]
+        );
+    }
+
+    type CapturedTurnCompletion = (Vec<ModelMessage>, String);
+
+    /// A provider that recalls one fixed record and captures every `turn.completed` call's
+    /// projected messages and operation id.
+    struct RecallThenCaptureProvider {
+        captured: Arc<parking_lot::Mutex<Vec<CapturedTurnCompletion>>>,
+    }
+
+    impl adam_definitions::memory::MemoryProvider for RecallThenCaptureProvider {
+        fn recall_turn_started(
+            &self,
+            _context: MemoryTurnStartedContext,
+        ) -> BoxFuture<'_, Result<MemoryRecallResult, BoxError>> {
+            Box::pin(async {
+                Ok(Some(vec![adam_definitions::memory::MemoryRecallMessage {
+                    content: "remembered".to_string(),
+                    id: Some("profile".to_string()),
+                }]))
+            })
+        }
+        fn capture_turn_completed(
+            &self,
+            context: MemoryTurnCompletedContext,
+        ) -> BoxFuture<'_, Result<(), BoxError>> {
+            self.captured
+                .lock()
+                .push((context.operation.messages, context.operation.operation_id));
+            Box::pin(async { Ok(()) })
+        }
+        fn has_capture(&self) -> bool {
+            true
+        }
+    }
+
+    /// "captures only the settled projected history for a successful turn"
+    #[tokio::test]
+    async fn captures_only_the_settled_projected_history_for_a_successful_turn() {
+        let mut ctx = context();
+        let captured = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let memories = vec![ResolvedMemoryDefinition::new(
+            "memory/profile.rs",
+            "profile",
+            MemoryDefinition {
+                description: None,
+                namespace: None,
+                provider: Arc::new(RecallThenCaptureProvider {
+                    captured: Arc::clone(&captured),
+                }),
+                scope: MemoryScopeDefinition::Static("user_1".to_string()),
+                visibility: None,
+            },
+        )];
+        prepare_memory_preamble(
+            &mut ctx,
+            PreparedMemoryPreamble {
+                projector: None,
+                history: Vec::new(),
+                input: vec![ModelMessage::user_text("hello")],
+                state: None,
+            },
+        );
+        let started = turn_started_event(0);
+        dispatch_memory_turn_started(TurnStartedInput {
+            abort: CancelToken::new(),
+            app_root: "/app",
+            ctx: &mut ctx,
+            event: &started,
+            memories: &memories,
+            node_id: "__root__",
+            channel_kind: None,
+            instrumentation: None,
+        })
+        .await
+        .unwrap();
+
+        let commit = adam_context::lifecycles::drain_memory_commit(&mut ctx).unwrap();
+        let mut settled = commit.history;
+        settled.push(ModelMessage::user_text("hello"));
+        settled.push(ModelMessage::assistant_text("hi"));
+
+        let completed = TurnCompletedData {
+            sequence: 0,
+            turn_id: "turn_0".to_string(),
+        };
+        dispatch_memory_turn_completed(TurnCompletedInput {
+            abort: CancelToken::new(),
+            ctx: &mut ctx,
+            event: &completed,
+            memories: &memories,
+            messages: &settled,
+            instrumentation: None,
+        })
+        .await
+        .unwrap();
+
+        // `MemoryTurnCompletedContext`/`MemoryOperationContext` have no `phase` or `compaction`
+        // field to begin with, unlike eve's plain capture-context object.
+        let captured = captured.lock();
+        assert_eq!(captured.len(), 1);
+        let (messages, operation_id) = &captured[0];
+        assert_eq!(
+            *operation_id,
+            "eve-memory-operation-v1:session_1:0:turn_0:turn.completed:profile"
+        );
+        assert_eq!(
+            *messages,
+            vec![
+                ModelMessage::user_with_kind(
+                    UserMessageKind::MemoryLoad,
+                    UserMessageContent::Text("remembered".to_string()),
+                    None,
+                ),
+                ModelMessage::user_text("hello"),
+                ModelMessage::assistant_text("hi"),
+            ]
+        );
+        let serialized = serde_json::to_string(messages).unwrap();
+        assert!(!serialized.contains("eve.memory"), "{serialized}");
     }
 }
