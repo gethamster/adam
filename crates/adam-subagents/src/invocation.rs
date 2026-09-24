@@ -92,6 +92,8 @@ mod tests {
         );
     }
 
+    /// eve: `it.each(...)("normalizes %s to undefined")` (an empty object, a string, a number,
+    /// null, an array).
     #[test]
     fn normalizes_non_object_and_empty_schemas_to_none() {
         for value in [
@@ -103,6 +105,11 @@ mod tests {
         ] {
             assert_eq!(normalize_requested_output_schema(Some(&value)), None);
         }
+    }
+
+    /// eve: "normalizes an absent value to undefined".
+    #[test]
+    fn normalizes_an_absent_value_to_none() {
         assert_eq!(normalize_requested_output_schema(None), None);
     }
 

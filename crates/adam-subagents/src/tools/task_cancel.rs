@@ -68,9 +68,16 @@ pub async fn cancel_agent_invocation_owner(
                             url: url.clone(),
                             ..remote
                         };
-                        if let Err(error) =
-                            cancel_remote_agent_turn(http, &remote, session_id, None, None, None)
-                                .await
+                        if let Err(error) = cancel_remote_agent_turn(
+                            http,
+                            &remote,
+                            session_id,
+                            None,
+                            Some(true),
+                            None,
+                            None,
+                        )
+                        .await
                         {
                             failures.push(error.to_string());
                         }
@@ -79,7 +86,13 @@ pub async fn cancel_agent_invocation_owner(
             }
             other => {
                 if let Err(error) = local_runtime
-                    .cancel_session(other.session_id(), adam_protocol::CancelCommand::default())
+                    .cancel_session(
+                        other.session_id(),
+                        adam_protocol::CancelCommand {
+                            tasks: Some(true),
+                            ..Default::default()
+                        },
+                    )
                     .await
                 {
                     failures.push(error.to_string());
