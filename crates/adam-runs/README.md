@@ -14,12 +14,12 @@ docker build -f crates/adam-runs/Dockerfile -t adam-runs .
 ```
 
 The container listens on port 8080, answers `GET /healthz` with 204, and stores
-SQLite at `/data/runs.db`. Mount `/data` on persistent storage. All data routes
+SQLite at `/runs/runs.db`. Mount `/runs` on persistent storage. All data routes
 require an OIDC bearer token with a matching explicit grant. Required environment:
 
 | Variable | Purpose |
 | --- | --- |
-| `ADAM_RUNS_DATABASE` | SQLite path (`/data/runs.db` in the image) |
+| `ADAM_RUNS_DATABASE` | SQLite path (`/runs/runs.db` in the image) |
 | `ADAM_RUNS_OIDC_ISSUER` | Exact token issuer |
 | `ADAM_RUNS_OIDC_AUDIENCE` | Exact token audience |
 | `ADAM_RUNS_OIDC_JWKS_URL` | HTTPS JWKS endpoint |
