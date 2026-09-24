@@ -535,11 +535,27 @@ fn rejects_authored_hook_filenames_that_violate_the_hook_name_charset() {
     assert!(result.manifest.hooks.is_empty());
 }
 
+/// `internal/instrumentation-layout.integration.test.ts` "returns an empty directory layout for
+/// eve's built-in destinations".
+#[test]
+fn returns_no_instrumentation_providers_when_the_directory_is_absent() {
+    let project = project(
+        MemoryAgentProjectInput::default()
+            .agent_files([("instructions.md", "You are a precise assistant.")]),
+    );
+    let result = discover(&project);
+    assert_eq!(result.diagnostics, vec![]);
+    assert!(result.manifest.instrumentation.is_empty());
+}
+
+/// `internal/instrumentation-layout.integration.test.ts` "keys files by path-derived slot in
+/// stable order".
 #[test]
 fn discovers_flat_instrumentation_provider_modules_sorted_by_name() {
     let project = project(MemoryAgentProjectInput::default().agent_files([
         ("instrumentation/otel.ts", "export default {};\n"),
-        ("instrumentation/local.ts", "export default {};\n"),
+        ("instrumentation/local.mts", "export default {};\n"),
+        ("instrumentation/agent-runs.mjs", "export default {};\n"),
         ("instructions.md", "You are a precise assistant."),
     ]));
     let result = discover(&project);
@@ -552,8 +568,77 @@ fn discovers_flat_instrumentation_provider_modules_sorted_by_name() {
         .collect();
     assert_eq!(
         paths,
-        ["instrumentation/local.ts", "instrumentation/otel.ts"]
+        [
+            "instrumentation/agent-runs.mjs",
+            "instrumentation/local.mts",
+            "instrumentation/otel.ts"
+        ]
     );
+}
+
+/// `internal/instrumentation-layout.integration.test.ts` "ignores files that are not
+/// instrumentation modules".
+#[test]
+fn ignores_authored_test_files_and_unsupported_extensions_in_the_instrumentation_directory() {
+    let project = project(MemoryAgentProjectInput::default().agent_files([
+        ("instrumentation/otel.ts", "export default {};\n"),
+        ("instrumentation/README.md", "notes"),
+        ("instrumentation/otel.test.ts", "export default {};\n"),
+        ("instrumentation/otel.spec.mts", "export default {};\n"),
+        ("instructions.md", "You are a precise assistant."),
+    ]));
+    let result = discover(&project);
+    assert_eq!(result.diagnostics, vec![]);
+    let paths: Vec<&str> = result
+        .manifest
+        .instrumentation
+        .iter()
+        .map(|entry| entry.logical_path.as_str())
+        .collect();
+    assert_eq!(paths, ["instrumentation/otel.ts"]);
+}
+
+/// `internal/instrumentation-layout.integration.test.ts` "rejects two files claiming one slot".
+#[test]
+fn rejects_two_instrumentation_files_claiming_one_slot() {
+    let project = project(MemoryAgentProjectInput::default().agent_files([
+        ("instrumentation/otel.ts", "export default {};\n"),
+        ("instrumentation/otel.js", "export default {};\n"),
+        ("instructions.md", "You are a precise assistant."),
+    ]));
+    let result = discover(&project);
+    assert!(codes(&result.diagnostics).contains(&DISCOVER_MODULE_SLOT_COLLISION));
+    let diagnostic = result
+        .diagnostics
+        .iter()
+        .find(|d| d.code == DISCOVER_MODULE_SLOT_COLLISION)
+        .unwrap();
+    assert!(diagnostic.message.contains("instrumentation/otel"));
+    assert!(result.manifest.instrumentation.is_empty());
+}
+
+/// `internal/instrumentation-layout.integration.test.ts` "rejects the removed single-file layout
+/// for %s", folded over the 4 extensions eve's `it.each` covers.
+#[test]
+fn rejects_the_removed_single_file_instrumentation_layout() {
+    for extension in [".ts", ".mts", ".js", ".mjs"] {
+        let project = project(MemoryAgentProjectInput::default().agent_files([
+            (
+                format!("instrumentation{extension}"),
+                "export default {};\n".to_string(),
+            ),
+            (
+                "instructions.md".to_string(),
+                "You are a precise assistant.".to_string(),
+            ),
+        ]));
+        let result = discover(&project);
+        assert!(
+            codes(&result.diagnostics).contains(&DISCOVER_INSTRUMENTATION_REMOVED_SINGLE_FILE),
+            "expected a removed-single-file diagnostic for instrumentation{extension}"
+        );
+        assert!(result.manifest.instrumentation.is_empty());
+    }
 }
 
 #[test]
