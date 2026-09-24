@@ -3,8 +3,14 @@
 //! Only `describe("additive durable state")` is ported. `describe("handoff state inspection")`
 //! exercises `isSessionStateIdleForHandoff`, which belongs to eve's cross-deployment session
 //! handoff; adam has no deployment handoff (per-run streams outlive their run, see
-//! `adam-session/src/lib.rs`), so those eight cases have no adam subject. The one handoff
-//! assertion inside the ported case is dropped for the same reason.
+//! `adam-session/src/lib.rs`), so those eight call-sites have no adam subject and are adapted:
+//! "accepts additive framework metadata and opaque authored state", "allows an idle %s agent
+//! handle to cross a handoff" (parked/available), "refuses an active %s agent handle"
+//! (starting/running/reserved/claimed), "parses idle handles before accepting them", "parses
+//! settled entries before checking their terminal status", "does not skip task parsing when
+//! another registry is busy", "validates retained results even when other work prevents
+//! handoff", "refuses nonempty or unreadable pending work in %s" (the 7-key `it.each`). The one
+//! handoff assertion inside the ported case is dropped for the same reason.
 
 use adam_protocol::activity::parse_activity_work_identity_v1;
 use adam_protocol::{JsonObject, JsonValue, TaskView};

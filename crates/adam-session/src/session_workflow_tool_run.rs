@@ -451,13 +451,10 @@ pub async fn route_task_envelope(
                 .filter_map(|view| recorded_views.get(&view.task_id))
                 .map(format_task_notification)
                 .collect();
-            // eve drops the message when nothing was newly recorded. adam's own settled-task
-            // self-delivery (`task_settled_delivery`) records its view before it is enqueued, so
-            // an unrecorded view keeps the message it was sent with; the queue's `:ready`
-            // deduplication already keeps a repeated outcome from reaching the model.
-            if !notifications.is_empty() {
-                payload.message = Some(UserContent::text(notifications.join("\n\n")));
-            }
+            // A duplicate or late outcome (nothing newly recorded) drops the message entirely
+            // rather than re-sending the payload's own text, so it never reaches the model twice.
+            payload.message =
+                (!notifications.is_empty()).then(|| UserContent::text(notifications.join("\n\n")));
         }
         if payload == DeliverPayload::default() {
             continue;

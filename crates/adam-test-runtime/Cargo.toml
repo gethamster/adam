@@ -40,3 +40,6 @@ async-stream = "0.3"
 # The turn-step ports hand a per-step bundle and history stage to `run_session_step`.
 adam-session = { workspace = true, features = ["test-seams"] }
 adam-harness.workspace = true
+# `turn_cancellation.rs` drives the real eve channel's cancel route and its auth helpers.
+adam-channel-auth.workspace = true
+adam-channel-eve.workspace = true
