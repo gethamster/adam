@@ -1,0 +1,301 @@
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
+
+use adam_runs::reconcile::{PreviewReconciler, ReleasesClient};
+use adam_runs::{CreateRun, HordeClient, RunScope, RunStore};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
+const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const DIGEST: &str = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+
+#[derive(Clone)]
+struct MockState {
+    available: Arc<AtomicBool>,
+    wrong_commit: Arc<AtomicBool>,
+    preview_calls: Arc<AtomicUsize>,
+    summary: Value,
+}
+
+fn summary() -> Value {
+    let payload = json!({
+        "tenant_id":"tenant-a", "project_id":"project-a", "thread_id":"thread-a",
+        "brief_id":"brief-a", "run_id":"run-a", "branch_ref":"refs/heads/horde/run-a",
+        "commit_sha":B, "validation_id":"validation-b", "passed_checks":[["cargo","test"]]
+    });
+    json!({"run": {
+        "tenant_id":"tenant-a", "project_id":"project-a", "thread_id":"thread-a",
+        "brief_id":"brief-a", "run_id":"run-a", "branch_ref":"refs/heads/horde/run-a",
+        "commit_sha":B,
+        "checkpoint": {
+            "current":true, "commit_sha":B, "validation_id":"validation-b",
+            "attestation": {
+                "algorithm":"hmac-sha256", "payload_b64":STANDARD.encode(serde_json::to_vec(&payload).unwrap()),
+                "signature_hex":"a".repeat(64)
+            }
+        }
+    }})
+}
+
+async fn mock_server(state: MockState) -> (String, tokio::task::JoinHandle<()>) {
+    let app = Router::new()
+        .route(
+            "/v1/projects/{project}/operations/{method}",
+            post(horde_summary),
+        )
+        .route("/v1/previews", post(release_preview))
+        .route("/v1/releases/{key}", get(release_status))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}"), handle)
+}
+
+async fn horde_summary(
+    Path((project, method)): Path<(String, String)>,
+    headers: HeaderMap,
+    State(state): State<MockState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    if project != "project-a"
+        || method != "summary"
+        || body["task"] != "run-a"
+        || headers
+            .get("authorization")
+            .is_none_or(|header| header != "Bearer horde-secret")
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(Json(state.summary))
+}
+
+async fn release_preview(
+    headers: HeaderMap,
+    State(state): State<MockState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    if headers
+        .get("authorization")
+        .is_none_or(|header| header != "Bearer release-secret-token-0123456789abcdef")
+        || body["checkpoint_payload_b64"].as_str().is_none()
+        || body["checkpoint_signature_hex"] != "a".repeat(64)
+        || !body["idempotency_key"].is_null()
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    state.preview_calls.fetch_add(1, Ordering::SeqCst);
+    if !state.available.load(Ordering::SeqCst) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let payload = STANDARD
+        .decode(body["checkpoint_payload_b64"].as_str().unwrap())
+        .unwrap();
+    let checkpoint: Value = serde_json::from_slice(&payload).unwrap();
+    let mut hasher = sha2::Sha256::new();
+    use sha2::Digest;
+    for field in ["tenant_id", "project_id", "run_id", "commit_sha"] {
+        hasher.update(checkpoint[field].as_str().unwrap().as_bytes());
+        hasher.update([0]);
+    }
+    hasher.update(checkpoint["validation_id"].as_str().unwrap().as_bytes());
+    let preview_id = hex::encode(hasher.finalize());
+    Ok(Json(json!({
+        "state":"ready", "preview_id":preview_id, "tenant_id":"tenant-a",
+        "project_id":"project-a", "thread_id":"thread-a", "brief_id":"brief-a",
+        "run_id":"run-a", "branch_ref":"refs/heads/horde/run-a",
+        "commit_sha":if state.wrong_commit.load(Ordering::SeqCst) { A } else { B },
+        "validation_id":"validation-b", "artifact_digest":DIGEST,
+        "url":"https://preview-run-a.example.invalid"
+    })))
+}
+
+async fn release_status(
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    if headers
+        .get("authorization")
+        .is_none_or(|header| header != "Bearer release-secret-token-0123456789abcdef")
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if key != "prior-key" {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(
+        json!({"idempotency_key":"prior-key","state":"succeeded"}),
+    ))
+}
+
+async fn fixture() -> (tempfile::TempDir, Arc<RunStore>, RunScope) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        RunStore::open(dir.path().join("runs.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let scope = RunScope {
+        tenant_id: "tenant-a".into(),
+        project_id: "project-a".into(),
+        run_id: "run-a".into(),
+    };
+    store
+        .create(&CreateRun {
+            tenant_id: scope.tenant_id.clone(),
+            project_id: scope.project_id.clone(),
+            run_id: scope.run_id.clone(),
+            thread_id: "thread-a".into(),
+            brief_id: "brief-a".into(),
+            branch_ref: "refs/heads/horde/run-a".into(),
+            commit_sha: A.into(),
+            idempotency_key: "create-run-a".into(),
+        })
+        .await
+        .unwrap();
+    (dir, store, scope)
+}
+
+async fn reconciler(
+    state: MockState,
+    store: Arc<RunStore>,
+) -> (PreviewReconciler, tokio::task::JoinHandle<()>) {
+    let (base, server) = mock_server(state).await;
+    let horde = Arc::new(
+        HordeClient::new(
+            &base,
+            HashMap::from([("project-a".into(), "horde-secret".into())]),
+        )
+        .unwrap(),
+    );
+    let releases = Arc::new(
+        ReleasesClient::new(base, "release-secret-token-0123456789abcdef".into()).unwrap(),
+    );
+    (PreviewReconciler::new(store, horde, releases), server)
+}
+
+#[tokio::test]
+async fn verified_checkpoint_becomes_ready_preview_once() {
+    let (_dir, store, scope) = fixture().await;
+    let state = MockState {
+        available: Arc::new(AtomicBool::new(true)),
+        wrong_commit: Arc::new(AtomicBool::new(false)),
+        preview_calls: Arc::new(AtomicUsize::new(0)),
+        summary: summary(),
+    };
+    let (reconciler, server) = reconciler(state.clone(), store.clone()).await;
+
+    reconciler.reconcile_once().await.unwrap();
+    let run = store.get(&scope).await.unwrap();
+    assert_eq!(run.commit_sha, B);
+    assert_eq!(run.validated_sha.as_deref(), Some(B));
+    assert_eq!(run.validation_id.as_deref(), Some("validation-b"));
+    let preview = run.preview.unwrap();
+    assert_eq!(preview.commit_sha, B);
+    assert_eq!(preview.artifact_digest, DIGEST);
+    assert_eq!(preview.url, "https://preview-run-a.example.invalid");
+    assert!(!preview.stale);
+    reconciler.reconcile_once().await.unwrap();
+    assert_eq!(state.preview_calls.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn preview_outage_is_recorded_and_retried_without_losing_checkpoint() {
+    let (_dir, store, scope) = fixture().await;
+    let state = MockState {
+        available: Arc::new(AtomicBool::new(false)),
+        wrong_commit: Arc::new(AtomicBool::new(false)),
+        preview_calls: Arc::new(AtomicUsize::new(0)),
+        summary: summary(),
+    };
+    let (reconciler, server) = reconciler(state.clone(), store.clone()).await;
+
+    reconciler.reconcile_once().await.unwrap();
+    let failed = store.get(&scope).await.unwrap();
+    assert_eq!(failed.commit_sha, B);
+    assert_eq!(failed.preview_failed_sha.as_deref(), Some(B));
+    assert!(failed.preview.is_none());
+    state.available.store(true, Ordering::SeqCst);
+    reconciler.reconcile_once().await.unwrap();
+    let ready = store.get(&scope).await.unwrap();
+    assert!(ready.preview.is_some());
+    assert!(ready.preview_error.is_none());
+    assert_eq!(state.preview_calls.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn mismatched_release_identity_never_becomes_ready() {
+    let (_dir, store, scope) = fixture().await;
+    let state = MockState {
+        available: Arc::new(AtomicBool::new(true)),
+        wrong_commit: Arc::new(AtomicBool::new(true)),
+        preview_calls: Arc::new(AtomicUsize::new(0)),
+        summary: summary(),
+    };
+    let (reconciler, server) = reconciler(state, store.clone()).await;
+    reconciler.reconcile_once().await.unwrap();
+    let run = store.get(&scope).await.unwrap();
+    assert!(run.preview.is_none());
+    assert_eq!(run.preview_failed_sha.as_deref(), Some(B));
+    server.abort();
+}
+
+#[tokio::test]
+async fn release_status_distinguishes_prior_write_from_missing_key() {
+    let state = MockState {
+        available: Arc::new(AtomicBool::new(true)),
+        wrong_commit: Arc::new(AtomicBool::new(false)),
+        preview_calls: Arc::new(AtomicUsize::new(0)),
+        summary: summary(),
+    };
+    let (base, server) = mock_server(state).await;
+    let client = ReleasesClient::new(base, "release-secret-token-0123456789abcdef".into()).unwrap();
+    assert_eq!(
+        client.get_release("prior-key").await.unwrap().unwrap()["state"],
+        "succeeded"
+    );
+    assert!(client.get_release("unknown-key").await.unwrap().is_none());
+    server.abort();
+}
+
+#[test]
+fn releases_client_accepts_only_explicit_cluster_local_plaintext() {
+    let token = "release-secret-token-0123456789abcdef".to_string();
+    assert!(
+        ReleasesClient::new(
+            "http://releases.system.svc.cluster.local:8082".into(),
+            token.clone()
+        )
+        .is_ok()
+    );
+    assert!(ReleasesClient::new("http://releases.system.svc:8082".into(), token.clone()).is_ok());
+    assert!(ReleasesClient::new("http://releases.example.com:8082".into(), token.clone()).is_err());
+    assert!(
+        ReleasesClient::new(
+            "http://releases.svc.cluster.local:8082".into(),
+            token.clone()
+        )
+        .is_err()
+    );
+    assert!(
+        ReleasesClient::new(
+            "http://releases.system.svc.cluster.local:8082/path".into(),
+            token
+        )
+        .is_err()
+    );
+}
