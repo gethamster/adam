@@ -1,6 +1,9 @@
 //! Client for the dev-only `/eve/v1/dev/*` routes: local host detection, runtime-artifact
 //! revision polling/rebuild/suspend/resume, and out-of-band schedule dispatch
 //! (`services/dev-client.ts`, `services/dev-client/{runtime-artifacts,local-host}.ts`).
+//!
+//! All 6 cases of `services/dev-client/runtime-artifacts.test.ts` are ported below as `eve_ports`
+//! tests. None are adapted.
 
 use adam_protocol::routes::{
     EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH, EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH,
@@ -164,5 +167,126 @@ mod tests {
             "https://agent.example.com"
         ));
         assert!(!is_local_development_server_url("not a url"));
+    }
+}
+
+/// Ports of eve `services/dev-client/runtime-artifacts.test.ts`. All 6 cases are ported below;
+/// none are adapted.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+    use crate::client::build_session_context;
+    use crate::clock::TokioSleeper;
+    use crate::transport::{RedirectPolicy, ScriptedResponse, ScriptedTransport};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    const SERVER_URL: &str = "http://127.0.0.1:3000";
+
+    fn context_with(responses: Vec<ScriptedResponse>) -> (SessionContext, Arc<ScriptedTransport>) {
+        let transport = Arc::new(ScriptedTransport::new(responses));
+        let ctx = build_session_context(
+            SERVER_URL.to_string(),
+            RedirectPolicy::default(),
+            transport.clone(),
+            Arc::new(TokioSleeper),
+            None,
+            None,
+        );
+        (ctx, transport)
+    }
+
+    #[tokio::test]
+    async fn returns_the_revision_from_a_successful_response() {
+        let (ctx, _transport) = context_with(vec![ScriptedResponse::json(
+            200,
+            json!({"revision": "rev-1"}),
+        )]);
+        assert_eq!(
+            read_development_runtime_artifacts_revision(&ctx, None).await,
+            Some("rev-1".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_undefined_on_a_non_2xx_response() {
+        let (ctx, _transport) = context_with(vec![ScriptedResponse::text(500, "nope")]);
+        assert_eq!(
+            read_development_runtime_artifacts_revision(&ctx, None).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_undefined_when_the_fetch_rejects() {
+        let (ctx, _transport) = context_with(vec![ScriptedResponse {
+            status: 200,
+            headers: Vec::new(),
+            chunks: vec![Err(crate::transport::TransportError::Disconnected(
+                "connection refused".to_string(),
+            ))],
+        }]);
+        assert_eq!(
+            read_development_runtime_artifacts_revision(&ctx, None).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_undefined_on_a_malformed_or_empty_body() {
+        let (ctx, _transport) =
+            context_with(vec![ScriptedResponse::json(200, json!({"revision": ""}))]);
+        assert_eq!(
+            read_development_runtime_artifacts_revision(&ctx, None).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn posts_to_suspend_and_resume_routes() {
+        let (ctx, transport) = context_with(vec![
+            ScriptedResponse::json(200, json!({"revision": "rev-3"})),
+            ScriptedResponse::json(200, json!({"revision": "rev-3"})),
+        ]);
+
+        assert!(suspend_development_runtime_artifacts(&ctx, "setup").await);
+        assert_eq!(
+            resume_development_runtime_artifacts(&ctx, "setup", false).await,
+            Some("rev-3".to_string())
+        );
+
+        let requests = transport.requests.lock().await;
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].url,
+            format!("{SERVER_URL}{EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH}?lease=setup")
+        );
+        assert_eq!(requests[0].method, Method::Post);
+        assert_eq!(
+            requests[1].url,
+            format!("{SERVER_URL}{EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH}?lease=setup")
+        );
+        assert_eq!(requests[1].method, Method::Post);
+    }
+
+    #[tokio::test]
+    async fn posts_to_the_rebuild_route_and_returns_the_revision() {
+        let (ctx, transport) = context_with(vec![ScriptedResponse::json(
+            200,
+            json!({"revision": "rev-2"}),
+        )]);
+
+        assert_eq!(
+            rebuild_development_runtime_artifacts(&ctx, false).await,
+            Some("rev-2".to_string())
+        );
+
+        let requests = transport.requests.lock().await;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].url,
+            format!("{SERVER_URL}{EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH}")
+        );
+        assert_eq!(requests[0].method, Method::Post);
     }
 }

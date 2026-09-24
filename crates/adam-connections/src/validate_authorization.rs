@@ -4,6 +4,13 @@
 //! eve validates a plain JavaScript object; adam validates the authored [`AuthorizationSpec`]
 //! builder, which carries the same optional fields (including the mutually exclusive
 //! `credentialOwner` / `principalType` pair) so the diagnostics stay byte-identical.
+//!
+//! Adapted (no Rust equivalent): eve's `validateAuthorizationSpec` runs against untyped
+//! JavaScript values, so it has runtime cases [`AuthorizationSpec`]'s fields make unrepresentable
+//! at compile time: "rejects a primitive" (a bare string instead of an object), "rejects a
+//! non-function getToken" (`get_token` is a typed `GetTokenFn`), "rejects a non-function
+//! startAuthorization", "rejects a non-function completeAuthorization" (same for the interactive
+//! hooks), and "rejects a non-string displayName" (`display_name` is `Option<String>`).
 
 use std::sync::Arc;
 
