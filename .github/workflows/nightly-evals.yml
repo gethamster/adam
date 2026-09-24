@@ -45,7 +45,7 @@ permissions:
 jobs:
   postgres-e2e:
     name: xtask e2e --world postgres (every fixture)
-    runs-on: gethamster-arc
+    runs-on: adam-build-x64
     services:
       postgres:
         image: mirror.gcr.io/library/postgres:16
@@ -75,7 +75,7 @@ jobs:
 
   real-model-evals:
     name: nightly real-model evals (anthropic, openai)
-    runs-on: gethamster-arc
+    runs-on: adam-build-x64
     steps:
       - uses: actions/checkout@v4
 

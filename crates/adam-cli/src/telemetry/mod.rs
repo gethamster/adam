@@ -244,7 +244,7 @@ const CLI_TELEMETRY_COMMANDS: &[(&str, &str)] = &[
     ("info", "info"),
     ("init", "init"),
     ("integration", "integration"),
-    ("integration:connect", "integration:connect"),
+    ("integration:list", "integration:list"),
     ("integration:setup", "integration:setup"),
     ("invoke", "invoke"),
     ("link", "link"),
@@ -271,6 +271,12 @@ fn allowlisted(path: &str) -> Option<&'static str> {
         .iter()
         .find(|(input, _)| *input == path)
         .map(|(_, recorded)| *recorded)
+}
+
+/// The input command paths `CLI_TELEMETRY_COMMANDS` recognizes (`cliTelemetryCommandPaths`):
+/// every clap subcommand path telemetry may see, before its recorded-value substitution.
+pub fn command_input_paths() -> impl Iterator<Item = &'static str> {
+    CLI_TELEMETRY_COMMANDS.iter().map(|(input, _)| *input)
 }
 
 /// The allowlisted command path for `argv` (arguments after the binary name); it never includes

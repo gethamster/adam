@@ -139,4 +139,14 @@ mod tests {
         "#;
         assert!(source_calls_macro(source, "context_key", None));
     }
+
+    /// eve `internal/nitro/host/extension-state-usage.integration.test.ts`: "ignores an imported
+    /// defineState that is never called". In Rust a macro can't be referenced as a bare value the
+    /// way a JS import can: `source_calls_macro` only matches actual invocation nodes
+    /// (`syn::Macro`), so importing the macro's path without invoking it can never false-positive.
+    #[test]
+    fn ignores_an_imported_macro_path_that_is_never_invoked() {
+        let source = "use adam_context::context_key;\npub fn build() {}";
+        assert!(!source_calls_macro(source, "context_key", None));
+    }
 }
