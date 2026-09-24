@@ -6,6 +6,11 @@ use adam_protocol::{InputResponse, TurnPolicy};
 use serde_json::json;
 
 use super::*;
+use crate::activity_renderer::{
+    ActivityDisposeInput, ActivityRenderInput, ChannelActivityPresentation,
+    ChannelActivityRenderer, attach_channel_activity_presentation,
+    get_channel_activity_presentation,
+};
 use crate::adapter::ChannelAdapter;
 use crate::delivery_metadata::ChannelDeliverySource;
 use crate::testing::RecordingRuntime;
@@ -250,4 +255,76 @@ async fn carries_each_sends_task_policy_through_creation_and_continuation() {
         .unwrap();
     let commands = owned.commands.lock().clone();
     assert_eq!(commands.last().unwrap().1["taskDeliveryPolicy"], "auto");
+}
+
+struct StatusRenderer;
+
+impl ChannelActivityRenderer for StatusRenderer {
+    fn id(&self) -> &str {
+        "status"
+    }
+    fn render(
+        &self,
+        _input: ActivityRenderInput,
+    ) -> crate::BoxFuture<'_, Result<serde_json::Value, crate::BoxError>> {
+        Box::pin(async { Ok(json!({})) })
+    }
+    fn dispose(
+        &self,
+        _input: ActivityDisposeInput,
+    ) -> crate::BoxFuture<'_, Result<(), crate::BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// "enables activity only for a newly created session with configured renderers": a fresh
+/// adapter built for a newly created session (no session owns the address, so
+/// `merge_state`/`with_state` builds a distinct adapter) still carries the activity presentation
+/// stamped on the address's own adapter.
+#[tokio::test]
+async fn enables_activity_only_for_a_newly_created_session_with_configured_renderers() {
+    let mut adapter = ChannelAdapter::bare("slack");
+    attach_channel_activity_presentation(
+        &mut adapter,
+        ChannelActivityPresentation {
+            destination: Arc::new(|_state| json!({}).as_object().cloned().unwrap()),
+            renderers: vec![Arc::new(StatusRenderer)],
+        },
+    );
+    let runtime = Arc::new(RecordingRuntime::unowned());
+    let address = create_channel_address(
+        &ChannelAddressInput {
+            adapter,
+            ..input(runtime.clone(), None)
+        },
+        "C1:T1",
+    )
+    .unwrap();
+
+    address
+        .send(
+            "hello",
+            ChannelAddressDeliveryOptions {
+                state: Some(
+                    json!({ "channelId": "C1", "threadTs": "T1" })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let created = runtime.created.lock().clone();
+    assert_eq!(created.len(), 1);
+    let presentation = get_channel_activity_presentation(&created[0].adapter)
+        .expect("the newly created session's adapter carries the activity presentation");
+    let ids: Vec<&str> = presentation
+        .renderers
+        .iter()
+        .map(|renderer| renderer.id())
+        .collect();
+    assert_eq!(ids, vec!["status"]);
 }
