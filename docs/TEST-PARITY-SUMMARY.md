@@ -22,16 +22,16 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/execution | 144 | 77 | 28 | 30 | 9 | 1092 | 779 |
 | eve/harness | 56 | 53 | 0 | 3 | 0 | 867 | 845 |
 | eve/instrumentation | 22 | 13 | 1 | 6 | 2 | 191 | 137 |
-| eve/internal | 142 | 32 | 10 | 37 | 63 | 1107 | 529 |
+| eve/internal | 142 | 32 | 10 | 33 | 67 | 1124 | 529 |
 | eve/models | 1 | 0 | 1 | 0 | 0 | 7 | 5 |
 | eve/protocol | 8 | 8 | 0 | 0 | 0 | 67 | 56 |
-| eve/public | 106 | 77 | 9 | 6 | 14 | 1283 | 1115 |
+| eve/public | 106 | 78 | 8 | 6 | 14 | 1284 | 1126 |
 | eve/react | 1 | 0 | 0 | 0 | 1 | 18 | 0 |
-| eve/runtime | 36 | 25 | 7 | 4 | 0 | 321 | 286 |
+| eve/runtime | 36 | 25 | 7 | 4 | 0 | 321 | 287 |
 | eve/self-modification | 21 | 12 | 6 | 3 | 0 | 132 | 109 |
 | eve/services | 7 | 3 | 3 | 0 | 1 | 61 | 30 |
 | eve/setup | 101 | 32 | 54 | 5 | 10 | 791 | 449 |
-| eve/shared | 31 | 12 | 7 | 10 | 2 | 184 | 107 |
+| eve/shared | 31 | 13 | 6 | 10 | 2 | 184 | 112 |
 | eve/source-change | 3 | 2 | 0 | 1 | 0 | 28 | 22 |
 | eve/subagents | 19 | 13 | 5 | 1 | 0 | 179 | 163 |
 | eve/svelte | 1 | 0 | 0 | 0 | 1 | 4 | 0 |
@@ -40,4 +40,4 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/tools | 12 | 7 | 1 | 0 | 4 | 60 | 33 |
 | eve/tracing | 26 | 18 | 2 | 3 | 3 | 250 | 195 |
 | eve/vue | 1 | 0 | 0 | 0 | 1 | 12 | 0 |
-| **all** | 1058 | 570 | 181 | 167 | 140 | 9550 | 7273 |
+| **all** | 1058 | 572 | 179 | 163 | 144 | 9568 | 7290 |
