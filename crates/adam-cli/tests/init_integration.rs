@@ -557,19 +557,18 @@ fn does_not_offer_self_modification_when_launched_by_a_coding_agent() {
 #[test]
 fn reports_a_recoverable_git_commit_failure_without_failing_init() {
     let parent = tempfile::tempdir().unwrap();
-    // No global Git identity is reachable: an empty `HOME`, no inherited `GIT_AUTHOR_*`/
-    // `GIT_COMMITTER_*` overrides, and system config disabled, so `git commit` fails while
-    // `init`/`add` (which need no identity) still succeed.
+    // An empty author and committer email makes the commit fail even on hosts
+    // where Git can infer an identity from the operating system.
     let home = tempfile::tempdir().unwrap();
     let mut command = adam(parent.path());
     command
         .env("HOME", home.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("GIT_CONFIG_GLOBAL")
-        .env_remove("GIT_AUTHOR_NAME")
-        .env_remove("GIT_AUTHOR_EMAIL")
-        .env_remove("GIT_COMMITTER_NAME")
-        .env_remove("GIT_COMMITTER_EMAIL")
+        .env("GIT_AUTHOR_NAME", "")
+        .env("GIT_AUTHOR_EMAIL", "")
+        .env("GIT_COMMITTER_NAME", "")
+        .env("GIT_COMMITTER_EMAIL", "")
         .arg("init")
         .arg("my-agent");
     let output = succeeded(&command.output().expect("run adam init"));
