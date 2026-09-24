@@ -7,13 +7,40 @@ use adam_protocol::JsonValue;
 /// Parses a fetched spec body as either JSON or YAML.
 ///
 /// JSON is tried first (the common case and fastest path); on a parse failure the body is
-/// treated as YAML.
+/// treated as YAML. eve's YAML loader routes through its `gray-matter` port
+/// (`internal/helpers/gray-matter.ts`), which rejects a `---js`/`---javascript` frontmatter fence
+/// instead of evaluating it; a spec body that opens with one is rejected here the same way before
+/// any YAML parse is attempted (adam never evaluates a code-capable frontmatter engine, so there
+/// is no side effect to guard against beyond returning this error).
 pub fn parse_spec_document(text: &str) -> Result<JsonValue, String> {
     if let Ok(value) = serde_json::from_str::<JsonValue>(text) {
         return Ok(value);
     }
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if let Some(language) = frontmatter_fence_language(body)
+        && (language.eq_ignore_ascii_case("js") || language.eq_ignore_ascii_case("javascript"))
+    {
+        return Err("JavaScript frontmatter is not supported.".to_string());
+    }
     serde_yaml::from_str::<JsonValue>(body).map_err(|error| error.to_string())
+}
+
+/// Returns the language tag of a leading frontmatter fence (`---js` → `Some("js")`), or `None`
+/// when the body does not open with one (eve's `gray-matter` fence/language detection, narrowed
+/// to just the language tag adam needs to reject).
+fn frontmatter_fence_language(body: &str) -> Option<&str> {
+    let rest = body.strip_prefix("---")?;
+    // A run of more than three dashes is not a frontmatter delimiter.
+    if rest.starts_with('-') {
+        return None;
+    }
+    let line_end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+    let language = rest[..line_end].trim();
+    if language.is_empty() {
+        None
+    } else {
+        Some(language)
+    }
 }
 
 /// Picks a base URL from an OpenAPI document.
@@ -192,6 +219,16 @@ mod tests {
     #[test]
     fn rejects_a_body_that_is_neither() {
         assert!(parse_spec_document("\t- : : :\n\tnope").is_err());
+    }
+
+    #[test]
+    fn does_not_evaluate_a_javascript_frontmatter_fence() {
+        let body = "---js\n(globalThis.eve_openapi_spec_js_marker = true)\n---\n";
+        let error = parse_spec_document(body).expect_err("js frontmatter is rejected");
+        assert!(
+            error.contains("JavaScript frontmatter is not supported"),
+            "{error}"
+        );
     }
 
     #[test]

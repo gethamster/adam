@@ -1155,4 +1155,20 @@ mod tests {
         allowlisted.insert("telemetry:flush".to_string());
         assert_eq!(registered, allowlisted);
     }
+
+    /// Ports eve's `register-integration-commands.test.ts` case "documents setup while keeping
+    /// the registry-only connect command hidden": the `integration` subcommand's help documents
+    /// `setup` and never mentions a `connect` subcommand, since adam has no CLI-driven `connect`
+    /// step (see `integration.rs`'s module doc for why `integration-connect.test.ts` is adapted).
+    #[test]
+    fn integration_help_documents_setup_and_hides_connect() {
+        let mut integration = Cli::command()
+            .get_subcommands()
+            .find(|command| command.get_name() == "integration")
+            .cloned()
+            .expect("integration subcommand is registered");
+        let help = integration.render_long_help().to_string();
+        assert!(help.contains("setup"), "{help}");
+        assert!(!help.contains("connect"), "{help}");
+    }
 }

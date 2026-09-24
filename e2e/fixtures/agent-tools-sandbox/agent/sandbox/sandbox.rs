@@ -133,7 +133,7 @@ fn start_fanout_server_command() -> String {
         "if ! curl -fsS http://127.0.0.1:{FANOUT_SERVER_PORT}/health >/dev/null; then\n\
          \x20 nohup python3 {FANOUT_SERVER_SHELL_PATH} >{FANOUT_SERVER_LOG_SHELL_PATH} 2>&1 &\n\
          fi\n\
-         for attempt in $(seq 1 50); do\n\
+         for attempt in $(seq 1 300); do\n\
          \x20 if curl -fsS http://127.0.0.1:{FANOUT_SERVER_PORT}/health >/dev/null; then exit 0; fi\n\
          \x20 sleep 0.1\n\
          done\n\

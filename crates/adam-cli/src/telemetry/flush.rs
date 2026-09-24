@@ -73,4 +73,59 @@ mod tests {
         assert!(flush_request(r#"{"events":"x","sessionId":"s"}"#).is_none());
         assert!(flush_request(r#"{"events":[]}"#).is_none());
     }
+
+    #[cfg(test)]
+    mod eve_port_tests {
+        //! Port of `cli/telemetry/flush.test.ts`. "ignores an invalid payload" is
+        //! `drops_malformed_payloads` above.
+
+        use std::sync::{Arc, Mutex};
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use super::*;
+
+        /// Accepts one connection, captures the raw request, and answers `200 OK`.
+        async fn capture_one_request() -> (String, Arc<Mutex<Option<String>>>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let url = format!("http://{}/events", listener.local_addr().expect("addr"));
+            let captured = Arc::new(Mutex::new(None));
+            let captured_task = captured.clone();
+            tokio::spawn(async move {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 16 * 1024];
+                let read = socket.read(&mut buf).await.unwrap_or(0);
+                *captured_task.lock().expect("lock") =
+                    Some(String::from_utf8_lossy(&buf[..read]).into_owned());
+                let response = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                let _ = socket.write_all(response).await;
+                let _ = socket.shutdown().await;
+            });
+            (url, captured)
+        }
+
+        /// "posts a valid batch".
+        #[tokio::test]
+        async fn posts_a_valid_batch() {
+            let (endpoint, captured) = capture_one_request().await;
+
+            flush_cli_telemetry(
+                r#"{"sessionId":"session_123","events":[{"id":"event_123","event_time":1,"key":"command","value":"info"}]}"#,
+                Some(&endpoint),
+            )
+            .await;
+
+            let request = captured.lock().expect("lock").take();
+            let request = request.expect("the batch reached the collector");
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("x-eve-cli-session-id: session_123"),
+                "{request}"
+            );
+        }
+    }
 }
