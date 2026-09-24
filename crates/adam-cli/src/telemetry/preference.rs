@@ -74,8 +74,15 @@ fn config_directory_for_platform(
 
 /// The config file path for this platform (`eveConfigPath`), or `None` without a home directory.
 pub fn config_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    config_path_for_platform(host_platform(), env)
+}
+
+fn config_path_for_platform(
+    platform: Platform,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
     let home = PathBuf::from(env("HOME").or_else(|| env("USERPROFILE"))?);
-    let directory = config_directory_for_platform(host_platform(), env, &home);
+    let directory = config_directory_for_platform(platform, env, &home);
     Some(directory.join("adam").join("config.json"))
 }
 
@@ -308,7 +315,7 @@ mod eve_ports {
         let directory = config_directory_for_platform(Platform::Other, &env, &home);
         assert_eq!(directory, home.join(".config"));
 
-        let path = config_path(&env).unwrap();
+        let path = config_path_for_platform(Platform::Other, &env).unwrap();
         set_telemetry_enabled(&path, false).unwrap();
         assert!(home.join(".config").join("adam").is_dir());
     }

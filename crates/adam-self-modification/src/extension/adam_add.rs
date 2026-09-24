@@ -679,21 +679,37 @@ mod tests {
     #[tokio::test]
     async fn waits_for_a_cancelled_child_to_close_before_releasing_the_install() {
         let abort = CancelToken::new();
-        let install = ProcessAddRunner.run(
-            PathBuf::from("/bin/sh"),
-            vec![
-                "-c".to_string(),
-                "trap 'sleep 0.3; exit 0' TERM; while true; do sleep 0.02; done".to_string(),
-            ],
-            std::env::temp_dir(),
-            Some(abort.clone()),
+        let ready_dir = tempfile::tempdir().unwrap();
+        let ready_file = ready_dir.path().join("child-ready");
+        let script = format!(
+            "trap 'sleep 0.3; exit 0' TERM; printf ready > '{}'; while true; do sleep 0.02; done",
+            ready_file.display()
         );
+        let child_abort = abort.clone();
+        let install = tokio::spawn(async move {
+            ProcessAddRunner
+                .run(
+                    PathBuf::from("/bin/sh"),
+                    vec!["-c".to_string(), script],
+                    std::env::temp_dir(),
+                    Some(child_abort),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !ready_file.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the child installs its signal handler");
         abort.cancel();
 
         let start = std::time::Instant::now();
         let outcome = tokio::time::timeout(Duration::from_secs(5), install)
             .await
-            .expect("the install settles once the child actually closes");
+            .expect("the install settles once the child actually closes")
+            .expect("the runner task completes");
         assert_eq!(outcome, Err("cancelled".to_string()));
         assert!(
             start.elapsed() >= Duration::from_millis(250),

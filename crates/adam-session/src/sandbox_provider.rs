@@ -698,7 +698,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_parked_and_resumed_session_reattaches_the_same_sandbox_session_key() {
-        let runtime_session = get_active_runtime_session();
+        let runtime_session = adam_runtime::runtime_session::RuntimeSession::new("park-resume");
         let source = RuntimeCompiledArtifactsSource::Bundled;
         let plan = adam_runtime::sandbox_keys::RuntimeSandboxTemplatePlan::None;
         fn keys_input<'a>(
