@@ -4,6 +4,39 @@
 //! The eviction case (`handles eviction of %s bindings ...`) fills the process-wide callback
 //! registry past its capacity, so it runs in its own test binary
 //! (`tests/dynamic_tool_eviction.rs`) instead of beside these tests.
+//!
+//! Also carries `context/dynamic-tool-schema-replay.test.ts`. eve resolves a dynamic tool's
+//! `inputSchema`/`outputSchema` to a live Standard Schema (Zod) validator rebuilt from a durable
+//! schema factory (`defineDurableSchema()`) on every replay. adam has no such factory: a
+//! [`adam_definitions::tool::ToolDefinition`]'s `input_schema`/`output_schema` are always a
+//! plain, already-serializable JSON Schema (`JsonObject`), and
+//! `validate_durable_dynamic_tool_callbacks` never requires the `InputSchema`/`OutputSchema`
+//! durable callback phase that exists in [`DurableDynamicToolCallbacks`] (see the comment at
+//! `create_metadata` in `dynamic_tool_lifecycle.rs`) — nothing in adam stamps one. So there is no
+//! live validator to rebuild and no cold-start rebuild step to test; what eve's "schema survives
+//! context serialization and still validates" case (its `it.each` over the session/turn/step
+//! scopes) still checks for adam is that the JSON Schema itself, and JSON-Schema validation
+//! against it (`adam_harness::execute_tool::validate_tool_input_schema`, adam's replacement for
+//! eve's Standard Schema `~standard.validate`), survive a context round trip unchanged at each
+//! scope; see `preserves_input_and_output_validation_through_context_serialization` below.
+//!
+//! Every other eve case in that file exercises the Zod/Standard-Schema factory adam does not
+//! have, so each is **adapted**, with no adam port:
+//! - "preserves Zod transforms after a cold start" (`it.each` over a `zod/v4` and a `zod/v3`
+//!   schema, so 2 cases under this one title)
+//! - "preserves cross-field refinements and asynchronous Standard Schema validation"
+//! - "rebuilds validation and execution from the same original captures" (adam's closure-replay
+//!   equivalent, with no schema involved, is already ported as
+//!   `replayed_tool_passes_stored_closure_vars_not_live_values` below)
+//! - "isolates identical JSON shapes across sessions"
+//! - "does not evict an active turn schema after 2,048 other resolutions" (adam's callback
+//!   eviction behavior, with no schema involved, is already ported in
+//!   `tests/dynamic_tool_eviction.rs`)
+//! - "fails validation closed if a schema factory is removed during recovery"
+//! - "rejects an unstamped live schema instead of reducing it to JSON Schema" (adam tools never
+//!   carry a live schema value to begin with)
+//! - "rejects non-serializable schema captures at resolution" (adam schemas are always plain
+//!   JSON, so a capture can't be non-serializable)
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1899,6 +1932,57 @@ async fn propagates_output_schema_from_dynamic_entries_into_harness_tools_and_me
     let tools = built(&ctx);
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].output_schema, Some(output_schema));
+}
+
+/// eve's `context/dynamic-tool-schema-replay.test.ts`, "preserves %s input and output
+/// validation through context serialization" (`it.each(["session", "turn", "step"])`):
+/// consolidated into one test over the three scopes, since adam's JSON Schema needs no live
+/// rebuild to survive replay (see the module doc comment).
+#[tokio::test]
+async fn preserves_input_and_output_validation_through_context_serialization() {
+    let schema = object(json!({
+        "properties": { "value": { "type": "string", "minLength": 1 } },
+        "required": ["value"],
+        "type": "object",
+    }));
+    for scope_event in [
+        DynamicEvent::SessionStarted,
+        DynamicEvent::TurnStarted,
+        DynamicEvent::StepStarted,
+    ] {
+        let ctx = create_ctx();
+        let tool_schema = schema.clone();
+        let resolver = tool_resolver("schema", &[scope_event], move |_, _| {
+            let mut definition = (*ok_tool("validated tool")).clone();
+            definition.input_schema = tool_schema.clone();
+            definition.output_schema = Some(tool_schema.clone());
+            Ok(map_of(vec![("tool", Arc::new(definition))]))
+        });
+        dispatch(&ctx, &[resolver], event_for(scope_event))
+            .await
+            .unwrap();
+
+        let restored = round_trip(&ctx).await;
+        let tools = built(&restored);
+        assert_eq!(tools.len(), 1, "scope {scope_event:?}");
+        assert_eq!(tools[0].input_schema, schema, "scope {scope_event:?}");
+        assert_eq!(
+            tools[0].output_schema,
+            Some(schema.clone()),
+            "scope {scope_event:?}"
+        );
+
+        assert!(
+            validate_tool_input_schema("tool", &tools[0].input_schema, &json!({ "value": "" }))
+                .is_some(),
+            "scope {scope_event:?}"
+        );
+        assert!(
+            validate_tool_input_schema("tool", &tools[0].input_schema, &json!({ "value": "ok" }))
+                .is_none(),
+            "scope {scope_event:?}"
+        );
+    }
 }
 
 /// eve: "leaves approval undefined when a step-scoped entry omits it".
