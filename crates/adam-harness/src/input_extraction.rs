@@ -1,4 +1,15 @@
 //! Input request extraction from step content and history (`harness/input-extraction.ts`).
+//!
+//! `harness/input-extraction.integration.test.ts` is **adapted** (no dedicated adam port): its 3
+//! cases drive the real `ai` package's `generateText`/`toolApproval` automatic-approval feature
+//! end to end and assert the content shapes it produces are filtered correctly. adam has no `ai`
+//! package dependency and never wraps that AI SDK feature; the same filtering semantics are
+//! covered directly against this module's own types below. By eve title:
+//! - "keeps automatic approval records out of the human input queue" and "keeps automatic denial
+//!   records out of the human input queue": `skips_automatic_approval_decisions` (the filter keys
+//!   only on `is_automatic`, not on the approve/deny outcome, so one test covers both).
+//! - "continues to queue unresolved user approval requests":
+//!   `extracts_an_approval_request_from_a_sibling_tool_call`.
 
 use std::collections::{HashMap, HashSet};
 

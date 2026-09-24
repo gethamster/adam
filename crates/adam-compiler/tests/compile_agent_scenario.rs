@@ -36,6 +36,26 @@
 //! "uses the framework default model when agent.ts is omitted" (`AgentDefinition::new` requires
 //! a model) and the non-string key in "rejects sandbox bootstrap revalidation keys that resolve
 //! to empty or non-string values" (the key function returns a `String`).
+//!
+//! Also ports `compiler/normalize-sandbox.scenario.test.ts` ("sandbox compilation").
+//! "compiles an exported environment and selector" is **adapted** (no adam equivalent), for the
+//! same reason as `compiler/normalize-sandbox.test.ts`'s row: adam models parent selection as the
+//! typed `SandboxDefinition::Parent` variant, so there is no `DefaultSandbox.environment()`
+//! callback or `environmentExportName` field to compile. "compiles managed child resources for
+//! runtime rejection" is ported below as
+//! `compiles_managed_child_resources_for_runtime_rejection`.
+//!
+//! Also ports `compiler/subagent-execution.scenario.test.ts` ("subagent compilation").
+//! "compiles a local subagent without an execution selector" is ported below as
+//! `compiles_a_local_subagent_without_task_update_in_its_tools` (adam's `CompiledSubagentNode`
+//! never carries an `execution` field at all, so only the tool-composition half is a live
+//! assertion). "compiles a subagent without root configuration" is
+//! `hand-checked:` against `uses_the_authored_local_subagent_id_as_the_canonical_compiled_runtime_id`
+//! above: both fixtures are a plain local subagent with no root `agent.ts` configuration hook,
+//! and that test already asserts the subagent compiles and is named `researcher`.
+//!
+//! Also ports `compiler/module-lifecycle.scenario.test.ts` ("authored module lifecycle") as
+//! `classifies_static_dynamic_direct_model_and_remote_subagent_configs`.
 
 // The crate's own `CompileAgentFailure` is large by design (see `lib.rs`).
 #![allow(clippy::result_large_err)]
@@ -58,11 +78,14 @@ use adam_compiler::normalize_helpers::CompileEnvironment;
 use adam_compiler::source_graph::AgentSourceRegistry;
 use adam_compiler::testing::{StubChannel, stub_dynamic, stub_tool, test_framework_registry};
 use adam_definitions::Export;
-use adam_definitions::agent::{AgentDefinition, DEFAULT_AGENT_MODEL_ID};
+use adam_definitions::agent::{
+    AgentDefinition, DEFAULT_AGENT_MODEL_ID, ModelInstance, ModelSelection, StaticModel,
+};
 use adam_definitions::channel::ChannelRouteMethod;
-use adam_definitions::dynamic::DynamicEvent;
+use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
 use adam_definitions::sandbox::{OwnSandboxDefinition, SandboxDefinition};
 use adam_definitions::schedule::ScheduleDefinition;
+use adam_definitions::subagent::{DynamicSubagentResult, SubagentExport};
 use adam_discover::diagnostics::DiscoverDiagnosticsSummary;
 use adam_discover::path;
 use adam_discover::testing::{
@@ -564,6 +587,26 @@ fn uses_the_authored_local_subagent_id_as_the_canonical_compiled_runtime_id() {
             .is_none_or(Value::is_null)
     );
     assert_eq!(subagents[0]["agent"]["config"]["name"], "researcher");
+}
+
+#[test]
+fn compiles_a_local_subagent_without_task_update_in_its_tools() {
+    let manifest = json(
+        &researcher_app("subagent-execution-edge", &[])
+            .compiled()
+            .manifest,
+    );
+    let subagent = &manifest["subagents"][0];
+    assert!(subagent.get("execution").is_none_or(Value::is_null));
+    assert!(subagent.get("configResolver").is_none_or(Value::is_null));
+    let tool_names: Vec<&str> = subagent["agent"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(tool_names.contains(&"task_cancel"), "{tool_names:?}");
+    assert!(!tool_names.contains(&"task_update"), "{tool_names:?}");
 }
 
 fn sandbox_app(name: &str, export: Export) -> App {
@@ -1124,4 +1167,286 @@ fn a_co_located_override_replaces_an_extensions_local_and_remote_subagents() {
     for entry in manifest["remoteAgents"].as_array().unwrap() {
         assert_eq!(entry["owner"]["kind"], "application", "{entry:#}");
     }
+}
+
+// -------------------------------------------------------------------------------------------
+// sandbox compilation (`compiler/normalize-sandbox.scenario.test.ts`)
+// -------------------------------------------------------------------------------------------
+
+/// A `defineParentSandbox()` export (eve's `SandboxDefinition::Parent`). The selector function is
+/// never invoked at compile time, so it only needs to type-check.
+fn parent_sandbox() -> Export {
+    let parent: adam_definitions::sandbox::SandboxParentFn =
+        Arc::new(|_context| Box::pin(async { unreachable!("not invoked at compile time") }));
+    Export::Sandbox(Arc::new(SandboxDefinition::Parent(parent)))
+}
+
+/// eve's "compiles managed child resources for runtime rejection": a local subagent whose sandbox
+/// inherits the parent and seeds a `workspace/` resource directory. Unlike the rest of this file,
+/// this goes through a real disk-backed [`adam_discover::project_source::DiskProjectSource`]
+/// rather than the in-memory [`App`] harness, because [`materialize_workspace_resources`] copies
+/// the sandbox's `workspace/` directory with real filesystem calls
+/// (`workspace_resources.rs::copy_directory_contents`), which an in-memory project source cannot
+/// back.
+///
+/// [`materialize_workspace_resources`]: adam_compiler::workspace_resources::materialize_workspace_resources
+#[test]
+fn compiles_managed_child_resources_for_runtime_rejection() {
+    use adam_discover::module_grammar::ModuleGrammar;
+    use adam_discover::project_source::DiskProjectSource;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files = [
+        (
+            "package.json",
+            r#"{ "name": "inherited-sandbox-child-resources" }"#,
+        ),
+        ("agent/agent.ts", ""),
+        ("agent/instructions.md", "You are a precise assistant.\n"),
+        ("agent/subagents/foo/agent.ts", ""),
+        ("agent/subagents/foo/instructions.md", "Investigate foo.\n"),
+        ("agent/subagents/foo/sandbox/sandbox.ts", ""),
+        (
+            "agent/subagents/foo/sandbox/workspace/bar.txt",
+            "child seed\n",
+        ),
+    ];
+    for (relative_path, content) in files {
+        let path = root.join(relative_path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    let grammar = ModuleGrammar::eve();
+    let framework = test_framework_registry(&grammar);
+    let catalog = BuiltInModelCatalog::new();
+    let app_root = root.to_str().unwrap().to_string();
+    let agent_root = path::join2(&app_root, "agent");
+    let mut loader = MapAuthoredModuleLoader::new();
+    loader.insert(
+        path::join2(&agent_root, "agent.ts"),
+        ModuleNamespace::default_export(agent("openai/gpt-5.4")),
+    );
+    loader.insert(
+        path::join2(&agent_root, "subagents/foo/agent.ts"),
+        ModuleNamespace::default_export(subagent("openai/gpt-5.4", "foo")),
+    );
+    loader.insert(
+        path::join2(&agent_root, "subagents/foo/sandbox/sandbox.ts"),
+        ModuleNamespace::default_export(parent_sandbox()),
+    );
+
+    let env = CompileEnvironment {
+        framework_registry: &framework,
+        source_registries: vec![],
+        model_catalog: &catalog,
+        authored_loader: &loader,
+        project_source: &DiskProjectSource,
+        grammar: &grammar,
+    };
+    let write_root = format!(
+        "{}/compile-agent-scenario/inherited-sandbox-child-resources/.adam",
+        env!("CARGO_TARGET_TMPDIR")
+    );
+    let _ = std::fs::remove_dir_all(&write_root);
+    let result = compile_agent_in_workspace(
+        &env,
+        &app_root,
+        CompilerArtifactLocations {
+            published_root: path::join2(&app_root, ".adam"),
+            write_root,
+        },
+    )
+    .unwrap_or_else(|error| panic!("compile failed: {error}"));
+
+    let manifest = json(&result.manifest);
+    let child = &manifest["subagents"][0]["agent"];
+    assert_eq!(child["sandbox"]["inheritsParent"], true, "{child:#}");
+    assert_eq!(
+        child["workspaceResourceRoot"]["rootEntries"],
+        json!(["bar.txt"]),
+        "{child:#}"
+    );
+}
+
+// -------------------------------------------------------------------------------------------
+// authored module lifecycle (`compiler/module-lifecycle.scenario.test.ts`)
+// -------------------------------------------------------------------------------------------
+
+/// A static local subagent whose `model` field is itself resolved dynamically (eve's
+/// `dynamic-model` fixture: a whole subagent that is not dynamic, only its model is).
+fn dynamic_model_agent(description: &str, model: &str) -> Export {
+    let model = model.to_string();
+    let mut events: std::collections::BTreeMap<DynamicEvent, DynamicResolver<ModelSelection>> =
+        std::collections::BTreeMap::new();
+    events.insert(
+        DynamicEvent::SessionStarted,
+        Arc::new(move |_event, _ctx| {
+            let model = model.clone();
+            Box::pin(async move { Ok(ModelSelection::from(StaticModel::from(model))) })
+        }),
+    );
+    let mut definition = AgentDefinition::new(DynamicDefinition::new(events));
+    definition.description = Some(description.into());
+    Export::Agent(Arc::new(definition))
+}
+
+/// A static local subagent authored with a direct AI SDK-style model instance (eve's
+/// `direct-model` fixture) rather than a gateway model id string.
+fn direct_model_agent(description: &str, provider: &str, model_id: &str) -> Export {
+    let instance = ModelInstance {
+        provider: provider.into(),
+        model_id: model_id.into(),
+        base_url: None,
+        api_key_env: None,
+        api: None,
+        provider_options: None,
+    };
+    let mut definition = AgentDefinition::new(instance);
+    definition.description = Some(description.into());
+    definition.model_context_window_tokens = Some(8192);
+    Export::Agent(Arc::new(definition))
+}
+
+/// A whole subagent resolved dynamically (eve's `dynamic` fixture: `kind: "eve:dynamic"` at the
+/// subagent's own export, not just its model).
+fn dynamic_subagent(description: &str, model: &str) -> Export {
+    let description = description.to_string();
+    let model = model.to_string();
+    let mut events: std::collections::BTreeMap<
+        DynamicEvent,
+        DynamicResolver<DynamicSubagentResult>,
+    > = std::collections::BTreeMap::new();
+    events.insert(
+        DynamicEvent::SessionStarted,
+        Arc::new(move |_event, _ctx| {
+            let mut definition = AgentDefinition::new(model.clone());
+            definition.description = Some(description.clone());
+            Box::pin(async move { Ok(DynamicSubagentResult::Local(definition)) })
+        }),
+    );
+    let definition = DynamicDefinition::new(events);
+    Export::Subagent(SubagentExport::Dynamic {
+        definition: Arc::new(definition),
+        build: None,
+    })
+}
+
+/// eve's "classifies static, dynamic, direct-model, and remote subagent configs": every subagent
+/// config kind resolves to the right `CompiledModuleUsage` (`compile`/`runtimeEntry`), exercised
+/// end to end through the full manifest rather than `module_lifecycle.rs`'s unit tests.
+#[test]
+fn classifies_static_dynamic_direct_model_and_remote_subagent_configs() {
+    let app = App::new(
+        "module-lifecycle-subagents",
+        &[
+            ("agent.mjs", ""),
+            INSTRUCTIONS,
+            ("subagents/static/agent.mjs", ""),
+            ("subagents/static/instructions.md", "Always available.\n"),
+            ("subagents/dynamic/agent.mjs", ""),
+            (
+                "subagents/dynamic/instructions.md",
+                "Dynamically available.\n",
+            ),
+            ("subagents/dynamic-model/agent.mjs", ""),
+            (
+                "subagents/dynamic-model/instructions.md",
+                "Chooses a model at runtime.\n",
+            ),
+            ("subagents/direct-model/agent.mjs", ""),
+            (
+                "subagents/direct-model/instructions.md",
+                "Uses a direct provider model.\n",
+            ),
+            ("subagents/remote.mjs", ""),
+        ],
+        &[],
+    )
+    .export("agent.mjs", agent("openai/gpt-5.4"))
+    .export(
+        "subagents/static/agent.mjs",
+        subagent("openai/gpt-5.4", "Always available."),
+    )
+    .export(
+        "subagents/dynamic/agent.mjs",
+        dynamic_subagent("Dynamically available.", "openai/gpt-5.4"),
+    )
+    .export(
+        "subagents/dynamic-model/agent.mjs",
+        dynamic_model_agent("Chooses a model at runtime.", "openai/gpt-5.4"),
+    )
+    .export(
+        "subagents/direct-model/agent.mjs",
+        direct_model_agent(
+            "Uses a direct provider model.",
+            "test-provider",
+            "direct-model",
+        ),
+    )
+    .export(
+        "subagents/remote.mjs",
+        remote(
+            "Calls a remote deployment.",
+            "https://remote.example.com".into(),
+        ),
+    );
+
+    let manifest = json(&app.compiled().manifest);
+
+    let root_source_id = manifest["config"]["source"]["sourceId"].as_str().unwrap();
+    assert_eq!(
+        manifest["bindings"][root_source_id]["usage"],
+        json!({ "compile": true, "runtimeEntry": false }),
+        "{manifest:#}"
+    );
+
+    let subagents = manifest["subagents"].as_array().unwrap();
+    let find = |name: &str| {
+        subagents
+            .iter()
+            .find(|node| node["name"] == name)
+            .unwrap_or_else(|| panic!("no subagent named {name} in {subagents:#?}"))
+    };
+
+    let static_node = find("static");
+    assert!(static_node.get("configResolver").is_none_or(Value::is_null));
+    let static_source_id = static_node["agent"]["config"]["source"]["sourceId"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        static_node["agent"]["bindings"][static_source_id]["usage"],
+        json!({ "compile": true, "runtimeEntry": false }),
+    );
+
+    let dynamic_node = find("dynamic");
+    assert!(dynamic_node.get("configResolver").is_some());
+    let dynamic_resolver_source_id = dynamic_node["configResolver"]["sourceId"].as_str().unwrap();
+    assert_eq!(
+        dynamic_node["agent"]["bindings"][dynamic_resolver_source_id]["usage"],
+        json!({ "compile": true, "runtimeEntry": true }),
+    );
+
+    for name in ["dynamic-model", "direct-model"] {
+        let node = find(name);
+        let source_id = node["agent"]["config"]["source"]["sourceId"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            node["agent"]["bindings"][source_id]["usage"],
+            json!({ "compile": true, "runtimeEntry": true }),
+            "{name}"
+        );
+    }
+
+    let remote_agents = manifest["remoteAgents"].as_array().unwrap();
+    let remote = remote_agents
+        .iter()
+        .find(|node| node["name"] == "remote")
+        .unwrap();
+    assert_eq!(
+        remote["binding"]["usage"],
+        json!({ "compile": true, "runtimeEntry": true }),
+    );
 }
