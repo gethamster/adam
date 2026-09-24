@@ -3,11 +3,14 @@
 //!
 //! See the crate docs for why the local path spawns the `adam` CLI (`--adam-bin`/`ADAM_BIN`)
 //! rather than a bundled interpreter, and why the remote path has no Vercel Deployment Protection
-//! special case.
+//! special case: adam is self-hosted with no such product, so `eve-target.test.ts`'s "explains
+//! Vercel Deployment Protection redirects" and "sends configured Vercel authentication headers"
+//! are adapted, with no counterpart here.
 
 use std::path::Path;
 use std::time::Duration;
 
+use adam_client::agent_info::AgentInfoAgent;
 use adam_client::client::Client;
 use adam_client::types::ClientOptions;
 
@@ -62,13 +65,19 @@ pub async fn read_remote_target_info(server_url: &str) -> Result<AdamTargetInfo,
         .await
         .map_err(|_| format!("Could not reach the adam deployment at {server_url}: timed out"))?
         .map_err(|error| format!("Could not reach the adam deployment at {server_url}: {error}"))?;
+    target_info_from_agent(&info.agent)
+}
+
+/// Maps the deployed `/eve/v1/info` agent payload to target info, matching eve's remote branch of
+/// `parseEveTargetInfo({ agent: { name, model: { id } } })`.
+fn target_info_from_agent(agent: &AgentInfoAgent) -> Result<AdamTargetInfo, crate::BoxError> {
     Ok(AdamTargetInfo {
-        model_id: info
-            .agent
+        model_id: agent
             .model
             .id
+            .clone()
             .ok_or("adam info did not report an authored model")?,
-        name: info.agent.name,
+        name: agent.name.clone(),
     })
 }
 
@@ -117,5 +126,65 @@ mod tests {
     fn rejects_a_missing_model() {
         let raw = json!({ "appRoot": "/workspace/weather-agent", "model": null });
         assert!(parse_local_target_info(&raw).is_err());
+    }
+
+    /// eve `eve-target.test.ts`: "reads deployed runtime information"
+    /// (`parseEveTargetInfo({ agent: { name, model: { id } } })`).
+    #[test]
+    fn reads_deployed_runtime_information() {
+        use adam_client::agent_info::{
+            AgentConfigSource, AgentModel, Binding, ModelRouting, ModuleBacking, Owner, Source,
+            SourceKind,
+        };
+
+        let owner = || Owner::Application;
+        let source_path = "/workspace/weather-agent/agent/agent.ts".to_string();
+        let logical_path = "agent.ts".to_string();
+        let agent = AgentInfoAgent {
+            agent_root: "/workspace/weather-agent/agent".to_string(),
+            app_root: "/workspace/weather-agent".to_string(),
+            config: AgentConfigSource {
+                source: Source {
+                    binding: None,
+                    export_name: None,
+                    logical_path: logical_path.clone(),
+                    owner: owner(),
+                    source_id: logical_path.clone(),
+                    source_kind: SourceKind::Module,
+                },
+                binding: Binding {
+                    backing: ModuleBacking::Filesystem {
+                        external_dependencies: Vec::new(),
+                        extension_scope: None,
+                        source_path,
+                    },
+                    logical_path,
+                    owner: owner(),
+                },
+            },
+            description: None,
+            model: AgentModel {
+                context_window_tokens: None,
+                provider_options: None,
+                reasoning: None,
+                source: None,
+                endpoint: None,
+                id: Some("anthropic/claude-sonnet-5".to_string()),
+                routing: ModelRouting::External {
+                    provider: "anthropic".to_string(),
+                },
+            },
+            name: "weather-agent".to_string(),
+            node_id: "__root__".to_string(),
+            output_schema: None,
+        };
+
+        assert_eq!(
+            target_info_from_agent(&agent).unwrap(),
+            AdamTargetInfo {
+                name: "weather-agent".to_string(),
+                model_id: "anthropic/claude-sonnet-5".to_string(),
+            }
+        );
     }
 }

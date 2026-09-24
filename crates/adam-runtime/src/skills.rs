@@ -564,3 +564,74 @@ mod tests {
         assert!(format_available_skills_section(&[], None).is_none());
     }
 }
+
+/// 1:1 ports of eve's `execution/skills/instructions.test.ts`.
+///
+/// Not ported: "omits the path for skills without sandbox files" depends on eve's `hasFiles`/
+/// no-sandbox dynamic-skill concept (this module's own doc explains adam has not migrated to
+/// that model yet); `AvailableSkillDescription` has no `has_files` field for any caller to set,
+/// so there is no reachable state to port this case onto. This is a real pending feature gap, not
+/// an eve/JS-only case, so it stays unported rather than adapted.
+#[cfg(test)]
+mod eve_ports {
+    use super::*;
+
+    fn skill(name: &str) -> AvailableSkillDescription {
+        AvailableSkillDescription {
+            description: "A test skill".into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn returns_null_when_there_are_no_skills() {
+        assert!(format_available_skills_section(&[], None).is_none());
+    }
+
+    #[test]
+    fn produces_available_skills_menu_listing_all_skills() {
+        let result = format_available_skills_section(&[skill("test-skill")], None).unwrap();
+        assert!(result.contains("Available skills"));
+        assert!(result.contains(
+            "If the user names a skill or the request clearly matches one of the descriptions below, call load_skill before proceeding."
+        ));
+        assert!(
+            result.contains(
+                "If multiple skills match, activate the minimal set that covers the task."
+            )
+        );
+        assert!(result.contains("Skill files live under `$HOME/.agents/skills/<skill>/`"));
+        assert!(
+            result.contains(
+                "`/workspace/skills/<skill>/` as the fallback when `$HOME` is unavailable"
+            )
+        );
+        assert!(
+            result.contains(
+                "resolve them relative to the directory containing that specific SKILL.md"
+            )
+        );
+        assert!(result.contains(
+            "- test-skill: A test skill (path: $HOME/.agents/skills/test-skill/SKILL.md)"
+        ));
+    }
+
+    #[test]
+    fn always_lists_all_skills_in_the_menu_regardless_of_activation_state() {
+        let result =
+            format_available_skills_section(&[skill("skill-one"), skill("skill-two")], None)
+                .unwrap();
+        assert!(result.contains("Available skills"));
+        assert!(result.contains("- skill-one: A test skill"));
+        assert!(result.contains("- skill-two: A test skill"));
+    }
+
+    #[test]
+    fn never_includes_active_skill_markdown_content() {
+        let result = format_available_skills_section(&[skill("test-skill")], None).unwrap();
+        assert!(result.contains("Available skills"));
+        assert!(result.contains("- test-skill: A test skill"));
+        assert!(!result.contains("Skill (test-skill)"));
+        assert!(!result.contains("# Full Instructions"));
+    }
+}

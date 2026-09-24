@@ -12,11 +12,13 @@ mod support;
 use std::sync::Arc;
 
 use adam_protocol::{
-    InputResponse, TaskInboundAnswerInput, TaskMetadata, TaskResultOutput, TaskView, TaskViewState,
-    WorkflowToolAgentRequest, WorkflowToolExecution, WorkflowToolRunRef,
+    InputResponse, TaskErrorOutput, TaskInboundAnswerInput, TaskMetadata, TaskResultOutput,
+    TaskView, TaskViewState, WorkflowToolAgentRequest, WorkflowToolExecution, WorkflowToolRunRef,
     WorkflowToolRunRequestMessage,
 };
-use adam_session::session_inbox::address::session_inbox_hook_token;
+use adam_session::session_inbox::address::{
+    SessionInboxAddress, session_command_hook_token, session_inbox_hook_token,
+};
 use adam_session::tasks::child::{
     DeliverTaskInputOutcome, RemoteTaskInputDelivery, TaskParentNotification,
     deliver_task_input_responses_step, notify_task_parent, project_task_activity,
@@ -152,6 +154,26 @@ mod notify_task_parent_tests {
         )
         .await;
         assert!(result.is_ok(), "an ended parent is tolerated: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn propagates_transient_delivery_failures_so_the_durable_step_can_retry() {
+        // The hook exists (unlike `tolerates_an_ended_parent`), but carries no `sessionId`
+        // metadata, so `require_session_id` fails with a plain `SessionError` instead of
+        // `HookNotFound`; `notify_task_parent` must propagate that, not swallow it.
+        let token = "parent-token";
+        let physical = session_inbox_hook_token(token);
+        let (engine, _run_id) = park_hook_with_metadata(&physical, None).await;
+        let result = notify_task_parent(
+            &engine,
+            token,
+            TaskParentNotification::View {
+                view: completed_view(),
+                update: None,
+            },
+        )
+        .await;
+        assert!(result.is_err(), "a non-HookNotFound failure must propagate");
     }
 
     #[tokio::test]
@@ -307,6 +329,76 @@ mod project_task_activity_tests {
     }
 }
 
+mod format_task_notification_tests {
+    use super::*;
+    use adam_tasks::notification::format_task_notification;
+
+    #[test]
+    fn includes_terminal_output_in_the_parent_notification() {
+        let string_view = TaskView {
+            task_id: "task-1".into(),
+            metadata: metadata(),
+            usage: None,
+            state: TaskViewState::Completed {
+                last_output: TaskResultOutput {
+                    output_type: Default::default(),
+                    data: json!("ship it"),
+                },
+            },
+        };
+        assert_eq!(
+            format_task_notification(&string_view),
+            "Background task task-1 (reviewer) is completed.\n\nResult:\nship it"
+        );
+
+        let object_view = TaskView {
+            task_id: "task-1".into(),
+            metadata: metadata(),
+            usage: None,
+            state: TaskViewState::Completed {
+                last_output: TaskResultOutput {
+                    output_type: Default::default(),
+                    data: json!({ "verdict": "ship" }),
+                },
+            },
+        };
+        assert_eq!(
+            format_task_notification(&object_view),
+            "Background task task-1 (reviewer) is completed.\n\nResult:\n{\"verdict\":\"ship\"}"
+        );
+
+        let failed_view = TaskView {
+            task_id: "task-1".into(),
+            metadata: metadata(),
+            usage: None,
+            state: TaskViewState::Failed {
+                last_output: TaskErrorOutput {
+                    output_type: Default::default(),
+                    data: json!({ "code": "FAILED" }),
+                },
+            },
+        };
+        assert_eq!(
+            format_task_notification(&failed_view),
+            "Background task task-1 (reviewer) failed.\n\nError:\n{\"code\":\"FAILED\"}"
+        );
+    }
+
+    #[test]
+    fn reports_cancellation_without_inventing_output() {
+        let view = TaskView {
+            task_id: "task-1".into(),
+            metadata: metadata(),
+            usage: None,
+            state: TaskViewState::Cancelled,
+        };
+        assert_eq!(
+            format_task_notification(&view),
+            "Background task task-1 (reviewer) is cancelled."
+        );
+    }
+}
+
 mod deliver_task_input_responses_step_tests {
     use super::*;
 
@@ -344,6 +436,29 @@ mod deliver_task_input_responses_step_tests {
         assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
         let received = drive_and_read(&engine, &run_id).await;
         assert_eq!(received["taskDeliveryId"], json!("task-1:req-1"));
+        assert_eq!(
+            received["payload"]["inputResponses"],
+            json!([{ "optionId": "approve", "requestId": "req-1" }])
+        );
+    }
+
+    #[tokio::test]
+    async fn uses_the_persisted_child_address_after_its_continuation_alias_changes() {
+        let mut answer = answer();
+        answer.child_session_inbox = Some(SessionInboxAddress {
+            session_id: "original-child".into(),
+        });
+        let physical = session_inbox_hook_token(&session_command_hook_token("original-child"));
+        let (engine, run_id) =
+            park_hook_with_metadata(&physical, Some(json!({ "sessionId": "original-child" })))
+                .await;
+
+        let outcome =
+            deliver_task_input_responses_step(&engine, None, &answer, None, &["req-1".to_string()])
+                .await
+                .expect("delivery succeeds");
+        assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
+        let received = drive_and_read(&engine, &run_id).await;
         assert_eq!(
             received["payload"]["inputResponses"],
             json!([{ "optionId": "approve", "requestId": "req-1" }])
