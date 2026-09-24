@@ -16,6 +16,7 @@ use adam_tracing::agent_trace_context_codec::{
 };
 use adam_tracing::agent_trace_state::AgentActionTraceTerminalState;
 use adam_tracing::bounded_error::bounded_trace_error;
+use futures::FutureExt as _;
 
 use crate::runtime_global::get_instrumentation_runtime;
 
@@ -128,7 +129,14 @@ pub async fn flush_agent_invocation_traces(serialized_context: &JsonObject) -> J
     match deserialize_context(serialized_context.clone()).await {
         Ok(container) => {
             let ctx = share(container);
-            scoped(ctx.clone(), flush()).await;
+            if let Err(panic) = std::panic::AssertUnwindSafe(scoped(ctx.clone(), flush()))
+                .catch_unwind()
+                .await
+            {
+                let message = panic_message(&panic);
+                tracing::warn!(%message, "settled invocation flush failed");
+                return serialized_context.clone();
+            }
             let flushed = {
                 let guard = ctx.lock();
                 serialize_context(&guard)
@@ -156,6 +164,17 @@ pub async fn flush_agent_invocation_traces(serialized_context: &JsonObject) -> J
             tracing::warn!(%error, "could not materialize settled invocation traces");
             serialized_context.clone()
         }
+    }
+}
+
+/// A human-readable message from a caught panic payload, for the flush-failure log line.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = panic.downcast_ref::<&str>() {
+        message.to_string()
+    } else if let Some(message) = panic.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".to_string()
     }
 }
 
