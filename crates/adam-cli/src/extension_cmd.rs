@@ -26,6 +26,15 @@ pub fn init(
     // eve's `runExtensionInitCommand` `trackStep` stages. adam's `init_extension` scaffolds in
     // one call with no dependency install or repository step, so those two stages never occur.
     track_step(SetupStep::ResolveTarget);
+    // A coding agent with no target: print a setup guide instead of guessing a name, the same
+    // gate eve's `runExtensionInitCommand` applies (and the same one `adam init` applies for a
+    // malformed launch).
+    if target.is_none()
+        && adam_setup::primitives::in_coding_agent(adam_setup::env::system_env().as_ref())
+    {
+        println!("{}", adam_setup::init_extension_instructions());
+        return Ok(0);
+    }
     let target_dir = match &target {
         Some(target) => PathBuf::from(root).join(target),
         None => PathBuf::from(root),
@@ -60,6 +69,15 @@ pub fn init(
                 println!("  {}", file.display());
             }
             track_step(SetupStep::Handoff);
+            let package_name = outcome
+                .crate_root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "extension".to_string());
+            println!(
+                "{}",
+                adam_setup::init_extension_handoff(&package_name, &outcome.crate_root)
+            );
             Ok(0)
         }
         Err(error) => {

@@ -94,6 +94,11 @@ pub struct TakeNextOptions {
     pub expected_attempt_ids: BTreeSet<String>,
     /// Sequence of a delivery admitted while nothing else was pending.
     pub fresh_sequence: Option<u64>,
+    /// Task ids whose parent-recorded outcome is already set on session state, independent of
+    /// the queue's own `seen`/cancelled bookkeeping (`session.cancel({ tasks: true })` records
+    /// terminal views directly, without enqueueing a notification). Excluded from a pending
+    /// cohort even though the queue never observed them.
+    pub resolved_task_ids: BTreeSet<String>,
 }
 
 /// The owner's ordered input queue.
@@ -303,6 +308,7 @@ impl SessionInputQueue {
         }
         let Some(index) = self.next_actionable_index(
             cohorts,
+            &options.resolved_task_ids,
             options.defer_deliveries,
             options
                 .task_delivery_policy
@@ -317,17 +323,21 @@ impl SessionInputQueue {
     fn next_actionable_index(
         &self,
         cohorts: &TaskCohorts,
+        resolved_task_ids: &BTreeSet<String>,
         defer_deliveries: bool,
         task_delivery_policy: TaskDeliveryPolicy,
     ) -> Option<usize> {
         let mut pending_cohorts: BTreeSet<&str> = BTreeSet::new();
         for (task_id, cohort_id) in cohorts {
             // A control step can record cancellation before its notification is admitted; wait
-            // for that notification too, so it cannot trigger a second cohort report.
+            // for that notification too, so it cannot trigger a second cohort report. A task
+            // whose outcome is already recorded on session state (e.g. a `cancel({ tasks: true
+            // })` sweep, which never enqueues a notification) is resolved regardless.
             if !self
                 .seen_task_delivery_ids
                 .contains(&format!("{task_id}:ready"))
                 && !self.cancelled_task_ids.contains(task_id)
+                && !resolved_task_ids.contains(task_id)
             {
                 pending_cohorts.insert(cohort_id.as_str());
             }
@@ -964,5 +974,336 @@ mod tests {
                 })
                 .is_some()
         );
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "keeps routed %s remainders behind the cohort
+    /// barrier" (`completed`, `failed`, `cancelled`). A remainder `routeDeliverToChildren` leaves
+    /// behind for a terminal task still counts toward its cohort, and unrelated input queued
+    /// after it is serviced first while a sibling is outstanding.
+    #[test]
+    fn keeps_routed_remainders_behind_the_cohort_barrier() {
+        for status in ["completed", "failed", "cancelled"] {
+            let mut queue = SessionInputQueue::new();
+            let cohorts = cohort_of(&["task_0", "task_1"]);
+            let original = terminal("task_0", status);
+            let admission = queue.enqueue_delivery(original.clone()).unwrap();
+            let routed = DeliverHookPayload {
+                task_delivery_id: original.task_delivery_id.clone(),
+                ..message("task_0 routed")
+            };
+            queue.replace_delivery(admission.sequence, Some(routed.clone()));
+            let waiting = message("still working");
+            queue.enqueue_delivery(waiting.clone());
+
+            let selection = queue
+                .take_next(&cohorts, &TakeNextOptions::default())
+                .unwrap();
+            assert_eq!(turn_payloads(selection), waiting.payloads, "{status}");
+            assert_eq!(queue.pending_count(), 1, "{status}");
+
+            let last = terminal("task_1", "completed");
+            queue.enqueue_delivery(last.clone());
+            let selection = queue
+                .take_next(&cohorts, &TakeNextOptions::default())
+                .unwrap();
+            assert_eq!(
+                turn_payloads(selection),
+                [routed.payloads.clone(), last.payloads].concat(),
+                "{status}"
+            );
+            assert_eq!(queue.pending_count(), 0, "{status}");
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "services a %s while retaining incomplete
+    /// cohorts" (an input-request or update notification, a report for another cohort, an unknown
+    /// task, a plain user message, and a caller-addressed response). None of these count as the
+    /// cohort's own terminal report, so all six are serviced ahead of it.
+    #[test]
+    fn services_a_boundary_while_retaining_incomplete_cohorts() {
+        let boundaries: [(&str, DeliverHookPayload); 6] = [
+            (
+                "input request",
+                DeliverHookPayload {
+                    task_delivery_id: Some("task_2:input:request-1".into()),
+                    ..terminal("task_2", "completed")
+                },
+            ),
+            (
+                "update",
+                DeliverHookPayload {
+                    task_delivery_id: Some("task_2:update:1".into()),
+                    ..terminal("task_2", "completed")
+                },
+            ),
+            ("other cohort", terminal("other-cohort", "completed")),
+            ("unknown task", terminal("unknown-task", "completed")),
+            ("user message", message("user direction")),
+            (
+                "caller",
+                DeliverHookPayload {
+                    caller: Some(caller("call", Some("task_2"))),
+                    ..terminal("task_2", "completed")
+                },
+            ),
+        ];
+        for (name, boundary) in boundaries {
+            let mut queue = SessionInputQueue::new();
+            let mut cohorts = cohort_of(&["task_0", "task_1", "task_2", "task_3"]);
+            cohorts.insert("other-cohort".to_string(), "other-cohort".to_string());
+            let first = terminal("task_0", "completed");
+            let second = terminal("task_1", "completed");
+            let later = terminal("task_3", "completed");
+            for delivery in [first, second, boundary.clone(), later] {
+                queue.enqueue_delivery(delivery);
+            }
+            let selection = queue
+                .take_next(&cohorts, &TakeNextOptions::default())
+                .unwrap();
+            assert_eq!(turn_payloads(selection), boundary.payloads, "{name}");
+            assert_eq!(queue.pending_count(), 3, "{name}");
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "batches a whole cohort when every completion
+    /// arrives after the active turn".
+    #[test]
+    fn batches_a_whole_cohort_when_every_completion_arrives_after_the_active_turn() {
+        let mut queue = SessionInputQueue::new();
+        let cohorts = cohort_of(&["task_0", "task_1", "task_2"]);
+        let deliveries: Vec<DeliverHookPayload> = ["task_0", "task_1", "task_2"]
+            .iter()
+            .map(|task_id| terminal(task_id, "completed"))
+            .collect();
+        for delivery in &deliveries {
+            queue.enqueue_delivery(delivery.clone());
+        }
+        let expected: Vec<DeliverPayload> = deliveries
+            .iter()
+            .flat_map(|delivery| delivery.payloads.clone())
+            .collect();
+        let selection = queue
+            .take_next(&cohorts, &TakeNextOptions::default())
+            .unwrap();
+        assert_eq!(turn_payloads(selection), expected);
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "combines siblings across buffered deliveries
+    /// from another cohort". A report for an unrelated cohort queued between two siblings does not
+    /// block their combined report, since it is itself a terminal cohort report, not a boundary.
+    #[test]
+    fn combines_siblings_across_buffered_deliveries_from_another_cohort() {
+        let mut queue = SessionInputQueue::new();
+        let mut cohorts = cohort_of(&["task_0", "task_1"]);
+        cohorts.insert("other-cohort".to_string(), "other-cohort".to_string());
+        let first = terminal("task_0", "completed");
+        let last = terminal("task_1", "completed");
+        let other = terminal("other-cohort", "completed");
+        for delivery in [&first, &other, &last] {
+            queue.enqueue_delivery(delivery.clone());
+        }
+        let selection = queue
+            .take_next(&cohorts, &TakeNextOptions::default())
+            .unwrap();
+        assert_eq!(
+            turn_payloads(selection),
+            [first.payloads, last.payloads].concat()
+        );
+        assert_eq!(queue.pending_count(), 1);
+        let selection = queue
+            .take_next(&cohorts, &TakeNextOptions::default())
+            .unwrap();
+        assert_eq!(turn_payloads(selection), other.payloads);
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "services %s without releasing an incomplete
+    /// cohort" (`clear`, `compact`, `reset`, `session-timeout`). A control input is always
+    /// serviced ahead of a pending cohort and never consumes it.
+    #[test]
+    fn services_a_control_without_releasing_an_incomplete_cohort() {
+        let controls = [
+            (SessionControl::Clear, "clear"),
+            (SessionControl::Compact, "compact"),
+            (SessionControl::Reset, "reset"),
+            (SessionControl::Expired, "session-timeout"),
+        ];
+        for (control, name) in controls {
+            let mut queue = SessionInputQueue::new();
+            let cohorts = cohort_of(&["task_0", "task_1"]);
+            queue.enqueue_delivery(terminal("task_0", "completed"));
+            queue.enqueue_control(control);
+            let selection = queue
+                .take_next(&cohorts, &TakeNextOptions::default())
+                .unwrap()
+                .unwrap();
+            assert_eq!(selection, SessionInputSelection::Control(control), "{name}");
+            assert_eq!(queue.pending_count(), 1, "{name}");
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "does not wait for a cancelled sibling whose
+    /// notifications are discarded".
+    #[test]
+    fn does_not_wait_for_a_cancelled_sibling_whose_notifications_are_discarded() {
+        let mut queue = SessionInputQueue::new();
+        let cohorts = cohort_of(&["task_0", "task_1"]);
+        let first = terminal("task_0", "completed");
+        queue.enqueue_delivery(first.clone());
+        queue.cancel_task("task_1");
+        let selection = queue
+            .take_next(&cohorts, &TakeNextOptions::default())
+            .unwrap();
+        assert_eq!(turn_payloads(selection), first.payloads);
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "releases a cohort when cancellation is
+    /// already recorded without waiting for its echo". `session.cancel({ tasks: true })` records
+    /// a cancelled task's terminal view directly on session state
+    /// (`cancel_all_indexed_session_tasks`) without ever enqueueing a notification or calling
+    /// `queue.cancel_task`, so the cohort must resolve from `resolved_task_ids` alone: this is
+    /// what the `adam-tasks::cohorts::get_session_resolved_task_ids`/`TakeNextOptions
+    /// ::resolved_task_ids` plumbing added while porting this case is for.
+    #[test]
+    fn releases_a_cohort_when_cancellation_is_already_recorded_without_waiting_for_its_echo() {
+        let mut queue = SessionInputQueue::new();
+        let cohorts = cohort_of(&["task_0", "task_1"]);
+        let resolved_task_ids: BTreeSet<String> = ["task_1".to_string()].into();
+        queue.enqueue_delivery(terminal("task_0", "completed"));
+        let selection = queue
+            .take_next(
+                &cohorts,
+                &TakeNextOptions {
+                    resolved_task_ids,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(matches!(selection, Some(SessionInputSelection::Turn(_))));
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "does not admit a second terminal notification
+    /// with a different %s outcome" (`failed`, `cancelled`), in both arrival orders.
+    #[test]
+    fn does_not_admit_a_second_terminal_notification_with_a_different_outcome() {
+        for status in ["failed", "cancelled"] {
+            for (first, late) in [
+                (terminal("task_0", "completed"), terminal("task_0", status)),
+                (terminal("task_0", status), terminal("task_0", "completed")),
+            ] {
+                let mut queue = SessionInputQueue::new();
+                assert!(queue.enqueue_delivery(first).is_some(), "{status}");
+                assert!(queue.enqueue_delivery(late.clone()).is_none(), "{status}");
+                assert_eq!(queue.pending_count(), 1, "{status}");
+                assert!(
+                    queue
+                        .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+                        .unwrap()
+                        .is_some(),
+                    "{status}"
+                );
+                assert!(queue.enqueue_delivery(late).is_none(), "{status}");
+                assert_eq!(queue.pending_count(), 0, "{status}");
+            }
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "ignores duplicate notifications while waiting
+    /// for the last sibling".
+    #[test]
+    fn ignores_duplicate_notifications_while_waiting_for_the_last_sibling() {
+        let mut queue = SessionInputQueue::new();
+        let cohorts = cohort_of(&["task_0", "task_1"]);
+        let first = terminal("task_0", "completed");
+        let last = terminal("task_1", "completed");
+        assert!(queue.enqueue_delivery(first.clone()).is_some());
+        assert!(queue.enqueue_delivery(first.clone()).is_none());
+        queue.enqueue_delivery(last.clone());
+        let selection = queue
+            .take_next(&cohorts, &TakeNextOptions::default())
+            .unwrap();
+        assert_eq!(
+            turn_payloads(selection),
+            [first.payloads, last.payloads].concat()
+        );
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "batches %s with successful siblings from the
+    /// same cohort" (`failed`, `cancelled`).
+    #[test]
+    fn batches_a_terminal_status_with_successful_siblings_from_the_same_cohort() {
+        for status in ["failed", "cancelled"] {
+            let mut queue = SessionInputQueue::new();
+            let cohorts = cohort_of(&["task_0", "task_1"]);
+            let first = terminal("task_0", "completed");
+            let terminal_sibling = terminal("task_1", status);
+            queue.enqueue_delivery(first.clone());
+            queue.enqueue_delivery(terminal_sibling.clone());
+            let selection = queue
+                .take_next(&cohorts, &TakeNextOptions::default())
+                .unwrap();
+            assert_eq!(
+                turn_payloads(selection),
+                [first.payloads, terminal_sibling.payloads].concat(),
+                "{status}"
+            );
+            assert_eq!(queue.pending_count(), 0, "{status}");
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "batches an all-%s cohort into one report"
+    /// (`failed`, `cancelled`).
+    #[test]
+    fn batches_an_all_terminal_cohort_into_one_report() {
+        for status in ["failed", "cancelled"] {
+            let mut queue = SessionInputQueue::new();
+            let cohorts = cohort_of(&["task_0", "task_1"]);
+            let first = terminal("task_0", status);
+            let last = terminal("task_1", status);
+            queue.enqueue_delivery(first.clone());
+            queue.enqueue_delivery(last.clone());
+            let selection = queue
+                .take_next(&cohorts, &TakeNextOptions::default())
+                .unwrap();
+            assert_eq!(
+                turn_payloads(selection),
+                [first.payloads, last.payloads].concat(),
+                "{status}"
+            );
+            assert_eq!(queue.pending_count(), 0, "{status}");
+        }
+    }
+
+    /// eve `execution/session/next-input.test.ts`: "services ready authorization before a
+    /// buffered completion batch". eve additionally asserts `routeDeliverToChildren` was called
+    /// twice for the two pending completions before the authorization callback pre-empted them;
+    /// that outer-loop composition is `nextTurnDelivery`'s own concern, not the queue's, and is
+    /// covered where the whole loop runs (`tests/session_next_input.rs`), not duplicated here.
+    #[test]
+    fn services_ready_authorization_before_a_buffered_completion_batch() {
+        let mut queue = SessionInputQueue::new();
+        let cohorts = cohort_of(&["task_0", "task_1"]);
+        queue.enqueue_delivery(terminal("task_0", "completed"));
+        queue.enqueue_delivery(terminal("task_1", "completed"));
+        queue.enqueue_authorization(&[DeliverPayload {
+            extra: serde_json::from_value(
+                serde_json::json!({ "authorizationCallback": { "attemptId": "attempt-1" } }),
+            )
+            .unwrap(),
+            ..Default::default()
+        }]);
+        let expected: BTreeSet<String> = ["attempt-1".to_string()].into();
+        let options = TakeNextOptions {
+            expected_attempt_ids: expected,
+            ..Default::default()
+        };
+        let selection = queue.take_next(&cohorts, &options).unwrap().unwrap();
+        assert!(matches!(
+            selection,
+            SessionInputSelection::AuthorizationResume { .. }
+        ));
+        assert_eq!(queue.pending_count(), 2);
     }
 }

@@ -1,5 +1,12 @@
 //! `auto()`: select a language model from the current prompt with an evaluation model
 //! (`models/auto.ts`).
+//!
+//! `models/auto.integration.test.ts` cases adapted rather than ported (both rely on
+//! `globalThis.AI_SDK_DEFAULT_PROVIDER`, the `ai` package's injectable default-provider factory;
+//! [`EvaluationModel::Default`] reads the real process environment with no per-call override, so
+//! there is no seam to inject a fake provider through):
+//! - "defaults to Jev through the AI SDK default provider"
+//! - "preserves a custom default provider when the local Gateway connection is available"
 
 use std::sync::Arc;
 
@@ -284,7 +291,13 @@ fn message_text(message: &ModelMessage) -> String {
 
 #[cfg(test)]
 mod tests {
+    use adam_context::{ContextContainer, deserialize_context, scoped, serialize_context, share};
+    use adam_definitions::agent::ModelInstance;
+    use adam_definitions::context::CancelToken;
+
     use super::*;
+    use crate::mock::{MockModel, MockModelResponse};
+    use crate::model::SharedModel;
 
     #[test]
     fn validates_options() {
@@ -323,5 +336,217 @@ mod tests {
         };
         let state = routing_state(&ctx).unwrap();
         assert_eq!(state["messages"].as_array().unwrap().len(), 2);
+    }
+
+    fn step_started_event(turn_id: &str) -> JsonValue {
+        json!({ "type": "step.started", "data": { "turnId": turn_id } })
+    }
+
+    fn resolve_context(text: &str, abort: Option<CancelToken>) -> DynamicResolveContext {
+        DynamicResolveContext {
+            abort,
+            model: None,
+            session: adam_definitions::dynamic::ResolveSessionInfo {
+                id: "test".into(),
+                auth: Default::default(),
+            },
+            channel: Default::default(),
+            conversation: None,
+            messages: vec![ModelMessage::user_text(text)],
+        }
+    }
+
+    fn routing_options() -> IndexMap<String, AutoOption> {
+        let mut options = IndexMap::new();
+        options.insert(
+            "large".to_string(),
+            AutoOption::from("Difficult investigations"),
+        );
+        options.insert("small".to_string(), AutoOption::from("Routine requests"));
+        options
+    }
+
+    /// "routes provider language models by alias and preserves reasoning"
+    #[tokio::test]
+    async fn routes_provider_language_models_by_alias_and_preserves_reasoning() {
+        let language_model = StaticModel::Instance(ModelInstance {
+            provider: "anthropic".into(),
+            model_id: "sonnet-5".into(),
+            base_url: None,
+            api_key_env: None,
+            api: None,
+            provider_options: None,
+        });
+        let mut options = routing_options();
+        options.insert(
+            "private".to_string(),
+            AutoOption::Full {
+                model: language_model.clone(),
+                description: "Private provider requests".to_string(),
+                reasoning: Some(Reasoning::Low),
+            },
+        );
+        let evaluator = MockModel::respond(|request| {
+            let prompt = request.last_user_message.unwrap_or_default();
+            assert!(prompt.contains("Alice requests a routine summary."));
+            assert!(prompt.contains("Difficult investigations"));
+            assert!(prompt.contains("Routine requests"));
+            assert!(prompt.contains("Private provider requests"));
+            r#"{"route": {"choice": "private"}}"#
+        });
+        let evaluator_model: SharedModel = Arc::new(evaluator);
+        let mut config = AutoConfig::new(options);
+        config.model = Some(EvaluationModel::Model(evaluator_model));
+        let handler = auto(config)
+            .unwrap()
+            .handler(DynamicEvent::StepStarted)
+            .unwrap()
+            .clone();
+
+        let ctx = share(ContextContainer::new());
+        let selection = scoped(
+            ctx,
+            handler(
+                step_started_event("turn_1"),
+                resolve_context("Alice requests a routine summary.", None),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(selection.model, language_model);
+        assert_eq!(selection.reasoning, Some(Reasoning::Low));
+    }
+
+    /// "evaluates once per turn and restores the selection from durable context"
+    #[tokio::test]
+    async fn evaluates_once_per_turn_and_restores_the_selection_from_durable_context() {
+        let evaluator = MockModel::text(r#"{"route": {"choice": "small"}}"#);
+        let evaluator_model: SharedModel = Arc::new(evaluator.clone());
+        let mut config = AutoConfig::new(routing_options());
+        config.model = Some(EvaluationModel::Model(evaluator_model));
+        let handler = auto(config)
+            .unwrap()
+            .handler(DynamicEvent::StepStarted)
+            .unwrap()
+            .clone();
+        let text = "Alice requests a routine summary.";
+
+        let ctx = share(ContextContainer::new());
+        scoped(
+            ctx.clone(),
+            handler(step_started_event("turn_1"), resolve_context(text, None)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(evaluator.calls().len(), 1);
+
+        let serialized = serialize_context(&ctx.lock()).unwrap();
+        let ctx = share(deserialize_context(serialized).await.unwrap());
+        scoped(
+            ctx.clone(),
+            handler(step_started_event("turn_1"), resolve_context(text, None)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(evaluator.calls().len(), 1);
+
+        scoped(
+            ctx.clone(),
+            handler(step_started_event("turn_2"), resolve_context(text, None)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(evaluator.calls().len(), 2);
+
+        let keys: Vec<String> = serialize_context(&ctx.lock())
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(keys.len(), 1);
+        assert!(keys[0].starts_with("eve.experimental.evaluate.model."));
+    }
+
+    /// "propagates provider errors and cancellation"
+    #[tokio::test]
+    async fn propagates_provider_errors_and_cancellation() {
+        let failed = MockModel::respond_async(|_| {
+            Box::pin(async { Err::<MockModelResponse, BoxError>("evaluation unavailable".into()) })
+        });
+        let failed_model: SharedModel = Arc::new(failed);
+        let mut failed_config = AutoConfig::new(routing_options());
+        failed_config.model = Some(EvaluationModel::Model(failed_model));
+        let failed_handler = auto(failed_config)
+            .unwrap()
+            .handler(DynamicEvent::StepStarted)
+            .unwrap()
+            .clone();
+        let ctx = share(ContextContainer::new());
+        let error = scoped(
+            ctx,
+            failed_handler(
+                step_started_event("turn_1"),
+                resolve_context("Alice needs help.", None),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "evaluation unavailable");
+
+        let token = CancelToken::new();
+        let awaited = token.clone();
+        let pending = MockModel::respond_async(move |_| {
+            let awaited = awaited.clone();
+            Box::pin(async move {
+                awaited.cancelled().await;
+                Err::<MockModelResponse, BoxError>("aborted".into())
+            })
+        });
+        let pending_model: SharedModel = Arc::new(pending);
+        let mut pending_config = AutoConfig::new(routing_options());
+        pending_config.model = Some(EvaluationModel::Model(pending_model));
+        let pending_handler = auto(pending_config)
+            .unwrap()
+            .handler(DynamicEvent::StepStarted)
+            .unwrap()
+            .clone();
+        let ctx = share(ContextContainer::new());
+        let pending_future = scoped(
+            ctx,
+            pending_handler(
+                step_started_event("turn_1"),
+                resolve_context("Alice needs help.", Some(token.clone())),
+            ),
+        );
+        let (result, ()) = tokio::join!(pending_future, async {
+            tokio::task::yield_now().await;
+            token.cancel();
+        });
+        assert!(result.unwrap_err().to_string().contains("aborted"));
+    }
+
+    /// "rejects invalid configurations and input". eve's `reasoning: "maximum"` sub-case has no
+    /// Rust equivalent: `Reasoning` is a closed enum with no runtime-invalid string state.
+    #[test]
+    fn rejects_invalid_configurations_and_input() {
+        let mut options = IndexMap::new();
+        options.insert(
+            "broken".to_string(),
+            AutoOption::Full {
+                model: StaticModel::Id(" ".into()),
+                description: "Difficult".to_string(),
+                reasoning: None,
+            },
+        );
+        assert!(auto(AutoConfig::new(options)).is_err());
+
+        let mut config = AutoConfig::new(routing_options());
+        config.model = Some(EvaluationModel::Id(String::new()));
+        let error = auto(config).unwrap_err();
+        assert!(error.to_string().contains("valid evaluation model"));
+
+        let ctx = resolve_context(" ", None);
+        let error = routing_state(&ctx).unwrap_err();
+        assert!(error.to_string().contains("requires user text"));
     }
 }
