@@ -4,17 +4,52 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use adam_discover::DiscoverContext;
+use adam_discover::error::DiscoverError;
 use adam_discover::module_grammar::ModuleGrammar;
 use adam_discover::project::{ResolvedDiscoveryProject, resolve_discovery_project};
 use adam_discover::project_source::DiskProjectSource;
 use anyhow::{Context, anyhow};
 
-/// Resolves the agent project owning `start_path`.
+/// Resolves the agent project owning `start_path`. The error is [`DiscoverError`] underneath
+/// (`anyhow::Error::downcast_ref`), so [`find_application_root`] can tell "no enclosing project"
+/// apart from an unexpected discovery failure.
 pub fn resolve_project(start_path: &str) -> anyhow::Result<ResolvedDiscoveryProject> {
     let grammar = ModuleGrammar::rust();
     let source = DiskProjectSource;
     resolve_discovery_project(DiscoverContext::new(&source, &grammar), start_path)
-        .map_err(|error| anyhow!("{error}"))
+        .map_err(anyhow::Error::from)
+}
+
+/// Finds the nearest enclosing adam application, or `None` outside of one
+/// (`cli/application-root.ts`'s `findCliApplicationRoot`). An unexpected discovery failure (not
+/// "no project here") still propagates.
+pub fn find_application_root(start_path: &str) -> anyhow::Result<Option<String>> {
+    match resolve_project(start_path) {
+        Ok(project) => Ok(Some(project.app_root)),
+        Err(error)
+            if error
+                .downcast_ref::<DiscoverError>()
+                .is_some_and(|error| matches!(error, DiscoverError::ProjectResolution(_))) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Uses the nearest enclosing adam application, or preserves `start_path` when there is none
+/// (`cli/application-root.ts`'s `resolveCliApplicationRoot`).
+pub fn resolve_application_root(start_path: &str) -> anyhow::Result<String> {
+    Ok(find_application_root(start_path)?.unwrap_or_else(|| lexically_resolve(start_path)))
+}
+
+/// The absolute form of `path` without touching the filesystem (eve `resolve(cwd)`; adam has no
+/// existing helper this can reuse — `agent_command`'s `resolve_project` variants all require the
+/// path to exist).
+fn lexically_resolve(path: &str) -> String {
+    std::path::absolute(path)
+        .map(|absolute| absolute.display().to_string())
+        .unwrap_or_else(|_| path.to_string())
 }
 
 /// The directory holding the cargo package that builds `app_root`: `app_root` itself, or for an

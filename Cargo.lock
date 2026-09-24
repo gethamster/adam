@@ -1534,6 +1534,8 @@ name = "adam-test-runtime"
 version = "0.1.0"
 dependencies = [
  "adam-channel",
+ "adam-channel-auth",
+ "adam-channel-eve",
  "adam-compiler",
  "adam-connections",
  "adam-context",
