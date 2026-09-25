@@ -185,6 +185,8 @@ mod tests {
         }
     }
 
+    /// eve: "stops Docker containers and snapshots microsandbox sessions tagged with the dev
+    /// run id" (Docker half; adam has no microsandbox backend, see the module doc).
     #[tokio::test]
     async fn stops_docker_containers_tagged_with_the_dev_run_id() {
         let api = FakeApi {
@@ -205,6 +207,8 @@ mod tests {
         assert_eq!(*api.stopped.lock(), ["docker-container"]);
     }
 
+    /// eve: "stops Docker containers and snapshots microsandbox sessions tagged with the dev
+    /// run id" (Docker half: a container that fails to stop does not block the rest).
     #[tokio::test]
     async fn keeps_stopping_the_rest_when_one_container_fails_to_stop() {
         let api = FakeApi {
@@ -220,6 +224,9 @@ mod tests {
         assert_eq!(stopped, ["a", "b"]);
     }
 
+    /// eve: "stops Docker containers and snapshots microsandbox sessions tagged with the dev
+    /// run id" (Docker half: a listing failure stops nothing rather than stopping unrelated
+    /// containers).
     #[tokio::test]
     async fn surfaces_a_listing_failure() {
         let api = FakeApi {

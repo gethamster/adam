@@ -7,7 +7,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use adam_channel::http::{ChannelRequest, ChannelResponse, ResponseBody};
-use adam_protocol::{StreamEvent, create_message_completed_event};
+use adam_protocol::{
+    EVE_STREAM_CONTROL_VERSION, EVE_STREAM_CONTROL_VERSION_QUERY, StreamEvent,
+    create_message_completed_event,
+};
 use bytes::Bytes;
 use futures::StreamExt;
 use http::{Method, StatusCode};
@@ -42,6 +45,18 @@ async fn text(response: ChannelResponse) -> String {
         .iter()
         .map(|chunk| std::str::from_utf8(chunk).unwrap().to_string())
         .collect()
+}
+
+fn leased_query() -> String {
+    format!("?{EVE_STREAM_CONTROL_VERSION_QUERY}={EVE_STREAM_CONTROL_VERSION}")
+}
+
+const LEASE_ENDED_LINE: &str = "{\"$eve\":\"stream.lease-ended\",\"version\":1}\n";
+
+fn event_line(event: &StreamEvent) -> Bytes {
+    let mut line = serde_json::to_vec(event).expect("serializable event");
+    line.push(b'\n');
+    Bytes::from(line)
 }
 
 fn sequences(body: &str) -> Vec<u64> {
@@ -158,5 +173,105 @@ async fn closes_a_tail_relative_replay_after_the_requested_durable_event() {
     let body = text(response).await;
     assert!(body.starts_with('\n'));
     assert_eq!(sequences(&body), vec![41]);
+    assert!(harness.runtime.stream_cancelled.load(Ordering::SeqCst));
+}
+
+/// eve `eve-channel/request.stream.test.ts`: "ends a negotiated response after its lease and
+/// cancels the source"
+#[tokio::test(start_paused = true)]
+async fn ends_a_negotiated_response_after_its_lease_and_cancels_the_source() {
+    let harness = Harness::new(none_input());
+    let response = harness.stream(&leased_query()).await;
+    let mut stream = into_stream(response);
+
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"\n")
+    );
+    for _ in 0..5 {
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            Bytes::from_static(b"\n")
+        );
+    }
+    let control = stream.next().await.unwrap().unwrap();
+    assert_eq!(std::str::from_utf8(&control).unwrap(), LEASE_ENDED_LINE);
+    assert!(stream.next().await.is_none());
+    assert!(harness.runtime.stream_cancelled.load(Ordering::SeqCst));
+}
+
+/// eve `eve-channel/request.stream.test.ts`: "resets heartbeats after events without extending
+/// the lease"
+#[tokio::test(start_paused = true)]
+async fn resets_heartbeats_after_events_without_extending_the_lease() {
+    let harness = Harness::new(none_input());
+    let sender = harness.live_event_sender();
+    let response = harness.stream(&leased_query()).await;
+    let mut stream = into_stream(response);
+
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"\n")
+    );
+
+    // Force the generator past its lease/heartbeat setup at t=0 (a poll that finds nothing
+    // ready), matching eve's timers, which start as soon as the stream is created rather than
+    // lazily on whatever wall-clock moment a later read happens to occur.
+    let mut probe = Box::pin(stream.next());
+    assert!(futures::poll!(probe.as_mut()).is_pending());
+    drop(probe);
+
+    tokio::time::advance(Duration::from_secs(9)).await;
+    let pushed = event(0);
+    sender.send(pushed.clone()).expect("stream still reading");
+    assert_eq!(stream.next().await.unwrap().unwrap(), event_line(&pushed));
+
+    // The heartbeat clock resets on the event without extending the 60s lease: not yet due at
+    // +9.999s since the event, due at +10s.
+    let mut heartbeat = Box::pin(stream.next());
+    assert!(futures::poll!(heartbeat.as_mut()).is_pending());
+    tokio::time::advance(Duration::from_millis(9_999)).await;
+    assert!(futures::poll!(heartbeat.as_mut()).is_pending());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!(heartbeat.await.unwrap().unwrap(), Bytes::from_static(b"\n"));
+
+    for _ in 0..4 {
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            Bytes::from_static(b"\n")
+        );
+    }
+
+    let control = stream.next().await.unwrap().unwrap();
+    assert_eq!(std::str::from_utf8(&control).unwrap(), LEASE_ENDED_LINE);
+    assert!(stream.next().await.is_none());
+}
+
+/// eve `eve-channel/request.stream.test.ts`: "does not lease a response when the client does not
+/// negotiate controls"
+#[tokio::test(start_paused = true)]
+async fn does_not_lease_a_response_when_the_client_does_not_negotiate_controls() {
+    let harness = Harness::new(none_input());
+    let request = ChannelRequest::new(
+        Method::GET,
+        "https://eve.test/eve/v1/session/test-session-id/stream"
+            .parse()
+            .unwrap(),
+    );
+    let abort = request.abort.clone();
+    let response = harness.stream_request(request).await;
+    let mut stream = into_stream(response);
+
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"\n")
+    );
+
+    let mut pending = Box::pin(stream.next());
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert!(futures::poll!(pending.as_mut()).is_pending());
+
+    abort.cancel();
+    assert!(pending.await.is_none());
     assert!(harness.runtime.stream_cancelled.load(Ordering::SeqCst));
 }

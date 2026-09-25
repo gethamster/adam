@@ -2,6 +2,19 @@
 //!
 //! eve's `fakeRenderer` becomes [`Recorder`]: a [`SetupFlowRenderer`] that records every request
 //! and answers from a script, driven through the adapter's own [`serve_prompter`].
+//!
+//! Two eve cases have no adam port, both because [`adam_setup::prompter::PromptOption::value`] is
+//! a plain `String` with no separate typed-value/string-key layer (see
+//! `round_trips_option_values_through_the_panels_string_keys`'s doc comment):
+//! - "keeps values distinct when their string representations collide" — eve's panel keys
+//!   options by the string form of a typed value (so a numeric `1` and a string `"1"` need
+//!   distinct `option-N` keys to stay apart); adam's option value already is that string, so two
+//!   options with the same string value are the same option — there is nothing left to collide.
+//! - "encodes replacement rows for an in-place search action" — exercises
+//!   `searchAction.load`, an in-place result-replacement hook
+//!   [`adam_setup::prompter::SearchAction`] does not have. Adding it would be a real feature
+//!   addition to a struct shared across the setup wizard, out of scope for this port; left as a
+//!   genuine gap rather than ported or adapted.
 
 use std::sync::Mutex;
 

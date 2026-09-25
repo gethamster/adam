@@ -238,6 +238,8 @@ fn radix36(mut value: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use super::*;
 
     #[test]
@@ -254,5 +256,126 @@ mod tests {
         );
         assert_eq!(radix36(35), "z");
         assert_eq!(radix36(36), "10");
+    }
+
+    /// Mirrors eve's own `writeCompileMetadata` test helper, writing the `CompileMetadata`
+    /// shape (`kind`, `version`, `status`, `compile`, `discovery`, `generator`) to the app
+    /// root's compile-metadata path.
+    fn write_compile_metadata(app_root: &str, source_graph_hash: &str) -> String {
+        let path = resolve_runtime_compiler_artifact_paths(app_root).compile_metadata_path;
+        std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+        let metadata = serde_json::json!({
+            "compile": {
+                "manifest": {
+                    "path": ".adam/compile/compiled-agent-manifest.json",
+                    "sha256": "compiled-manifest-hash",
+                },
+                "moduleMap": {
+                    "path": ".adam/compile/module-map.json",
+                    "sha256": "module-map-hash",
+                },
+            },
+            "discovery": {
+                "diagnostics": {
+                    "path": ".adam/discovery/diagnostics.json",
+                    "sha256": "diagnostics-hash",
+                },
+                "manifest": {
+                    "path": ".adam/discovery/agent-discovery-manifest.json",
+                    "sha256": "manifest-hash",
+                },
+                "sourceGraphHash": source_graph_hash,
+                "summary": { "errors": 0, "warnings": 0 },
+            },
+            "generator": { "name": "adam", "version": "0.0.0-test" },
+            "kind": adam_compiler::artifacts::COMPILE_METADATA_KIND,
+            "status": "ready",
+            "version": adam_compiler::artifacts::COMPILE_METADATA_VERSION,
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&metadata).unwrap()).unwrap();
+        path
+    }
+
+    fn set_mtime_millis(path: &str, millis: u64) {
+        let file = std::fs::File::open(path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(millis))
+            .unwrap();
+    }
+
+    /// eve `runtime/cache-key.scenario.test.ts`: "invalidates disk keys when compile metadata
+    /// mtime changes"
+    #[test]
+    fn invalidates_disk_keys_when_compile_metadata_mtime_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_root = dir.path().to_str().unwrap().to_string();
+        let metadata_path = write_compile_metadata(&app_root, "stable-source-graph-hash");
+        set_mtime_millis(&metadata_path, 1_000);
+
+        let session = RuntimeSession::new("cache-key-test");
+        let source = RuntimeCompiledArtifactsSource::disk(app_root);
+        let key_before = resolve_runtime_compiled_artifacts_versioned_cache_key(&session, &source);
+
+        set_mtime_millis(&metadata_path, 2_000);
+        let key_after = resolve_runtime_compiled_artifacts_versioned_cache_key(&session, &source);
+
+        assert!(key_before.contains("stable-source-graph-hash"));
+        assert!(key_after.contains("stable-source-graph-hash"));
+        assert_ne!(key_before, key_after);
+    }
+
+    /// eve `runtime/cache-key.scenario.test.ts`: "falls back to mtime-only invalidation when
+    /// sourceGraphHash is empty"
+    #[test]
+    fn falls_back_to_mtime_only_invalidation_when_source_graph_hash_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_root = dir.path().to_str().unwrap().to_string();
+        let metadata_path = write_compile_metadata(&app_root, "");
+        set_mtime_millis(&metadata_path, 3_000);
+
+        let session = RuntimeSession::new("cache-key-test");
+        let source = RuntimeCompiledArtifactsSource::disk(app_root.clone());
+        let key = resolve_runtime_compiled_artifacts_versioned_cache_key(&session, &source);
+
+        assert!(key.contains(&format!("disk:{app_root}:mtime-")), "{key}");
+    }
+
+    /// eve `runtime/cache-key.scenario.test.ts`: "returns stable source keys when compile
+    /// metadata is unavailable"
+    #[test]
+    fn returns_stable_source_keys_when_compile_metadata_is_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_root = dir.path().to_str().unwrap().to_string();
+        let session = RuntimeSession::new("cache-key-test");
+
+        let disk = RuntimeCompiledArtifactsSource::disk(app_root.clone());
+        assert_eq!(
+            resolve_runtime_compiled_artifacts_versioned_cache_key(&session, &disk),
+            format!("disk:{app_root}")
+        );
+        let bundled = RuntimeCompiledArtifactsSource::Bundled;
+        assert_eq!(
+            resolve_runtime_compiled_artifacts_versioned_cache_key(&session, &bundled),
+            "bundled"
+        );
+    }
+
+    /// eve `runtime/cache-key.scenario.test.ts`: "keeps authored-source disk keys separate from
+    /// compiled disk keys"
+    #[test]
+    fn keeps_authored_source_disk_keys_separate_from_compiled_disk_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_root = dir.path().to_str().unwrap().to_string();
+        let module_map_loader_path = "/tmp/authored-module-map-loader.mjs";
+        let session = RuntimeSession::new("cache-key-test");
+        let source = RuntimeCompiledArtifactsSource::Disk {
+            app_root: app_root.clone(),
+            module_map_loader_path: Some(module_map_loader_path.to_string()),
+            sandbox_app_root: None,
+            durable_reference: None,
+        };
+        assert_eq!(
+            resolve_runtime_compiled_artifacts_versioned_cache_key(&session, &source),
+            format!("disk:{app_root}:authored-source:{module_map_loader_path}")
+        );
     }
 }

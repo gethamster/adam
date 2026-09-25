@@ -13,6 +13,12 @@
 //! `crate::integrations::connector::unconfigured_connector_deps`. eve's `parseCreatedDiscordConnector`
 //! / connector-list JSON parsing has no adam equivalent (no connector directory to search) and is
 //! not ported; [`DISCORD_TRIGGER_PATH`] is.
+//!
+//! `connect.test.ts`'s cases both exercise `parseCreatedDiscordConnector`/
+//! `provisionDiscordConnector` and the `vercel connect create/attach discord` CLI calls — adam's
+//! Discord Connect step never goes through a Vercel-Connect-shaped connector, so every case is
+//! **adapted**: "parses an app-scoped Discord connector"; "creates the connector with stdin
+//! credentials and replaces its trigger".
 
 use std::sync::Arc;
 

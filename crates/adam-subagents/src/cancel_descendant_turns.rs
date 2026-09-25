@@ -240,7 +240,7 @@ async fn cancel_remote_descendant(
     };
 
     let outcome = cancel_with_retry(
-        || cancel_remote_agent_turn(http, &remote_agent, session_id, None, None, None),
+        || cancel_remote_agent_turn(http, &remote_agent, session_id, None, None, None, None),
         is_retryable_remote_agent_cancel_error,
     )
     .await;

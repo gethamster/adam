@@ -272,6 +272,17 @@ pub fn get_supported_module_base_name(grammar: &ModuleGrammar, name: &str) -> Op
     None
 }
 
+/// Returns whether a filename is an authored test module (`otel.test.ts`, `otel.spec.mjs`) that
+/// discovery should silently skip rather than treat as a provider (`discover/filesystem.ts`'s
+/// `isAuthoredTestPath`, filename half — the `__tests__` directory half has no adam caller because
+/// every directory that uses this is walked flat, not recursively).
+pub fn is_authored_test_module_file_name(grammar: &ModuleGrammar, name: &str) -> bool {
+    let Some(base_name) = get_supported_module_base_name(grammar, name) else {
+        return false;
+    };
+    base_name.ends_with(".test") || base_name.ends_with(".spec")
+}
+
 /// Returns whether a filename is a TypeScript declaration module (never, under the Rust grammar).
 pub fn is_typescript_declaration_file_name(grammar: &ModuleGrammar, name: &str) -> bool {
     if !grammar.ignores_declaration_files {

@@ -886,6 +886,40 @@ mod tests {
         assert!(error.to_string().contains("BadArgument"));
     }
 
+    /// Ports "exposes a raw Connector request helper" (`public/channels/teams/api.test.ts`).
+    #[tokio::test]
+    async fn exposes_a_raw_connector_request_helper() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v3/conversations/C/activities"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "ok": true })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = TeamsApiOptions {
+            credentials: Some(TeamsCredentials {
+                token_provider: Some(TeamsTokenProvider::new(|| async {
+                    Ok(TeamsAccessTokenResult::Token("token".into()))
+                })),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let response = call_teams_connector_api(
+            &server.uri(),
+            "/v3/conversations/C/activities",
+            http::Method::POST,
+            Some(&serde_json::json!({ "type": "message", "text": "hello" })),
+            &api,
+        )
+        .await
+        .unwrap();
+        assert!(response.ok);
+        assert_eq!(response.body, serde_json::json!({ "ok": true }));
+    }
+
     #[test]
     fn splits_long_text_under_the_conservative_teams_message_budget() {
         let message = format!("a{}\n\nlast", "x".repeat(90 * 1024));

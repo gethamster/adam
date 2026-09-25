@@ -113,6 +113,33 @@ mod tests {
         .expect("handles")
     }
 
+    /// eve: "reuses the settlement step's flushed trace context during workflow replay". eve
+    /// needs a mocked cache because `settleTaskAgentInvocationStep` is itself an async durable
+    /// step whose result the workflow engine memoizes on replay. `apply_task_agent_request` has
+    /// no async step of its own: it is a pure function of `(delivery, session)`, so calling it
+    /// twice with identical inputs is trivially safe to replay without any separate cache.
+    #[test]
+    fn applying_the_same_delivery_twice_replays_identically() {
+        let delivery = AgentRequestDelivery {
+            owner_id: "task_1".into(),
+            reply_to: "run-hook".into(),
+            request: WorkflowToolAgentRequest::AgentInvoke {
+                input: adam_protocol::InternalAgentInput {
+                    agent_id: None,
+                    message: UserContent::Text("go".into()),
+                    output_schema: None,
+                    target: "writer".into(),
+                },
+                invocation_id: "call-1".into(),
+            },
+            task_id: Some("task_1".into()),
+        };
+        let session = session();
+        let first = apply_task_agent_request(&delivery, &session);
+        let replay = apply_task_agent_request(&delivery, &session);
+        assert_eq!(first, replay);
+    }
+
     #[test]
     fn an_invoke_request_is_handed_back_for_dispatch() {
         let applied = apply_task_agent_request(

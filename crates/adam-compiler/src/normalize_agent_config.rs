@@ -190,7 +190,8 @@ pub struct NormalizeModelInput<'a> {
     pub value: &'a StaticModel,
 }
 
-/// Formats an authored model reference as a gateway model id (`formatLanguageModelGatewayId`).
+/// Formats an authored model reference as a gateway model id (`internal/runtime-model.ts`
+/// `formatLanguageModelGatewayId`).
 pub fn format_language_model_gateway_id(model: &StaticModel) -> String {
     match model {
         StaticModel::Id(id) => id.clone(),
@@ -222,7 +223,8 @@ fn rewrite_claude_model_id(model_id: &str) -> String {
     model_id.to_string()
 }
 
-/// Classifies how an authored model value routes at runtime (`classifyModelRouting`).
+/// Classifies how an authored model value routes at runtime (`internal/classify-model-routing.ts`
+/// `classifyModelRouting`).
 pub fn classify_model_routing(
     model: &StaticModel,
     provider_options: Option<&std::collections::BTreeMap<String, JsonObject>>,
@@ -398,4 +400,160 @@ fn resolve_top_level_agent_root(manifest: &AgentSourceManifest) -> String {
 fn is_path_inside_or_equal(parent: &str, child: &str) -> bool {
     let relative = path::relative(parent, child);
     relative.is_empty() || (!relative.starts_with("..") && !path::is_absolute(&relative))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use adam_definitions::agent::ModelInstance;
+
+    use super::*;
+
+    fn instance(provider: &str, model_id: &str) -> StaticModel {
+        StaticModel::Instance(ModelInstance {
+            provider: provider.to_string(),
+            model_id: model_id.to_string(),
+            base_url: None,
+            api_key_env: None,
+            api: None,
+            provider_options: None,
+        })
+    }
+
+    /// `internal/classify-model-routing.test.ts` "classifies a bare string id as gateway-routed".
+    #[test]
+    fn classifies_a_bare_string_id_as_gateway_routed() {
+        let model = StaticModel::Id("anthropic/claude-sonnet-5".to_string());
+        assert_eq!(
+            classify_model_routing(&model, None),
+            ModelRouting::Gateway {
+                target: "anthropic".to_string(),
+                byok: None,
+            }
+        );
+    }
+
+    /// `internal/classify-model-routing.test.ts` "classifies a gateway() instance as gateway-routed".
+    #[test]
+    fn classifies_a_gateway_instance_as_gateway_routed() {
+        let model = instance("gateway", "anthropic/claude-sonnet-5");
+        assert_eq!(
+            classify_model_routing(&model, None),
+            ModelRouting::Gateway {
+                target: "anthropic".to_string(),
+                byok: None,
+            }
+        );
+    }
+
+    /// `internal/classify-model-routing.test.ts` "classifies a direct provider instance as external".
+    #[test]
+    fn classifies_a_direct_provider_instance_as_external() {
+        let model = instance("anthropic", "claude-sonnet-5");
+        assert_eq!(
+            classify_model_routing(&model, None),
+            ModelRouting::External {
+                provider: "anthropic".to_string(),
+            }
+        );
+    }
+
+    /// `internal/classify-model-routing.test.ts` "records the byok provider when
+    /// providerOptions.gateway.byok is present".
+    #[test]
+    fn records_the_byok_provider_when_provider_options_gateway_byok_is_present() {
+        let model = StaticModel::Id("anthropic/claude-sonnet-5".to_string());
+        let mut gateway_options = JsonObject::new();
+        gateway_options.insert(
+            "byok".to_string(),
+            serde_json::json!({ "anthropic": [{ "apiKey": "sk-test" }] }),
+        );
+        let mut provider_options = BTreeMap::new();
+        provider_options.insert("gateway".to_string(), gateway_options);
+        assert_eq!(
+            classify_model_routing(&model, Some(&provider_options)),
+            ModelRouting::Gateway {
+                target: "anthropic".to_string(),
+                byok: Some("anthropic".to_string()),
+            }
+        );
+    }
+
+    /// `internal/classify-model-routing.test.ts` "does NOT flip to external for non-byok
+    /// providerOptions on a string id".
+    #[test]
+    fn does_not_flip_to_external_for_non_byok_provider_options_on_a_string_id() {
+        let model = StaticModel::Id("anthropic/claude-sonnet-5".to_string());
+        let mut anthropic_options = JsonObject::new();
+        anthropic_options.insert(
+            "thinking".to_string(),
+            serde_json::json!({ "budget_tokens": 1024 }),
+        );
+        let mut provider_options = BTreeMap::new();
+        provider_options.insert("anthropic".to_string(), anthropic_options);
+        assert_eq!(
+            classify_model_routing(&model, Some(&provider_options)),
+            ModelRouting::Gateway {
+                target: "anthropic".to_string(),
+                byok: None,
+            }
+        );
+    }
+
+    /// `internal/runtime-model.test.ts` "passes through a string id unchanged".
+    #[test]
+    fn passes_through_a_string_id_unchanged() {
+        let model = StaticModel::Id("anthropic/claude-sonnet-4-5".to_string());
+        assert_eq!(
+            format_language_model_gateway_id(&model),
+            "anthropic/claude-sonnet-4-5"
+        );
+    }
+
+    /// `internal/runtime-model.test.ts` "formats a LanguageModel instance as
+    /// `${provider}/${modelId}`".
+    #[test]
+    fn formats_a_language_model_instance_as_provider_slash_model_id() {
+        let model = instance("anthropic", "claude-opus-4-7");
+        assert_eq!(
+            format_language_model_gateway_id(&model),
+            "anthropic/claude-opus-4.7"
+        );
+    }
+
+    /// `internal/runtime-model.test.ts` "strips a dot-suffixed provider sub-path to the first
+    /// segment".
+    #[test]
+    fn strips_a_dot_suffixed_provider_sub_path_to_the_first_segment() {
+        let anthropic_sub_path = instance("anthropic.messages", "claude-opus-4-7");
+        assert_eq!(
+            format_language_model_gateway_id(&anthropic_sub_path),
+            "anthropic/claude-opus-4.7"
+        );
+
+        let openai_sub_path = instance("openai.responses", "gpt-5.4");
+        assert_eq!(
+            format_language_model_gateway_id(&openai_sub_path),
+            "openai/gpt-5.4"
+        );
+    }
+
+    /// `internal/runtime-model.test.ts` "preserves dots inside the model id".
+    #[test]
+    fn preserves_dots_inside_the_model_id() {
+        let model = instance("openai", "gpt-5.4");
+        assert_eq!(format_language_model_gateway_id(&model), "openai/gpt-5.4");
+    }
+
+    /// `internal/runtime-model.test.ts` "rewrites the version separator in Anthropic claude model
+    /// ids".
+    #[test]
+    fn rewrites_the_version_separator_in_anthropic_claude_model_ids() {
+        let model = instance("anthropic", "claude-sonnet-4-5");
+        assert_eq!(
+            format_language_model_gateway_id(&model),
+            "anthropic/claude-sonnet-4.5"
+        );
+    }
 }

@@ -87,6 +87,16 @@ pub struct SandboxTemplateNotProvisionedError {
     pub template_key: String,
 }
 
+/// Thrown by a backend's `create` when a resumed session's captured state does not match what a
+/// fresh `create` would produce today (a template key change, or an app re-prepared with
+/// different seed files or bootstrap between sessions). eve's per-backend `docker.ts`/
+/// `microsandbox.ts` throw the identical check with their own wording.
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
+#[error("{backend_name} session state is incompatible with this environment.")]
+pub struct SandboxSessionStateIncompatibleError {
+    pub backend_name: String,
+}
+
 /// Firewall network policy applied to a live sandbox session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]

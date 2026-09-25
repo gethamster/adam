@@ -1,9 +1,19 @@
 //! `describe("eveChannel — forwarded principal")`.
+//!
+//! Also hand-checks `eve/test/scenarios/remote-agent-principal-forwarding.scenario.test.ts`'s
+//! only case, "asserts the forwarded principal across the hop and rejects untrusted forwarders
+//! and assertions" (`asserts_the_forwarded_principal_and_rejects_untrusted_forwarders_and_assertions`
+//! below): its `trustedForwarders` predicate reads `assertion.principal` (not just the transport
+//! forwarder) to limit the router to Slack-authenticated identities, which is what
+//! [`ForwardedAssertion`] exists for. The scenario's real two-hop HTTP round trip (`startEveDev`
+//! driving a live receiver dev server) has no adam harness, per `HANDOFF.md`'s "Known gaps" #5, so
+//! this drives the same gate through [`EveChannelInput`]/`resolve_forwarded_principal` the route
+//! handler uses instead.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use adam_channel::forwarded_principal::trusted_forwarders;
+use adam_channel::forwarded_principal::{ForwardedAssertion, trusted_forwarders};
 use adam_channel_eve::{EveChannelInput, EveMessageResult, default_eve_auth};
 use adam_protocol::{AuthAttributeValue, RunMode, SessionAuthContext};
 use http::StatusCode;
@@ -56,14 +66,52 @@ fn router_input() -> EveChannelInput {
     EveChannelInput::new(vec![returning(router_caller())])
 }
 
+fn stranger_caller() -> SessionAuthContext {
+    auth_context(json!({
+        "attributes": {},
+        "authenticator": "oidc",
+        "issuer": "https://oidc.vercel.com/acme",
+        "principalId": "stranger-app",
+        "principalType": "service",
+    }))
+}
+
+fn stranger_input() -> EveChannelInput {
+    EveChannelInput::new(vec![returning(stranger_caller())])
+}
+
+fn app_principal() -> JsonValue {
+    json!({
+        "attributes": {},
+        "authenticator": "app",
+        "principalId": "app",
+        "principalType": "service",
+    })
+}
+
 fn trusting_all(input: EveChannelInput) -> EveChannelInput {
-    input.trusted_forwarders(trusted_forwarders(|_| async { Ok(true) }))
+    input.trusted_forwarders(trusted_forwarders(|_, _| async { Ok(true) }))
 }
 
 fn trusting_router(input: EveChannelInput) -> EveChannelInput {
     input.trusted_forwarders(trusted_forwarders(
-        |forwarder: SessionAuthContext| async move {
+        |forwarder: SessionAuthContext, _assertion| async move {
             Ok(forwarder.principal_id == router_caller().principal_id)
+        },
+    ))
+}
+
+/// Restricts the router to asserting only Slack-authenticated principals, as
+/// `remote-agent-principal-forwarding.scenario.test.ts`'s `trustedForwarders` does.
+fn trusting_router_for_slack_only(input: EveChannelInput) -> EveChannelInput {
+    input.trusted_forwarders(trusted_forwarders(
+        |forwarder: SessionAuthContext, assertion: ForwardedAssertion| async move {
+            let Some(principal) = assertion.principal else {
+                return Ok(false);
+            };
+            Ok(forwarder.principal_id == router_caller().principal_id
+                && principal.current.authenticator == "slack-webhook"
+                && principal.initiator.authenticator == "slack-webhook")
         },
     ))
 }
@@ -102,7 +150,7 @@ async fn rejects_a_caller_the_predicate_refuses() {
     let seen = Arc::new(Mutex::new(Vec::<SessionAuthContext>::new()));
     let input = router_input().trusted_forwarders(trusted_forwarders({
         let seen = seen.clone();
-        move |caller: SessionAuthContext| {
+        move |caller: SessionAuthContext, _assertion| {
             seen.lock().push(caller.clone());
             async move { Ok(caller.principal_id == "someone-else") }
         }
@@ -147,7 +195,7 @@ async fn rejects_a_malformed_forwarded_payload_with_400() {
 #[tokio::test]
 async fn returns_500_when_the_authored_predicate_throws() {
     let input =
-        router_input().trusted_forwarders(trusted_forwarders(|_| async { Err("boom".into()) }));
+        router_input().trusted_forwarders(trusted_forwarders(|_, _| async { Err("boom".into()) }));
     let harness = Harness::new(input);
     let status = forwarded_create(&harness, json!({ "current": forwarded_current() })).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -363,4 +411,54 @@ async fn rejects_a_forwarded_continuation_when_the_channel_has_no_trustedforward
         .await;
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert!(harness.runtime.commands().is_empty());
+}
+
+/// "asserts the forwarded principal across the hop and rejects untrusted forwarders and
+/// assertions" (`remote-agent-principal-forwarding.scenario.test.ts`)
+#[tokio::test]
+async fn asserts_the_forwarded_principal_and_rejects_untrusted_forwarders_and_assertions() {
+    // Accepted: the trusted transport principal asserts a forwarded Slack user. The stamped
+    // principal — not the transport caller — becomes the effective session caller.
+    let harness = Harness::new(trusting_router_for_slack_only(router_input()));
+    let response = harness
+        .create(json!({
+            "forwardedPrincipal": {
+                "current": forwarded_current(),
+                "initiator": forwarded_current(),
+            },
+            "message": "check the site status",
+        }))
+        .await;
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    let run = &harness.created()[0];
+    assert_eq!(run.auth, Some(stamped(forwarded_current())));
+
+    // Mismatch: an authenticated caller outside the forwarder allow-list fails loud at the hop.
+    let harness = Harness::new(trusting_router_for_slack_only(stranger_input()));
+    let response = harness
+        .create(json!({
+            "forwardedPrincipal": {
+                "current": forwarded_current(),
+                "initiator": forwarded_current(),
+            },
+            "message": "check the site status",
+        }))
+        .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    assert!(harness.created().is_empty());
+
+    // Over-reach: the trusted router asserts an identity type it may not speak for, so the
+    // receiver refuses what is asserted even though the transport forwarder is trusted.
+    let harness = Harness::new(trusting_router_for_slack_only(router_input()));
+    let response = harness
+        .create(json!({
+            "forwardedPrincipal": {
+                "current": app_principal(),
+                "initiator": app_principal(),
+            },
+            "message": "check the site status",
+        }))
+        .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    assert!(harness.created().is_empty());
 }

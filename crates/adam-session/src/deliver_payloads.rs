@@ -71,7 +71,12 @@ fn has_task(task: &DeliverTaskEnvelope) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adam_protocol::UserContent;
+    use adam_protocol::{
+        AuthorizationRequiredData, InputResponse, InternalAgentInput, SubagentAuthorizationEvent,
+        SubagentAuthorizationEventHookPayload, SubagentAuthorizationEventKind,
+        TaskAgentRequestDelivery, TaskAuthorizationEventDelivery, UserContent,
+        WorkflowToolAgentRequest,
+    };
     use serde_json::json;
 
     fn payload(message: &str, channel: &str) -> DeliverPayload {
@@ -147,5 +152,196 @@ mod tests {
         };
         let merged = coalesce_deliver_payloads(&[first.clone(), second]);
         assert_eq!(merged.state, first.state);
+    }
+
+    /// `preserves messages and authored callback context in arrival order`.
+    #[test]
+    fn preserves_messages_and_authored_callback_context_in_arrival_order() {
+        let first = DeliverPayload {
+            context: Some(vec![
+                "Release policy: use the synthetic staging environment only.".to_string(),
+            ]),
+            message: Some(UserContent::text(
+                "Please summarize the synthetic release checklist before the rollout.",
+            )),
+            ..Default::default()
+        };
+        let second = DeliverPayload {
+            context: Some(vec![
+                "Release policy: wait for the synthetic health check.".to_string(),
+            ]),
+            message: Some(UserContent::text(
+                "Proceed after the synthetic health check passes.",
+            )),
+            ..Default::default()
+        };
+        let merged = coalesce_deliver_payloads(&[first, second]);
+        assert_eq!(
+            merged,
+            DeliverPayload {
+                context: Some(vec![
+                    "Release policy: use the synthetic staging environment only.".to_string(),
+                    "Release policy: wait for the synthetic health check.".to_string(),
+                ]),
+                message: Some(UserContent::text(
+                    "Please summarize the synthetic release checklist before the rollout.\n\nProceed after the synthetic health check passes.",
+                )),
+                ..Default::default()
+            }
+        );
+    }
+
+    /// `omits blank messages after preserving adapter fields`.
+    #[test]
+    fn omits_blank_messages_after_preserving_adapter_fields() {
+        let first = DeliverPayload {
+            message: Some(UserContent::text(" ")),
+            extra: serde_json::from_value(json!({ "adapterMetadata": { "deliverySequence": 1 } }))
+                .unwrap(),
+            ..Default::default()
+        };
+        let second = DeliverPayload {
+            message: Some(UserContent::text("\n")),
+            ..Default::default()
+        };
+        let merged = coalesce_deliver_payloads(&[first, second]);
+        assert_eq!(
+            merged,
+            DeliverPayload {
+                extra: serde_json::from_value(
+                    json!({ "adapterMetadata": { "deliverySequence": 1 } })
+                )
+                .unwrap(),
+                ..Default::default()
+            }
+        );
+    }
+
+    /// `preserves queued input responses and adapter fields`.
+    #[test]
+    fn preserves_queued_input_responses_and_adapter_fields() {
+        let approve = InputResponse {
+            option_id: Some("approve".to_string()),
+            request_id: "approval_synthetic_release".to_string(),
+            text: None,
+        };
+        let canary = InputResponse {
+            option_id: None,
+            request_id: "question_synthetic_rollout".to_string(),
+            text: Some("Begin with the synthetic canary.".to_string()),
+        };
+        let first = DeliverPayload {
+            input_responses: Some(vec![approve.clone()]),
+            extra: serde_json::from_value(json!({
+                "adapterMetadata": { "callbackKind": "button", "deliverySequence": 1 },
+                "preservedAdapterMetadata": { "source": "synthetic-callback" },
+            }))
+            .unwrap(),
+            ..Default::default()
+        };
+        let second = DeliverPayload {
+            input_responses: Some(vec![canary.clone()]),
+            extra: serde_json::from_value(json!({
+                "adapterMetadata": { "callbackKind": "message", "deliverySequence": 2 },
+                "nextAdapterMetadata": { "callbackVersion": 2 },
+            }))
+            .unwrap(),
+            ..Default::default()
+        };
+        let merged = coalesce_deliver_payloads(&[first, second]);
+        assert_eq!(
+            merged,
+            DeliverPayload {
+                input_responses: Some(vec![approve, canary]),
+                extra: serde_json::from_value(json!({
+                    "adapterMetadata": { "callbackKind": "message", "deliverySequence": 2 },
+                    "preservedAdapterMetadata": { "source": "synthetic-callback" },
+                    "nextAdapterMetadata": { "callbackVersion": 2 },
+                }))
+                .unwrap(),
+                ..Default::default()
+            },
+            "the last adapterMetadata wins, but a field absent from the later payload's extra \
+             (like preservedAdapterMetadata here) survives from the earlier one"
+        );
+    }
+
+    /// `preserves task agent requests and authorization events across queued payloads`.
+    #[test]
+    fn preserves_task_agent_requests_and_authorization_events_across_queued_payloads() {
+        fn agent_request(index: u32, target: &str) -> TaskAgentRequestDelivery {
+            TaskAgentRequestDelivery {
+                reply_to: format!("agent-reply-{index}"),
+                request: WorkflowToolAgentRequest::AgentInvoke {
+                    input: InternalAgentInput {
+                        agent_id: None,
+                        message: UserContent::text("Find it"),
+                        output_schema: None,
+                        target: target.to_string(),
+                    },
+                    invocation_id: format!("call-{index}:{target}"),
+                },
+                task_id: format!("task-{index}"),
+            }
+        }
+        fn authorization_event(index: u32) -> TaskAuthorizationEventDelivery {
+            TaskAuthorizationEventDelivery {
+                hook_payload: SubagentAuthorizationEventHookPayload {
+                    call_id: format!("call-{index}"),
+                    child_session_id: format!("child-{index}"),
+                    event: SubagentAuthorizationEvent::AuthorizationRequired(
+                        AuthorizationRequiredData {
+                            description: format!("synthetic authorization {index}"),
+                            name: format!("agent-{index}"),
+                            sequence: u64::from(index),
+                            step_index: 0,
+                            turn_id: format!("turn-{index}"),
+                            attempt_id: None,
+                            authorization: None,
+                            candidate_id: None,
+                            webhook_url: None,
+                        },
+                    ),
+                    kind: SubagentAuthorizationEventKind,
+                    subagent_name: format!("agent-{index}"),
+                },
+                task_id: format!("task-{index}"),
+            }
+        }
+
+        let first = DeliverPayload {
+            task: Some(DeliverTaskEnvelope {
+                agent_requests: Some(vec![agent_request(1, "first")]),
+                authorization_events: Some(vec![authorization_event(1)]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let second = DeliverPayload {
+            task: Some(DeliverTaskEnvelope {
+                agent_requests: Some(vec![agent_request(2, "second")]),
+                authorization_events: Some(vec![authorization_event(2)]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let merged = coalesce_deliver_payloads(&[first, second]);
+        assert_eq!(
+            merged,
+            DeliverPayload {
+                task: Some(DeliverTaskEnvelope {
+                    agent_requests: Some(vec![
+                        agent_request(1, "first"),
+                        agent_request(2, "second")
+                    ]),
+                    authorization_events: Some(vec![
+                        authorization_event(1),
+                        authorization_event(2)
+                    ]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        );
     }
 }

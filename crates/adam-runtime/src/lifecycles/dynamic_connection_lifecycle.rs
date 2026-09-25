@@ -4,6 +4,11 @@
 //! connection set. `adam-connections` is being written separately, so the registry appears here
 //! as the [`DynamicConnectionRegistry`] seam the connection tier implements and the facade
 //! installs; the dispatcher itself is a verbatim port.
+//!
+//! [`BoundDynamicConnections::rehydrate`] ports `execution/dynamic-connections.ts`
+//! (`execution/dynamic-connections.test.ts`): both cases, "rehydrates the active session and
+//! turn before a resumed step" and "rehydrates only the session while between turns", are ported
+//! in this module's tests.
 
 use std::sync::Arc;
 
@@ -659,5 +664,113 @@ mod tests {
             .await
             .unwrap();
         assert!(registry.calls.lock().is_empty());
+    }
+
+    fn account_resolver() -> ResolvedDynamicConnectionResolver {
+        connection_resolver(
+            "accounts",
+            &[DynamicEvent::SessionStarted, DynamicEvent::TurnStarted],
+            |event, _| {
+                let name = if event.get("type").and_then(adam_protocol::JsonValue::as_str)
+                    == Some("session.started")
+                {
+                    "session"
+                } else {
+                    "turn"
+                };
+                Ok(DynamicConnectionResult::Map(
+                    [(
+                        name.to_string(),
+                        mcp("https://mcp.example.com", "Account", None),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ))
+            },
+        )
+    }
+
+    fn emission_state(
+        sequence: u64,
+        session_started: bool,
+        step_index: u64,
+        turn_id: &str,
+    ) -> HarnessEmissionState {
+        HarnessEmissionState {
+            assistant_output_started: None,
+            session_started,
+            sequence,
+            step_index,
+            turn_id: turn_id.to_string(),
+        }
+    }
+
+    fn runtime_identity() -> RuntimeIdentity {
+        RuntimeIdentity {
+            agent_id: "agent".to_string(),
+            agent_name: None,
+            eve_version: "test".to_string(),
+            build: None,
+        }
+    }
+
+    /// Port of eve's "rehydrates the active session and turn before a resumed step".
+    #[tokio::test]
+    async fn rehydrates_the_active_session_and_turn_before_a_resumed_step() {
+        let ctx = test_context();
+        let registry = Arc::new(RecordingRegistry::default());
+        let bound = bind_dynamic_connections(vec![account_resolver()], Some(registry.clone()));
+
+        bound
+            .rehydrate(
+                &ctx,
+                &emission_state(3, true, 1, "turn_3"),
+                runtime_identity(),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let calls = registry.calls.lock().clone();
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    DynamicConnectionScope::Session,
+                    vec![("accounts".to_string(), vec!["session".to_string()])]
+                ),
+                (
+                    DynamicConnectionScope::Turn,
+                    vec![("accounts".to_string(), vec!["turn".to_string()])]
+                ),
+            ]
+        );
+    }
+
+    /// Port of eve's "rehydrates only the session while between turns".
+    #[tokio::test]
+    async fn rehydrates_only_the_session_while_between_turns() {
+        let ctx = test_context();
+        let registry = Arc::new(RecordingRegistry::default());
+        let bound = bind_dynamic_connections(vec![account_resolver()], Some(registry.clone()));
+
+        bound
+            .rehydrate(
+                &ctx,
+                &emission_state(4, true, 0, ""),
+                runtime_identity(),
+                true,
+            )
+            .await
+            .unwrap();
+
+        let calls = registry.calls.lock().clone();
+        assert_eq!(
+            calls,
+            vec![(
+                DynamicConnectionScope::Session,
+                vec![("accounts".to_string(), vec!["session".to_string()])]
+            )]
+        );
     }
 }

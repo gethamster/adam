@@ -156,7 +156,7 @@ fn records() -> Arc<Mutex<Vec<Recorded>>> {
 fn snapshot_source(snapshot_root: String, app_root: &str) -> RuntimeCompiledArtifactsSource {
     RuntimeCompiledArtifactsSource::Disk {
         app_root: snapshot_root,
-        authored_source: false,
+        module_map_loader_path: None,
         sandbox_app_root: Some(app_root.to_string()),
         durable_reference: None,
     }

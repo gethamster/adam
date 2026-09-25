@@ -1,5 +1,11 @@
 //! Coupling a parent cancel to a child process (eve
 //! `setup/primitives/process-abort.ts`).
+//!
+//! eve's "removes the abort listener when the child has already closed" is
+//! **adapted**: that test guards eve's event-listener architecture against
+//! double-firing after a normal exit. [`wait_with_abort`] is a polling loop
+//! that returns as soon as it observes a normal exit and holds no listener
+//! afterward, so there is structurally no listener to leak.
 
 use std::time::Duration;
 
@@ -136,5 +142,23 @@ mod tests {
         let exit = wait_with_abort(&mut child, &signal).await.expect("wait");
         assert!(exit.is_aborted());
         let _ = child.wait().await;
+    }
+
+    /// eve: "terminates on abort and escalates a child that does not close"
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn escalates_to_sigkill_when_the_child_ignores_sigterm() {
+        let mut child = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg("trap '' TERM; sleep 30")
+            .spawn()
+            .expect("spawn sh");
+        let handle = tokio::spawn(async move {
+            terminate(&mut child).await.expect("terminate");
+            child.wait().await.expect("reap")
+        });
+        tokio::time::advance(ABORT_KILL_GRACE + POLL_INTERVAL).await;
+        let status = handle.await.expect("join");
+        assert!(!status.success());
     }
 }

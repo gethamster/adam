@@ -35,8 +35,9 @@ use adam_instrumentation::dispatch::{
     CreateInstrumentationHooksOptions, InstrumentationHooks, create_instrumentation_hooks,
 };
 use adam_instrumentation::lifecycle::{
-    InstrumentationEvent, InstrumentationEventHandler, InstrumentationEventKind,
-    InstrumentationProviderDefinition, InstrumentationSessionStartedEvent,
+    InstrumentationAttemptScope, InstrumentationEvent, InstrumentationEventHandler,
+    InstrumentationEventKind, InstrumentationModelCallStartedEvent, InstrumentationModelInput,
+    InstrumentationModelRef, InstrumentationProviderDefinition, InstrumentationSessionStartedEvent,
     InstrumentationTraceSeed, InstrumentationTurnStartedEvent,
 };
 use adam_instrumentation::memory::{
@@ -142,6 +143,93 @@ fn hooks(events: &Recorded, traces: &Arc<Mutex<Vec<TraceCaptureContext>>>) -> In
 
 fn quiet_hooks() -> InstrumentationHooks {
     hooks(&Recorded::default(), &Arc::default())
+}
+
+/// Port of `instrumentation/providers-otel-policy.test.ts` ("keeps content-provider events
+/// independent from a %s OTel trace", `it.each` over "redacted"/"dropped"). eve drives this
+/// through its runtime provider registry (`registerInstrumentationProvider`,
+/// `finalizeInstrumentationProviders`), which adam replaced with compile-time composition (see
+/// `instrumentation/providers.test.ts`'s row); this exercises the same invariant directly against
+/// [`create_instrumentation_hooks`], which that compile-time composition ultimately calls: one
+/// provider's own trace policy only governs its own dispatch and content redaction, and must not
+/// suppress or redact a second, independently-configured provider's event.
+#[tokio::test]
+async fn keeps_content_provider_events_independent_from_an_otel_trace_policy() {
+    for otel_policy in [
+        policy(TracePolicyDecision::Emit {
+            record_inputs: false,
+            record_outputs: false,
+        }), // "redacted"
+        policy(TracePolicyDecision::Drop), // "dropped"
+    ] {
+        let recorded: Recorded = Arc::default();
+        let handler: InstrumentationEventHandler = {
+            let recorded = recorded.clone();
+            Arc::new(move |event, _ctx| {
+                recorded.lock().push(event);
+                Box::pin(async {})
+            })
+        };
+        let content_provider = InstrumentationProviderDefinition {
+            name: "rows".into(),
+            trace_policy: Some(policy(TracePolicyDecision::Emit {
+                record_inputs: true,
+                record_outputs: true,
+            })),
+            events: [(InstrumentationEventKind::ModelCallStarted, handler)].into(),
+            ..Default::default()
+        };
+        let otel_provider = InstrumentationProviderDefinition {
+            name: "otel".into(),
+            trace_policy: Some(otel_policy),
+            ..Default::default()
+        };
+        let hooks = create_instrumentation_hooks(
+            vec![otel_provider, content_provider].into(),
+            CreateInstrumentationHooksOptions::default(),
+        );
+        let bound = hooks
+            .for_trace(TraceCaptureContext::new(
+                "weather-agent",
+                &conversation(ChannelAudience::Private),
+            ))
+            .expect("root hooks support for_trace");
+
+        let input = InstrumentationModelInput {
+            instructions: Some(json!("private instructions")),
+            messages: vec![json!({ "role": "user", "content": "private user message" })],
+        };
+        bound
+            .publish(InstrumentationEvent::ModelCallStarted(
+                InstrumentationModelCallStartedEvent {
+                    idempotency_key: "model:session-1:turn-1:0:0:0".into(),
+                    input: Some(input.clone()),
+                    model: InstrumentationModelRef {
+                        model_id: "test-model".into(),
+                        provider: "test-provider".into(),
+                    },
+                    runtime_context: None,
+                    scope: InstrumentationAttemptScope {
+                        channel_audience: Some(ChannelAudience::Private),
+                        attempt_id: "session-1:turn-1:0:0".into(),
+                        attempt_index: 0,
+                        function_id: None,
+                        root_session_id: None,
+                        session_id: "session-1".into(),
+                        step_index: 0,
+                        turn_id: "turn-1".into(),
+                    },
+                },
+            ))
+            .await;
+
+        let events = recorded.lock().clone();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let InstrumentationEvent::ModelCallStarted(event) = &events[0] else {
+            panic!("expected a model.call.started event, got {:?}", events[0]);
+        };
+        assert_eq!(event.input, Some(input));
+    }
 }
 
 type PrepareSessionTraceFn = adam_instrumentation_runtime::PrepareSessionTraceFn;

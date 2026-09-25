@@ -66,9 +66,29 @@ mod tests {
         assert_eq!(cleaned.get("PATH").map(String::as_str), Some("/usr/bin"));
     }
 
+    /// Ports eve `cli/agent-detection.test.ts`'s
+    /// "reads a scrubbed environment as a human launch and a marker as a
+    /// coding agent" (`isCodingAgentLaunch`): a scrubbed environment (no
+    /// markers set) reads as human, and adding one marker flips it. adam's
+    /// `in_coding_agent` implements this contract directly rather than
+    /// wrapping `@vercel/detect-agent`, so the vendor package's own detection
+    /// (the full marker sweep, the `/opt/.devin` probe) is out of scope.
     #[test]
     fn detects_a_coding_agent_launch() {
-        assert!(in_coding_agent(&MapEnv::new().with("REPL_ID", "x")));
         assert!(!in_coding_agent(&MapEnv::new().with("PATH", "/usr/bin")));
+        assert!(in_coding_agent(&MapEnv::new().with("AI_AGENT", "claude")));
+    }
+
+    /// eve: "does not mutate the input"
+    #[test]
+    fn does_not_mutate_the_input() {
+        let env: BTreeMap<String, String> = [
+            ("NODE_ENV".to_string(), "test".to_string()),
+            ("CLAUDECODE".to_string(), "1".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        without_coding_agent_markers(&env);
+        assert_eq!(env.get("CLAUDECODE").map(String::as_str), Some("1"));
     }
 }

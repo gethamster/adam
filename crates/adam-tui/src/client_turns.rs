@@ -781,22 +781,40 @@ enum TurnInput {
     Follow,
 }
 
-/// The headers the dev TUI's client sends: the caller's, a `user-agent` unless one was given,
-/// and for a local target the interactive-client hint (`resolveLocalDevelopmentClientOptions`
-/// with `interactiveClient: true`), which tells authored code it can hand a flow to this
-/// terminal. A remote target never gets the hint.
+/// Appends `product` to a caller-supplied `user-agent` instead of discarding it (eve's
+/// `appendUserAgentProduct`, joined with a space per RFC 9110's `product *( RWS product )`
+/// grammar); a missing or empty `user-agent` just gets `product`. A no-op if `product` is
+/// already present as a whitespace-delimited token.
+fn append_user_agent_product(headers: &mut [(String, String)], product: &str) -> Option<String> {
+    let Some((_, value)) = headers
+        .iter_mut()
+        .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+    else {
+        return Some(product.to_string());
+    };
+    if value.split_whitespace().any(|token| token == product) {
+        return None;
+    }
+    *value = if value.is_empty() {
+        product.to_string()
+    } else {
+        format!("{value} {product}")
+    };
+    None
+}
+
+/// The headers the dev TUI's client sends: the caller's with `adam-tui/<version>` appended to
+/// `user-agent` (eve's `withTuiUserAgent`, `appendUserAgentProduct`), and for a local target the
+/// interactive-client hint (`resolveLocalDevelopmentClientOptions` with `interactiveClient:
+/// true`), which tells authored code it can hand a flow to this terminal. A remote target never
+/// gets the hint.
 pub fn development_client_headers(
     mut headers: Vec<(String, String)>,
     local: bool,
 ) -> Vec<(String, String)> {
-    if !headers
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
-    {
-        headers.push((
-            "user-agent".to_string(),
-            format!("adam-tui/{}", env!("CARGO_PKG_VERSION")),
-        ));
+    let product = format!("adam-tui/{}", env!("CARGO_PKG_VERSION"));
+    if let Some(value) = append_user_agent_product(&mut headers, &product) {
+        headers.push(("user-agent".to_string(), value));
     }
     if local {
         let hint = adam_protocol::dev_client_address::LOCAL_DEV_INTERACTIVE_CLIENT_HEADER;

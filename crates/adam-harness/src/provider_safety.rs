@@ -1,4 +1,10 @@
-//! `harness/provider-safety.ts`.
+//! `harness/provider-safety.ts`. [`merge_objects`] ports eve's `mergeObjects`
+//! (`shared/objects.ts`).
+//!
+//! `shared/objects.test.ts`'s "merges `__proto__` as data without polluting object prototypes"
+//! is **adapted**: `serde_json::Map`/`JsonObject` has no shared global prototype chain (unlike a
+//! JS plain object), so there is no prototype-pollution concept to guard against; a `__proto__`
+//! key here is ordinary map data.
 
 use adam_context::keys::RuntimeModelReference;
 use adam_protocol::{JsonObject, JsonValue, SessionAuthContext};
@@ -107,6 +113,54 @@ mod tests {
 
     fn options(value: JsonValue) -> JsonObject {
         value.as_object().cloned().expect("an object")
+    }
+
+    // --- eve `shared/objects.test.ts` -----------------------------------------------------------
+
+    /// eve: "recursively merges disjoint keys and lets overrides win conflicts".
+    #[test]
+    fn recursively_merges_disjoint_keys_and_lets_overrides_win_conflicts() {
+        let base = options(json!({
+            "a": { "b": 1, "nested": { "base": true, "shared": "base" }, "shared": "base" },
+        }));
+        let overrides = options(json!({
+            "a": { "c": 1, "nested": { "override": true, "shared": "override" }, "shared": "override" },
+        }));
+
+        assert_eq!(
+            JsonValue::Object(merge_objects(&base, Some(&overrides))),
+            json!({
+                "a": {
+                    "b": 1,
+                    "c": 1,
+                    "nested": { "base": true, "override": true, "shared": "override" },
+                    "shared": "override",
+                },
+            })
+        );
+    }
+
+    /// eve: "replaces arrays, primitives, nullish values, and exotic objects". Ported over the
+    /// JSON-representable subset (arrays, primitives, `null` all replace); hand-checked: the
+    /// `Date`/`Map` instance-identity sub-assertions have no `serde_json::Value` equivalent,
+    /// since JSON has no `Date`/`Map` types.
+    #[test]
+    fn replaces_arrays_primitives_and_nullish_values() {
+        let base = options(json!({
+            "array": [1],
+            "nullish": { "default": true },
+            "primitive": "default",
+        }));
+        let overrides = options(json!({
+            "array": [2],
+            "nullish": null,
+            "primitive": 42,
+        }));
+
+        assert_eq!(
+            JsonValue::Object(merge_objects(&base, Some(&overrides))),
+            json!({ "array": [2], "nullish": null, "primitive": 42 })
+        );
     }
 
     #[test]

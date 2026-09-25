@@ -12,6 +12,14 @@ use adam_protocol::JsonValue;
 ///
 /// eve self-skips unless `EVE_E2E_MODEL === "mock"`; this fixture's agent always runs the
 /// scripted mock (`adam::models::mock`), so there is no real-model mode to skip.
+///
+/// Also covers `eve/test/scenarios/steering.scenario.test.ts`'s "interrupts a pending request
+/// through the public session API and keeps one turn": that scenario drives the same
+/// steer-during-pending-generation shape (a `turnPolicy: steer` message lands mid-generation)
+/// through eve's dev-server `Client` instead of its e2e eval harness, and asserts the identical
+/// invariants this eval already checks below (`turn.started`/`turn.completed` each fire once,
+/// `message.received` fires twice, no `turn.cancelled`/`turn.failed`, and only the corrected
+/// text is published).
 #[adam::eval(
     description: "A correction during pending generation produces one corrected answer in the same turn.",
     timeout_ms: 120_000

@@ -40,9 +40,19 @@ pub fn parse_phone_numbers(body: &str) -> SetupResult<Vec<String>> {
 
 /// Lists the phone numbers assigned to a Linq partner API token.
 pub async fn list_linq_phone_numbers(api_token: &str, signal: &Signal) -> SetupResult<Vec<String>> {
+    list_linq_phone_numbers_at(LINQ_PARTNER_API_URL, api_token, signal).await
+}
+
+/// [`list_linq_phone_numbers`], parameterized on the partner endpoint so tests can point it at a
+/// mock server instead of the real Linq host.
+async fn list_linq_phone_numbers_at(
+    base_url: &str,
+    api_token: &str,
+    signal: &Signal,
+) -> SetupResult<Vec<String>> {
     signal.throw_if_aborted()?;
     let response = reqwest::Client::new()
-        .get(LINQ_PARTNER_API_URL)
+        .get(base_url)
         .header("accept", "application/json")
         .header("authorization", format!("Bearer {api_token}"))
         .send()
@@ -66,6 +76,8 @@ pub async fn list_linq_phone_numbers(api_token: &str, signal: &Signal) -> SetupR
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn parses_the_partner_payload() {
@@ -96,5 +108,26 @@ mod tests {
             .await
             .expect_err("cancelled");
         assert!(error.is_cancellation());
+    }
+
+    /// eve: "reports an API failure without exposing the partner API token".
+    #[tokio::test]
+    async fn reports_an_api_failure_without_exposing_the_partner_api_token() {
+        let server = MockServer::start().await;
+        Mock::given(path("/"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let error = list_linq_phone_numbers_at(&server.uri(), "linq-token", &Signal::none())
+            .await
+            .expect_err("401 is an error");
+
+        assert_eq!(
+            error.to_string(),
+            "Could not fetch Linq phone numbers (401). Confirm the partner API token is valid."
+        );
+        assert!(!error.to_string().contains("linq-token"));
     }
 }

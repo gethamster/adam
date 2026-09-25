@@ -246,6 +246,10 @@ pub struct GitHubSetupPlan {
     pub app_id: String,
     pub private_key: String,
     pub webhook_secret: String,
+    /// The deploy target this setup was resolved against (eve
+    /// `prepareGitHubSetup`'s `context.resolveVercelProject("GitHub")`,
+    /// stored on the plan as `project`).
+    pub resolution: crate::deploy::DeployResolution,
 }
 
 /// eve `prepareGitHubSetup`.
@@ -267,6 +271,7 @@ pub async fn prepare_github_setup(
         ask_as::<String>(context.asker.as_ref(), &github_app_private_key_question()).await?;
     let webhook_secret =
         ask_as::<String>(context.asker.as_ref(), &github_webhook_secret_question()).await?;
+    let resolution = (context.resolve_deploy_target)("GitHub".to_string()).await?;
     Ok(GitHubSetupPlan {
         events,
         slug: slug.trim().to_string(),
@@ -274,6 +279,7 @@ pub async fn prepare_github_setup(
         // A PEM keeps its line breaks; only surrounding whitespace goes.
         private_key: private_key.trim().to_string(),
         webhook_secret: webhook_secret.trim().to_string(),
+        resolution,
     })
 }
 
@@ -518,5 +524,79 @@ mod tests {
             .await
             .expect("prepare");
         assert_eq!(plan.slug, "support-bot");
+    }
+
+    /// Like [`test_contexts`], but with an injectable `resolve_deploy_target`
+    /// (eve's `resolveVercelProject` mock), for the two cases below.
+    fn contexts_with_resolver(
+        answers: &[(&str, serde_json::Value)],
+        resolve_deploy_target: crate::integrations::types::ResolveDeployTarget,
+    ) -> (
+        crate::integrations::types::SetupContexts,
+        Arc<crate::prompter::plain::RecordingOut>,
+    ) {
+        use crate::integrations::shared::ui::{CreateSetupContextsInput, create_setup_contexts};
+        let app_root = tempfile::tempdir().expect("tempdir").keep();
+        let (plain, out) = crate::prompter::PlainPrompter::scripted::<_, String>([]);
+        let answers = answers
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect();
+        let asker = crate::ask::with_answers(
+            crate::ask::headless_asker(),
+            answers,
+            Arc::new(MapEnv::new()),
+        );
+        let contexts = create_setup_contexts(CreateSetupContextsInput {
+            app_root,
+            project_root: None,
+            asker,
+            environment: unresolved(),
+            prompter: Arc::new(plain),
+            resolve_deploy_target,
+            signal: crate::step::Signal::none(),
+            force: false,
+            begin_external_action: None,
+        });
+        (contexts, out)
+    }
+
+    /// eve (`setup/integrations/github/setup.test.ts`): "requires a linked project".
+    #[tokio::test]
+    async fn requires_a_linked_project() {
+        let store = Arc::new(MemoryChannelCredentialStore::default());
+        let resolve_deploy_target: crate::integrations::types::ResolveDeployTarget =
+            Arc::new(|_kind| Box::pin(async { Err(crate::SetupError::message("eve link")) }));
+        let (contexts, _out) = contexts_with_resolver(&answers(), resolve_deploy_target);
+        let error = prepare_github_setup(&contexts.prepare, &FakeDeps(store))
+            .await
+            .expect_err("missing link");
+        assert!(error.to_string().contains("eve link"));
+    }
+
+    /// eve (`setup/integrations/github/setup.test.ts`): "routes logged-out setup through the
+    /// project resolver".
+    #[tokio::test]
+    async fn routes_logged_out_setup_through_the_project_resolver() {
+        let store = Arc::new(MemoryChannelCredentialStore::default());
+        let calls: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls_recorder = Arc::clone(&calls);
+        let resolution = crate::deploy::DeployResolution::Linked {
+            target: crate::deploy::DeployTargetKind::Docker,
+            name: "acme-agent".to_string(),
+        };
+        let resolved = resolution.clone();
+        let resolve_deploy_target: crate::integrations::types::ResolveDeployTarget =
+            Arc::new(move |kind| {
+                calls_recorder.lock().unwrap().push(kind);
+                let resolved = resolved.clone();
+                Box::pin(async move { Ok(resolved) })
+            });
+        let (contexts, _out) = contexts_with_resolver(&answers(), resolve_deploy_target);
+        let plan = prepare_github_setup(&contexts.prepare, &FakeDeps(store))
+            .await
+            .expect("prepare");
+        assert_eq!(calls.lock().unwrap().as_slice(), ["GitHub".to_string()]);
+        assert_eq!(plan.resolution, resolution);
     }
 }

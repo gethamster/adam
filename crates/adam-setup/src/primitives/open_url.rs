@@ -68,6 +68,7 @@ mod tests {
     use super::*;
     use crate::env::MapEnv;
 
+    /// eve: "normalizes valid http(s) URLs and trims surrounding whitespace"
     #[test]
     fn accepts_http_and_https_urls() {
         assert_eq!(
@@ -85,6 +86,21 @@ mod tests {
         assert_eq!(parse_web_url("file:///etc/passwd"), None);
         assert_eq!(parse_web_url("not a url"), None);
         assert_eq!(parse_web_url("javascript:alert(1)"), None);
+    }
+
+    /// eve: "launches the OS opener for an http(s) URL"
+    #[test]
+    fn os_open_command_includes_the_url_for_the_current_platform() {
+        let (_command, args) = os_open_command("https://slack.com/app_redirect?app=A0&team=T0");
+        assert!(args.contains(&"https://slack.com/app_redirect?app=A0&team=T0".to_string()));
+    }
+
+    /// eve: "refuses any non-web scheme rather than handing it to the opener"
+    #[test]
+    fn open_url_does_not_panic_on_a_non_web_scheme() {
+        open_url("javascript:alert(1)");
+        open_url("file:///etc/passwd");
+        open_url("slack.com/no-scheme");
     }
 
     #[test]

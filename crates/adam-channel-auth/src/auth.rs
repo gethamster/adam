@@ -1249,6 +1249,150 @@ mod tests {
         assert!(oauth_resource(vec![none()], bad_resource).is_err());
     }
 
+    /// Ports `oauthResource` (`public/channels/oauth-resource.test.ts`, `oauthResource`
+    /// describe block). "preserves the ordered auth walk and attaches non-enumerable metadata":
+    /// the call-count/ordering half is ported below; the "non-enumerable metadata" assertion
+    /// (`Object.keys(auth)` stays empty even though `readOAuthResourceOptions` still reads it) is
+    /// **adapted** — it exercises JS's enumerable-own-property visibility, which has no analogue
+    /// on a Rust struct.
+    #[tokio::test]
+    async fn oauth_resource_preserves_ordered_auth_walk() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let skip_calls = Arc::new(AtomicUsize::new(0));
+        let accept_calls = Arc::new(AtomicUsize::new(0));
+        let skip = AuthFn::new({
+            let calls = skip_calls.clone();
+            move |_| {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(None)
+                }
+            }
+        });
+        let accept = AuthFn::new({
+            let calls = accept_calls.clone();
+            move |_| {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(SessionAuthContext {
+                        attributes: BTreeMap::new(),
+                        authenticator: "test".into(),
+                        issuer: None,
+                        principal_id: "user-1".into(),
+                        principal_type: "user".into(),
+                        subject: None,
+                    }))
+                }
+            }
+        });
+        let auth = oauth_resource(
+            vec![skip, accept],
+            OAuthResourceOptions {
+                scopes: Some(vec!["agent:invoke".into()]),
+                ..OAuthResourceOptions::issuer("https://auth.example")
+            },
+        )
+        .unwrap();
+
+        let Outcome::Value(principal) = route_auth(&request(None), std::slice::from_ref(&auth))
+            .await
+            .unwrap()
+        else {
+            panic!("expected the accept callback's principal");
+        };
+        assert_eq!(principal.principal_id, "user-1");
+        assert_eq!(skip_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(accept_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            read_oauth_resource_options(std::slice::from_ref(&auth)).unwrap(),
+            &OAuthResourceOptions {
+                scopes: Some(vec!["agent:invoke".into()]),
+                ..OAuthResourceOptions::issuer("https://auth.example")
+            }
+        );
+    }
+
+    /// Ports "rejects invalid resource metadata at authoring time"
+    /// (`public/channels/oauth-resource.test.ts`).
+    #[test]
+    fn oauth_resource_rejects_invalid_resource_metadata_at_authoring_time() {
+        let empty_servers = OAuthResourceOptions {
+            authorization_servers: Vec::new(),
+            ..OAuthResourceOptions::issuer("https://auth.example")
+        };
+        let error = oauth_resource(vec![none()], empty_servers)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("at least one HTTPS authorization server URL"),
+            "{error}"
+        );
+
+        let relative_path = OAuthResourceOptions {
+            metadata_path: Some("oauth-protected-resource".into()),
+            ..OAuthResourceOptions::issuer("https://auth.example")
+        };
+        let error = oauth_resource(vec![none()], relative_path)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("metadataPath must be an absolute path"),
+            "{error}"
+        );
+    }
+
+    /// Ports "requires secure OAuth identifiers and a same-origin metadata path"
+    /// (`public/channels/oauth-resource.test.ts`).
+    #[test]
+    fn oauth_resource_requires_secure_identifiers_and_same_origin_metadata_path() {
+        for issuer in [
+            "ftp://auth.example",
+            "http://auth.example",
+            "http://127.attacker.example",
+            "https://user:secret@auth.example",
+            "https://auth.example?tenant=one",
+            "https://auth.example#fragment",
+        ] {
+            let error = oauth_resource(vec![none()], OAuthResourceOptions::issuer(issuer))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("HTTPS authorization server URL"),
+                "{issuer}: {error}"
+            );
+        }
+
+        let bad_resource = OAuthResourceOptions {
+            resource: Some("http://agent.example/mcp".into()),
+            ..OAuthResourceOptions::issuer("https://auth.example")
+        };
+        let error = oauth_resource(vec![none()], bad_resource)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("resource must be an HTTPS URL"), "{error}");
+
+        let protocol_relative_path = OAuthResourceOptions {
+            metadata_path: Some("//attacker.example/metadata".into()),
+            ..OAuthResourceOptions::issuer("https://auth.example")
+        };
+        let error = oauth_resource(vec![none()], protocol_relative_path)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("metadataPath must be an absolute path"),
+            "{error}"
+        );
+
+        let loopback = OAuthResourceOptions {
+            resource: Some("http://127.0.0.1:2117/mcp".into()),
+            ..OAuthResourceOptions::issuer("http://localhost:3000")
+        };
+        assert!(oauth_resource(vec![none()], loopback).is_ok());
+    }
+
     #[test]
     fn vercel_subject_patterns() {
         assert_eq!(

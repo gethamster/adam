@@ -11,15 +11,18 @@ use crate::extensions::{
     DISCOVER_EXTENSION_MOUNT_MISSING_DECLARATION, DISCOVER_EXTENSION_NESTED_MOUNT_UNSUPPORTED,
     DISCOVER_EXTENSION_SANDBOX_UNSUPPORTED, locate_extension_mount, mount_namespace,
 };
-use crate::filesystem::{AgentRootEntryKind, classify_agent_root_entry, normalize_logical_path};
+use crate::filesystem::{
+    AgentRootEntryKind, classify_agent_root_entry, is_authored_test_module_file_name,
+    matches_supported_module_base_name, normalize_logical_path,
+};
 use crate::grammar::{
     DISCOVER_CHANNELS_DIRECTORY_INVALID, DISCOVER_EXTENSIONS_DIRECTORY_INVALID,
     DISCOVER_HOOKS_DIRECTORY_INVALID, DISCOVER_INSTRUMENTATION_DIRECTORY_INVALID,
     DISCOVER_TOOLS_DIRECTORY_INVALID, create_channel_name_diagnostic,
     create_extension_name_diagnostic, create_hook_name_diagnostic,
-    create_instrumentation_name_diagnostic, create_tool_name_diagnostic,
-    create_unsupported_root_directory_diagnostics, discover_flat_module_source,
-    discover_instructions_source, read_sorted_directory_entries,
+    create_instrumentation_name_diagnostic, create_instrumentation_removed_single_file_diagnostic,
+    create_tool_name_diagnostic, create_unsupported_root_directory_diagnostics,
+    discover_flat_module_source, discover_instructions_source, read_sorted_directory_entries,
 };
 use crate::lib_sources::discover_lib_sources;
 use crate::manifest::{
@@ -243,13 +246,30 @@ pub fn discover_agent_with(
     let hooks_result = discover_named_source_directory(cx, hooks_input)?;
     diagnostics.extend(hooks_result.diagnostics);
 
+    // A root-level `instrumentation.<ext>` file is the layout eve removed in favor of one file per
+    // provider under `instrumentation/` (`internal/instrumentation-layout.ts`'s
+    // `findRemovedInstrumentationFile`). Agent-scoped only: eve never resolves instrumentation for
+    // an extension root, and extensions already reject the whole `instrumentation/` directory below.
+    if role != DiscoverRole::Extension
+        && let Some(removed_file) = root_entries.iter().find(|entry| {
+            entry.is_file()
+                && matches_supported_module_base_name(cx.grammar, &entry.name, "instrumentation")
+        })
+    {
+        diagnostics.push(create_instrumentation_removed_single_file_diagnostic(
+            &path::join2(&agent_root, &removed_file.name),
+        ));
+    }
+
     // `instrumentation/<n>.*`: flat, one provider per file (`internal/instrumentation-layout.ts`'s
-    // `collectInstrumentationProviderModules`, which does not descend into subdirectories).
+    // `collectInstrumentationProviderModules`, which does not descend into subdirectories and
+    // silently skips authored test files via `isAuthoredTestPath`).
     // Extensions reject the whole directory above; still walk it here so a malformed provider
     // filename is diagnosed the same way it would be for the agent role.
     let validate_instrumentation = |segment: &str, source_path: &str| {
         create_instrumentation_name_diagnostic(segment, source_path)
     };
+    let skip_authored_test_file = |name: &str| is_authored_test_module_file_name(cx.grammar, name);
     let mut instrumentation_input = DiscoverNamedSourceDirectoryInput::<()>::modules(
         "instrumentation",
         DISCOVER_INSTRUMENTATION_DIRECTORY_INVALID,
@@ -262,6 +282,7 @@ pub fn discover_agent_with(
         &agent_root,
     );
     instrumentation_input.validate_segment = Some(&validate_instrumentation);
+    instrumentation_input.skip_leaf_file_name = Some(&skip_authored_test_file);
     let instrumentation_result = discover_named_source_directory(cx, instrumentation_input)?;
     diagnostics.extend(instrumentation_result.diagnostics);
 

@@ -3,6 +3,12 @@
 use std::collections::BTreeMap;
 
 /// Maximum UTF-8 byte size for one workflow run attribute value.
+///
+/// Mirrors `adam_workflow::model::ATTRIBUTE_VALUE_MAX_BYTES`, its source of truth: normalization
+/// here must stay below the engine's own limit before the value ever reaches a workflow run, and
+/// `adam-runtime` cannot depend on `adam-workflow` for its normal build, so the two crates
+/// duplicate the constant instead of sharing it. `tests::drift_guard` (which pulls in
+/// `adam-workflow` only as a `dev-dependency`) fails if they ever disagree.
 pub const EVE_ATTRIBUTE_VALUE_MAX_BYTES: usize = 256;
 
 /// Attribute value accepted by adam's internal attribute builders.
@@ -163,6 +169,14 @@ mod tests {
         let truncated = truncate_for_tag("ab🚀cd", 5);
         assert!(truncated.len() <= 5);
         assert_eq!(truncated, "ab");
+    }
+
+    #[test]
+    fn drift_guard() {
+        assert_eq!(
+            EVE_ATTRIBUTE_VALUE_MAX_BYTES,
+            adam_workflow::model::ATTRIBUTE_VALUE_MAX_BYTES
+        );
     }
 
     #[test]

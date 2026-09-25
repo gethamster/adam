@@ -3,15 +3,16 @@
 //! eve drives `runCli` in-process with a mocked `runDevelopmentTui`. Here the argument surface
 //! (`--url`, `-u`, a bare URL, and the flag conflicts) runs through the real `adam` binary, whose
 //! terminal is not interactive, so it announces its target and returns without a UI; the TUI
-//! attachment itself runs in-process through `dev::run` with a recording [`TuiBridge`].
-//!
-//! Not ported: "loads local development env files before connecting". eve loads the app's
-//! `.env*` files into its process before handing a remote target to the TUI; `adam dev <url>`
-//! passes the TUI the process environment as it is (adam's CLI never mutates its own
-//! environment, and its dev env files reach only the worker processes it spawns).
+//! attachment itself runs in-process through `dev::run` with a recording [`TuiBridge`]. "loads
+//! local development env files before connecting" also runs in-process (a spawned `adam`
+//! subprocess exits before its effect on the environment could be observed), against
+//! `dev::run`'s remote-URL branch applying `dev_environment::process_development_environment`
+//! to the current process, mirroring eve's `cli/dev/run-remote.ts` loading the app's `.env*`
+//! files into `process.env` before attaching the TUI.
 #![allow(clippy::disallowed_methods)]
 
 use std::process::{Command, Output};
+use std::sync::Mutex as StdMutex;
 
 use adam_cli::bridge::{PlainTerminalSetupBridge, TuiAttachOptions, TuiBridge};
 use adam_cli::dev::{DevOptions, run};
@@ -130,4 +131,94 @@ fn rejects_local_server_flags_when_using_url() {
         stderr.contains("The --port option cannot be used with --url."),
         "{stderr}"
     );
+}
+
+/// Records the app root the dev command attached the TUI against, in addition to the server URL
+/// and remote flag [`RecordingTui`] above records.
+#[derive(Default)]
+struct RecordingTuiWithRoot {
+    attached: Mutex<Vec<(String, bool, std::path::PathBuf)>>,
+}
+
+#[async_trait::async_trait(?Send)]
+impl TuiBridge for RecordingTuiWithRoot {
+    async fn attach(&self, options: &TuiAttachOptions) -> anyhow::Result<()> {
+        self.attached.lock().push((
+            options.server_url.clone(),
+            options.remote,
+            options.app_root.clone(),
+        ));
+        Ok(())
+    }
+}
+
+/// Serializes every case that mutates process-wide environment variables in this file.
+static ENV_LOCK: StdMutex<()> = StdMutex::new(());
+
+const DEV_URL_ENV_KEY: &str = "ADAM_DEV_COMMAND_URL_SCENARIO_ENV_FROM_FILE";
+
+/// Restores an environment variable's prior value (or absence) when dropped, so a failed
+/// assertion still leaves the process environment as this test found it.
+struct EnvVarGuard {
+    key: &'static str,
+    previous: Option<String>,
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            // SAFETY: `ENV_LOCK` is held for the lifetime of every case touching `self.key`.
+            Some(value) => unsafe { std::env::set_var(self.key, value) },
+            None => unsafe { std::env::remove_var(self.key) },
+        }
+    }
+}
+
+#[test]
+fn loads_local_development_env_files_before_connecting() {
+    let _env = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _restore = EnvVarGuard {
+        key: DEV_URL_ENV_KEY,
+        previous: std::env::var(DEV_URL_ENV_KEY).ok(),
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(".env"),
+        format!("{DEV_URL_ENV_KEY}=from-env\n"),
+    )
+    .unwrap();
+    let canonical_app_root = dir.path().canonicalize().unwrap();
+
+    let tui = RecordingTuiWithRoot::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let code = runtime
+        .block_on(run(
+            dir.path().to_str().unwrap(),
+            DevOptions {
+                url: Some("https://example.com/".into()),
+                ..Default::default()
+            },
+            &PlainTerminalSetupBridge::default(),
+            &tui,
+        ))
+        .unwrap();
+    assert_eq!(code, 0);
+
+    assert_eq!(
+        std::env::var(DEV_URL_ENV_KEY).as_deref(),
+        Ok("from-env"),
+        "the dev command should have loaded the app's .env file into its own process"
+    );
+    let attached = tui.attached.lock();
+    assert_eq!(attached.len(), 1);
+    let (server_url, remote, app_root) = &attached[0];
+    assert_eq!(server_url, "https://example.com/");
+    assert!(remote);
+    assert_eq!(app_root.canonicalize().unwrap(), canonical_app_root);
 }

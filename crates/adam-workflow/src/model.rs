@@ -625,3 +625,40 @@ pub fn apply_attribute_changes(
         }
     }
 }
+
+#[cfg(test)]
+mod retention_drift_tests {
+    use super::*;
+
+    /// (`shared/agent-definition.drift.test.ts`) "matches the values @workflow/world accepts".
+    ///
+    /// eve declares `AGENT_WORKFLOW_RETENTION_VALUES` independently of `@workflow/world`'s
+    /// `RunRetention` so the authored surface stays eve-owned; a runtime guard catches drift
+    /// between the two. adam has the same duplication: [`adam_definitions::WorkflowRetention`]
+    /// (the authored agent definition type) and [`RunRetention`] (this engine's wire type) are
+    /// declared independently and could drift the same way.
+    #[test]
+    fn matches_the_values_workflow_definitions_accept() {
+        // eve's guard sorts both value lists (JS `Array.sort()` stringifies non-strings), so the
+        // comparison is order-independent here too.
+        let mut engine_wire_values: Vec<String> = [
+            serde_json::to_value(RunRetention::Zero).unwrap(),
+            serde_json::to_value(RunRetention::Default).unwrap(),
+        ]
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect();
+        engine_wire_values.sort();
+
+        let mut definition_wire_values: Vec<String> = [
+            serde_json::to_value(adam_definitions::WorkflowRetention::Zero).unwrap(),
+            serde_json::to_value(adam_definitions::WorkflowRetention::Default).unwrap(),
+        ]
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect();
+        definition_wire_values.sort();
+
+        assert_eq!(engine_wire_values, definition_wire_values);
+    }
+}

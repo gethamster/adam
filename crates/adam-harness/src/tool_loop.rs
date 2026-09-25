@@ -4063,6 +4063,108 @@ mod tests {
         assert_eq!(done.is_error, None);
     }
 
+    /// Port of `harness/tool-input-validation.integration.test.ts` ("rejects invalid final_output
+    /// input instead of terminating the task"): an invalid `final_output` call (a non-string
+    /// `answer`) does not end the task; it comes back as an `error-text` tool result and the loop
+    /// asks the model again, which then succeeds with valid input.
+    #[tokio::test]
+    async fn rejects_invalid_final_output_input_instead_of_terminating_the_task() {
+        let collector = EventCollector::new();
+        let model = MockModel::respond(|request| {
+            let (id, answer) = if request.prior_model_calls == 0 {
+                ("final-invalid", json!(42))
+            } else {
+                ("final-valid", json!("done"))
+            };
+            MockModelResponse {
+                text: None,
+                tool_calls: vec![MockModelToolCall {
+                    name: "final_output".into(),
+                    input: Some(json!({ "answer": answer })),
+                    id: Some(id.into()),
+                }],
+                usage: None,
+            }
+        });
+        let harness = ToolLoopHarness::new(config(
+            RunMode::Task,
+            HarnessToolMap::new(),
+            model.clone(),
+            &collector,
+        ));
+        let mut session = test_session();
+        session.output_schema = Some(object(json!({
+            "type": "object",
+            "properties": { "answer": { "type": "string" } },
+            "required": ["answer"],
+            "additionalProperties": false,
+        })));
+
+        let invalid_result = harness
+            .run_step(session, Some(user_input("Finish the task.")))
+            .await
+            .unwrap();
+
+        assert!(
+            invalid_result.next.is_continue(),
+            "expected the invalid final_output call to continue the tool loop, got {:?}",
+            invalid_result.next
+        );
+        let invalid_tool_result = invalid_result
+            .session
+            .history
+            .iter()
+            .find_map(|message| match message {
+                ModelMessage::Tool { content, .. } => content.iter().find_map(|part| match part {
+                    ToolContentPart::ToolResult {
+                        tool_call_id,
+                        tool_name,
+                        output,
+                        ..
+                    } if tool_call_id == "final-invalid" => {
+                        Some((tool_name.clone(), output.clone()))
+                    }
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "no tool result for final-invalid in {:?}",
+                    invalid_result.session.history
+                )
+            });
+        assert_eq!(invalid_tool_result.0, "final_output");
+        assert!(
+            matches!(
+                invalid_tool_result.1,
+                adam_protocol::ToolResultOutput::ErrorText { .. }
+            ),
+            "{:?}",
+            invalid_tool_result.1
+        );
+
+        let valid_result = harness
+            .run_step(invalid_result.session, None)
+            .await
+            .unwrap();
+
+        let calls = model.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(
+            calls[1]
+                .tool_results
+                .iter()
+                .any(|result| result.id == "final-invalid"),
+            "expected the retry call to see the invalid call's tool result: {:?}",
+            calls[1].tool_results
+        );
+        let StepNext::Done(done) = &valid_result.next else {
+            panic!("expected a done step, got {:?}", valid_result.next);
+        };
+        assert_eq!(done.output, json!({ "answer": "done" }));
+    }
+
     #[tokio::test]
     async fn does_not_offer_final_output_when_no_schema_is_in_effect() {
         let collector = EventCollector::new();

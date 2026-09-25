@@ -82,3 +82,89 @@ fn invalid_activity_observer(error: Option<String>) -> ChannelResponse {
 fn invalid_binding(error: &str) -> ChannelResponse {
     json_error(StatusCode::BAD_REQUEST, error)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sink_json() -> JsonValue {
+        json!({
+            "url": "https://parent.example.com/eve/v1/activity/abcdefghijklmnopqrstuvwxyz123456",
+            "version": 1,
+        })
+    }
+
+    fn work_identity_json() -> JsonValue {
+        json!({
+            "callId": "call-1",
+            "id": "work:parent:turn-1:call-1",
+            "kind": "remote-agent",
+            "name": "researcher",
+            "parentId": "root:parent:turn-1",
+            "rootSessionId": "parent",
+            "rootTurnId": "turn-1",
+        })
+    }
+
+    fn callback() -> SessionCallback {
+        SessionCallback {
+            call_id: "call-1".to_string(),
+            subagent_name: "researcher".to_string(),
+            task_id: None,
+            token: "parent-callback-token".to_string(),
+            url: "https://parent.example.com/eve/v1/callback/parent-callback-token".to_string(),
+        }
+    }
+
+    fn bind(sink: JsonValue, work_identity: JsonValue) -> BoundActivityObserverConfig {
+        let value = json!({ "sink": sink, "workIdentity": work_identity });
+        parse_activity_observer_field(Some(&value))
+            .unwrap()
+            .unwrap()
+    }
+
+    /// eve title: "accepts activity observer configuration bound to a delegated callback"
+    #[test]
+    fn accepts_activity_observer_configuration_bound_to_a_delegated_callback() {
+        let bound = bind(sink_json(), work_identity_json());
+        assert_eq!(bound.config.sink.url, sink_json()["url"].as_str().unwrap());
+        assert_eq!(bound.work_identity.call_id.as_deref(), Some("call-1"));
+        assert_eq!(bound.work_identity.name.as_deref(), Some("researcher"));
+        assert!(validate_activity_observer_binding(&bound, Some(&callback())).is_none());
+    }
+
+    /// eve title: "rejects activity observer configuration without a delegated callback"
+    #[test]
+    fn rejects_activity_observer_configuration_without_a_delegated_callback() {
+        let bound = bind(sink_json(), work_identity_json());
+        let response = validate_activity_observer_binding(&bound, None).unwrap();
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    }
+
+    /// eve `it.each` title: "rejects a mismatched %s"
+    #[test]
+    fn rejects_a_mismatched_call_id_or_name() {
+        for field in ["callId", "name"] {
+            let mut identity = work_identity_json();
+            identity[field] = json!("other");
+            let bound = bind(sink_json(), identity);
+            let response = validate_activity_observer_binding(&bound, Some(&callback())).unwrap();
+            assert_eq!(response.status, StatusCode::BAD_REQUEST, "field={field}");
+        }
+    }
+
+    /// eve title: "rejects a sink on a different callback origin"
+    #[test]
+    fn rejects_a_sink_on_a_different_callback_origin() {
+        let mut sink = sink_json();
+        let url = sink["url"]
+            .as_str()
+            .unwrap()
+            .replace("parent.example.com", "other.example.com");
+        sink["url"] = json!(url);
+        let bound = bind(sink, work_identity_json());
+        let response = validate_activity_observer_binding(&bound, Some(&callback())).unwrap();
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    }
+}

@@ -76,6 +76,10 @@ pub(crate) fn registry_test_lock() -> &'static tokio::sync::Mutex<()> {
     &LOCK
 }
 
+/// Ports eve `execution/sandbox/active-handles.test.ts`'s `describe("shutdownActiveSandboxHandles")`:
+/// "shuts down every tracked handle and clears the registry", "replaces the tracked handle when
+/// the same session is reopened", "tracks the same session key on different providers separately"
+/// (adam: backends), and "logs a failed shutdown and still shuts down the remaining handles".
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -132,55 +136,80 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn replaces_entry_for_same_key() {
-        let _guard = registry_test_lock().lock().await;
-        clear_active_sandbox_handles_for_test();
-        let calls = Arc::new(AtomicUsize::new(0));
-        track_active_sandbox_handle(
-            "docker",
-            "s1",
-            Arc::new(FakeHandle {
-                shutdown_calls: calls.clone(),
-                fail: false,
-            }),
-        );
-        track_active_sandbox_handle(
-            "docker",
-            "s1",
-            Arc::new(FakeHandle {
-                shutdown_calls: calls.clone(),
-                fail: false,
-            }),
-        );
-        assert_eq!(count_active_sandbox_handles(), 1);
-        clear_active_sandbox_handles_for_test();
+    fn handle(calls: &Arc<AtomicUsize>, fail: bool) -> Arc<FakeHandle> {
+        Arc::new(FakeHandle {
+            shutdown_calls: calls.clone(),
+            fail,
+        })
     }
 
     #[tokio::test]
-    async fn shutdown_drains_and_tolerates_failures() {
+    async fn shuts_down_every_tracked_handle_and_clears_the_registry() {
         let _guard = registry_test_lock().lock().await;
         clear_active_sandbox_handles_for_test();
-        let calls = Arc::new(AtomicUsize::new(0));
-        track_active_sandbox_handle(
-            "docker",
-            "s1",
-            Arc::new(FakeHandle {
-                shutdown_calls: calls.clone(),
-                fail: true,
-            }),
-        );
-        track_active_sandbox_handle(
-            "process",
-            "s2",
-            Arc::new(FakeHandle {
-                shutdown_calls: calls.clone(),
-                fail: false,
-            }),
-        );
-        assert_eq!(count_active_sandbox_handles(), 2);
+        let first_calls = Arc::new(AtomicUsize::new(0));
+        let second_calls = Arc::new(AtomicUsize::new(0));
+        track_active_sandbox_handle("docker", "session-1", handle(&first_calls, false));
+        track_active_sandbox_handle("docker", "session-2", handle(&second_calls, false));
+
         shutdown_active_sandbox_handles(None).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(second_calls.load(Ordering::SeqCst), 1);
         assert_eq!(count_active_sandbox_handles(), 0);
+    }
+
+    #[tokio::test]
+    async fn replaces_the_tracked_handle_when_the_same_session_is_reopened() {
+        let _guard = registry_test_lock().lock().await;
+        clear_active_sandbox_handles_for_test();
+        let stale_calls = Arc::new(AtomicUsize::new(0));
+        let fresh_calls = Arc::new(AtomicUsize::new(0));
+        track_active_sandbox_handle("docker", "session-1", handle(&stale_calls, false));
+        track_active_sandbox_handle("docker", "session-1", handle(&fresh_calls, false));
+
+        assert_eq!(count_active_sandbox_handles(), 1);
+        shutdown_active_sandbox_handles(None).await;
+
+        assert_eq!(stale_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fresh_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn tracks_the_same_session_key_on_different_backends_separately() {
+        let _guard = registry_test_lock().lock().await;
+        clear_active_sandbox_handles_for_test();
+        let docker_calls = Arc::new(AtomicUsize::new(0));
+        let vercel_calls = Arc::new(AtomicUsize::new(0));
+        track_active_sandbox_handle("docker", "session-1", handle(&docker_calls, false));
+        track_active_sandbox_handle("vercel", "session-1", handle(&vercel_calls, false));
+
+        shutdown_active_sandbox_handles(None).await;
+
+        assert_eq!(docker_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(vercel_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn logs_a_failed_shutdown_and_still_shuts_down_the_remaining_handles() {
+        let _guard = registry_test_lock().lock().await;
+        clear_active_sandbox_handles_for_test();
+        let failing_calls = Arc::new(AtomicUsize::new(0));
+        let healthy_calls = Arc::new(AtomicUsize::new(0));
+        track_active_sandbox_handle("docker", "session-1", handle(&failing_calls, true));
+        track_active_sandbox_handle("docker", "session-2", handle(&healthy_calls, false));
+        let logged = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logged_for_closure = logged.clone();
+        let log: &(dyn Fn(&str) + Send + Sync) =
+            &move |message: &str| logged_for_closure.lock().push(message.to_string());
+
+        shutdown_active_sandbox_handles(Some(log)).await;
+
+        assert_eq!(healthy_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            logged.lock().iter().any(|message| message.contains("boom")),
+            "expected a log message mentioning the shutdown error, got {:?}",
+            logged.lock()
+        );
     }
 }

@@ -3,6 +3,10 @@
 //! `modelCallsPerStep` lets one durable step run several harness model calls before committing,
 //! trading replay granularity for fewer journal writes. The batch stops the moment the step
 //! result needs the workflow body (park, done, background tasks, coordination, steering).
+//!
+//! `execution/model-call-batching.test.ts`'s one case, "checkpoints a completed tool result
+//! instead of starting another model call with pending steering", is ported in this module's
+//! tests.
 
 use adam_definitions::context::CancelToken;
 use adam_harness::types::{HarnessSession, StepInput, StepNext, StepResult};
@@ -75,6 +79,7 @@ fn should_run_another_model_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adam_protocol::{ModelMessage, ToolContentPart, ToolResultOutput};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn session() -> HarnessSession {
@@ -121,6 +126,43 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// Port of eve's "checkpoints a completed tool result instead of starting another model
+    /// call with pending steering": steering aborts *during* the one call in flight, so the
+    /// batch must stop and hand back that step's result without looping again.
+    #[tokio::test]
+    async fn checkpoints_a_completed_tool_result_instead_of_starting_another_model_call_with_pending_steering()
+     {
+        let steering = CancelToken::new();
+        let calls = AtomicU32::new(0);
+        let completed_session = HarnessSession {
+            history: vec![ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: "saved".into(),
+                    tool_name: "save".into(),
+                    output: ToolResultOutput::Text {
+                        value: "saved once".into(),
+                    },
+                    provider_options: None,
+                }],
+                provider_options: None,
+            }],
+            ..session()
+        };
+        let result = run_model_call_batch(Some(&steering), None, session(), 4, |input| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            steering.cancel();
+            let session = completed_session.clone();
+            async move {
+                let _ = input;
+                Ok(StepResult::new(StepNext::Continue, session))
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(result.session, completed_session);
     }
 
     #[tokio::test]

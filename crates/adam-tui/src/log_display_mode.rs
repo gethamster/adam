@@ -90,6 +90,25 @@ mod tests {
         assert_eq!(parse_log_display_mode(""), None);
     }
 
+    /// eve: "accepts every supported mode and rejects unknown values".
+    #[test]
+    fn accepts_every_supported_mode_and_rejects_unknown_values() {
+        for mode in LOG_DISPLAY_MODES {
+            assert_eq!(parse_log_display_mode(mode.as_str()), Some(mode));
+        }
+        assert_eq!(parse_log_display_mode("bogus"), None);
+    }
+
+    /// eve: "returns to the start after one full lap".
+    #[test]
+    fn returns_to_the_start_after_one_full_lap() {
+        let mut mode = LOG_DISPLAY_MODE_CYCLE[0];
+        for _ in 0..LOG_DISPLAY_MODE_CYCLE.len() {
+            mode = next_log_display_mode(mode);
+        }
+        assert_eq!(mode, LOG_DISPLAY_MODE_CYCLE[0]);
+    }
+
     #[test]
     fn ctrl_l_cycles_none_all_stderr_sandbox_none() {
         let mut mode = LogDisplayMode::None;

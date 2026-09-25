@@ -5,14 +5,20 @@
 //! these inside a durable step, so an error hands retry policy back to the workflow engine rather
 //! than falsely marking the delivery complete.
 
+use std::time::Duration;
+
 use adam_context::key_names::SESSION_CALLBACK_CONTEXT_KEY_NAME;
 use adam_protocol::{
     JsonObject, JsonValue, SessionCallback, SubagentAuthorizationEvent, TokenUsage,
 };
 
 use crate::agent_handle_errors::SESSION_FAILED;
-use crate::http::{HttpRequest, HttpResponse, HttpResult, RemoteHttp};
+use crate::http::{HttpError, HttpRequest, HttpResponse, HttpResult, RemoteHttp};
 use crate::parent_notification::to_error_message;
+
+/// eve's `SESSION_CALLBACK_TIMEOUT_MS`: the deadline every callback POST gets, matching eve's
+/// `AbortSignal.timeout(timeoutMs)`.
+pub const SESSION_CALLBACK_TIMEOUT: Duration = Duration::from_millis(30_000);
 
 /// Parses the serialized session callback on a run context against the strict wire schema
 /// (`parseSessionCallback`: known keys only, non-empty strings, an absolute callback-route URL
@@ -133,8 +139,40 @@ pub async fn send_session_callback_request(
         .refusing_redirects()
         .with_json_body(body)?;
     let fields = || callback_log_fields(url, body);
-    match http.send(request).await {
-        Err(error) => {
+    let timeout_ms = SESSION_CALLBACK_TIMEOUT.as_millis() as u64;
+    // eve wraps every callback POST in `AbortSignal.timeout(timeoutMs)`: a request that has not
+    // received a response by the deadline is a `"timeout"` failure, distinct from a `"transport"`
+    // failure the transport itself raised before the deadline. Every caller of this function runs
+    // inside a step (never a workflow body), so a wall-clock deadline is sound.
+    #[allow(clippy::disallowed_methods)]
+    let outcome = tokio::time::timeout(SESSION_CALLBACK_TIMEOUT, http.send(request)).await;
+    match outcome {
+        Err(_elapsed) => {
+            if log_failures {
+                let fields = fields();
+                tracing::error!(
+                    target: "eve::execution.session-callback",
+                    callback_origin = fields.callback_origin.as_deref(),
+                    callback_path = %fields.callback_path,
+                    kind = fields.kind.as_deref(),
+                    call_id = fields.call_id.as_deref(),
+                    task_id = fields.task_id.as_deref(),
+                    session_id = fields.session_id.as_deref(),
+                    child_session_id = fields.child_session_id.as_deref(),
+                    subagent_name = fields.subagent_name.as_deref(),
+                    update_epoch = fields.update_epoch.as_deref(),
+                    update_index = fields.update_index,
+                    failure = "timeout",
+                    timeout_ms,
+                    error = "Callback request failed before receiving a response.",
+                    "callback delivery failed"
+                );
+            }
+            Err(HttpError::new(
+                "Callback request timed out before receiving a response.",
+            ))
+        }
+        Ok(Err(error)) => {
             if log_failures {
                 // Transport errors can carry the capability URL in their cause chain: log a safe
                 // summary and keep the original error for the caller.
@@ -152,13 +190,14 @@ pub async fn send_session_callback_request(
                     update_epoch = fields.update_epoch.as_deref(),
                     update_index = fields.update_index,
                     failure = "transport",
+                    timeout_ms,
                     error = "Callback request failed before receiving a response.",
                     "callback delivery failed"
                 );
             }
             Err(error)
         }
-        Ok(response) => {
+        Ok(Ok(response)) => {
             if !response.ok() && log_failures {
                 let fields = fields();
                 tracing::error!(
@@ -310,10 +349,19 @@ pub async fn fire_task_event_callback(
 
 #[cfg(test)]
 mod tests {
-    //! Port of `subagents/callback-step.test.ts` (`describe("fireSessionCallbackStep")`).
+    //! Port of `subagents/callback-step.test.ts` (`describe("fireSessionCallbackStep")`) and
+    //! `execution/session-callback-request.test.ts` (`describe("postSessionCallbackRequest")`).
     //!
     //! eve stubs `fetch`; adam's step posts through [`RemoteHttp`], faked here. eve's
     //! `status: "completed" | "failed"` is the presence of `error`.
+    //!
+    //! `execution/session-callback-request.test.ts` also covers Vercel's ambient-OIDC callback
+    //! headers (`resolveSessionCallbackHeaders`), which adam has no seam for (no
+    //! `@vercel/request-context`, no `process.env` ambient credential lookup at this layer) and
+    //! deliberately does not port; those cases are adapted, not ported:
+    //! "uses the request OIDC token for a callback to the current Vercel deployment",
+    //! "falls back to the deployment OIDC environment variable",
+    //! "does not attach ambient credentials for %s".
 
     use super::*;
     use crate::http::testing::FakeRemoteHttp;
@@ -426,6 +474,214 @@ mod tests {
             .await
             .expect_err("a transport error");
         assert_eq!(error.to_string(), "connect refused");
+    }
+
+    struct FieldVisitor<'a>(&'a mut std::collections::BTreeMap<String, String>);
+
+    impl tracing::field::Visit for FieldVisitor<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+    }
+
+    struct CaptureSubscriber {
+        events: std::sync::Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
+    }
+
+    impl tracing::Subscriber for CaptureSubscriber {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = std::collections::BTreeMap::new();
+            event.record(&mut FieldVisitor(&mut fields));
+            self.events.lock().unwrap().push(fields);
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    /// Captures every tracing event logged while the guard is alive (eve's `vi.spyOn(console,
+    /// "error")`).
+    fn capture_logs() -> (
+        tracing::subscriber::DefaultGuard,
+        std::sync::Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
+    ) {
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let guard = tracing::subscriber::set_default(CaptureSubscriber {
+            events: std::sync::Arc::clone(&events),
+        });
+        (guard, events)
+    }
+
+    fn failure_log(
+        events: &std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>,
+    ) -> std::collections::BTreeMap<String, String> {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|fields| {
+                fields.get("message").map(String::as_str) == Some("callback delivery failed")
+            })
+            .cloned()
+            .expect("a callback delivery failed event")
+    }
+
+    /// `execution/session-callback-request.test.ts`: "logs %s HTTP failures with correlation
+    /// fields and a redacted destination" (all three kinds: `session.completed`,
+    /// `turn.completed`, `turn.failed`).
+    #[tokio::test]
+    async fn logs_http_failures_with_correlation_fields_and_a_redacted_destination() {
+        for kind in ["session.completed", "turn.completed", "turn.failed"] {
+            let (_guard, events) = capture_logs();
+            let http = FakeRemoteHttp::constant(404, "private response body");
+            let url = "https://user:password@agent.example.com/eve/v1/eve/v1/callback/private-token?secret=query#fragment";
+            let body = json!({
+                "kind": kind,
+                "callId": "call-1",
+                "taskId": "task-1",
+                "sessionId": "child-session",
+                "subagentName": "research",
+                "message": "private update",
+                "output": "private result",
+                "error": "private failure",
+                "token": "private-body-token",
+            });
+
+            let response = send_session_callback_request(&http, url, &body, true)
+                .await
+                .expect("an HTTP response");
+            assert_eq!(response.status, 404);
+
+            let logged = failure_log(&events);
+            assert_eq!(
+                logged.get("failure").map(String::as_str),
+                Some("http"),
+                "{kind}"
+            );
+            assert_eq!(
+                logged.get("status_code").map(String::as_str),
+                Some("404"),
+                "{kind}"
+            );
+            assert_eq!(logged.get("kind").map(String::as_str), Some(kind));
+            assert_eq!(
+                logged.get("call_id").map(String::as_str),
+                Some("call-1"),
+                "{kind}"
+            );
+            assert_eq!(
+                logged.get("task_id").map(String::as_str),
+                Some("task-1"),
+                "{kind}"
+            );
+            assert_eq!(
+                logged.get("session_id").map(String::as_str),
+                Some("child-session"),
+                "{kind}"
+            );
+            assert_eq!(
+                logged.get("subagent_name").map(String::as_str),
+                Some("research"),
+                "{kind}"
+            );
+            assert_eq!(
+                logged.get("callback_origin").map(String::as_str),
+                Some("https://agent.example.com"),
+                "{kind}"
+            );
+            assert_eq!(
+                logged.get("callback_path").map(String::as_str),
+                Some("/eve/v1/eve/v1/callback/[redacted]"),
+                "{kind}"
+            );
+
+            let dump = format!("{:?}", events.lock().unwrap());
+            for secret in ["private", "password", "user:", "secret=query", "fragment"] {
+                assert!(!dump.contains(secret), "{secret} leaked for {kind}: {dump}");
+            }
+        }
+    }
+
+    /// `execution/session-callback-request.test.ts`: "logs transport failures without exposing
+    /// the original error and preserves retry semantics".
+    #[tokio::test]
+    async fn logs_transport_failures_without_exposing_the_original_error_and_preserves_retry_semantics()
+     {
+        let (_guard, events) = capture_logs();
+        let http = FakeRemoteHttp::responding(|_| {
+            Err(crate::http::HttpError::new(format!(
+                "request to {URL} failed: secret-credential"
+            )))
+        });
+        let body = json!({ "kind": "session.completed", "taskId": "task-1" });
+
+        let error = send_session_callback_request(&http, URL, &body, true)
+            .await
+            .expect_err("the transport failure propagates unchanged");
+        assert!(
+            error.to_string().contains("secret-credential"),
+            "the caller still sees the real error: {error}"
+        );
+
+        let logged = failure_log(&events);
+        assert_eq!(logged.get("failure").map(String::as_str), Some("transport"));
+        assert_eq!(logged.get("task_id").map(String::as_str), Some("task-1"));
+        assert_eq!(
+            logged.get("timeout_ms").map(String::as_str),
+            Some(SESSION_CALLBACK_TIMEOUT.as_millis().to_string()).as_deref()
+        );
+        let dump = format!("{:?}", events.lock().unwrap());
+        assert!(!dump.contains("tok123"), "{dump}");
+        assert!(!dump.contains("secret-credential"), "{dump}");
+    }
+
+    /// A [`RemoteHttp`] whose `send` never resolves, for exercising the request-timeout branch
+    /// deterministically under a paused clock (no wall-clock wait).
+    struct PendingRemoteHttp;
+
+    impl RemoteHttp for PendingRemoteHttp {
+        fn send<'a>(
+            &'a self,
+            _request: HttpRequest,
+        ) -> adam_definitions::BoxFuture<'a, HttpResult<HttpResponse>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// `execution/session-callback-request.test.ts`: "logs timeout failures without exposing the
+    /// original error and preserves retry semantics".
+    #[tokio::test(start_paused = true)]
+    async fn logs_timeout_failures_without_exposing_the_original_error_and_preserves_retry_semantics()
+     {
+        let (_guard, events) = capture_logs();
+        let body = json!({ "kind": "session.completed", "taskId": "task-1" });
+
+        // Nothing else is runnable, so the paused clock auto-advances straight to the deadline.
+        let error = send_session_callback_request(&PendingRemoteHttp, URL, &body, true)
+            .await
+            .expect_err("the request times out");
+        assert!(error.to_string().contains("timed out"), "{error}");
+
+        let logged = failure_log(&events);
+        assert_eq!(logged.get("failure").map(String::as_str), Some("timeout"));
+        assert_eq!(logged.get("task_id").map(String::as_str), Some("task-1"));
+        assert_eq!(
+            logged.get("timeout_ms").map(String::as_str),
+            Some(SESSION_CALLBACK_TIMEOUT.as_millis().to_string()).as_deref()
+        );
+        let dump = format!("{:?}", events.lock().unwrap());
+        assert!(!dump.contains("tok123"), "{dump}");
     }
 
     #[tokio::test]

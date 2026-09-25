@@ -145,7 +145,9 @@ pub fn anonymous_auth() -> AuthFn {
 /// itself, never the forwarded identity it is vouching for.
 pub fn trust_only_router_deployment() -> adam_channel::forwarded_principal::TrustedForwarders {
     adam_channel::forwarded_principal::trusted_forwarders(
-        |forwarder: SessionAuthContext| async move { Ok(forwarder.principal_id == "router-deployment") },
+        |forwarder: SessionAuthContext, _assertion| async move {
+            Ok(forwarder.principal_id == "router-deployment")
+        },
     )
 }
 
@@ -217,6 +219,7 @@ mod tests {
             principal_type: "service".to_string(),
             subject: None,
         };
-        assert!(predicate(&forwarder).await.unwrap());
+        let assertion = adam_channel::forwarded_principal::ForwardedAssertion { principal: None };
+        assert!(predicate(&forwarder, &assertion).await.unwrap());
     }
 }

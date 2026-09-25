@@ -1,5 +1,13 @@
 //! `harness/tool-loop-generate-approval-resume.integration.test.ts`, ported 1:1 on the scripted
 //! model (eve drives the real AI SDK against `MockLanguageModelV4`).
+//!
+//! `harness/ai-sdk-approval-resume.integration.test.ts` is **adapted** (no dedicated adam port).
+//! Its one case, "streams a cross-invocation result and includes it in call-wide response
+//! messages", drives the raw AI SDK 7 `ToolLoopAgent` class directly (`agent.stream()`, a zod
+//! schema, `toModelOutput`) rather than anything under eve's own `#harness/*`; adam has no `ai`
+//! package dependency and no `ToolLoopAgent`. The equivalent approval-resume streaming contract
+//! for adam's own harness is this file's port of the sibling
+//! `tool-loop-generate-approval-resume.integration.test.ts`.
 
 use super::*;
 

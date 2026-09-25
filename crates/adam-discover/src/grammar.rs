@@ -47,6 +47,11 @@ pub const DISCOVER_INSTRUCTIONS_DIRECTORY_INVALID: &str = "discover/instructions
 pub const DISCOVER_CHANNEL_NAME_INVALID: &str = "discover/channel-name-invalid";
 pub const DISCOVER_HOOK_NAME_INVALID: &str = "discover/hook-name-invalid";
 pub const DISCOVER_INSTRUMENTATION_NAME_INVALID: &str = "discover/instrumentation-name-invalid";
+/// Emitted for a root-level `instrumentation.<ext>` file, the layout eve removed in favor of the
+/// `instrumentation/` directory (`internal/instrumentation-layout.ts`'s
+/// `findRemovedInstrumentationFile`).
+pub const DISCOVER_INSTRUMENTATION_REMOVED_SINGLE_FILE: &str =
+    "discover/instrumentation-removed-single-file";
 pub const DISCOVER_EXTENSION_NAME_INVALID: &str = "discover/extension-name-invalid";
 /// Shared diagnostic emitted when discovery ignores one unsupported directory.
 pub const DISCOVER_UNSUPPORTED_DIRECTORY: &str = "discover/unsupported-directory";
@@ -120,6 +125,7 @@ pub fn discover_instructions_source(
                 recursive: false,
                 markdown_lowerer: Some(&lower),
                 validate_segment: None,
+                skip_leaf_file_name: None,
                 unsupported_file_code: None,
                 unsupported_file_message: None,
                 unsupported_entry_code: None,
@@ -418,6 +424,21 @@ pub fn create_instrumentation_name_diagnostic(
         ),
         source_path,
     ))
+}
+
+/// Creates the diagnostic for a root-level `instrumentation.<ext>` file: the single-file layout
+/// eve removed in favor of one file per provider under `instrumentation/`
+/// (`internal/instrumentation-layout.ts`'s `findRemovedInstrumentationFile`).
+pub fn create_instrumentation_removed_single_file_diagnostic(
+    source_path: &str,
+) -> DiscoverDiagnostic {
+    create_discover_error_diagnostic(
+        DISCOVER_INSTRUMENTATION_REMOVED_SINGLE_FILE,
+        format!(
+            "Found removed instrumentation file \"{source_path}\". Move it into the \"instrumentation/\" directory as one file per provider."
+        ),
+        source_path,
+    )
 }
 
 /// Returns a diagnostic when an extension mount filename violates [`EXTENSION_SLUG_PATTERN`].

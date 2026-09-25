@@ -1,5 +1,6 @@
 //! Entries a scaffold may coexist with in an otherwise-empty target directory
-//! (eve `setup/scaffold/create-in-place.ts`).
+//! (eve `setup/scaffold/create-in-place.ts`, tests ported from
+//! `setup/scaffold/create-in-place.test.ts`).
 //!
 //! Unlike `crates/adam-extension/src/init.rs`'s trimmed copy of this list (which
 //! drops the Node-version-manager markers because `adam extension init` primes
@@ -108,5 +109,54 @@ mod tests {
             blocking_create_in_place_entries(&entries),
             vec!["mise.local.toml".to_string()]
         );
+    }
+
+    /// eve: "allows source-controlled development environment manifests
+    /// needed before init" (exact eve input array).
+    #[test]
+    fn allows_source_controlled_development_environment_manifests_needed_before_init() {
+        let entries = owned(&[
+            "mise.toml",
+            ".mise.toml",
+            "mise.lock",
+            ".mise.lock",
+            "mise.test.toml",
+            ".mise.ci.lock",
+            ".tool-versions",
+            ".nvmrc",
+            ".node-version",
+            ".prototools",
+            ".protolock",
+            "devbox.json",
+            "devbox.lock",
+            "flake.nix",
+            "flake.lock",
+            "devenv.nix",
+            "devenv.yaml",
+            "devenv.lock",
+        ]);
+        assert!(blocking_create_in_place_entries(&entries).is_empty());
+    }
+
+    /// eve: "blocks private configuration and scaffold conflicts" (exact eve
+    /// input array).
+    #[test]
+    fn blocks_private_configuration_and_scaffold_conflicts() {
+        let entries = owned(&[
+            "mise.local.toml",
+            ".mise.local.lock",
+            "mise.test.local.toml",
+            "devenv.local.nix",
+            "devenv.local.yaml",
+            ".envrc",
+            ".npmrc",
+            ".gitignore",
+            "package.json",
+            "pnpm-workspace.yaml",
+            "mise..toml",
+            "mise.test.json",
+            "misery.toml",
+        ]);
+        assert_eq!(blocking_create_in_place_entries(&entries), entries);
     }
 }

@@ -711,6 +711,8 @@ async fn task_child_inbox(
     Ok(JsonValue::Null)
 }
 
+/// eve `runtime/task-input-response-route.test.ts`: "resumes only the addressed child input
+/// batch" and "rejects generic workflow hook tokens".
 #[tokio::test]
 async fn an_answer_reaches_a_task_child_through_the_task_input_route() {
     use adam_channel::http::{ChannelRequest, ResponseBody};
@@ -808,6 +810,52 @@ async fn an_answer_reaches_a_task_child_through_the_task_input_route() {
     )
     .await;
     assert_eq!(refused.status, http::StatusCode::FORBIDDEN);
+}
+
+/// eve `runtime/task-input-response-route.test.ts`: "rejects messages and empty response
+/// batches"
+#[tokio::test]
+async fn rejects_messages_and_empty_response_batches() {
+    use adam_channel::http::ChannelRequest;
+    use adam_channel::routes::RouteHandlerArgs;
+
+    let engine = Engine::new(
+        Arc::new(MemoryStore::new()),
+        WorkflowRegistry::new(),
+        EngineConfig::for_deployment("build:test"),
+    );
+    let capability = adam_subagents::task_input_route::create_task_input_capability_token(
+        &format!("eve:eve:op:{TASK_CHILD_DIGEST}"),
+    )
+    .expect("capability");
+    let args = RouteHandlerArgs {
+        params: std::collections::BTreeMap::from([("token".to_string(), capability.clone())]),
+        ..route_args()
+    };
+    for body in [
+        serde_json::json!({ "message": "not allowed" }),
+        serde_json::json!({ "inputResponses": [] }),
+    ] {
+        let request = ChannelRequest {
+            body: serde_json::to_vec(&body).expect("body").into(),
+            ..ChannelRequest::new(
+                http::Method::POST,
+                url::Url::parse(&format!(
+                    "https://parent.example/eve/v1/task-input/{capability}"
+                ))
+                .expect("url"),
+            )
+        };
+        let response = adam_subagents::task_input_route::handle_task_input_response_request(
+            &engine, &request, &args,
+        )
+        .await;
+        assert_eq!(
+            response.status,
+            http::StatusCode::BAD_REQUEST,
+            "body={body}"
+        );
+    }
 }
 
 /// A `RouteHandlerArgs` with every host-supplied hook stubbed out; only `params` matters here.

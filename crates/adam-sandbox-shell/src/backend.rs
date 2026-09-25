@@ -13,8 +13,8 @@ use adam_definitions::sandbox::{
     InternalSandboxSession, SandboxBackend, SandboxBackendCreateInput, SandboxBackendHandle,
     SandboxBackendPrewarmInput, SandboxBackendPrewarmResult, SandboxBackendSessionState,
     SandboxBootstrapContext, SandboxDeleteOptions, SandboxNetworkPolicy, SandboxProcess,
-    SandboxRemovePathOptions, SandboxSession, SandboxSpawnOptions,
-    SandboxTemplateNotProvisionedError,
+    SandboxRemovePathOptions, SandboxSession, SandboxSessionStateIncompatibleError,
+    SandboxSpawnOptions, SandboxTemplateNotProvisionedError,
 };
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
 use adam_sandbox::local_template_prune::{
@@ -85,6 +85,20 @@ impl SandboxBackend for ShellBackend {
         input: SandboxBackendCreateInput,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
         Box::pin(async move {
+            if let Some(existing) = &input.existing_metadata {
+                // A metadata blob captured before this field existed has no `templateKey`, so
+                // `.get` returns `None` here; that only rejects a resume that now also supplies
+                // a template key, a narrow pre-existing-deployment edge case.
+                let existing_template_key = existing
+                    .get("templateKey")
+                    .and_then(serde_json::Value::as_str);
+                if existing_template_key != input.template_key.as_deref() {
+                    return Err(Box::new(SandboxSessionStateIncompatibleError {
+                        backend_name: BACKEND_NAME.to_string(),
+                    }) as BoxError);
+                }
+            }
+
             let root = scratch_root(&input.runtime_context.app_root);
             let session_dir = root.join("sessions").join(sanitize_key(&input.session_key));
 
@@ -114,6 +128,7 @@ impl SandboxBackend for ShellBackend {
                 session,
                 session_dir,
                 session_key: input.session_key,
+                template_key: input.template_key,
             }) as Box<dyn SandboxBackendHandle>)
         })
     }
@@ -205,6 +220,7 @@ struct ShellSandboxHandle {
     session: Arc<dyn SandboxSession>,
     session_dir: PathBuf,
     session_key: String,
+    template_key: Option<String>,
 }
 
 impl SandboxBackendHandle for ShellSandboxHandle {
@@ -225,6 +241,13 @@ impl SandboxBackendHandle for ShellSandboxHandle {
         metadata.insert(
             "sessionDir".to_string(),
             serde_json::Value::String(self.session_dir.display().to_string()),
+        );
+        metadata.insert(
+            "templateKey".to_string(),
+            match &self.template_key {
+                Some(key) => serde_json::Value::String(key.clone()),
+                None => serde_json::Value::Null,
+            },
         );
         let backend_name = BACKEND_NAME.to_string();
         let session_key = self.session_key.clone();

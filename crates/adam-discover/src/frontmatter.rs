@@ -212,6 +212,13 @@ mod tests {
         assert_eq!(error, "JavaScript frontmatter is not supported.");
     }
 
+    /// `internal/helpers/gray-matter.test.ts`: "detects a leading frontmatter delimiter".
+    #[test]
+    fn detects_a_leading_frontmatter_delimiter() {
+        assert!(has_frontmatter("---\ntitle: T\n---\n"));
+        assert!(!has_frontmatter("no frontmatter"));
+    }
+
     #[test]
     fn handles_crlf() {
         let file = parse_frontmatter("---\r\ncron: \"* * * * *\"\r\n---\r\nBody").unwrap();

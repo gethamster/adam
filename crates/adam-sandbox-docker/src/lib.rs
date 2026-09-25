@@ -40,3 +40,19 @@ pub use templates::{PruneDockerSandboxTemplatesInput, prune_docker_sandbox_templ
 pub fn docker(options: DockerSandboxCreateOptions) -> Arc<dyn SandboxBackend> {
     registration::build_docker_backend_with(options)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// eve: "construct provider implementations without probing or installing"
+    ///
+    /// `docker(opts)` is a plain synchronous function: it builds a `bollard` client (which does
+    /// no I/O until a request is made) and never awaits an availability probe, so this needs no
+    /// tokio runtime and no Docker daemon to succeed.
+    #[test]
+    fn constructs_without_probing_or_installing() {
+        let backend = docker(DockerSandboxCreateOptions::default());
+        assert_eq!(backend.name(), backend::BACKEND_NAME);
+    }
+}

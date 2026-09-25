@@ -173,7 +173,7 @@ fn build_ensure_input(
                 registry.sandbox.workspace_resource_root.clone(),
             ),
         };
-    let owns_sandbox = registry.sandbox.inheritance.is_none();
+    let owns_sandbox = resolve_owns_sandbox(&registry);
 
     let backend = resolve_sandbox_backend(definition.backend.as_ref())?;
     let plan = create_runtime_sandbox_template_plan(&definition, &workspace_resource_root)?;
@@ -236,6 +236,13 @@ fn build_ensure_input(
         before_templated_create,
         run_on_session_step: None,
     }))
+}
+
+/// Whether the active node owns its sandbox, as opposed to sharing a parent's
+/// (`context/providers/sandbox.ts`'s `ownsSandbox`, derived here from whether the compiled
+/// registry resolved a `parent.sandbox` inheritance for this node).
+fn resolve_owns_sandbox(registry: &RuntimeSandboxRegistry) -> bool {
+    registry.sandbox.inheritance.is_none()
 }
 
 /// The agent name eve stamps on sandbox tags (`resolveTagAgentName`).
@@ -401,8 +408,66 @@ pub fn clear_default_sandbox_backend_for_test() {
 #[cfg(test)]
 mod tests {
     use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+    use adam_runtime::sandbox_registry::{RuntimeRegisteredSandbox, RuntimeSandboxInheritance};
 
     use super::*;
+
+    fn sandbox_definition(inherits_parent: bool) -> ResolvedSandboxDefinition {
+        ResolvedSandboxDefinition {
+            backend: None,
+            bootstrap: None,
+            on_session: None,
+            description: None,
+            inherits_parent,
+            revalidation_key: None,
+            source_hash: None,
+            source: adam_definitions::source_ref::ModuleSourceRef::new("sandbox", "sandbox.ts"),
+        }
+    }
+
+    fn workspace_resource_root() -> CompiledWorkspaceResourceRoot {
+        CompiledWorkspaceResourceRoot {
+            content_hash: None,
+            logical_path: String::new(),
+            root_entries: Vec::new(),
+        }
+    }
+
+    /// `context/providers/sandbox.test.ts`: "passes the owning session identity to sandbox
+    /// access" — eve's non-subagent channel path resolves `ownsSandbox: true`. The full
+    /// `sandboxProvider.create` -> `ensureSandboxAccess` wiring for that flag is exercised end to
+    /// end by `a_parked_and_resumed_session_reattaches_the_same_sandbox_session_key` below (both
+    /// of its steps pass `owns_sandbox: true`); this isolates the registry-level computation
+    /// `build_ensure_input` derives it from.
+    #[test]
+    fn owns_the_sandbox_when_the_registry_has_no_inheritance() {
+        let registry = RuntimeSandboxRegistry {
+            sandbox: RuntimeRegisteredSandbox {
+                definition: sandbox_definition(false),
+                workspace_resource_root: workspace_resource_root(),
+                inheritance: None,
+            },
+        };
+        assert!(resolve_owns_sandbox(&registry));
+    }
+
+    /// `context/providers/sandbox.test.ts`: the self-delegation sharing case's counterpart —
+    /// a node that resolved a `parent.sandbox` inheritance does not own its sandbox.
+    #[test]
+    fn does_not_own_an_inherited_sandbox() {
+        let registry = RuntimeSandboxRegistry {
+            sandbox: RuntimeRegisteredSandbox {
+                definition: sandbox_definition(false),
+                workspace_resource_root: workspace_resource_root(),
+                inheritance: Some(RuntimeSandboxInheritance {
+                    definition: sandbox_definition(true),
+                    node_id: "__root__".to_string(),
+                    workspace_resource_root: workspace_resource_root(),
+                }),
+            },
+        };
+        assert!(!resolve_owns_sandbox(&registry));
+    }
 
     #[tokio::test]
     async fn install_and_read_the_process_wide_default_backend() {
@@ -616,8 +681,12 @@ mod tests {
     }
 
     fn sandbox_session_info() -> SandboxSessionInfo {
+        sandbox_session_info_for("sess-1")
+    }
+
+    fn sandbox_session_info_for(session_id: &str) -> SandboxSessionInfo {
         SandboxSessionInfo {
-            id: "sess-1".into(),
+            id: session_id.into(),
             auth: SessionAuth::default(),
             turn: SessionTurn {
                 id: "turn-1".into(),
@@ -723,6 +792,102 @@ mod tests {
                 .and_then(|metadata| metadata.get("container")),
             Some(&serde_json::json!("c-123")),
             "step 2 must reattach using the metadata step 1 captured, not open a fresh sandbox"
+        );
+    }
+
+    // --- reset releases the sandbox key, the next session's is genuinely distinct -------------
+    //
+    // Ports eve `execution/session-reset.integration.test.ts`'s "releases a parked continuation
+    // token and initializes a fresh sandbox": the half `session_runtime.rs`'s
+    // `reset_retires_the_session_and_its_address` does not cover — that the *next* session
+    // created for the same continuation token gets a distinct sandbox instance, not the retired
+    // session's. `session_runtime.rs`'s harness never reaches `SandboxProvider::create` (its
+    // compiled bundle's mock-model turn never calls a sandbox-using tool, and `SandboxProvider`
+    // is wired into the runtime only above this crate, in `adam/src/serve.rs`), so this drives
+    // `create_runtime_sandbox_keys` + `ensure_sandbox_access` directly instead, the same seam
+    // `a_parked_and_resumed_session_reattaches_the_same_sandbox_session_key` exercises above —
+    // the exact computation `SandboxProvider::create` performs from a durable session id on every
+    // step. A reset never carries the retired session's `sandbox_state` forward (there is no
+    // captured state to hand to the next session), so both sessions here open with nothing to
+    // reattach to; what this test proves is that they derive different keys and each opens its
+    // own backend session rather than colliding.
+    #[tokio::test]
+    async fn a_session_created_after_reset_gets_a_fresh_distinct_sandbox_from_the_prior_one() {
+        let runtime_session = get_active_runtime_session();
+        let source = RuntimeCompiledArtifactsSource::Bundled;
+        let plan = adam_runtime::sandbox_keys::RuntimeSandboxTemplatePlan::None;
+        fn keys_input<'a>(
+            source: &'a RuntimeCompiledArtifactsSource,
+            plan: &'a adam_runtime::sandbox_keys::RuntimeSandboxTemplatePlan,
+            session_id: &'a str,
+        ) -> CreateRuntimeSandboxKeysInput<'a> {
+            CreateRuntimeSandboxKeysInput {
+                backend_name: "fake-reset",
+                compiled_artifacts_source: source,
+                node_id: "__root__",
+                session_id,
+                source_id: "sandbox",
+                template_plan: plan,
+            }
+        }
+
+        let backend = Arc::new(RecordingFakeBackend {
+            seen_existing_metadata: Arc::new(parking_lot::Mutex::new(Vec::new())),
+        });
+
+        // The first session (eve's `first.runId`), released by a reset.
+        let keys_first =
+            create_runtime_sandbox_keys(&runtime_session, keys_input(&source, &plan, "first"));
+        let access_first = ensure_sandbox_access(EnsureSandboxAccessInput {
+            backend: backend.clone(),
+            template_key: keys_first.template_key.clone(),
+            session_key: keys_first.session_key.clone(),
+            app_root: "/app".into(),
+            owns_sandbox: true,
+            tags: None,
+            state: None,
+            on_session: None,
+            session: sandbox_session_info_for("first"),
+            on_template_missing: None,
+            before_templated_create: None,
+            run_on_session_step: None,
+        });
+        access_first.get().await.expect("first session opens");
+
+        // The session started for the same continuation token after the reset (eve's
+        // `second.runId`): a durably distinct session id with no persisted `sandbox_state`.
+        let keys_second =
+            create_runtime_sandbox_keys(&runtime_session, keys_input(&source, &plan, "second"));
+        assert_ne!(
+            keys_second.session_key, keys_first.session_key,
+            "the post-reset session must derive a distinct sandbox session key"
+        );
+        let access_second = ensure_sandbox_access(EnsureSandboxAccessInput {
+            backend: backend.clone(),
+            template_key: keys_second.template_key,
+            session_key: keys_second.session_key,
+            app_root: "/app".into(),
+            owns_sandbox: true,
+            tags: None,
+            state: None,
+            on_session: None,
+            session: sandbox_session_info_for("second"),
+            on_template_missing: None,
+            before_templated_create: None,
+            run_on_session_step: None,
+        });
+        access_second.get().await.expect("second session opens");
+
+        let calls = backend.seen_existing_metadata.lock();
+        assert_eq!(calls.len(), 2, "one create() call per session");
+        assert!(
+            calls[0].is_none(),
+            "the first session opens with nothing to reattach to"
+        );
+        assert!(
+            calls[1].is_none(),
+            "the post-reset session must open a fresh sandbox, not reattach to the first's: {:?}",
+            calls[1]
         );
     }
 }

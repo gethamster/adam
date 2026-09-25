@@ -2,6 +2,11 @@
 //! a recursive client call, exercising `call_child`'s use of `ADAM_LOCAL_BASE_URL` to discover
 //! the base URL of the server it is executing inside (`crates/adam-host/src/serve.rs` sets the
 //! env var at bind time; `crates/adam-evals/src/spawn.rs` sets it on the spawned target).
+//!
+//! Also ports `eve/test/scenarios/recursive-session-result.scenario.test.ts`'s only case,
+//! "returns a structured child result from a recursive HTTP session": same self-discovered-host
+//! recursive session-create, same assertion that the child turn settles as `"waiting"` with the
+//! structured answer in its result.
 
 use adam_evals::expect::SchemaIssue;
 use adam_evals::{EvalAssertions, EvalOutputAssertions, ToolCallMatchOptions};

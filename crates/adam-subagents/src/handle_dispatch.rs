@@ -404,4 +404,259 @@ mod tests {
         );
         assert!(is_agent_handle_action(&remote));
     }
+
+    // -- eve's `describe("claimed child delivery")` (`subagents/handle-dispatch.test.ts`) --
+
+    use crate::http::testing::FakeRemoteHttp;
+    use crate::test_support::RecordingRuntimes;
+    use adam_harness::handles::store::AgentIdentity;
+    use adam_runtime::subagent_registry::{RuntimeRegisteredSubagent, RuntimeSubagentRegistry};
+    use adam_runtime::types::ResolvedRuntimeDelegationNode;
+
+    fn research_action() -> RuntimeAgentDispatchRequest {
+        RuntimeAgentDispatchRequest::SubagentCall {
+            call_id: "update-call".into(),
+            description: "Research".into(),
+            input: json!({ "message": "Use Alice's updated requirements" })
+                .as_object()
+                .cloned()
+                .expect("object"),
+            name: "research".into(),
+            node_id: "subagents/research".into(),
+            subagent_name: "research".into(),
+        }
+    }
+
+    fn claimed_handle(address: AgentAddress) -> AgentHandle {
+        AgentHandle::Claimed {
+            identity: AgentIdentity {
+                id: "agent".into(),
+                name: "research".into(),
+                node_id: "subagents/research".into(),
+            },
+            operation_id: "original-operation".into(),
+            call_id: Some("original-call".into()),
+            address,
+            owner_id: "original-task".into(),
+        }
+    }
+
+    fn parent_session() -> HarnessSession {
+        HarnessSession {
+            continuation_token: "parent-token".into(),
+            session_id: "parent".into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn steers_without_replacing_the_active_turns_caller() {
+        let action = research_action();
+        let handle = claimed_handle(AgentAddress::Local {
+            session_id: "child".into(),
+            continuation_token: "child-token".into(),
+        });
+        let runtimes = RecordingRuntimes::new("unused", None);
+        let registry = RuntimeSubagentRegistry::default();
+        let http = FakeRemoteHttp::constant(200, "");
+
+        let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            activity_observer: None,
+            action: &action,
+            auth: None,
+            registry: &registry,
+            dynamic_remote_agent: None,
+            dynamic_credentials: None,
+            current_session: parent_session(),
+            handle: &handle,
+            reply: AgentReplyTarget::Steer,
+            local_runtime: runtimes.runtime.clone(),
+            http: &http,
+        })
+        .await;
+
+        assert!(matches!(outcome, DispatchOutcome::Called { .. }));
+        assert_eq!(
+            runtimes.runtime.sent.lock().unwrap().as_slice(),
+            [(
+                "child".to_string(),
+                SessionCommand::Send(SendCommand {
+                    auth: Some(None),
+                    caller: None,
+                    payload: adam_protocol::DeliverPayload {
+                        message: Some(adam_protocol::UserContent::Text(
+                            "Use Alice's updated requirements".into()
+                        )),
+                        output_schema: None,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn supplies_a_new_caller_when_continuing_an_idle_child() {
+        let action = research_action();
+        let handle = claimed_handle(AgentAddress::Local {
+            session_id: "child".into(),
+            continuation_token: "child-token".into(),
+        });
+        let runtimes = RecordingRuntimes::new("unused", None);
+        let registry = RuntimeSubagentRegistry::default();
+        let http = FakeRemoteHttp::constant(200, "");
+
+        dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            activity_observer: None,
+            action: &action,
+            auth: None,
+            registry: &registry,
+            dynamic_remote_agent: None,
+            dynamic_credentials: None,
+            current_session: parent_session(),
+            handle: &handle,
+            reply: AgentReplyTarget::Reply {
+                parent_token: "reply-token".into(),
+                task_id: Some("new-task".into()),
+            },
+            local_runtime: runtimes.runtime.clone(),
+            http: &http,
+        })
+        .await;
+
+        let sent = runtimes.runtime.sent.lock().unwrap();
+        let (_, command) = sent.first().expect("one send");
+        let SessionCommand::Send(SendCommand { caller, .. }) = command else {
+            panic!("expected a send command");
+        };
+        assert_eq!(
+            caller,
+            &Some(TurnCaller {
+                activity_observer: None,
+                call_id: "update-call".into(),
+                subagent_name: "research".into(),
+                task_id: Some("new-task".into()),
+                reply_to: TurnReplyTo::Hook {
+                    token: "reply-token".into(),
+                },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_a_missing_child_without_starting_a_replacement() {
+        let action = research_action();
+        let handle = claimed_handle(AgentAddress::Local {
+            session_id: "child".into(),
+            continuation_token: "child-token".into(),
+        });
+        let runtimes = RecordingRuntimes::new("unused", None);
+        runtimes
+            .runtime
+            .session_not_active
+            .lock()
+            .unwrap()
+            .insert("child".into());
+        let registry = RuntimeSubagentRegistry::default();
+        let http = FakeRemoteHttp::constant(200, "");
+
+        let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            activity_observer: None,
+            action: &action,
+            auth: None,
+            registry: &registry,
+            dynamic_remote_agent: None,
+            dynamic_credentials: None,
+            current_session: parent_session(),
+            handle: &handle,
+            reply: AgentReplyTarget::Steer,
+            local_runtime: runtimes.runtime.clone(),
+            http: &http,
+        })
+        .await;
+
+        assert!(matches!(
+            outcome,
+            DispatchOutcome::Error {
+                delivery_permanent: Some(true),
+                ..
+            }
+        ));
+        assert_eq!(runtimes.runtime.dispatched.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn steers_a_remote_child_without_replacing_its_callback() {
+        let action = RuntimeAgentDispatchRequest::RemoteAgentCall {
+            call_id: "update-call".into(),
+            description: "Research".into(),
+            input: json!({ "message": "Use Alice's updated requirements" })
+                .as_object()
+                .cloned()
+                .expect("object"),
+            name: "research".into(),
+            node_id: "subagents/research".into(),
+            remote_agent_name: "research".into(),
+        };
+        let handle = claimed_handle(AgentAddress::Remote {
+            session_id: "remote-child".into(),
+            url: "https://child.example".into(),
+            callback_base_url: "https://parent.example".into(),
+            credential_resolver: None,
+        });
+        let runtimes = RecordingRuntimes::new("unused", None);
+        let mut registry = RuntimeSubagentRegistry::default();
+        registry.subagents_by_node_id.insert(
+            "subagents/research".into(),
+            RuntimeRegisteredSubagent {
+                definition: ResolvedRuntimeDelegationNode::Remote(
+                    adam_runtime::types::ResolvedRuntimeRemoteAgentNode {
+                        name: "research".into(),
+                        node_id: "subagents/research".into(),
+                        description: "Research".into(),
+                        auth: None,
+                        forward_principal: false,
+                        headers: None,
+                        output_schema: None,
+                        path: "/eve/v1/session".into(),
+                        tool: None,
+                        url: "https://original.example".into(),
+                        source: adam_definitions::source_ref::ModuleSourceRef::new(
+                            "src",
+                            "agent/subagents/research",
+                        ),
+                    },
+                ),
+                prepared: None,
+            },
+        );
+        let http = FakeRemoteHttp::constant(200, r#"{"ok":true}"#);
+
+        let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            activity_observer: None,
+            action: &action,
+            auth: None,
+            registry: &registry,
+            dynamic_remote_agent: None,
+            dynamic_credentials: None,
+            current_session: parent_session(),
+            handle: &handle,
+            reply: AgentReplyTarget::Steer,
+            local_runtime: runtimes.runtime.clone(),
+            http: &http,
+        })
+        .await;
+
+        assert!(matches!(outcome, DispatchOutcome::Called { .. }));
+        assert!(runtimes.runtime.dispatched.lock().unwrap().is_empty());
+        let request = http.last_request().expect("one remote request");
+        assert_eq!(
+            request.url,
+            "https://child.example/eve/v1/session/remote-child"
+        );
+        let body = http.last_body().expect("json body");
+        assert_eq!(body["message"], json!("Use Alice's updated requirements"));
+        assert!(body.get("callback").is_none());
+    }
 }

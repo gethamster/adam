@@ -140,7 +140,7 @@ async fn preserves_origin_audience_and_ceiling_across_adapter_state_persistence(
     let calls = Arc::new(AtomicUsize::new(0));
     let input = trusting(router_caller()).trusted_forwarders(trusted_forwarders({
         let calls = calls.clone();
-        move |caller: SessionAuthContext| {
+        move |caller: SessionAuthContext, _assertion| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move { Ok(caller.principal_id == router_caller().principal_id) }
         }
@@ -312,7 +312,7 @@ async fn preserves_origin_audience_and_ceiling_across_adapter_state_persistence(
 async fn keeps_malformed_or_mixed_version_baggage_metadata_only() {
     for baggage in ["eve.audience=public;ceiling=i1", "eve.audience=public"] {
         let input = trusting(router_caller())
-            .trusted_forwarders(trusted_forwarders(|_| async { Ok(true) }));
+            .trusted_forwarders(trusted_forwarders(|_, _| async { Ok(true) }));
         let harness = Harness::new(input);
         let options = harness
             .create(
@@ -359,7 +359,7 @@ async fn keeps_malformed_or_mixed_version_baggage_metadata_only() {
 #[tokio::test]
 async fn ignores_a_ceiling_that_disagrees_with_unsampled_trace_flags() {
     let input =
-        trusting(router_caller()).trusted_forwarders(trusted_forwarders(|_| async { Ok(true) }));
+        trusting(router_caller()).trusted_forwarders(trusted_forwarders(|_, _| async { Ok(true) }));
     let harness = Harness::new(input);
     let options = harness
         .create(
@@ -393,7 +393,7 @@ async fn ignores_a_ceiling_that_disagrees_with_unsampled_trace_flags() {
 #[tokio::test]
 async fn ignores_public_audience_baggage_without_an_accepted_forwarded_principal() {
     let input =
-        trusting(router_caller()).trusted_forwarders(trusted_forwarders(|_| async { Ok(true) }));
+        trusting(router_caller()).trusted_forwarders(trusted_forwarders(|_, _| async { Ok(true) }));
     let harness = Harness::new(input);
     let options = harness
         .create(
@@ -424,7 +424,7 @@ async fn ignores_public_audience_baggage_without_an_accepted_forwarded_principal
 #[tokio::test]
 async fn resolves_the_transport_service_principal_and_fails_connect_without_forwarding() {
     let input =
-        trusting(router_caller()).trusted_forwarders(trusted_forwarders(|_| async { Ok(true) }));
+        trusting(router_caller()).trusted_forwarders(trusted_forwarders(|_, _| async { Ok(true) }));
     let harness = Harness::new(input);
     let options = harness
         .create(
@@ -458,7 +458,7 @@ async fn resolves_the_transport_service_principal_and_fails_connect_without_forw
 #[tokio::test]
 async fn ignores_forwarded_instrumentation_without_a_delegated_trace_parent() {
     let input =
-        trusting(router_caller()).trusted_forwarders(trusted_forwarders(|_| async { Ok(true) }));
+        trusting(router_caller()).trusted_forwarders(trusted_forwarders(|_, _| async { Ok(true) }));
     let harness = Harness::new(input);
     let options = harness
         .create(

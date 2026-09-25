@@ -42,6 +42,7 @@ use coordinator::{CandidateBuilder, DevSupervisor, WorkerLaunch};
 use runtime_artifacts::{ControlCommand, RuntimeArtifactsControl, SourceSuspension};
 
 use crate::bridge::{SetupBridge, TuiAttachOptions, TuiBridge};
+use crate::dev_environment::process_development_environment;
 use crate::project::{
     cargo_build_package, cargo_workspace_root, package_name, package_root, resolve_project,
 };
@@ -212,6 +213,14 @@ pub async fn run(
         anyhow::bail!("--input requires the interactive UI.");
     }
     if let Some(target) = remote_target {
+        // eve loads the app's development env files into its own process before attaching the
+        // TUI to a remote deployment (`cli/dev/run-remote.ts`); local mode never does this
+        // because the dev env files there only ever reach the spawned worker processes.
+        for (key, value) in process_development_environment(std::path::Path::new(root)) {
+            // SAFETY: this runs first thing on `dev`'s remote-URL path, before any other task on
+            // this process's runtime reads or writes the environment.
+            unsafe { std::env::set_var(key, value) };
+        }
         println!("{}", remote_target_line(&target.server_url));
         if mode == DevUiMode::Headless {
             println!("[dev] Interactive UI disabled because the current terminal is not a TTY.");

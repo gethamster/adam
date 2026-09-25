@@ -4,11 +4,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
+
 use crate::boxes::link_project::{LinkProjectDeps, LinkProjectOptions, link_project};
 use crate::boxes::resolve_provisioning::{
     ResolveProvisioningDeps, ResolveProvisioningOptions, TargetSelection, resolve_provisioning,
 };
 use crate::deploy::{DeployLink, DeployResolution, read_deploy_link};
+use crate::flows::login::LoginFlowResult;
 use crate::prompter::Prompter;
 use crate::runner::{RunResult, RunnerOptions, run_interactive};
 use crate::state::{ProvisioningMode, SetupState};
@@ -17,10 +20,22 @@ use crate::{SetupError, SetupResult};
 
 use super::in_project::{in_project_setup_state, prompter_sink};
 
+/// Obtains a credential before this flow starts prompting for a deploy
+/// target (eve `runLoginFlow({ allowLogin: false })`, called before
+/// `readProjectLink`).
+type RunLoginFlowFn = Arc<
+    dyn Fn(PathBuf, Arc<dyn Prompter>, Signal) -> BoxFuture<'static, SetupResult<LoginFlowResult>>
+        + Send
+        + Sync,
+>;
+
 /// Reads the flow needs, injected for tests.
 #[derive(Clone)]
 pub struct EnsureProjectDeps {
     pub read_project_link: Arc<dyn Fn(PathBuf) -> SetupResult<Option<DeployLink>> + Send + Sync>,
+    /// The default treats a credential as already resolvable, since this
+    /// flow is not itself wired to a login implementation.
+    pub run_login_flow: RunLoginFlowFn,
     pub resolve_provisioning: ResolveProvisioningDeps,
     pub link_project: LinkProjectDeps,
 }
@@ -35,6 +50,9 @@ impl Default for EnsureProjectDeps {
     fn default() -> Self {
         Self {
             read_project_link: Arc::new(|root: PathBuf| read_deploy_link(&root)),
+            run_login_flow: Arc::new(|_root, _prompter, _signal| {
+                Box::pin(async { Ok(LoginFlowResult::Already) })
+            }),
             resolve_provisioning: ResolveProvisioningDeps::default(),
             link_project: LinkProjectDeps::default(),
         }
@@ -75,6 +93,12 @@ pub async fn ensure_project(options: EnsureProjectOptions) -> SetupResult<Deploy
         signal,
         deps,
     } = options;
+
+    let login =
+        (deps.run_login_flow)(app_root.clone(), Arc::clone(&prompter), signal.clone()).await?;
+    if matches!(login, LoginFlowResult::Cancelled) {
+        return Err(SetupError::Cancelled);
+    }
 
     if let Some(existing) = (deps.read_project_link)(app_root.clone())? {
         return Ok(existing);
@@ -218,5 +242,71 @@ mod tests {
             error,
             SetupError::Cancelled | SetupError::Message(_) | SetupError::HeadlessPrompt(_)
         ));
+    }
+
+    /// eve (`setup/flows/ensure-vercel-project.test.ts`): "logs in before reusing an existing
+    /// project link".
+    #[tokio::test]
+    async fn logs_in_before_reusing_an_existing_project_link() {
+        let order: Arc<std::sync::Mutex<Vec<&'static str>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let login_order = Arc::clone(&order);
+        let login_roots: Arc<std::sync::Mutex<Vec<PathBuf>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let login_roots_recorded = Arc::clone(&login_roots);
+        let read_order = Arc::clone(&order);
+        let deps = EnsureProjectDeps {
+            read_project_link: Arc::new(move |_root| {
+                read_order.lock().expect("lock").push("read_project_link");
+                Ok(Some(link()))
+            }),
+            run_login_flow: Arc::new(move |root, _prompter, _signal| {
+                login_order.lock().expect("lock").push("run_login_flow");
+                login_roots_recorded.lock().expect("lock").push(root);
+                Box::pin(async { Ok(LoginFlowResult::LoggedIn) })
+            }),
+            ..EnsureProjectDeps::default()
+        };
+        let resolved = ensure_project(
+            EnsureProjectOptions::new("/project", Arc::new(HeadlessPrompter::stdout()))
+                .with_deps(deps),
+        )
+        .await
+        .expect("ensure");
+        assert_eq!(resolved.name, "agent");
+        assert_eq!(
+            order.lock().expect("lock").as_slice(),
+            ["run_login_flow", "read_project_link"]
+        );
+        assert_eq!(
+            login_roots.lock().expect("lock").as_slice(),
+            [PathBuf::from("/project")]
+        );
+    }
+
+    /// eve (`setup/flows/ensure-vercel-project.test.ts`): "cancels before project selection when
+    /// login is cancelled".
+    #[tokio::test]
+    async fn cancels_before_project_selection_when_login_is_cancelled() {
+        let read_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let read_called_recorder = Arc::clone(&read_called);
+        let deps = EnsureProjectDeps {
+            read_project_link: Arc::new(move |_root| {
+                read_called_recorder.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(None)
+            }),
+            run_login_flow: Arc::new(|_root, _prompter, _signal| {
+                Box::pin(async { Ok(LoginFlowResult::Cancelled) })
+            }),
+            ..EnsureProjectDeps::default()
+        };
+        let error = ensure_project(
+            EnsureProjectOptions::new("/project", Arc::new(HeadlessPrompter::stdout()))
+                .with_deps(deps),
+        )
+        .await
+        .expect_err("cancelled");
+        assert!(matches!(error, SetupError::Cancelled));
+        assert!(!read_called.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

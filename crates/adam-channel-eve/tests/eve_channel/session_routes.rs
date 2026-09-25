@@ -217,7 +217,7 @@ async fn accepts_trace_correlation_only_with_a_callback() {
         let forwarder_calls = Arc::new(AtomicUsize::new(0));
         let input = none_input().trusted_forwarders(trusted_forwarders({
             let forwarder_calls = forwarder_calls.clone();
-            move |_| {
+            move |_, _| {
                 forwarder_calls.fetch_add(1, Ordering::SeqCst);
                 async { Ok(false) }
             }
@@ -274,7 +274,7 @@ async fn promotes_remote_parent_lineage_only_from_a_trusted_forwarder() {
         let forwarder_calls = Arc::new(AtomicUsize::new(0));
         let input = none_input().trusted_forwarders(trusted_forwarders({
             let forwarder_calls = forwarder_calls.clone();
-            move |_| {
+            move |_, _| {
                 forwarder_calls.fetch_add(1, Ordering::SeqCst);
                 async move { Ok(trusted) }
             }

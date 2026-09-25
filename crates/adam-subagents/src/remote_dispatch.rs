@@ -479,6 +479,9 @@ pub async fn cancel_remote_agent_turn(
     remote: &ResolvedRuntimeRemoteAgentNode,
     session_id: &str,
     task_id: Option<&str>,
+    // Cancels every nonterminal background task owned by this child's session, mirroring the
+    // `tasks: true` guard on a local `CancelCommand` (`requestWorkflowTurnCancellation`).
+    tasks: Option<bool>,
     turn_id: Option<&str>,
     headers: Option<BTreeMap<String, String>>,
 ) -> RemoteDispatchResult<CancelTurnResult> {
@@ -495,11 +498,14 @@ pub async fn cancel_remote_agent_turn(
     )
     .map_err(RemoteDispatchError::message)?;
     let mut request = HttpRequest::post(url).with_headers(headers);
-    if turn_id.is_some() || task_id.is_some() {
+    if turn_id.is_some() || task_id.is_some() || tasks.is_some() {
         // eve's `JSON.stringify` drops an undefined guard; a `null` would reach the receiver.
         let mut guard = serde_json::Map::new();
         if let Some(task_id) = task_id {
             guard.insert("taskId".into(), task_id.into());
+        }
+        if let Some(tasks) = tasks {
+            guard.insert("tasks".into(), tasks.into());
         }
         if let Some(turn_id) = turn_id {
             guard.insert("turnId".into(), turn_id.into());
@@ -1120,7 +1126,7 @@ mod tests {
             json!({"ok": true, "sessionId": "child-1", "status": "accepted"}).to_string(),
         );
         assert_eq!(
-            cancel_remote_agent_turn(&http, &remote, "child-1", None, Some("turn-1"), None)
+            cancel_remote_agent_turn(&http, &remote, "child-1", None, None, Some("turn-1"), None)
                 .await
                 .expect("cancelled"),
             CancelTurnResult::Accepted {
@@ -1137,7 +1143,7 @@ mod tests {
             json!({"ok": true, "status": "no_active_turn"}).to_string(),
         );
         assert_eq!(
-            cancel_remote_agent_turn(&http, &remote, "child-1", None, None, None)
+            cancel_remote_agent_turn(&http, &remote, "child-1", None, None, None, None)
                 .await
                 .expect("cancelled"),
             CancelTurnResult::NoActiveTurn
@@ -1147,14 +1153,14 @@ mod tests {
             200,
             json!({"ok": true, "sessionId": "other", "status": "accepted"}).to_string(),
         );
-        let error = cancel_remote_agent_turn(&http, &remote, "child-1", None, None, None)
+        let error = cancel_remote_agent_turn(&http, &remote, "child-1", None, None, None, None)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("was invalid"));
         assert!(!is_retryable_remote_agent_cancel_error(&error));
 
         let http = FakeRemoteHttp::constant(503, "");
-        let error = cancel_remote_agent_turn(&http, &remote, "child-1", None, None, None)
+        let error = cancel_remote_agent_turn(&http, &remote, "child-1", None, None, None, None)
             .await
             .unwrap_err();
         assert!(is_retryable_remote_agent_cancel_error(&error));
@@ -1672,13 +1678,13 @@ mod tests {
         ]);
         let remote = eve_remote("https://remote.example.com", Some(vec!["first", "second"]));
         assert_eq!(
-            cancel_remote_agent_turn(&http, &remote, "remote/session id", None, None, None)
+            cancel_remote_agent_turn(&http, &remote, "remote/session id", None, None, None, None)
                 .await
                 .expect("cancelled"),
             CancelTurnResult::NoActiveTurn
         );
         assert_eq!(
-            cancel_remote_agent_turn(&http, &remote, "remote/session id", None, None, None)
+            cancel_remote_agent_turn(&http, &remote, "remote/session id", None, None, None, None)
                 .await
                 .expect("cancelled"),
             CancelTurnResult::Accepted {
@@ -1717,9 +1723,17 @@ mod tests {
             json!({ "ok": true, "sessionId": "child-1", "status": "accepted" }).to_string(),
         );
         let remote = eve_remote("https://remote.example.com", None);
-        cancel_remote_agent_turn(&http, &remote, "child-1", None, Some("turn_child_7"), None)
-            .await
-            .expect("cancelled");
+        cancel_remote_agent_turn(
+            &http,
+            &remote,
+            "child-1",
+            None,
+            None,
+            Some("turn_child_7"),
+            None,
+        )
+        .await
+        .expect("cancelled");
         let request = http.last_request().expect("request");
         assert_eq!(
             request.url,
@@ -1729,6 +1743,25 @@ mod tests {
             request.body.as_deref(),
             Some(r#"{"turnId":"turn_child_7"}"#)
         );
+    }
+
+    /// eve: "forwards cancellation of a yielded child's background tasks".
+    #[tokio::test]
+    async fn forwards_cancellation_of_a_yielded_childs_background_tasks() {
+        let http = FakeRemoteHttp::constant(
+            202,
+            json!({ "ok": true, "sessionId": "child-1", "status": "accepted" }).to_string(),
+        );
+        let remote = eve_remote("https://remote.example.com", None);
+        cancel_remote_agent_turn(&http, &remote, "child-1", None, Some(true), None, None)
+            .await
+            .expect("cancelled");
+        let request = http.last_request().expect("request");
+        assert_eq!(
+            request.url,
+            "https://remote.example.com/eve/v1/session/child-1/cancel"
+        );
+        assert_eq!(request.body.as_deref(), Some(r#"{"tasks":true}"#));
     }
 
     /// eve: "preserves a prefixed remote base path on cancel-turn requests".
@@ -1741,7 +1774,7 @@ mod tests {
         );
         let remote = eve_remote("https://remote.example.com/eve/researcher/", None);
         assert_eq!(
-            cancel_remote_agent_turn(&http, &remote, "remote/session id", None, None, None)
+            cancel_remote_agent_turn(&http, &remote, "remote/session id", None, None, None, None)
                 .await
                 .expect("cancelled"),
             CancelTurnResult::Accepted {
@@ -1762,9 +1795,10 @@ mod tests {
             json!({ "ok": true, "sessionId": "another-session", "status": "accepted" }).to_string(),
         );
         let remote = eve_remote("https://remote.example.com", None);
-        let error = cancel_remote_agent_turn(&http, &remote, "remote-session", None, None, None)
-            .await
-            .expect_err("rejected");
+        let error =
+            cancel_remote_agent_turn(&http, &remote, "remote-session", None, None, None, None)
+                .await
+                .expect_err("rejected");
         assert!(!is_retryable_remote_agent_cancel_error(&error));
     }
 
@@ -1776,11 +1810,11 @@ mod tests {
         let http = sequence(vec![(503, JsonValue::Null), (404, JsonValue::Null)]);
         let remote = eve_remote("https://remote.example.com", None);
         let transient =
-            cancel_remote_agent_turn(&http, &remote, "remote-session", None, None, None)
+            cancel_remote_agent_turn(&http, &remote, "remote-session", None, None, None, None)
                 .await
                 .expect_err("503");
         let permanent =
-            cancel_remote_agent_turn(&http, &remote, "remote-session", None, None, None)
+            cancel_remote_agent_turn(&http, &remote, "remote-session", None, None, None, None)
                 .await
                 .expect_err("404");
         assert!(is_retryable_remote_agent_cancel_error(&transient));

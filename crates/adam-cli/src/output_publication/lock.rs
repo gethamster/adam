@@ -7,6 +7,11 @@
 //! `release.yml`'s macOS/Linux matrix), so this port calls [`Fs::rename`] directly with no retry;
 //! no case in `output-publication.integration.test.ts` exercises the Windows-only retry path, so
 //! this does not affect test parity.
+//!
+//! Adapted (`shared/rename-with-retry.test.ts`, all Windows-only retry behavior with no adam
+//! counterpart): "retries a transient EPERM failure", "retries a transient EACCES failure",
+//! "retries a transient EBUSY failure", "gives up after bounded retries", "does not retry a
+//! permanent rename failure".
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

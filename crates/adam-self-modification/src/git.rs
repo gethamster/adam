@@ -348,6 +348,33 @@ mod tests {
         assert_eq!(allow["codeload.github.com"], allow["github.com"]);
     }
 
+    /// (`shared/git.test.ts`) "uses a clean GitHub remote and brokers credentials only at the
+    /// firewall".
+    #[test]
+    fn uses_a_clean_github_remote_and_brokers_credentials_only_at_the_firewall() {
+        assert_eq!(
+            github_remote_url("vercel", "eve"),
+            "https://github.com/vercel/eve.git"
+        );
+        let policy = github_git_broker_network_policy("secret");
+        let SandboxNetworkPolicy::Allow { allow } = policy else {
+            panic!("expected an allow-list policy");
+        };
+        let authorization = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("x-access-token:secret")
+        );
+        let expected_rule = vec![DomainRule {
+            transform: Some(vec![HeaderTransform {
+                headers: BTreeMap::from([("Authorization".to_string(), authorization)]),
+            }]),
+        }];
+        assert_eq!(allow.len(), 3);
+        assert_eq!(allow["*"], Vec::new());
+        assert_eq!(allow["codeload.github.com"], expected_rule);
+        assert_eq!(allow["github.com"], expected_rule);
+    }
+
     #[tokio::test]
     async fn restores_the_baseline_policy_after_success_and_failure() {
         let sandbox = FakeSandbox::new(|_| ok(""));

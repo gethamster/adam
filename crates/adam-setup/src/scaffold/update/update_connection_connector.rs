@@ -1,6 +1,8 @@
 //! Patches the adam-oauth broker connector recorded in a scaffolded
 //! connection module (eve
-//! `setup/scaffold/update/update-connection-connector.ts`).
+//! `setup/scaffold/update/update-connection-connector.ts`,
+//! tests ported from
+//! `setup/scaffold/update/update-connection-connector.integration.test.ts`).
 //!
 //! eve rewrites the Vercel Connect connector UID inside a generated
 //! `auth: connect("…")` call once the connector is created. adam's
@@ -70,6 +72,9 @@ pub async fn update_connection_connector_name(
 mod tests {
     use super::*;
 
+    /// eve: "rewrites the connector UID literal in a connect() call" /
+    /// "rewrites the connector UID in the connect object form" (adam's
+    /// struct-field form is the analogous primary pattern).
     #[tokio::test]
     async fn patches_the_struct_field_form() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -88,6 +93,8 @@ mod tests {
         assert!(text.contains("connector: \"linear\""));
     }
 
+    /// eve: "rewrites the connector UID literal in a connect() call" (the
+    /// function-call fallback pattern).
     #[tokio::test]
     async fn patches_the_function_call_form() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -103,6 +110,7 @@ mod tests {
         assert_eq!(text, "auth: connect(\"linear\"),");
     }
 
+    /// eve: "returns patched: false when the file is missing".
     #[tokio::test]
     async fn returns_false_for_a_missing_file() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -112,6 +120,7 @@ mod tests {
         assert!(!patched);
     }
 
+    /// eve: "returns patched: false when there is no connect() call".
     #[tokio::test]
     async fn returns_false_when_no_pattern_matches() {
         let dir = tempfile::tempdir().expect("tempdir");

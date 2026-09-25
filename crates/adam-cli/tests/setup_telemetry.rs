@@ -5,6 +5,21 @@
 //! `EVE_TELEMETRY_DEBUG=1` prints the batch the run would deliver to stderr, which is how these
 //! tests observe it. `HOME` points at a scratch directory so the telemetry preference and
 //! identity never touch the real user configuration.
+//!
+//! Also ports the command-level cases of eve `cli/commands/extension-init.integration.test.ts`
+//! that have no seam for a dependency-injected fake in adam's single-binary CLI (see
+//! `adam-extension/src/init.rs`'s module doc): "scaffolds an extension package and prints next
+//! steps without starting eve dev" and "scaffolds an extension for a coding agent with a named
+//! target" (`scaffolds_an_extension_package_and_prints_next_steps_without_starting_adam_dev`,
+//! which exercises both, since adam's coding-agent gate only applies with no target), and "hands
+//! a coding agent the extension setup guide when the target is omitted"
+//! (`hands_a_coding_agent_the_extension_setup_guide_when_the_target_is_omitted`). The remaining
+//! two eve cases are ported elsewhere: "rejects an existing project with package.json" by
+//! `adam-extension/src/init.rs`'s `refuses_to_scaffold_into_a_non_empty_directory`, and "honors
+//! EVE_INIT_PACKAGE_SPEC for the dev dependency while keeping a wildcard peer" — adam's
+//! `ADAM_LOCAL_PATH`/`--adam-path` is the equivalent override, exercised by
+//! `adam_path_scaffolds_path_dependencies_and_files_end_with_a_newline` and
+//! `published_dependencies_by_default`.
 #![allow(clippy::disallowed_methods)]
 
 use std::path::Path;
@@ -147,6 +162,67 @@ fn records_an_invalid_model_refusal_as_a_resolve_target_error() {
         "{setup:?}"
     );
     assert!(setup.contains(&pair("setup_terminal_result", "error")));
+}
+
+/// Ports eve `cli/commands/extension-init.integration.test.ts`'s "scaffolds an extension package
+/// and prints next steps without starting eve dev" and "scaffolds an extension for a coding agent
+/// with a named target": adam's `runExtensionInitCommand` equivalent only branches on a
+/// coding-agent launch when the target is omitted (see the sibling
+/// `hands_a_coding_agent_the_extension_setup_guide_when_the_target_is_omitted` test), so both eve
+/// cases exercise the same ordinary scaffold path here — with and without a coding-agent marker
+/// in the child environment.
+#[test]
+fn scaffolds_an_extension_package_and_prints_next_steps_without_starting_adam_dev() {
+    for coding_agent in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let mut command = adam(parent.path(), home.path());
+        command
+            .args(["extension", "init", "my-crm", "--adam-path"])
+            .arg(CHECKOUT);
+        if coding_agent {
+            command.env("CLAUDECODE", "1");
+        }
+        let output = command.output().expect("run adam");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("created extension at"), "{stdout}");
+        assert!(stdout.contains("What we set up:"), "{stdout}");
+        assert!(stdout.contains("extension/extension.rs"), "{stdout}");
+        assert!(stdout.contains("adam extension build"), "{stdout}");
+        assert!(stdout.contains("agent/extensions/my-crm.rs"), "{stdout}");
+        assert!(!stdout.contains("adam dev"), "{stdout}");
+        assert!(parent.path().join("my-crm/extension/extension.rs").exists());
+    }
+}
+
+/// Ports eve `cli/commands/extension-init.integration.test.ts`'s "hands a coding agent the
+/// extension setup guide when the target is omitted": a coding-agent launch with no target name
+/// prints the setup guide instead of scaffolding anything.
+#[test]
+fn hands_a_coding_agent_the_extension_setup_guide_when_the_target_is_omitted() {
+    let home = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let output = adam(parent.path(), home.path())
+        .args(["extension", "init"])
+        .env("CLAUDECODE", "1")
+        .output()
+        .expect("run adam");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("adam extension init <name>"), "{stdout}");
+    assert!(stdout.contains("does not start `adam dev`"), "{stdout}");
+    assert!(stdout.contains("adam extension build"), "{stdout}");
+    let entries: Vec<_> = std::fs::read_dir(parent.path()).unwrap().collect();
+    assert!(entries.is_empty(), "{entries:?}");
 }
 
 #[test]

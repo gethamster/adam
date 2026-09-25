@@ -70,6 +70,21 @@ fn io_with(catalogs: &[(&str, Value)]) -> FakeIo {
     io
 }
 
+/// eve `cli/application-command.test.ts`: "resolves the application root before running the
+/// action". eve wraps `registry add/list/search/view` in `applicationCommand`, whose `preAction`
+/// hook resolves the application root before the command body runs; adam has no such wrapper
+/// (see `cli/agent-command.test.ts`'s row for the same architectural collapse), so every registry
+/// command inlines `resolve_project(root)?` first instead. Proven here: a root with no adam
+/// project fails on project resolution, never reaching the registry-fetching logic (which would
+/// otherwise fail differently, e.g. by attempting a network fetch).
+#[tokio::test]
+async fn resolves_the_application_root_before_running_the_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let error = registry_list(&root, None, false).await.unwrap_err();
+    assert!(error.to_string().contains("Could not resolve"), "{error}");
+}
+
 #[test]
 fn normalizes_the_explicit_development_official_registry_override() {
     assert_eq!(

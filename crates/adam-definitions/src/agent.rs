@@ -1,5 +1,5 @@
 //! Agent configuration (`shared/agent-definition.ts`, `public/definitions/agent.ts`,
-//! `shared/default-agent-model.ts`, `shared/model-helper.ts`).
+//! `shared/default-agent-model.ts`, `shared/model-helper.ts`, `shared/chatgpt-model.ts`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -791,6 +791,20 @@ mod tests {
         assert_eq!(parse_model_helper("openai/gpt-5.6"), None);
         assert_eq!(parse_model_helper("anthropic-api/a/b"), None);
         assert_eq!(parse_model_helper("anthropic-api/ "), None);
+    }
+
+    /// eve `shared/chatgpt-model.test.ts`: "parses only a bare OpenAI id after the setup
+    /// prefix". `parseChatGptModelSelection` is a `chatgpt`-only specialization of
+    /// `parseModelHelper`, ported here as `parse_model_helper` filtered to
+    /// `ModelHelper::Chatgpt`.
+    #[test]
+    fn parses_only_a_bare_openai_id_after_the_setup_prefix() {
+        assert_eq!(
+            parse_model_helper("chatgpt/gpt-5.6-sol"),
+            Some((ModelHelper::Chatgpt, "gpt-5.6-sol"))
+        );
+        assert_eq!(parse_model_helper("chatgpt/not/a-bare-slug"), None);
+        assert_eq!(parse_model_helper("chatgpt/"), None);
     }
 
     #[test]

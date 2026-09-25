@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, anyhow};
 
+use crate::dev_environment::process_development_environment;
 use crate::project::{
     cargo_build_package_with, cargo_workspace_root, custom_profile_defined, package_name,
     resolve_project,
@@ -194,8 +195,13 @@ pub fn run(root: &str, options: EvalOptions) -> anyhow::Result<i32> {
         args.push("--verbose".into());
     }
 
+    // eve `eval`: load the development env files before resolving the target, same as `build`
+    // and `dev` do, so a remote `--url` run still sees them.
+    let environment = process_development_environment(app_root);
+
     let status = Command::new(&executable)
         .args(&args)
+        .envs(environment)
         .env("ADAM_EVAL_AGENT_PROFILE", agent_profile)
         .current_dir(app_root)
         .stdin(Stdio::inherit())

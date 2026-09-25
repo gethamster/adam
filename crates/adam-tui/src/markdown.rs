@@ -1206,6 +1206,11 @@ mod tests {
 
     // -- headings -------------------------------------------------------------------------
 
+    /// Adapted from eve's "uses level-specific heading styles without a leading glyph": eve
+    /// asserts the literal ANSI escape string `renderMarkdown` produces for each heading depth.
+    /// adam has no raw-ANSI representation to assert against (see the module doc: every row is
+    /// a [`Line`] of styled [`Span`]s), so this checks the same per-depth bold/underline/dim
+    /// table against the `Style` the renderer actually applies.
     #[test]
     fn heading_styles_match_eves_per_depth_table() {
         let theme = Theme::new();
@@ -1291,6 +1296,11 @@ mod tests {
 
     // -- links and images ---------------------------------------------------------------------
 
+    /// Adapted from eve's "renders links and images as OSC-8 underlined labels" (link half): eve
+    /// asserts the literal OSC-8 escape sequence around the label. adam represents an underlined
+    /// hyperlink as a [`Span`] with [`Modifier::UNDERLINED`] instead of a raw escape (see the
+    /// module doc), so this checks the same underline-on-safe-URL / plain-on-unsafe-URL
+    /// distinction against the `Style`.
     #[test]
     fn links_render_underlined_and_reject_unsafe_urls() {
         let theme = Theme::new();
@@ -1317,6 +1327,10 @@ mod tests {
         );
     }
 
+    /// Adapted from eve's "renders links and images as OSC-8 underlined labels" (image half): eve
+    /// asserts the literal OSC-8 escape sequence around the `▧ label` text. adam represents the
+    /// same underlined-label-with-glyph as styled [`Span`]s (see the module doc), so this checks
+    /// the glyph label and preceding-word nbsp join against the rendered plain text.
     #[test]
     fn images_get_a_glyph_label_and_join_the_preceding_word_with_nbsp() {
         let rows = render_markdown(
