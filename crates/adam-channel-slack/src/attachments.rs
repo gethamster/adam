@@ -184,11 +184,20 @@ pub fn build_slack_turn_message(text: &str, file_parts: Vec<UserContentPart>) ->
 /// rewritten to this base (path and query are preserved) before the GET fires. This lets tests
 /// point the actual HTTP call at a plain-HTTP `wiremock` server while the security-relevant
 /// origin check still runs against the real Slack hostname. Production callers pass `None`.
+///
+/// `file_base_url` is production configuration (`SlackTransportOptions.apiBaseUrl`/
+/// `fileBaseUrl`, resolved by the caller): a second way for a URL to authorize a bot-token
+/// download, alongside the hard-coded Slack hosts (`isConfiguredSlackFileUrl`, ORed with
+/// [`is_slack_file_url`]). eve threads a caller-supplied `fetch` confined to that base's origin so
+/// a stand-in transport never receives traffic for another host; adam has one `client` for every
+/// download regardless of which check matched, so there is nothing to confine — `file_base_url`
+/// only widens which URLs are authorized, never which transport serves them.
 pub fn create_slack_fetch_file(
     bot_token: Option<SlackBotToken>,
     client: reqwest::Client,
     env: SharedEnv,
     base_url_override: Option<String>,
+    file_base_url: Option<String>,
 ) -> impl Fn(
     String,
     Option<FetchFileContext>,
@@ -201,8 +210,11 @@ pub fn create_slack_fetch_file(
         let client = client.clone();
         let env = env.clone();
         let base_url_override = base_url_override.clone();
+        let file_base_url = file_base_url.clone();
         Box::pin(async move {
-            if !is_slack_file_url(&url) {
+            if !is_slack_file_url(&url)
+                && !is_configured_slack_file_url(file_base_url.as_deref(), &url)
+            {
                 return Ok(None);
             }
             let installation_team_id = context
@@ -271,6 +283,25 @@ pub fn is_slack_file_url(url: &str) -> bool {
     }
     (host == "enterprise.slack.com" || host.ends_with(".enterprise.slack.com"))
         && parsed.path().starts_with("/files/")
+}
+
+/// `isConfiguredSlackFileUrl`: true when a configured file base (`SlackTransportOptions`'s
+/// `fileBaseUrl`, falling back to `apiBaseUrl`) serves `url`, authorizing a bot-token download the
+/// same way a real Slack host does. The match is at a path boundary, so an `apiBaseUrl` of
+/// `https://slack.com/api/` authorizes downloads under that path alone — it does not widen
+/// authorization to every `https://slack.com/...` URL, nor (regardless of whether the configured
+/// base carries a trailing slash, which eve's `slackBaseHref` normalizes but adam does not) to an
+/// unrelated sibling path that merely shares the base as a string prefix, such as `.../tenant-42`
+/// authorizing `.../tenant-42-other/secret.png`. `None` (no file base configured) never matches.
+pub fn is_configured_slack_file_url(file_base_url: Option<&str>, url: &str) -> bool {
+    let Some(base) = file_base_url else {
+        return false;
+    };
+    let base = base.strip_suffix('/').unwrap_or(base);
+    match url.strip_prefix(base) {
+        Some(rest) => rest.is_empty() || rest.starts_with('/'),
+        None => false,
+    }
 }
 
 /// Rewrites `url`'s scheme+authority to `base`, preserving path and query. Used only by
