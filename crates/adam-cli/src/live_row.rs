@@ -46,6 +46,7 @@ const SYNC_END: &str = "\x1b[?2026l";
 const CLEAR_TO_END: &str = "\x1b[0J";
 
 /// One transient live row (`CliLiveRow`).
+#[derive(Clone)]
 pub struct LiveRow {
     inner: Arc<Mutex<Inner>>,
 }

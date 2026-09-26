@@ -123,9 +123,15 @@ async fn run_dev(
         ..DevOptions::default()
     };
     let setup = adam_cli::bridge::PlainTerminalSetupBridge::default();
-    let code = adam_cli::dev::run(&root.display().to_string(), options, &setup, &tui)
-        .await
-        .expect("adam dev runs");
+    let code = adam_cli::dev::run(
+        &root.display().to_string(),
+        options,
+        &setup,
+        &tui,
+        &adam_cli::dev::RealLocalServerLauncher,
+    )
+    .await
+    .expect("adam dev runs");
     assert_eq!(code, 0);
     let server_url = tui.server_url.lock().clone().expect("the TUI attached");
     assert!(

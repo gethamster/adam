@@ -1314,7 +1314,7 @@ impl<'a> StepExecution<'a> {
                             model_id: String::new(),
                             sequence: emission_state.sequence,
                             step_index: emission_state.step_index,
-                            turn_id: emission_state.turn_id.clone(),
+                            turn_id: active_turn_id(&emission_state),
                         }),
                         messages: projected_messages.clone(),
                     })
@@ -2753,7 +2753,7 @@ fn build_disabled_tool_note(tool_names: &[String]) -> String {
     )
 }
 
-const EMPTY_RESPONSE_NUDGE: &str = "Your previous reply was empty and was not delivered. Answer now from the tool results above; do not re-run tools or mention this notice.";
+const EMPTY_RESPONSE_NUDGE: &str = "Your previous reply was empty and was not delivered. Continue the current user request. Reuse completed results when they satisfy the request. If existing results are stale or insufficient, use the appropriate read tools to get fresh results. Do not repeat writes or other side effects that already completed. Do not mention this notice.";
 
 fn build_empty_response_nudge(empty_delivery_enabled: bool) -> String {
     if !empty_delivery_enabled {

@@ -697,6 +697,7 @@ fn main() {
     });
     let setup_bridge: Box<dyn SetupBridge> = Box::new(AdamSetupBridge::default());
     let tui_bridge: Box<dyn TuiBridge> = Box::new(AdamTuiBridge::default());
+    let dev_launcher = dev::RealLocalServerLauncher;
 
     let outcome = match cli.command {
         None => {
@@ -713,6 +714,7 @@ fn main() {
                     },
                     setup_bridge.as_ref(),
                     tui_bridge.as_ref(),
+                    &dev_launcher,
                 ))
             } else {
                 init::run(init::InitOptions {
@@ -801,9 +803,11 @@ fn main() {
                 logs,
                 worker_env: Vec::new(),
                 non_interactive_terminal: !adam_cli::link::has_interactive_terminal(),
+                boot_row_output: None,
             },
             setup_bridge.as_ref(),
             tui_bridge.as_ref(),
+            &dev_launcher,
         )),
         Some(Command::Build { agent, release }) => build::run(&root, release, agent.as_deref()),
         Some(Command::Deploy {

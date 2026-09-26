@@ -213,6 +213,8 @@ mod tests {
             );
         }
 
+        /// Ports eve's "rejects non-JSON-serializable execute output at the tool boundary"
+        /// (harness/tools.test.ts).
         #[test]
         fn names_the_boundary_and_the_call_in_a_serialization_error() {
             // The Rust harness takes an already-parsed `JsonValue`, so the only way a value
@@ -227,6 +229,26 @@ mod tests {
                 error.to_string(),
                 "Tool \"timestamp\" call \"call_timestamp\" returned a non-JSON-serializable \
                  result. Expected a JSON-serializable value."
+            );
+        }
+
+        /// Ports eve's "rejects non-JSON-serializable toModelOutput JSON values"
+        /// (harness/tools.test.ts).
+        #[test]
+        fn names_the_boundary_and_the_call_in_a_serialization_error_for_to_model_output() {
+            // Same boundary-identity guarantee as the execute-output case above, but for the
+            // `ToModelOutput` boundary, whose error wording says "model output" instead of
+            // "result".
+            let error = ToolOutputSerializationError::new(
+                ToolOutputSerializationBoundary::ToModelOutput,
+                Some("call_timestamp"),
+                "timestamp",
+                Some("Expected a JSON-serializable value.".into()),
+            );
+            assert_eq!(
+                error.to_string(),
+                "Tool \"timestamp\" call \"call_timestamp\" returned a non-JSON-serializable \
+                 model output. Expected a JSON-serializable value."
             );
         }
     }

@@ -912,7 +912,7 @@ async fn declines_with_the_same_cancellation_when_the_prompt_was_proxied_to_a_ta
 }
 
 #[tokio::test]
-async fn fails_a_zero_budget_task_instead_of_raising_a_continuation_that_cannot_grant_tokens() {
+async fn fails_a_zero_budget_session_instead_of_raising_a_continuation_that_cannot_grant_tokens() {
     let collector = EventCollector::new();
     let model = hello_model();
     let mut cfg = scripted_config(RunMode::Task, HarnessToolMap::new(), &model, &collector);

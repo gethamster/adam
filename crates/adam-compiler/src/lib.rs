@@ -25,6 +25,7 @@ pub mod framework_sources;
 pub mod host_inventory;
 pub mod loader;
 pub mod manifest;
+pub mod map_concurrent;
 pub mod model_catalog;
 pub mod module_lifecycle;
 pub mod module_map;

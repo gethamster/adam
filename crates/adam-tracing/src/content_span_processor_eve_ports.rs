@@ -1,11 +1,18 @@
 //! 1:1 ports of eve's `tracing/content-span-processor.test.ts` ("contentFilteringProcessor").
 //!
-//! Not ported, per the module docs: the JS `Proxy` facade cases (`onStart` redaction, one facade
-//! reused from `onStart` through `onEnd`, SDK methods bound to the original span, a frozen
-//! facade) have no counterpart because the Rust SDK hands `on_end` an owned `SpanData` and
-//! `on_start` a live span shared by every processor. Decisions that combine `emit` and `redact`,
-//! or `replace` without a value, are unrepresentable in the typed decision enums, and adam's
-//! processors have no `releaseConversation` passthrough.
+//! Not ported, per the module docs — the Rust SDK hands `on_end` an owned `SpanData` and
+//! `on_start` a live span shared by every processor, so none of eve's JS `Proxy`-facade cases have
+//! a counterpart:
+//! - "redacts initial attributes before onStart without exposing the original"
+//! - "reuses and refreshes one facade from onStart through onEnd"
+//! - "keeps SDK methods bound to the original span"
+//! - "continues refreshing after a processor freezes the facade"
+//!
+//! Also not ported:
+//! - "drops the span when one decision combines emission and redaction": the combined
+//!   emit-and-redact decision is unrepresentable in the typed `SpanExportDecision` enum.
+//! - "preserves local trace session release through the wrapper": adam's `SpanProcessor` has no
+//!   `releaseConversation` passthrough to forward.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
