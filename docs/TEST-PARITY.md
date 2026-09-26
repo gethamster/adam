@@ -791,9 +791,9 @@ row's `eve-only` cell is set.
 | `protocol/clear-session.test.ts` | 2 | `adam-protocol/src/command_results.rs` | 0 | 0 | ported | hand-checked: consolidated in `command_results.rs` `maintenance_responses_accept_both_outcomes_and_require_a_session_id` |
 | `protocol/compact-session.test.ts` | 2 | `adam-protocol/src/command_results.rs` | 0 | 0 | ported | hand-checked: same shared `SessionMaintenanceResponse` test as clear-session |
 | `protocol/event-dedupe.test.ts` | 4 | `adam-protocol/src/event_dedupe.rs` | 3 | 0 | ported | hand-checked: the no-envelope case is folded into `admits_events_written_before_ids_existed_or_without_an_envelope` |
-| `protocol/event-id.test.ts` | 3 | `adam-protocol/src/event_id.rs` | 2 | 0 | ported | hand-checked: `prefixes_a_ulid` asserts `is_event_id` on a minted id |
+| `protocol/event-id.test.ts` | 3 | `adam-protocol/src/event_id.rs` | 3 | 0 | complete | hand-checked: "accepts ids this module mints" is folded into `prefixes_a_ulid`, which asserts `is_event_id` on the minted id |
 | `protocol/message.test.ts` | 31 | `adam-protocol/src/message.rs`, `adam-protocol/src/message_version.rs` | 31 | 0 | complete | hand-checked: every case is asserted; simple event builders are consolidated in `simple_events_serialize_with_their_type`, v24/v25 normalization in `message_version.rs`, authorization and denied-action cases in `builds_authorization_events_with_optional_fields` and `normalizes_failed_action_results_onto_the_event_payload`, message.received projections in `projects_message_received_parts` |
-| `protocol/traceparent.test.ts` | 9 | `adam-protocol/src/traceparent.rs` | 8 | 0 | ported | hand-checked: the transport-identity case is the last assertion of `ignores_unusable_state` |
+| `protocol/traceparent.test.ts` | 9 | `adam-protocol/src/traceparent.rs` | 9 | 0 | complete | hand-checked: "requires the transport trace identity" is folded into `ignores_unusable_state`'s last assertion |
 
 ### eve/public
 
