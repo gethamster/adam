@@ -13,7 +13,7 @@ use adam_channel::http::{
 };
 use adam_channel::route_context::{
     AgentInfoRouteResponse, RemoteAgentStreamHeadersInput, RemoteAgentStreamHeadersResolver,
-    RouteSessionCreator, RouteSessionInput,
+    RouteInvocationRuns, RouteSessionCreator, RouteSessionInput,
 };
 use adam_channel::routes::{
     RouteDefinition, RouteHandlerArgs, delete, get, head, patch, post, put,
@@ -116,6 +116,48 @@ fn failure(
     let error_id = uuid::Uuid::new_v4().to_string();
     tracing::error!(error_id, session_id = ?session_id, error = %error, "{what}");
     json_error_with_id(StatusCode::INTERNAL_SERVER_ERROR, message, error_id)
+}
+
+/// Ownership is independent of on_message dispatch auth and forwarded payload claims.
+async fn require_session_owner(
+    input: &EveChannelInput,
+    args: &RouteHandlerArgs,
+    session_id: &str,
+    caller: &SessionAuthContext,
+) -> Result<(), ChannelResponse> {
+    if !input.enforce_session_ownership {
+        return Ok(());
+    }
+    let denied = || no_store(json_error(StatusCode::FORBIDDEN, "Session access denied."));
+    if caller.principal_type == "anonymous" || caller.principal_id.is_empty() {
+        return Err(denied());
+    }
+    let unavailable = || {
+        no_store(json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Session ownership verification is unavailable.",
+        ))
+    };
+    let Some(runs) = args.extensions.get::<RouteInvocationRuns>() else {
+        return Err(unavailable());
+    };
+    let run = match runs.0.get(session_id).await {
+        Ok(run) => run,
+        Err(adam_channel::invocation::InvocationRunError::Other(error)) => {
+            tracing::error!(error = %error, "session ownership lookup failed");
+            return Err(unavailable());
+        }
+        Err(_) => return Err(denied()),
+    };
+    let owner = adam_channel::invocation::invocation_owner_key(Some(caller));
+    if run
+        .attributes
+        .get(adam_channel::invocation::SESSION_OWNER_ATTRIBUTE)
+        != Some(&owner)
+    {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 fn accepted_response(session_id: &str, delivery_id: Option<&str>) -> ChannelResponse {
@@ -324,6 +366,7 @@ async fn create_session_route(
     if let Some(token) = &operation_token
         && let Some(owner) = (args.resolve_session)(token).await?
     {
+        try_response!(require_session_owner(&input, &args, &owner.id, &auth_result).await);
         return Ok(accepted_response(&owner.id, None));
     }
 
@@ -453,6 +496,7 @@ async fn session_message_route(
 ) -> Result<ChannelResponse, BoxError> {
     let auth_result = try_response!(authenticate(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
+    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
     let payload = try_response!(parse_json_request(&request));
     let forwarded = try_response!(
         resolve_forwarded_principal(ResolveForwardedPrincipalInput {
@@ -551,8 +595,9 @@ async fn cancel_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    try_response!(authenticate(&request, &input.auth).await?);
+    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
+    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
     let body = try_response!(parse_cancel_turn_body(&request));
     let result = match (args.attach_session)(&session_id)
         .cancel(CancelCommand {
@@ -587,8 +632,9 @@ async fn compact_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    try_response!(authenticate(&request, &input.auth).await?);
+    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
+    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
     try_response!(parse_session_control_body(&request));
     let result = match (args.attach_session)(&session_id).compact().await {
         Ok(result) => result,
@@ -609,8 +655,9 @@ async fn clear_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    try_response!(authenticate(&request, &input.auth).await?);
+    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
+    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
     try_response!(parse_session_control_body(&request));
     let result = match (args.attach_session)(&session_id).clear().await {
         Ok(result) => result,
@@ -639,8 +686,9 @@ async fn reset_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    try_response!(authenticate(&request, &input.auth).await?);
+    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
+    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
     let reason = try_response!(parse_reset_body(&request));
     let result: ResetSessionResult = match (args.attach_session)(&session_id).reset(reason).await {
         Ok(result) => result,
@@ -664,8 +712,9 @@ async fn stream_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    try_response!(authenticate(&request, &input.auth).await?);
+    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
+    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
     let session = (args.attach_session)(&session_id);
     Ok(create_session_stream_response(&request, &session).await)
 }
@@ -675,7 +724,7 @@ async fn subagent_stream_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    try_response!(authenticate(&request, &input.auth).await?);
+    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
     let (Some(parent_session_id), Some(call_id), Some(child_session_id)) = (
         args.params.get("parentSessionId").filter(|v| !v.is_empty()),
         args.params.get("callId").filter(|v| !v.is_empty()),
@@ -686,6 +735,7 @@ async fn subagent_stream_route(
             "Missing subagent stream coordinates.",
         ));
     };
+    try_response!(require_session_owner(&input, &args, parent_session_id, &auth_result).await);
     let start_index = try_response!(parse_start_index(&request));
     let include_tail_index = parse_include_tail_index(&request);
     let child_stream_path =

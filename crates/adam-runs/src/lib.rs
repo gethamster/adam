@@ -2,6 +2,7 @@
 //! project grants; no request body is trusted to name its own actor.
 
 pub mod auth;
+pub mod browser_auth;
 pub mod horde;
 pub mod http;
 pub mod reconcile;

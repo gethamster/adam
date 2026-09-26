@@ -34,6 +34,21 @@ use crate::session_inbox::resume::{
     wait_for_run_settled,
 };
 
+/// Captured only at creation, before on_message's dispatch identity can become session auth.
+fn session_owner_attributes(
+    audience_auth: &Option<Option<adam_protocol::SessionAuthContext>>,
+) -> std::collections::BTreeMap<String, EveAttributeValue> {
+    match audience_auth.as_ref().and_then(Option::as_ref) {
+        Some(auth) if auth.principal_type != "anonymous" && !auth.principal_id.is_empty() => {
+            std::collections::BTreeMap::from([(
+                adam_channel::invocation::SESSION_OWNER_ATTRIBUTE.to_string(),
+                EveAttributeValue::Text(adam_channel::invocation::invocation_owner_key(Some(auth))),
+            )])
+        }
+        _ => Default::default(),
+    }
+}
+
 /// How long a root session's activity collector lives when the session itself has no deadline
 /// (`DEFAULT_ACTIVITY_COLLECTOR_RETENTION_MS`).
 pub const DEFAULT_ACTIVITY_COLLECTOR_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -229,6 +244,9 @@ impl SessionRuntime {
                     .into_iter()
                     .map(|(key, value)| (key, EveAttributeValue::Text(value))),
             );
+        }
+        if input.external_invocation.is_none() {
+            attributes.extend(session_owner_attributes(&input.audience_auth));
         }
         let attributes = adam_runtime::attributes::normalize_eve_attributes(&attributes);
         let task_id = input
@@ -529,6 +547,39 @@ mod invocation_attribute_tests {
     use adam_channel::runtime::ExternalInvocation;
     use adam_protocol::SessionAuthContext;
     use adam_runtime::attributes::{EveAttributeValue, normalize_eve_attributes};
+
+    #[test]
+    fn ordinary_session_owner_uses_route_identity_before_dispatch_auth() {
+        let caller = SessionAuthContext {
+            attributes: Default::default(),
+            authenticator: "google-oidc".into(),
+            issuer: Some("https://accounts.google.com".into()),
+            principal_type: "user".into(),
+            principal_id: "owner".into(),
+            subject: Some("owner".into()),
+        };
+        let mut input = adam_channel::route_context::RouteSessionInput {
+            audience_auth: Some(Some(caller.clone())),
+            auth: Some(SessionAuthContext {
+                principal_id: "dispatch".into(),
+                ..caller.clone()
+            }),
+            ..Default::default()
+        };
+        let attributes = super::session_owner_attributes(&input.audience_auth);
+        let normalized = normalize_eve_attributes(&attributes);
+        assert_eq!(
+            normalized[adam_channel::invocation::SESSION_OWNER_ATTRIBUTE],
+            invocation_owner_key(Some(&caller))
+        );
+        input.auth = None;
+        assert_eq!(
+            super::session_owner_attributes(&input.audience_auth),
+            attributes
+        );
+        input.audience_auth = None;
+        assert!(super::session_owner_attributes(&input.audience_auth).is_empty());
+    }
 
     /// eve `workflow-execution.test.ts` "preserves principal ownership through workflow
     /// attribute normalization": the normalization half (the runtime tier's
