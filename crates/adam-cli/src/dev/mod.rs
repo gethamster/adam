@@ -26,6 +26,7 @@ pub mod classify;
 pub mod clock;
 pub mod coordinator;
 pub mod debounce;
+pub mod diagnostic_dump;
 pub mod diagnostics;
 pub mod model_auth;
 pub mod output;
