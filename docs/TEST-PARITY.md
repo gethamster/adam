@@ -96,7 +96,7 @@ row's `eve-only` cell is set.
 |---|---:|---|---:|---:|---|---|
 | `eve-buzz-acp-adapter/src/buzz-context.test.ts` | 7 | `adam-acp-buzz/src/buzz_context.rs` | 7 | 0 | complete |  |
 | `eve-buzz-acp-adapter/src/environment.test.ts` | 4 | `adam-acp-buzz/src/environment.rs` | 4 | 0 | complete |  |
-| `eve-buzz-acp-adapter/src/eve-target.test.ts` | 4 | `adam-acp-buzz/src/target.rs` | 2 | 0 | ported | this branch: "reads deployed runtime information" ported as `reads_deployed_runtime_information`, against a new pure `target_info_from_agent` extracted from `read_remote_target_info`; 2 of 4 cases adapted (excluded from the ratio, matching the `cli/commands/agent-instructions.test.ts` precedent): "explains Vercel Deployment Protection redirects", "sends configured Vercel authentication headers" — adam is self-hosted with no Vercel Deployment Protection product |
+| `eve-buzz-acp-adapter/src/eve-target.test.ts` | 4 | `adam-acp-buzz/src/target.rs` | 2 | 2 | complete | matched: "reads deployed runtime information" as `reads_deployed_runtime_information` (against a pure `target_info_from_agent` extracted from `read_remote_target_info`), "reads local CLI information" as `reads_local_cli_information`; eve-only: "explains Vercel Deployment Protection redirects", "sends configured Vercel authentication headers" — adam is self-hosted with no Vercel Deployment Protection product |
 | `eve-buzz-acp-adapter/src/harness.test.ts` | 3 | `adam-acp-buzz/src/harness.rs` | 3 | 0 | complete |  |
 | `eve-buzz-acp-adapter/src/install-flow.test.ts` | 4 | `adam-acp-buzz/src/install_flow.rs` | 4 | 0 | complete |  |
 | `eve-buzz-acp-adapter/src/model.test.ts` | 2 | `adam-acp-buzz/src/model.rs` | 2 | 0 | complete |  |
