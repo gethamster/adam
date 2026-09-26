@@ -414,6 +414,46 @@ async fn does_not_offer_conditional_delivery_on_a_scheduled_retry_with_an_output
     assert_retry_nudge(&reissue_tail(&model), false);
 }
 
+/// eve: "permits fresh reads in the empty-response retry instruction". The nudge is one static
+/// message covering both concerns (fresh reads, no repeat writes); this checks the read half and
+/// that it no longer reads as an outright ban on every tool call, as adam's older wording did.
+#[tokio::test]
+async fn permits_fresh_reads_in_the_empty_response_retry_instruction() {
+    let model = run_empty_then_success(
+        context_with(|_| {}),
+        RunMode::Conversation,
+        test_session(),
+        "Read the report again and tell me how many rows it has now.",
+    )
+    .await;
+    let content = reissue_tail(&model)["content"].to_string();
+    assert!(
+        content.contains("use the appropriate read tools to get fresh results"),
+        "{content}"
+    );
+    assert!(
+        !content.to_lowercase().contains("do not re-run tools"),
+        "{content}"
+    );
+}
+
+/// eve: "warns the model not to repeat a completed write".
+#[tokio::test]
+async fn warns_the_model_not_to_repeat_a_completed_write() {
+    let model = run_empty_then_success(
+        context_with(|_| {}),
+        RunMode::Conversation,
+        test_session(),
+        "Update the report.",
+    )
+    .await;
+    let content = reissue_tail(&model)["content"].to_string();
+    assert!(
+        content.contains("Do not repeat writes or other side effects that already completed"),
+        "{content}"
+    );
+}
+
 /// The stream closes after metadata without any output (`NoOutputGeneratedError`).
 fn no_output_stream() -> Vec<ModelStreamPart> {
     vec![ModelStreamPart::StreamStart {

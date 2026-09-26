@@ -301,12 +301,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// eve: "preserves absence and valid decisions". Also covers the `"drop"` action and a
+    /// second `"record"` shape as extra coverage beyond eve's suite.
     #[test]
-    fn reads_decisions_and_fails_closed() {
+    fn preserves_absence_and_valid_decisions() {
         assert_eq!(read_instrumentation_decision(None), None);
         assert_eq!(
-            read_instrumentation_decision(Some(&json!(null))),
-            Some(DROP_INSTRUMENTATION)
+            read_instrumentation_decision(Some(&json!({
+                "action": "record",
+                "recordInputs": false,
+                "recordOutputs": true,
+            }))),
+            Some(InstrumentationDecision::Record {
+                record_inputs: false,
+                record_outputs: true
+            })
         );
         assert_eq!(
             read_instrumentation_decision(Some(&json!({"action": "drop"}))),
@@ -321,10 +330,23 @@ mod tests {
                 record_outputs: false
             })
         );
-        assert_eq!(
-            read_instrumentation_decision(Some(&json!({"action": "record"}))),
-            Some(DROP_INSTRUMENTATION)
-        );
+    }
+
+    /// eve: "fails malformed durable state closed as drop" (`it.each` over eve's exact
+    /// malformed-input triplet).
+    #[test]
+    fn fails_malformed_durable_state_closed_as_drop() {
+        for value in [
+            json!(null),
+            json!({"action": "record", "recordInputs": "yes", "recordOutputs": true}),
+            json!({"action": "unknown"}),
+        ] {
+            assert_eq!(
+                read_instrumentation_decision(Some(&value)),
+                Some(DROP_INSTRUMENTATION),
+                "{value}"
+            );
+        }
     }
 
     /// Extra coverage beyond eve's suite: `resolve_forwarded_trace_seed`'s fallback-policy

@@ -162,6 +162,11 @@ impl LanguageModel for CodexModel {
 #[cfg(test)]
 mod tests {
     //! Port of `public/models/openai/chatgpt/transport.test.ts` against the Codex model.
+    //!
+    //! Not ported: "does not replay a Request body after 401" (adam always builds requests from
+    //! owned JSON bytes and resends them on 401; it has no fetch-API `Request`-object input mode
+    //! whose body is a once-readable stream, which is what eve's `isReplayable` check guards
+    //! against).
 
     use std::sync::atomic::{AtomicUsize, Ordering};
 

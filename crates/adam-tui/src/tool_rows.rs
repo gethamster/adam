@@ -17,6 +17,15 @@
 //! `Deref`. Optional booleans (`expanded?: boolean`, `keepDetailWhenDone?: boolean`) stay
 //! `Option<bool>` there, so a three-state `undefined`/`false`/`true` field compares the same way
 //! eve does (`=== true`, `!== true`) instead of collapsing `undefined` and `false` together.
+//!
+//! `cli/dev/tui/blocks.test.ts`'s `renderTool`-exercising cases port below, end-to-end through
+//! [`render_tool`], name-matched to their eve titles: "summarizes a completed tool with a result
+//! line", "swaps in the past-tense title once the call settles", "bolds only the leading verb of
+//! a tool header", "shows the shared square pulse while a tool runs", "renders a coalesced tool
+//! presentation as a railed item region", "caps a coalesced batch's item list behind an elision
+//! line", "renders a coalesced failed batch as an aligned per-item summary table", "keeps a
+//! write's railed content visible after the call settles", "renders a write diff with
+//! marker-aligned added and removed rows", and "drops non-write detail once the call settles".
 
 use ratatui::text::{Line, Span};
 
@@ -442,9 +451,50 @@ fn line_plain_text(line: &Line<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocks::{BlockKind, render_block_lines};
+    use crate::theme::{CreateThemeOptions, create_theme};
 
     fn plain_theme() -> Theme {
         Theme::plain()
+    }
+
+    /// eve's default test theme: no ANSI color, but Unicode glyphs (`createTheme({ color: false,
+    /// unicode: true })`) — distinct from [`plain_theme`], which is also ASCII.
+    fn theme() -> Theme {
+        create_theme(CreateThemeOptions {
+            color: false,
+            unicode: true,
+        })
+    }
+
+    fn colored_theme() -> Theme {
+        Theme::new()
+    }
+
+    fn ctx() -> RenderBlockContext<'static> {
+        RenderBlockContext {
+            activity_pulse: "▪",
+            render_markdown: None,
+            previous: None,
+        }
+    }
+
+    fn tool_block(configure: impl FnOnce(&mut DisplayBlock)) -> DisplayBlock {
+        let mut block = DisplayBlock {
+            kind: BlockKind::Tool,
+            ..Default::default()
+        };
+        configure(&mut block);
+        block
+    }
+
+    /// Renders through the top-level `render_block_lines` entry point (matching eve's `render`
+    /// test helper), returning plain strings.
+    fn render(block: &DisplayBlock, width: usize, theme: &Theme) -> Vec<String> {
+        render_block_lines(block, width, theme, &ctx())
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect()
     }
 
     #[test]
@@ -626,5 +676,271 @@ mod tests {
         let theme = plain_theme();
         let line = error_detail_line("permission denied", 40, &theme);
         assert_eq!(line_plain_text(&line), "   ` permission denied");
+    }
+
+    /// eve's "summarizes a completed tool with a result line".
+    #[test]
+    fn summarizes_a_completed_tool_with_a_result_line() {
+        let theme = theme();
+        let block = tool_block(|b| {
+            b.title = Some("get_weather".into());
+            b.subtitle = Some("city=\"SF\"".into());
+            b.status = Some(ToolStatus::Done);
+            b.result = Some("73°F".into());
+        });
+        let lines = render(&block, 60, &theme);
+        assert_eq!(lines[0], "  ▪ get_weather  city=\"SF\"");
+        assert_eq!(lines[1], "   → 73°F");
+    }
+
+    /// eve's "bolds only the leading verb of a tool header", adapted to this crate's styled-span
+    /// convention (see `keeps_per_item_status_markers_monochrome_in_a_mixed_command_result` in
+    /// `blocks.rs`)
+    /// instead of asserting literal ANSI escapes.
+    #[test]
+    fn bolds_only_the_leading_verb_of_a_tool_header() {
+        let theme = colored_theme();
+        let block = tool_block(|b| {
+            b.title = Some("Ran find /workspace -maxdepth 3".into());
+            b.status = Some(ToolStatus::Done);
+        });
+        let lines = render_block_lines(&block, 80, &theme, &ctx());
+        let spans = &lines[0].spans;
+        let verb = spans
+            .iter()
+            .find(|span| span.content.as_ref() == "Ran")
+            .expect("bold verb span");
+        assert_eq!(verb.style, theme.colors.bold);
+        let argument = spans
+            .iter()
+            .find(|span| span.content.as_ref() == " find /workspace -maxdepth 3")
+            .expect("dim argument span");
+        assert_eq!(argument.style, theme.colors.dim);
+    }
+
+    /// eve's "shows the shared square pulse while a tool runs".
+    #[test]
+    fn shows_the_shared_square_pulse_while_a_tool_runs() {
+        let theme = theme();
+        let block = tool_block(|b| {
+            b.title = Some("search".into());
+            b.status = Some(ToolStatus::Running);
+            b.live = Some(true);
+        });
+        let lines = render(&block, 60, &theme);
+        assert_eq!(lines[0], "  ▪ search");
+    }
+
+    /// eve's "swaps in the past-tense title once the call settles".
+    #[test]
+    fn swaps_in_the_past_tense_title_once_the_call_settles() {
+        let theme = theme();
+        let running = tool_block(|b| {
+            b.title = Some("Fetch https://one.example".into());
+            b.done_title = Some("Fetched https://one.example".into());
+            b.status = Some(ToolStatus::Running);
+        });
+        assert_eq!(
+            render(&running, 60, &theme)[0],
+            "  ▪ Fetch https://one.example"
+        );
+
+        let done = tool_block(|b| {
+            b.title = Some("Fetch https://one.example".into());
+            b.done_title = Some("Fetched https://one.example".into());
+            b.status = Some(ToolStatus::Done);
+        });
+        assert_eq!(
+            render(&done, 60, &theme),
+            vec!["  ▪ Fetched https://one.example"]
+        );
+    }
+
+    /// eve's "renders a coalesced tool presentation as a railed item region".
+    #[test]
+    fn renders_a_coalesced_tool_presentation_as_a_railed_item_region() {
+        let theme = theme();
+        let block = tool_block(|b| {
+            b.title = Some("Fetch 2 URLs".into());
+            b.status = Some(ToolStatus::Running);
+            b.tool_group_items = Some(vec![
+                ToolGroupItem {
+                    text: "https://two.example".into(),
+                    result: None,
+                },
+                ToolGroupItem {
+                    text: "https://one.example".into(),
+                    result: None,
+                },
+            ]);
+        });
+        assert_eq!(
+            render(&block, 60, &theme),
+            vec![
+                "  ▪ Fetch 2 URLs",
+                "  │ https://two.example",
+                "  │ https://one.example",
+                "  └",
+            ]
+        );
+    }
+
+    /// eve's "caps a coalesced batch's item list behind an elision line".
+    #[test]
+    fn caps_a_coalesced_batchs_item_list_behind_an_elision_line() {
+        let theme = theme();
+        let items: Vec<ToolGroupItem> = (1..=30)
+            .map(|index| ToolGroupItem {
+                text: format!("https://example.com/{index}"),
+                result: None,
+            })
+            .collect();
+        let block = tool_block(|b| {
+            b.title = Some("Fetch 30 URLs".into());
+            b.status = Some(ToolStatus::Running);
+            b.tool_group_items = Some(items);
+        });
+        let lines = render(&block, 60, &theme);
+        assert_eq!(lines.len(), 1 + MAX_VISIBLE_TOOL_GROUP_ITEMS + 2);
+        assert_eq!(lines[1], "  │ https://example.com/1");
+        assert_eq!(
+            lines[MAX_VISIBLE_TOOL_GROUP_ITEMS],
+            format!("  │ https://example.com/{MAX_VISIBLE_TOOL_GROUP_ITEMS}")
+        );
+        assert_eq!(lines[lines.len() - 2], "  │ … (25 more)");
+        assert_eq!(lines[lines.len() - 1], "  └");
+    }
+
+    /// eve's "renders a coalesced failed batch as an aligned per-item summary table".
+    #[test]
+    fn renders_a_coalesced_failed_batch_as_an_aligned_per_item_summary_table() {
+        let theme = theme();
+        let block = tool_block(|b| {
+            b.title = Some("Fetch 2 URLs".into());
+            b.status = Some(ToolStatus::Error);
+            b.tool_group_items = Some(vec![
+                ToolGroupItem {
+                    text: "https://one.example".into(),
+                    result: Some("status 403".into()),
+                },
+                ToolGroupItem {
+                    text: "https://two.example/nested".into(),
+                    result: Some("status 429".into()),
+                },
+            ]);
+        });
+        assert_eq!(
+            render(&block, 60, &theme),
+            vec![
+                "  ⨯ Fetch 2 URLs",
+                "  │ https://one.example        status 403",
+                "  │ https://two.example/nested status 429",
+                "  └",
+            ]
+        );
+    }
+
+    /// eve's "keeps a write's railed content visible after the call settles".
+    #[test]
+    fn keeps_a_writes_railed_content_visible_after_the_call_settles() {
+        let theme = theme();
+        let block = tool_block(|b| {
+            b.title = Some("Write ~/app/package.json".into());
+            b.done_title = Some("Wrote ~/app/package.json".into());
+            b.status = Some(ToolStatus::Done);
+            b.detail_lines = Some(vec![
+                ToolDetailLine {
+                    text: "{".into(),
+                    kind: None,
+                },
+                ToolDetailLine {
+                    text: "  \"name\": \"app\"".into(),
+                    kind: None,
+                },
+                ToolDetailLine {
+                    text: "}".into(),
+                    kind: None,
+                },
+            ]);
+            b.keep_detail_when_done = Some(true);
+        });
+        assert_eq!(
+            render(&block, 60, &theme),
+            vec![
+                "  ▪ Wrote ~/app/package.json",
+                "  │ {",
+                "  │   \"name\": \"app\"",
+                "  │ }",
+                "  └",
+            ]
+        );
+    }
+
+    /// eve's "renders a write diff with marker-aligned added and removed rows".
+    #[test]
+    fn renders_a_write_diff_with_marker_aligned_added_and_removed_rows() {
+        let theme = theme();
+        let block = tool_block(|b| {
+            b.title = Some("Write ~/app/package.json".into());
+            b.done_title = Some("Wrote ~/app/package.json".into());
+            b.status = Some(ToolStatus::Done);
+            b.detail_lines = Some(vec![
+                ToolDetailLine {
+                    text: "  \"dev\": \"eve dev\",".into(),
+                    kind: None,
+                },
+                ToolDetailLine {
+                    text: "  \"typecheck\": \"eve build && tsc\"".into(),
+                    kind: Some(ToolDetailLineKind::Added),
+                },
+                ToolDetailLine {
+                    text: "  \"zod\": \"^5.6.0\"".into(),
+                    kind: Some(ToolDetailLineKind::Removed),
+                },
+                ToolDetailLine {
+                    text: String::new(),
+                    kind: Some(ToolDetailLineKind::Gap),
+                },
+                ToolDetailLine {
+                    text: "  }".into(),
+                    kind: None,
+                },
+            ]);
+            b.keep_detail_when_done = Some(true);
+        });
+        assert_eq!(
+            render(&block, 60, &theme),
+            vec![
+                "  ▪ Wrote ~/app/package.json",
+                "  │    \"dev\": \"eve dev\",",
+                "  │+   \"typecheck\": \"eve build && tsc\"",
+                "  │-   \"zod\": \"^5.6.0\"",
+                "  │ …",
+                "  │    }",
+                "  └",
+            ]
+        );
+    }
+
+    /// eve's "drops non-write detail once the call settles".
+    #[test]
+    fn drops_non_write_detail_once_the_call_settles() {
+        let theme = theme();
+        let block = tool_block(|b| {
+            b.title = Some("Run pnpm test".into());
+            b.done_title = Some("Ran pnpm test".into());
+            b.status = Some(ToolStatus::Done);
+            b.detail_lines = Some(vec![
+                ToolDetailLine {
+                    text: "line one".into(),
+                    kind: None,
+                },
+                ToolDetailLine {
+                    text: "line two".into(),
+                    kind: None,
+                },
+            ]);
+        });
+        assert_eq!(render(&block, 60, &theme), vec!["  ▪ Ran pnpm test"]);
     }
 }

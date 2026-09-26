@@ -793,6 +793,35 @@ mod tests {
         spinner.stop();
     }
 
+    /// eve: "keeps the animated row to one terminal width so wrapping never
+    /// strands a line".
+    #[test]
+    fn keeps_the_animated_row_to_one_terminal_width_so_wrapping_never_strands_a_line() {
+        let out = Arc::new(RecordingOut::new());
+        let log = create_rail_log(RailLogOptions {
+            colors: Arc::new(IdentityColors),
+            out: out.clone() as Arc<dyn PromptOut>,
+            is_tty: true,
+            columns: Some(24),
+        });
+
+        let spinner = log.spinner(
+            "Loading projects in vercel-internal-playground...",
+            SetupSpinnerIntent::default(),
+        );
+        let screen = screen_of(&out.contents());
+        assert_eq!(
+            screen,
+            format!(
+                "\u{2502}\n{}  Loading projects in\u{2026}",
+                SPINNER_FRAMES[0]
+            )
+        );
+        let drawn = screen.split('\n').nth(1).unwrap_or("");
+        assert!(drawn.chars().count() <= 24);
+        spinner.stop();
+    }
+
     #[test]
     fn prints_one_static_line_and_never_animates_without_a_tty() {
         let out = Arc::new(RecordingOut::new());

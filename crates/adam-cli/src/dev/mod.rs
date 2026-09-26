@@ -26,7 +26,9 @@ pub mod classify;
 pub mod clock;
 pub mod coordinator;
 pub mod debounce;
+pub mod diagnostic_dump;
 pub mod diagnostics;
+pub mod local_server;
 pub mod model_auth;
 pub mod output;
 pub mod proxy;
@@ -35,17 +37,15 @@ pub mod sandbox_cleanup;
 pub mod watcher;
 pub mod worker;
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use coordinator::{CandidateBuilder, DevSupervisor, WorkerLaunch};
-use runtime_artifacts::{ControlCommand, RuntimeArtifactsControl, SourceSuspension};
+pub use local_server::{
+    ExistingServerPolicy, LocalServer, LocalServerKind, LocalServerLauncher, LocalServerOptions,
+    LocalServerStarted, RealLocalServerLauncher,
+};
 
 use crate::bridge::{SetupBridge, TuiAttachOptions, TuiBridge};
 use crate::dev_environment::process_development_environment;
-use crate::project::{
-    cargo_build_package, cargo_workspace_root, package_name, package_root, resolve_project,
-};
 
 /// `adam dev [url]` options (`DevelopmentCliOptions`): the render-mode flags are threaded through
 /// to [`TuiBridge`] via [`resolve_tui_display_options`], mirroring eve's
@@ -80,6 +80,20 @@ pub struct DevOptions {
     /// `dev` runs headless as if `--no-ui` were passed. `false` (the default) treats the
     /// terminal as interactive.
     pub non_interactive_terminal: bool,
+    /// Where the "Starting your agent" boot-progress row paints (a test seam, like
+    /// [`Self::worker_env`]): `None` uses the real terminal.
+    pub boot_row_output: Option<BootRowOutputOverride>,
+}
+
+/// A [`crate::live_row::LiveRowOutput`] override, wrapped so [`DevOptions`] can still derive
+/// `Debug` (the trait itself has no reason to require it).
+#[derive(Clone)]
+pub struct BootRowOutputOverride(pub std::sync::Arc<dyn crate::live_row::LiveRowOutput>);
+
+impl std::fmt::Debug for BootRowOutputOverride {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BootRowOutputOverride(..)")
+    }
 }
 
 /// Whether `adam dev` launches the terminal UI or keeps only the server running (`DevUiMode`).
@@ -182,21 +196,26 @@ pub fn resolve_tui_display_options(options: &DevOptions) -> adam_tui::TuiDisplay
     display
 }
 
-/// The default public port eve's dev server binds (distinct from `start`'s 3000).
-const DEFAULT_DEV_PORT: u16 = 2000;
-
-fn resolve_bind(options: &DevOptions) -> anyhow::Result<SocketAddr> {
-    let host = options
-        .host
-        .clone()
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    let port = options
-        .port
-        .or_else(|| std::env::var("PORT").ok().and_then(|p| p.parse().ok()))
-        .unwrap_or(DEFAULT_DEV_PORT);
-    format!("{host}:{port}")
-        .parse()
-        .map_err(|error| anyhow::anyhow!("invalid --host/--port: {error}"))
+/// eve's `createDevBootProgressReporter`: while `mode` is `Tui`, updates a transient "Starting
+/// your agent" row on every boot phase and clears it before the TUI paints its first frame — and,
+/// via [`DevOptions::boot_row_output`], unconditionally once `dev::run` itself returns, so a TUI
+/// that fails before reporting `BeforeFirstPaint` still leaves a clean screen for its error.
+fn create_dev_boot_progress_reporter(
+    row: Option<crate::live_row::LiveRow>,
+) -> adam_tui::runner::BootProgressFn {
+    std::sync::Arc::new(move |event| match event {
+        adam_tui::runner::BootProgressEvent::PhaseStarted(_) => {
+            if let Some(row) = &row {
+                row.update("Starting your agent", "");
+            }
+        }
+        adam_tui::runner::BootProgressEvent::PhaseFinished { .. } => {}
+        adam_tui::runner::BootProgressEvent::BeforeFirstPaint => {
+            if let Some(row) = &row {
+                row.stop();
+            }
+        }
+    })
 }
 
 pub async fn run(
@@ -204,6 +223,7 @@ pub async fn run(
     options: DevOptions,
     setup: &dyn SetupBridge,
     tui: &dyn TuiBridge,
+    launcher: &dyn LocalServerLauncher,
 ) -> anyhow::Result<i32> {
     let _ = setup; // `dev` itself never reaches the setup bridge; kept for a uniform call shape.
     let display = resolve_tui_display_options(&options);
@@ -228,7 +248,11 @@ pub async fn run(
         }
         tui.attach(&TuiAttachOptions {
             app_root: PathBuf::from(root),
-            remote: !crate::bridge::is_loopback_url(&target.server_url),
+            // eve "keeps an unverified loopback URL on the remote credential path": an explicit
+            // `--url`/bare URL is always eve's `kind: "remote"`, regardless of the host — there is
+            // no `isActiveDevelopmentServerForApp`-style registry in current eve to special-case a
+            // loopback address as local.
+            remote: true,
             server_url: target.server_url,
             initial_input: options.input.clone(),
             name: options.name.clone(),
@@ -236,80 +260,67 @@ pub async fn run(
             display: display.clone(),
             onboard: options.onboard,
             dev_host: adam_tui::dev_host::DevHost::default(),
+            on_boot_progress: None,
         })
         .await?;
         return Ok(0);
     }
 
-    // Installed before the first worker exists, so a signal during the initial build or health
-    // wait abandons the start (see below) instead of being lost.
+    // Installed before the server exists, so a signal during the initial build or health wait
+    // abandons the start (see below) instead of being lost.
     let mut shutdown = ShutdownSignals::install()?;
-    let project = resolve_project(root)?;
-    let app_root = PathBuf::from(&project.app_root);
-    let name = package_name(&app_root)?;
-    let public_bind = resolve_bind(&options)?;
 
-    let builder_root = app_root.clone();
-    let builder_name = name.clone();
-    let builder: Box<dyn CandidateBuilder> =
-        Box::new(move || cargo_build_package(&builder_root, &builder_name, "adam-dev", true));
+    let existing = if mode == DevUiMode::Tui {
+        ExistingServerPolicy::AttachIfUnconfigured
+    } else {
+        ExistingServerPolicy::Reject
+    };
+    // Only while a TUI will own the screen: headless mode has nowhere to paint a transient row,
+    // so it falls back to eve's own debug-only phase logging (i.e. nothing, at this log level).
+    let build_progress = if mode == DevUiMode::Tui {
+        let mut row_options = crate::live_row::LiveRowOptions {
+            elapsed: true,
+            ..crate::live_row::LiveRowOptions::default()
+        };
+        if let Some(BootRowOutputOverride(output)) = options.boot_row_output.clone() {
+            row_options.output = Some(output);
+        }
+        crate::live_row::start_cli_live_row(|_| {}, row_options).ok()
+    } else {
+        None
+    };
+    let on_boot_progress = create_dev_boot_progress_reporter(build_progress.clone());
 
-    // eve's dev host owns model credentials and serves them to its workers; the broker lives as
-    // long as this supervisor.
-    let (runtime_artifacts, mut control_commands) = RuntimeArtifactsControl::channel();
-    let model_auth =
-        model_auth::DevModelAuthBroker::start(&app_root, runtime_artifacts.clone()).await?;
-    let mut sandbox_run = sandbox_cleanup::DevSandboxRun::mint(&app_root);
-    let mut worker_env = model_auth.worker_env();
-    worker_env.push(sandbox_run.worker_env());
-    let caller_env = options.worker_env.clone();
-    let connection_root = app_root.clone();
+    let server = launcher.start_host(
+        root,
+        LocalServerOptions {
+            existing,
+            host: options.host.clone(),
+            port: options.port,
+            on_boot_progress: Some(on_boot_progress.clone()),
+            worker_env: options.worker_env.clone(),
+        },
+    );
 
-    let starting = DevSupervisor::start(app_root.clone(), name.clone(), public_bind, builder, {
-        let mut launch = WorkerLaunch::serve_dev();
-        // eve's workers inherit `EVE_MODEL_CONNECTION` / `EVE_MODEL_KEY_SOURCE` from the dev
-        // host's environment, which its loader re-applies from the saved `/login` connection on
-        // every reload; re-read it per spawn so a restarted worker sees the current connection.
-        launch.extra_env_fn = Box::new(move |_addr| {
-            let mut env = worker_env.clone();
-            env.extend(model_auth::model_connection_worker_env(&connection_root));
-            env.extend(caller_env.iter().cloned());
-            env
-        });
-        launch
-    });
-    // eve's dev host returns promptly when signalled during startup: dropping the pending start
+    // The launcher returns promptly when signalled during startup: dropping the pending start
     // drops (and so stops) any worker it already spawned, and the initial build is left behind.
     let started = tokio::select! {
         biased;
         () = shutdown.recv() => {
-            sandbox_run.finish().await;
+            if let Some(row) = &build_progress { row.stop(); }
             return Ok(0);
         }
-        started = starting => started,
+        result = server.start() => result,
     };
-    let mut supervisor = match started {
-        Ok(supervisor) => supervisor,
+    let started = match started {
+        Ok(started) => started,
         Err(error) => {
-            sandbox_run.finish().await;
+            if let Some(row) = &build_progress {
+                row.stop();
+            }
             return Err(error);
         }
     };
-    sandbox_run.record_intent();
-    supervisor.configure_proxy(proxy::ProxyControl {
-        client_address_secret: Some(model_auth.secret().to_string()),
-        runtime_artifacts: Some(runtime_artifacts),
-    });
-    let mut suspension = SourceSuspension::default();
-
-    let package_root = package_root(&app_root);
-    let watch_set = watcher::resolve_watch_set(
-        &app_root,
-        &package_root,
-        cargo_workspace_root(&package_root).as_deref(),
-    );
-    let (mut batches, _watch_handle) = watcher::watch(watch_set)?;
-    let server_url = format!("http://{}", supervisor.public_addr());
 
     // `--no-ui` skips the TUI bridge entirely (a plain banner + signal wait) rather than
     // delegating to a bridge implementation that, once `adam-tui` is wired in, would otherwise
@@ -318,117 +329,43 @@ pub async fn run(
         if !options.no_ui {
             println!("[dev] Interactive UI disabled because the current terminal is not a TTY.");
         }
-        println!("[dev] server listening at {server_url}");
-        let mut crash_poll = tokio::time::interval(coordinator::CRASH_POLL_INTERVAL);
-        loop {
-            tokio::select! {
-                biased;
-                () = shutdown.recv() => break,
-                batch = batches.recv() => {
-                    let Some(batch) = batch else { break };
-                    on_batch(&mut supervisor, &mut suspension, &batch).await;
-                }
-                Some(command) = control_commands.recv() => {
-                    on_control(&mut supervisor, &mut suspension, command).await;
-                }
-                _ = crash_poll.tick() => {
-                    supervisor.restart_if_crashed().await;
-                }
-            }
+        println!("[dev] server listening at {}", started.url);
+        tokio::select! {
+            biased;
+            () = shutdown.recv() => {},
+            () = server.run_until_closed() => {},
         }
-        supervisor.shutdown().await;
-        sandbox_run.finish().await;
+        server.close().await;
         return Ok(0);
     }
 
-    // eve's TUI captures the dev server's own output and records it for diagnostics: the
-    // supervisor forwards its workers' stdout/stderr and its rebuild lifecycle lines into the
-    // TUI from here on, and the recorder backs the transcript's `details:` pointers.
-    let (output_sender, output_feed) = adam_tui::dev_host::CapturedOutputFeed::channel();
-    sandbox_run.attach_output(output_sender.clone());
-    supervisor.attach_output(output_sender);
-    let dev_host = adam_tui::dev_host::DevHost {
-        output: Some(output_feed),
-        diagnostics: Some(std::sync::Arc::new(
-            diagnostics::DevDiagnosticsRecorder::new(&app_root),
-        )),
-    };
     let attach_options = TuiAttachOptions {
-        app_root: app_root.clone(),
-        server_url,
+        app_root: started.app_root.clone(),
+        server_url: started.url.clone(),
         initial_input: options.input.clone(),
-        name: options
-            .name
-            .clone()
-            .or_else(|| Some(supervisor.package_name().to_string())),
+        name: options.name.clone().or(Some(started.package_name.clone())),
         headers: options.headers.clone(),
         display,
         onboard: options.onboard,
         remote: false,
-        dev_host,
+        dev_host: started.dev_host.clone(),
+        on_boot_progress: Some(on_boot_progress),
     };
-    let attach = tui.attach(&attach_options);
-    tokio::pin!(attach);
 
-    let mut crash_poll = tokio::time::interval(coordinator::CRASH_POLL_INTERVAL);
-    let outcome = loop {
-        tokio::select! {
-            biased;
-            () = shutdown.recv() => break Ok(()),
-            result = &mut attach => break result,
-            batch = batches.recv() => {
-                let Some(batch) = batch else { break Ok(()) };
-                on_batch(&mut supervisor, &mut suspension, &batch).await;
-            }
-            Some(command) = control_commands.recv() => {
-                on_control(&mut supervisor, &mut suspension, command).await;
-            }
-            _ = crash_poll.tick() => {
-                supervisor.restart_if_crashed().await;
-            }
-        }
+    let outcome = tokio::select! {
+        biased;
+        () = shutdown.recv() => Ok(()),
+        result = tui.attach(&attach_options) => result,
+        () = server.run_until_closed() => Ok(()),
     };
-    supervisor.shutdown().await;
-    sandbox_run.finish().await;
+    // eve's `finally { buildProgress?.stop(); ...; await closeServer(); }`: the row clears even
+    // when the TUI fails before ever reporting `BeforeFirstPaint`.
+    if let Some(row) = &build_progress {
+        row.stop();
+    }
+    server.close().await;
     outcome?;
     Ok(0)
-}
-
-/// A settled watcher batch: held back while a lease suspends the authored-source watcher.
-async fn on_batch(
-    supervisor: &mut DevSupervisor,
-    suspension: &mut SourceSuspension,
-    batch: &[PathBuf],
-) {
-    if suspension.is_suspended() {
-        suspension.defer(batch);
-    } else {
-        supervisor.handle_batch(batch).await;
-    }
-}
-
-/// A runtime-artifacts control request. Releasing the last lease answers first, then hands the
-/// changes deferred under it to the coordinator (see [`runtime_artifacts`] for why).
-async fn on_control(
-    supervisor: &mut DevSupervisor,
-    suspension: &mut SourceSuspension,
-    command: ControlCommand,
-) {
-    match command {
-        ControlCommand::Suspend { lease, reply } => {
-            suspension.suspend(lease);
-            let _ = reply.send(());
-        }
-        ControlCommand::Resume { lease, reply } => {
-            let released = suspension.resume(&lease);
-            let _ = reply.send(format!("generation-{}", supervisor.current_generation()));
-            if let Some(changes) = released
-                && !changes.is_empty()
-            {
-                supervisor.handle_batch(&changes).await;
-            }
-        }
-    }
 }
 
 /// The signals that stop `adam dev`: `SIGINT` (Ctrl-C), `SIGTERM` and `SIGHUP` on Unix, Ctrl-C

@@ -1,4 +1,7 @@
-//! Port of `execution/sandbox/ensure.test.ts` (`describe("ensureSandboxAccess")`).
+//! Port of `execution/sandbox/ensure.test.ts` (`describe("ensureSandboxAccess")`), current eve
+//! HEAD (10 `it()` cases: eve rewrote this file to test a higher-level, registry/selector-driven
+//! `ensureSandboxAccess`, replacing the older backend/tags/prewarm-retry-centric shape this module
+//! ported before).
 //!
 //! eve's `ensureSandboxAccess` resolves the backend, template key and session key from the
 //! runtime sandbox registry itself; adam's caller (`adam-session`'s sandbox provider) resolves
@@ -7,9 +10,28 @@
 //! (`waitForDevelopmentSandboxPrewarm`, `waitForSandboxTemplatePrewarmLock`,
 //! `prewarmAppSandboxes`) are the `before_templated_create` and `on_template_missing` hooks.
 //!
-//! Not ported here: "derives an inherited sandbox from the parent owner identity" — the parent
-//! definition and node selection happen in `adam-session`'s `build_ensure_input`, over a compiled
-//! bundle.
+//! All 10 of eve's current titles: "does not prepare or start anything until the sandbox is
+//! requested" ([`does_not_prepare_or_start_anything_until_the_sandbox_is_requested`]), "keeps
+//! missing production artifacts fatal without starting a sandbox"
+//! ([`keeps_missing_production_artifacts_fatal_without_starting_a_sandbox`]), "creates and
+//! returns a real sandbox" ([`creates_and_returns_a_real_sandbox`]), "resumes persisted provider
+//! state without invoking the selector"
+//! ([`reattaches_with_persisted_metadata_and_skips_on_session_when_the_session_key_matches`]),
+//! "passes empty live options when a child inherits its parent sandbox" (ported in
+//! `adam-session`'s `sandbox_provider.rs`, over `build_ensure_input`'s inheritance resolution —
+//! not representable here since this module takes an already-resolved backend/registry entry),
+//! "rejects a fabricated sandbox" (eve-only: eve's `defineSandbox(selector)` lets authored code
+//! assemble/return an arbitrary object after calling `environment.open()`, and this case checks
+//! that the returned object must be reference-identical to what `open()` produced; adam's sandbox
+//! definitions are static — a fixed `backend` + `on_session` hook resolved by
+//! `resolve_sandbox_backend` — with no authored callback that opens then returns a sandbox whose
+//! return value needs validating, so there is nothing to fabricate), "shares one selector
+//! invocation across concurrent first access"
+//! ([`shares_one_selector_invocation_across_concurrent_first_access`]), "retries session setup
+//! after a selector failure" ([`retries_session_setup_after_a_selector_failure`]), "tracks
+//! dedicated handles for server shutdown" ([`tracks_created_handles_for_server_shutdown`]), and
+//! "deletes a dedicated sandbox and creates a fresh handle on next access"
+//! ([`deletes_the_sandbox_and_reprovisions_a_fresh_handle_on_the_next_access`]).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -160,6 +182,13 @@ impl SandboxBackendHandle for MockHandle {
     }
 }
 
+/// Lets a test pause an in-flight `create()` call and observe that it started, to prove a
+/// concurrent second access waits on the same call instead of starting its own.
+struct CreateGate {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
 /// eve's `createBackend()`: records every `create` input and the calls on every handle.
 #[derive(Default)]
 struct MockBackend {
@@ -168,6 +197,7 @@ struct MockBackend {
     /// Errors the next `create` calls fail with, in order.
     failures: SyncMutex<Vec<BoxError>>,
     fail_delete: bool,
+    create_gate: SyncMutex<Option<Arc<CreateGate>>>,
 }
 impl MockBackend {
     fn create_count(&self) -> usize {
@@ -190,7 +220,12 @@ impl SandboxBackend for MockBackend {
         let calls = Arc::new(HandleCalls::default());
         self.handles.lock().push(calls.clone());
         let fail_delete = self.fail_delete;
+        let gate = self.create_gate.lock().clone();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.started.notify_one();
+                gate.release.notified().await;
+            }
             if let Some(error) = failure {
                 return Err(error);
             }
@@ -249,6 +284,48 @@ fn missing_template() -> SandboxTemplateNotProvisionedError {
         backend_name: "test".into(),
         template_key: "missing-template".into(),
     }
+}
+
+/// eve: "does not prepare or start anything until the sandbox is requested".
+/// `InstalledSandboxAccess` is lazy by construction: the backend is touched only inside
+/// `get_handle()`, never by [`ensure_sandbox_access`] itself.
+#[tokio::test]
+async fn does_not_prepare_or_start_anything_until_the_sandbox_is_requested() {
+    let _guard = crate::active_handles::registry_test_lock().lock().await;
+    let backend = Arc::new(MockBackend::default());
+    let _access = ensure_sandbox_access(input(backend.clone()));
+    assert_eq!(backend.create_count(), 0);
+}
+
+/// eve: "keeps missing production artifacts fatal without starting a sandbox". With no
+/// `on_template_missing` hook wired (eve's "production" world has no prewarm-retry collaborator),
+/// a `SandboxTemplateNotProvisionedError` from the backend propagates fatally on the first
+/// `create()` attempt rather than being retried.
+#[tokio::test]
+async fn keeps_missing_production_artifacts_fatal_without_starting_a_sandbox() {
+    let _guard = crate::active_handles::registry_test_lock().lock().await;
+    let backend = Arc::new(MockBackend::default());
+    backend.failures.lock().push(Box::new(missing_template()));
+    let mut input = input(backend.clone());
+    input.template_key = Some("missing-template".into());
+    let access = ensure_sandbox_access(input);
+    let error = match access.get().await {
+        Ok(_) => panic!("expected a fatal error with no on_template_missing hook to retry with"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("not provisioned"));
+    assert_eq!(backend.create_count(), 1);
+}
+
+/// eve: "creates and returns a real sandbox".
+#[tokio::test]
+async fn creates_and_returns_a_real_sandbox() {
+    let _guard = crate::active_handles::registry_test_lock().lock().await;
+    let backend = Arc::new(MockBackend::default());
+    let access = ensure_sandbox_access(input(backend.clone()));
+    let sandbox = access.get().await.unwrap();
+    assert!(sandbox.is_some());
+    assert_eq!(backend.create_count(), 1);
 }
 
 #[tokio::test]
@@ -379,6 +456,7 @@ async fn runs_on_session_inside_the_active_eve_context() {
     assert_eq!(seen.lock().clone(), vec!["session_1".to_string()]);
 }
 
+/// eve: "resumes persisted provider state without invoking the selector".
 #[tokio::test]
 async fn reattaches_with_persisted_metadata_and_skips_on_session_when_the_session_key_matches() {
     let _guard = crate::active_handles::registry_test_lock().lock().await;
@@ -479,6 +557,75 @@ async fn passes_runtime_tags_to_the_sandbox_backend() {
     input.tags = Some(tags.clone());
     ensure_sandbox_access(input).get().await.unwrap();
     assert_eq!(backend.creates.lock()[0].tags, Some(tags));
+}
+
+/// eve: "shares one selector invocation across concurrent first access". `get_handle()` holds the
+/// slot's `tokio::sync::Mutex` guard across the whole `create_handle().await`, so a second access
+/// that starts while a `create()` is still in flight waits on the same call rather than starting
+/// its own.
+#[tokio::test]
+async fn shares_one_selector_invocation_across_concurrent_first_access() {
+    let _guard = crate::active_handles::registry_test_lock().lock().await;
+    let backend = Arc::new(MockBackend::default());
+    let gate = Arc::new(CreateGate {
+        started: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    *backend.create_gate.lock() = Some(gate.clone());
+    let access = ensure_sandbox_access(input(backend.clone()));
+
+    let first = tokio::spawn({
+        let access = access.clone();
+        async move { access.get().await }
+    });
+    gate.started.notified().await;
+    let second = tokio::spawn({
+        let access = access.clone();
+        async move { access.get().await }
+    });
+    // Give the second call a chance to reach (and block on) the slot mutex before releasing the
+    // in-flight create().
+    tokio::task::yield_now().await;
+    gate.release.notify_one();
+
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    assert_eq!(backend.create_count(), 1);
+}
+
+/// eve: "retries session setup after a selector failure". The first attempt's `on_session` hook
+/// fails; the created handle must not be left counted as an active handle
+/// (`count_active_sandbox_handles`), since it was never installed into the slot. A second attempt
+/// succeeds and creates a fresh handle.
+#[tokio::test]
+async fn retries_session_setup_after_a_selector_failure() {
+    let _guard = crate::active_handles::registry_test_lock().lock().await;
+    crate::active_handles::clear_active_sandbox_handles_for_test();
+    let backend = Arc::new(MockBackend::default());
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_in_hook = attempts.clone();
+    let mut input = input(backend.clone());
+    input.on_session = Some(Arc::new(move |_ctx| {
+        let attempts = attempts_in_hook.clone();
+        Box::pin(async move {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err("setup failed".into());
+            }
+            Ok(())
+        })
+    }));
+    let access = ensure_sandbox_access(input);
+
+    let error = match access.get().await {
+        Ok(_) => panic!("expected the first attempt's on_session hook to fail"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("setup failed"));
+    assert_eq!(crate::active_handles::count_active_sandbox_handles(), 0);
+
+    access.get().await.expect("the retry succeeds");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(backend.create_count(), 2);
 }
 
 #[tokio::test]

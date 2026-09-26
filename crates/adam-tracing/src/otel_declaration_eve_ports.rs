@@ -1,9 +1,16 @@
 //! 1:1 ports of eve's `tracing/otel-declaration.test.ts`.
 //!
-//! Not ported: `traceExporter` batching (adam's destinations take span processors; exporters are
-//! wrapped in `exporters.rs`), the removed `recordInputs`/`recordOutputs` options (a Rust type
-//! error), `agentRunsIntegration` (Vercel Agent Runs), and the `instrumentations` cases (Node.js
-//! module patching, which the module docs omit on purpose).
+//! Not ported:
+//! - "wraps an exporter in a batching processor, after any declared ones": adam's destinations
+//!   take span processors directly (exporters are wrapped once in `exporters.rs`), so there is no
+//!   bare `traceExporter` field to batch.
+//! - "rejects removed destination content options": eve's removed `recordInputs`/`recordOutputs`
+//!   options are a Rust type error here, since `OtelIntegrationOptions` never declared the fields.
+//! - "declares the Agent Runs runtime processor": `agentRunsIntegration` is Vercel Agent Runs,
+//!   which adam does not have.
+//! - "passes declared instrumentations onto the pipeline" and "defaults to undefined
+//!   instrumentations when none are declared": Node.js module-patching instrumentations, which the
+//!   module docs omit on purpose.
 
 use std::any::Any;
 use std::collections::BTreeMap;

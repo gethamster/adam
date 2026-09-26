@@ -127,6 +127,12 @@ fn cancelled() -> SetupResult<RegistrySetupOutcome> {
     Ok(RegistrySetupOutcome::Cancelled)
 }
 
+/// A setup runner that throws (eve `WizardCancelledError`) instead of returning `{kind:
+/// "cancelled"}"`, for `treats_a_cancellation_thrown_by_the_setup_cli_as_a_returned_one`.
+fn cancelled_via_thrown_error() -> SetupResult<RegistrySetupOutcome> {
+    Err(SetupError::Cancelled)
+}
+
 enum ShowFailure {
     NotFound,
     Other(&'static str),
@@ -667,6 +673,62 @@ async fn prints_the_resume_command_when_the_setup_cli_cancels() {
         logger.logs().last().unwrap(),
         "Setup cancelled. Run `adam add channel/slack --skip-install` when you're ready."
     );
+}
+
+/// Ports eve `registry.test.ts` "treats a cancellation thrown by the setup CLI like a returned
+/// one": eve's `runSetup` can either return `{kind: "cancelled"}` or throw a
+/// `WizardCancelledError`; `runDeclaredSetups` treats both the same way. adam's `run_setup` seam
+/// mirrors this with `Err(SetupError::Cancelled)` (`run_declared_setups`'s `Err(SetupError::
+/// Cancelled) => RegistrySetupOutcome::Cancelled` fallback); this drives that fallback and asserts
+/// it prints the identical resume-command reminder as the `Ok(RegistrySetupOutcome::Cancelled)`
+/// path above.
+#[tokio::test]
+async fn treats_a_cancellation_thrown_by_the_setup_cli_as_a_returned_one() {
+    let deps = FakeDeps::new(slack_setup()).responding(cancelled_via_thrown_error);
+    let (logger, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            yes: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        logger.logs().last().unwrap(),
+        "Setup cancelled. Run `adam add channel/slack --skip-install` when you're ready."
+    );
+    assert!(logger.errors().is_empty());
+}
+
+/// Ports eve `registry.test.ts` "returns unfinished setup to the TUI as a structured resume
+/// command": eve's TUI calls a separate `installRegistryItem`, which resolves to `{output: [],
+/// setupIncomplete: {resumeCommand}}` instead of printing and returning an exit code.
+/// `adam-cli` has one entry point (`run_add_command`) for both the CLI and the TUI (the TUI passes
+/// `setup_authorized: true`, having already decided to run setup, per the doc on
+/// [`AddCommandOptions::setup_authorized`]) and surfaces everything through [`AddLogger`] rather
+/// than a structured return value. This drives the TUI-authorized path (`setup_authorized: true`,
+/// no `--yes`/`--non-interactive`) into a cancelled setup and asserts the same resume-command
+/// reminder eve returns structurally reaches the logger instead.
+#[tokio::test]
+async fn returns_unfinished_setup_as_a_resume_command_for_tui_callers() {
+    let deps = FakeDeps::new(slack_setup()).responding(cancelled);
+    let (logger, code) = run(
+        "channel/slack",
+        AddCommandOptions {
+            setup_authorized: true,
+            ..options()
+        },
+        &deps,
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        logger.logs().last().unwrap(),
+        "Setup cancelled. Run `adam add channel/slack --skip-install` when you're ready."
+    );
+    assert!(logger.errors().is_empty());
 }
 
 #[tokio::test]

@@ -118,7 +118,7 @@ pub trait SetupBridge: Send + Sync {
 }
 
 /// `adam dev`'s interactive attach point (`runInteractiveDevelopmentUi`/`startDevelopmentTuiStartup`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TuiAttachOptions {
     pub app_root: PathBuf,
     /// The supervisor's public URL once the local server (or a remote `--url` target) is ready.
@@ -141,13 +141,34 @@ pub struct TuiAttachOptions {
     pub remote: bool,
     /// The local dev supervisor's captured output and diagnostics recorder (empty remotely).
     pub dev_host: adam_tui::dev_host::DevHost,
+    /// eve's `RunDevelopmentTuiInput.onBootProgress`: the same reporter [`crate::dev`] handed the
+    /// local server (`None` remotely, since there is no local boot to report), so the TUI's own
+    /// boot phases (e.g. connecting to the agent) report through the identical callback.
+    pub on_boot_progress: Option<adam_tui::runner::BootProgressFn>,
+}
+
+impl std::fmt::Debug for TuiAttachOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TuiAttachOptions")
+            .field("app_root", &self.app_root)
+            .field("server_url", &self.server_url)
+            .field("initial_input", &self.initial_input)
+            .field("name", &self.name)
+            .field("headers", &self.headers)
+            .field("display", &self.display)
+            .field("onboard", &self.onboard)
+            .field("remote", &self.remote)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether `url` names a loopback host (`localhost`, `127.0.0.0/8`, `::1`).
 ///
-/// eve asks whether the URL is this app's active local dev server
-/// (`isActiveDevelopmentServerForApp`); adam's supervisor keeps no such registry, so a loopback
-/// URL is treated as local and anything else as a remote deployment.
+/// Used only for [`crate::dev::remote_target_line`]'s informational banner text. eve's
+/// `target.kind` for an explicit `--url`/bare URL is always `"remote"` regardless of the host
+/// (see eve "keeps an unverified loopback URL on the remote credential path"), so
+/// [`TuiAttachOptions::remote`] no longer special-cases a loopback host either — this helper
+/// stays only to tell a user pointed at their own machine that the target is, in fact, local.
 #[must_use]
 pub fn is_loopback_url(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
@@ -723,6 +744,7 @@ impl AdamTuiBridge {
         tui_options.ambient = ambient;
         tui_options.turns = Some(turns);
         tui_options.dev_host = options.dev_host.clone();
+        tui_options.on_boot_progress = options.on_boot_progress.clone();
         if !options.remote {
             tui_options.setup = Arc::new(crate::setup_tui_bridge::AdamSetupTuiBridge::new(
                 options.app_root.clone(),
@@ -759,6 +781,7 @@ mod tests {
             onboard: false,
             remote,
             dev_host: adam_tui::dev_host::DevHost::default(),
+            on_boot_progress: None,
         }
     }
 

@@ -890,4 +890,157 @@ mod tests {
             calls[1]
         );
     }
+
+    // --- inherited sandbox resolves the parent's definition, not the child's own ---------------
+
+    /// A minimal compiled bundle whose only meaningful content is `registry`: enough to drive
+    /// [`build_ensure_input`] without compiling a real authored agent.
+    fn minimal_bundle(registry: RuntimeSandboxRegistry) -> Arc<CompiledRuntimeAgentBundle> {
+        let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
+            agent: adam_runtime::types::ResolvedAgent {
+                channels: Vec::new(),
+                config: None,
+                connections: Vec::new(),
+                dynamic_connection_resolvers: Vec::new(),
+                dynamic_instructions_resolvers: Vec::new(),
+                dynamic_skill_resolvers: Vec::new(),
+                dynamic_tool_resolvers: Vec::new(),
+                metadata: adam_runtime::types::ResolvedAgentMetadata {
+                    agent_root: String::new(),
+                    app_root: String::new(),
+                    diagnostics_summary: Default::default(),
+                },
+                instructions: Vec::new(),
+                sandbox: sandbox_definition(false),
+                workspace_resource_root: workspace_resource_root(),
+                hooks: Vec::new(),
+                memories: Vec::new(),
+                skills: Vec::new(),
+                tools: Vec::new(),
+                workspace_spec: adam_runtime::workspace::WorkspaceRuntimeSpec {
+                    root_entries: Vec::new(),
+                },
+            },
+            channels: Vec::new(),
+            hook_registry: Default::default(),
+            node_id: "__root__".to_string(),
+            sandbox_registry: parking_lot::RwLock::new(registry),
+            source_id: None,
+            subagent_registry: Default::default(),
+            tool_registry: Default::default(),
+            turn_agent: parking_lot::RwLock::new(adam_runtime::bootstrap::RuntimeTurnAgent {
+                available_skills: Vec::new(),
+                id: "root".to_string(),
+                instructions: Vec::new(),
+                initial_messages: Vec::new(),
+                compaction_model: None,
+                node_id: None,
+                output_schema: None,
+                reasoning: None,
+                tools: Vec::new(),
+                workspace_spec: adam_runtime::workspace::WorkspaceRuntimeSpec {
+                    root_entries: Vec::new(),
+                },
+                model: adam_runtime::bootstrap::RuntimeTurnAgentModel::ConfigResolver,
+            }),
+        });
+        Arc::new(CompiledRuntimeAgentBundle {
+            adapter_registry: Arc::new(
+                adam_channel::registry::create_runtime_adapter_registry(&[], &[])
+                    .expect("empty adapter registry"),
+            ),
+            compiled_artifacts_source: RuntimeCompiledArtifactsSource::Bundled,
+            graph: adam_runtime::graph::ResolvedAgentGraphBundle {
+                nodes_by_node_id: std::collections::HashMap::new(),
+                root: node.clone(),
+            },
+            module_map: Arc::new(adam_compiler::module_map::CompiledModuleMap {
+                nodes: indexmap::IndexMap::new(),
+            }),
+            node_id: None,
+            node,
+        })
+    }
+
+    /// A backend that always fails: proves the child's own registered definition (as opposed to
+    /// the inherited one) was never consulted.
+    struct RefusingBackend;
+    impl SandboxBackend for RefusingBackend {
+        fn name(&self) -> &str {
+            "child-must-not-be-used"
+        }
+        fn create(
+            &self,
+            _input: SandboxBackendCreateInput,
+        ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
+            Box::pin(async {
+                Err("the child's own backend must never be used for an inherited sandbox".into())
+            })
+        }
+        fn prewarm(
+            &self,
+            _input: SandboxBackendPrewarmInput,
+        ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxBackendPrewarmResult, BoxError>>
+        {
+            Box::pin(async {
+                Ok(adam_definitions::sandbox::SandboxBackendPrewarmResult { reused: false })
+            })
+        }
+    }
+
+    /// eve `execution/sandbox/ensure.test.ts`: "passes empty live options when a child inherits
+    /// its parent sandbox". `build_ensure_input` must resolve the *inherited* definition (the
+    /// parent's), not the registry's own top-level one, and open exactly one sandbox handle for
+    /// it — mirroring eve's `open(provider, undefined, definition.environment, session)` call on
+    /// the inherited path, which always passes empty/no per-call options.
+    #[tokio::test]
+    async fn passes_empty_live_options_when_a_child_inherits_its_parent_sandbox() {
+        let parent_backend = Arc::new(RecordingFakeBackend {
+            seen_existing_metadata: Arc::new(parking_lot::Mutex::new(Vec::new())),
+        });
+
+        let mut parent_definition = sandbox_definition(false);
+        parent_definition.backend = Some(adam_definitions::sandbox::SandboxBackendSource::Value(
+            parent_backend.clone(),
+        ));
+        let mut child_definition = sandbox_definition(true);
+        child_definition.backend = Some(adam_definitions::sandbox::SandboxBackendSource::Value(
+            Arc::new(RefusingBackend),
+        ));
+
+        let registry = RuntimeSandboxRegistry {
+            sandbox: RuntimeRegisteredSandbox {
+                definition: child_definition,
+                workspace_resource_root: workspace_resource_root(),
+                inheritance: Some(RuntimeSandboxInheritance {
+                    definition: parent_definition,
+                    node_id: "__root__".to_string(),
+                    workspace_resource_root: workspace_resource_root(),
+                }),
+            },
+        };
+        let bundle = minimal_bundle(registry);
+
+        let input = build_ensure_input(
+            &bundle,
+            "session-1",
+            sandbox_session_info(),
+            None,
+            &HarnessSession::default(),
+        )
+        .expect("build_ensure_input succeeds")
+        .expect("a sandbox is registered");
+
+        let access = ensure_sandbox_access(input);
+        access
+            .get()
+            .await
+            .expect("the inherited (parent) backend opens the sandbox");
+
+        assert_eq!(
+            parent_backend.seen_existing_metadata.lock().len(),
+            1,
+            "the inherited (parent) backend must open exactly one sandbox"
+        );
+    }
 }
