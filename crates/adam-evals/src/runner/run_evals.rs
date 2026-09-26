@@ -13,7 +13,9 @@ use crate::runner::reporters::types::{
     EvalCompleteContext, EvalReporter, EvalSessionStartEvent, EvalStartEvent,
 };
 use crate::target::EvalTargetHandle;
-use crate::types::{Eval, EvalConfig, EvalResult, EvalRunSummary, EvalVerdict, Target};
+use crate::types::{
+    Eval, EvalConfig, EvalResult, EvalRunSummary, EvalSharedContext, EvalVerdict, Target,
+};
 
 const DEFAULT_MAX_CONCURRENCY: usize = 8;
 
@@ -39,6 +41,8 @@ pub struct RunEvalsOptions {
     pub on_eval_log: Option<EvalLogSink>,
     /// When false, the run writes no `.adam/evals/` artifacts (used by in-process tests).
     pub write_artifacts: bool,
+    /// The run-wide config's `setup` return value, shared with every eval's `t.context::<T>()`.
+    pub shared_context: Option<EvalSharedContext>,
 }
 
 impl RunEvalsOptions {
@@ -61,6 +65,7 @@ impl RunEvalsOptions {
             timeout_ms: None,
             on_eval_log: None,
             write_artifacts: true,
+            shared_context: None,
         }
     }
 }
@@ -146,6 +151,7 @@ pub async fn run_evals(options: RunEvalsOptions) -> Result<EvalRunSummary, Strin
     let mut pending = evaluations.clone().into_iter();
     let mut executing = FuturesUnordered::new();
     let mut results: Vec<EvalResult> = Vec::new();
+    let shared_context = options.shared_context.clone();
 
     loop {
         while executing.len() < max_concurrency
@@ -171,6 +177,7 @@ pub async fn run_evals(options: RunEvalsOptions) -> Result<EvalRunSummary, Strin
             let session_evaluation = evaluation.clone();
             let log_id = evaluation.id.clone();
             let complete_target = target.clone();
+            let eval_shared_context = shared_context.clone();
 
             executing.push(async move {
                 let result = execute_eval(ExecuteEvalOptions {
@@ -180,6 +187,7 @@ pub async fn run_evals(options: RunEvalsOptions) -> Result<EvalRunSummary, Strin
                         Arc::new(move |message: String| sink(&id, &message))
                             as Arc<dyn Fn(String) + Send + Sync>
                     }),
+                    shared_context: eval_shared_context,
                     on_session_start: Some(Arc::new(move |event| {
                         let _ = session_tx.send(ReporterCallback {
                             eval_id: session_evaluation.id.clone(),

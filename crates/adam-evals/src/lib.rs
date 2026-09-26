@@ -95,8 +95,9 @@ pub use types::{
     ActionStatus, Assertion, AssertionEvaluation, AssertionHandle, AssertionResult,
     AssertionSeverity, DerivedFacts, Eval, EvalAbort, EvalConfig, EvalConfigInput, EvalDefinition,
     EvalInput, EvalJudgeConfig, EvalOutcome, EvalResult, EvalRunSummary, EvalSessionResult,
-    EvalTaskResult, EvalTraceContext, EvalVerdict, JudgeBatch, JudgeInput, JudgeOpts,
-    JudgeQuestion, ScheduleDispatchResult, SubagentCall, Target, TargetCapabilities, ToolCall,
+    EvalSetupFn, EvalSharedContext, EvalTaskResult, EvalTeardownFn, EvalTraceContext, EvalVerdict,
+    JudgeBatch, JudgeInput, JudgeOpts, JudgeQuestion, ScheduleDispatchResult, SubagentCall, Target,
+    TargetCapabilities, ToolCall, eval_setup, eval_teardown,
 };
 
 pub use assertions::{EvalAssertions, EvalOutputAssertions};

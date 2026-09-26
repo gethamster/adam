@@ -1,15 +1,19 @@
 //! Ports of eve's `test/scenarios/eve-init.scenario.test.ts`: the real `adam` binary with a fake
-//! package manager on the environment.
+//! package manager on the environment. (A few tests below also happen to cover titles from eve's
+//! larger `cli/commands/init.integration.test.ts`, already credited on that file's own
+//! `docs/TEST-PARITY.md` row via `adam-cli/tests/init_integration.rs`.)
 //!
 //! eve puts a recording `pnpm`/`npm` first on `PATH`; adam's install step is `cargo fetch`, run
 //! through the `CARGO` the environment names, so a recording `cargo` script stands in for it.
 //!
-//! Adapted (no adam counterpart): "installs and runs a standalone pnpm scaffold under an inherited
-//! release-age policy" (pnpm's minimum-release-age policy), "retries without auto-approval when
-//! pnpm rejects the option" (cargo has no auto-approve flag), "adds Web Chat through npm without
-//! writing pnpm configuration" (npm lockfiles), and "warns and continues when a coding agent passes
-//! the compatibility yes flag" (adam's `init --yes` is a real option — skip prompts and refuse —
-//! not eve's no-op compatibility flag).
+//! As of the current eve checkout, `eve-init.scenario.test.ts` has 4 cases. 2 are ported here
+//! (`creates_the_base_template_with_the_default_model_and_no_vercel_state`,
+//! `rejects_path_like_names_without_writing_outside_the_current_directory`). eve-only (no adam
+//! counterpart): "installs and runs a standalone pnpm scaffold under an inherited release-age
+//! policy" (pnpm's minimum-release-age policy has no cargo equivalent) and "warns and continues
+//! when a coding agent passes the compatibility yes flag" (adam's `init --yes` is a real option —
+//! skip prompts and refuse — not eve's no-op compatibility flag, so there is no "warns but
+//! continues" behavior to port).
 #![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};

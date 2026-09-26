@@ -402,6 +402,7 @@ async fn run_with(
         on_session_start,
         target,
         timeout_ms: Some(10_000),
+        shared_context: None,
     })
     .await
 }

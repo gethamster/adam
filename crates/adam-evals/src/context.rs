@@ -15,7 +15,9 @@ use crate::judge::{JudgeContext, JudgeDeps, build_judge_context};
 use crate::session::{EvalSession, EvalTurn};
 use crate::session_manager::EvalSessionManager;
 use crate::target::EvalTargetHandle;
-use crate::types::{Assertion, AssertionHandle, AssertionSeverity, EvalAbort, EvalJudgeConfig};
+use crate::types::{
+    Assertion, AssertionHandle, AssertionSeverity, EvalAbort, EvalJudgeConfig, EvalSharedContext,
+};
 
 type LogSink = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -33,6 +35,8 @@ pub struct EvalContext {
     log: LogSink,
     /// LLM-as-judge assertions, bound to the resolved judge model.
     pub judge: JudgeContext,
+    /// The run-wide config's `setup` return value, when one was authored (`t.context`).
+    shared_context: Option<EvalSharedContext>,
 }
 
 impl std::fmt::Debug for EvalContext {
@@ -51,6 +55,8 @@ pub struct EvalContextDeps {
     pub signal: EvalSignal,
     pub judge: Option<EvalJudgeConfig>,
     pub log: LogSink,
+    /// The run-wide config's `setup` return value, when one was authored.
+    pub shared_context: Option<EvalSharedContext>,
 }
 
 /// Wires the session manager (driving), the assertion collector (recording) and the judge
@@ -82,6 +88,7 @@ pub fn create_eval_context(deps: EvalContextDeps) -> EvalContext {
         signal: deps.signal,
         log: deps.log,
         judge,
+        shared_context: deps.shared_context,
     }
 }
 
@@ -99,6 +106,12 @@ impl EvalContext {
     /// Structured eval log hook.
     pub fn log(&self, message: impl Into<String>) {
         (self.log)(message.into());
+    }
+
+    /// The run-wide config's `setup` return value, downcast to `T`; `None` when no `setup` was
+    /// authored or it returned a different type (eve's untyped `t.context`, made typed here).
+    pub fn context<T: 'static>(&self) -> Option<&T> {
+        self.shared_context.as_deref()?.downcast_ref::<T>()
     }
 
     /// Pause the eval task, defaulting to 1 second, while respecting the eval timeout signal.
@@ -248,6 +261,7 @@ mod tests {
             signal: EvalSignal::never(),
             judge: None,
             log: Arc::new(|_| {}),
+            shared_context: None,
         });
         (context, collector)
     }
@@ -355,8 +369,24 @@ mod tests {
             signal: EvalSignal::never(),
             judge: None,
             log: Arc::new(move |line| sink.lock().unwrap().push(line)),
+            shared_context: None,
         });
         context.log("hello");
         assert_eq!(lines.lock().unwrap().as_slice(), ["hello".to_string()]);
+    }
+
+    #[test]
+    fn context_downcasts_the_shared_setup_value() {
+        struct Database(u32);
+        let (mut context, _) = context();
+        context.shared_context = Some(Arc::new(Database(7)));
+        assert_eq!(context.context::<Database>().unwrap().0, 7);
+        assert!(context.context::<String>().is_none());
+    }
+
+    #[test]
+    fn context_is_none_without_a_setup_callback() {
+        let (context, _) = context();
+        assert!(context.context::<String>().is_none());
     }
 }
