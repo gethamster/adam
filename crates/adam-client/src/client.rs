@@ -312,17 +312,28 @@ fn encode_basic_credentials(username: &str, password: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"))
 }
 
-/// Ports of eve `client/client.test.ts` ("Client request policy"). The "keeps an in-flight remote
-/// request on one credential snapshot after rollback" case exercises the dev-client credential
-/// gate (`services/dev-client`), which is not part of this crate.
+/// Ports of eve `client/client.test.ts` ("Client request policy"). All 20 cases are ported below
+/// (the three endpoint `it.each` rows folded into one test); none are eve-only. "Keeps an
+/// in-flight remote request on one credential snapshot after rollback" drives a real `Client`
+/// through `resolve_remote_development_client_options` over `create_development_credential_gate`
+/// (both inside this crate), modeled on the same generation-identity race as
+/// `dev_credential_gate.rs`'s `keeps_a_restored_grants_failure_when_a_retired_request_completes`.
 #[cfg(test)]
 mod eve_ports {
     use super::*;
     use crate::agent_info::tests::valid_fixture;
     use crate::clock::TokioSleeper;
+    use crate::dev_client_options::{
+        RemoteDevelopmentClientOptionsInput, resolve_remote_development_client_options,
+    };
+    use crate::dev_credential_gate::{
+        DevelopmentCredentialGrant, GrantTokenResolution, create_development_credential_gate,
+    };
+    use crate::dev_request_headers::{DevelopmentHeaderEnv, DevelopmentOidcTokenResolution};
     use crate::transport::{ScriptedResponse, ScriptedTransport};
     use crate::types::{ClientAuth, SendTurnOptions, TokenValue};
     use futures::StreamExt;
+    use futures::executor::block_on;
     use serde_json::{Value, json};
 
     fn client_with(
@@ -732,5 +743,82 @@ mod eve_ports {
                 ),
             }
         }
+    }
+
+    /// The second grant's resolver blocks on a oneshot until the main thread signals it, so the
+    /// in-flight `fetch()` below is guaranteed to have resolved auth headers against this grant's
+    /// generation (inside `resolve_token`, before `resolver().await`) before `rollback()` rolls
+    /// the gate back — the same generation-based race
+    /// `dev_credential_gate.rs`'s `keeps_a_restored_grants_failure_when_a_retired_request_completes`
+    /// targets, exercised here through the full `Client::fetch` path.
+    #[test]
+    fn keeps_an_in_flight_remote_request_on_one_credential_snapshot_after_rollback() {
+        let env = DevelopmentHeaderEnv {
+            automation_bypass_secret: Some("bypass-secret".to_string()),
+            vercel_oidc_token: None,
+        };
+        let gate = create_development_credential_gate("https://eve.test", env);
+
+        let (tx, rx) = futures::channel::oneshot::channel::<GrantTokenResolution>();
+        let rx = std::sync::Mutex::new(Some(rx));
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let resolver: crate::dev_credential_gate::GrantTokenResolver = Arc::new(move || {
+            let receiver = rx.lock().unwrap().take().expect("resolver invoked once");
+            started_tx.send(()).ok();
+            Box::pin(async move { receiver.await.expect("sender not dropped before send") })
+        });
+        let rollback = gate
+            .authorize(DevelopmentCredentialGrant {
+                target_origin: "https://eve.test".to_string(),
+                resolve_token: resolver,
+            })
+            .unwrap();
+
+        let options =
+            resolve_remote_development_client_options(RemoteDevelopmentClientOptionsInput {
+                credentials: gate.clone(),
+                headers: None,
+                server_url: "https://eve.test".to_string(),
+            })
+            .unwrap();
+        let transport = Arc::new(ScriptedTransport::new(vec![ScriptedResponse::text(
+            200, "",
+        )]));
+        let client = Client::with_transport(options, transport.clone(), Arc::new(TokioSleeper));
+
+        let handle = std::thread::spawn(move || {
+            block_on(client.fetch("/eve/v1/info", Method::Get, None, None, None))
+        });
+
+        started_rx
+            .recv()
+            .expect("resolver signals once it is blocked on the oneshot");
+        rollback();
+        tx.send(GrantTokenResolution::Resolution(
+            DevelopmentOidcTokenResolution::Resolved {
+                token: "candidate-token".to_string(),
+            },
+        ))
+        .expect("receiver not dropped");
+
+        handle
+            .join()
+            .expect("fetch thread panicked")
+            .expect("fetch succeeds");
+
+        let requests = block_on(transport.requests.lock());
+        assert_eq!(
+            header(&requests[0], "authorization"),
+            Some("Bearer candidate-token")
+        );
+        assert_eq!(
+            header(&requests[0], "x-vercel-protection-bypass"),
+            Some("bypass-secret")
+        );
+        assert_eq!(
+            header(&requests[0], "x-vercel-trusted-oidc-idp-token"),
+            Some("candidate-token")
+        );
+        assert_eq!(block_on(gate.resolve_token()), "");
     }
 }
