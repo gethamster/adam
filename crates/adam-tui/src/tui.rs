@@ -52,6 +52,10 @@ pub struct TuiOptions {
     pub events: Option<TerminalEventStream>,
     /// The local dev host's captured output and diagnostic recorder.
     pub dev_host: crate::dev_host::DevHost,
+    /// eve's `DevBootProgressReporter`: reported around this session's own boot phases (for
+    /// example connecting to the target agent), on top of whatever local-server boot phases the
+    /// caller already reported through the same callback before handing it here.
+    pub on_boot_progress: Option<crate::runner::BootProgressFn>,
 }
 
 impl std::fmt::Debug for TuiOptions {
@@ -84,6 +88,7 @@ impl TuiOptions {
             screen: None,
             events: None,
             dev_host: crate::dev_host::DevHost::default(),
+            on_boot_progress: None,
         }
     }
 
@@ -147,6 +152,7 @@ pub async fn run_tui(options: TuiOptions) -> TuiResult<()> {
     runner_options.setup = options.setup;
     runner_options.traces = options.traces;
     runner_options.dev_host = options.dev_host;
+    runner_options.on_boot_progress = options.on_boot_progress;
     runner_options.available_prompt_commands =
         crate::prompt_commands::prompt_commands_for(command_target);
     crate::runner::Runner::new(runner_options).run().await

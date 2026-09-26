@@ -4,32 +4,34 @@
 //! eve drives `runCli` with mocked command runners; adam's command surface is the `adam` binary
 //! (clap in `src/main.rs`), so registration and argument cases run the binary, while the `dev`
 //! target cases call [`adam_cli::dev::run`] with a recording [`TuiBridge`] (eve's mocked
-//! `runDevelopmentTui`) and the `invoke` cases run the binary against a small blocking HTTP mock
-//! server standing in for eve's mocked `runInvoke`. "keeps telemetry's command allowlist aligned
-//! with registered commands" needs the binary crate's own private `Cli` type (clap's
-//! `Command::get_subcommands()`), so it lives as a unit test in `src/main.rs` instead of here.
+//! `runDevelopmentTui`) and, for the local-server cases, a fake [`dev::LocalServerLauncher`]
+//! (eve's mocked `startHost`) so they need no real `cargo build` — the `invoke` cases run the
+//! binary against a small blocking HTTP mock server standing in for eve's mocked `runInvoke`, and
+//! the `acp` local/remote routing cases call [`adam_cli::acp::resolve_acp_plan`] directly, the pure
+//! decision `acp::run` makes before ever building or connecting. "keeps telemetry's command
+//! allowlist aligned with registered commands" needs the binary crate's own private `Cli` type
+//! (clap's `Command::get_subcommands()`), so it lives as a unit test in `src/main.rs` instead of
+//! here.
 //!
 //! Not ported, with no adam counterpart:
-//! - **adapted** (Vercel/OIDC-only): "rejects a Vercel scope without a URL target", "resolves
-//!   verified Vercel credentials for a remote ACP agent", "forwards a profile path relative to the
-//!   application root", "resolves the internal service output directory from the build working
-//!   directory", "rejects an incomplete internal Vercel service output contract", "lists the trace
-//!   sampling opt-out on deploy", "lets deploy opt out of default trace sampling for a new
-//!   project" (`--no-trace-sampling` skips 100% Vercel trace sampling for a newly-created Vercel
-//!   project; adam's `deploy` has no Vercel project-creation step to configure).
-//! - **build-economy gap** (needs a real local `cargo build` and/or eve's mocked `startHost`
-//!   boot-progress/ownership seam, which adam has no counterpart for; covered at a different
-//!   granularity by `tests/dev_supervisor.rs`/`tests/dev_tui_live.rs`, per HANDOFF's "Build
-//!   economy"): the two `it.each` composer-before-host-ready cases, "leaves the interactive
-//!   startup banner to the TUI", "passes one reporter through local startup and clears the row on
-//!   failure", the three "dev local server ownership" cases, "runs dev from the enclosing eve
-//!   application", "starts an isolated local server and hands it to the ACP stdio adapter",
-//!   "connects ACP to a remote agent without starting a local server", and "keeps an unverified
-//!   loopback URL on the remote credential path" (adam has no active-dev-server registry; a
-//!   loopback URL is always the local credential path, see
-//!   `uses_the_local_tui_credential_path_for_a_loopback_dev_server`).
+//! - **adapted** (Vercel/OIDC-only): "resolves verified Vercel credentials for a remote ACP
+//!   agent", "forwards a profile path relative to the application root", "resolves the internal
+//!   service output directory from the build working directory", "rejects an incomplete internal
+//!   Vercel service output contract", "lists the trace sampling opt-out on deploy", "lets deploy
+//!   opt out of default trace sampling for a new project" (`--no-trace-sampling` skips 100% Vercel
+//!   trace sampling for a newly-created Vercel project; adam's `deploy` has no Vercel
+//!   project-creation step to configure). ("rejects a Vercel scope without a URL target", listed
+//!   here previously, no longer exists in current eve.)
 //! - **genuine feature gap** (adam has no `developmentExtensions`/`--no-default-extensions`):
 //!   "passes the default extension opt-out to the local server".
+//! - **architecture gap** (eve's TUI starts an interactive composer immediately and only later
+//!   attaches it to the resolved host; [`crate::bridge::TuiBridge::attach`] is one call made only
+//!   after the local server has already resolved, with no earlier "composer" phase to start): the
+//!   two `it.each` "starts the composer before the host is ready" cases.
+//! - **architecture gap** (no TUI-side lifecycle handle to request the host stop mid-session;
+//!   [`dev::run`] is the sole owner of shutdown, and its `server.close()` is called exactly once,
+//!   so there is no concurrent-close scenario to exercise): "awaits the close already started by a
+//!   TUI stop request".
 #![allow(clippy::disallowed_methods)]
 
 use std::path::Path;
@@ -37,9 +39,17 @@ use std::process::{Command, Output};
 use std::sync::Mutex;
 
 use adam_cli::bridge::{PlainTerminalSetupBridge, TuiAttachOptions, TuiBridge};
-use adam_cli::dev::{self, DevOptions, DevUiMode};
+use adam_cli::dev::{
+    self, BootRowOutputOverride, DevOptions, DevUiMode, ExistingServerPolicy, LocalServer,
+    LocalServerKind, LocalServerLauncher, LocalServerOptions, LocalServerStarted,
+    RealLocalServerLauncher,
+};
+use adam_cli::live_row::LiveRowOutput;
 use adam_tui::{LogDisplayMode, TerminalPartDisplayMode};
 use base64::Engine as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn adam(cwd: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_adam"));
@@ -480,22 +490,55 @@ impl TuiBridge for RecordingTui {
 }
 
 /// Runs `adam dev` against a directory with no adam application, as an interactive terminal.
+///
+/// Every existing caller passes a remote (`--url`/bare URL) target, which `dev::run` resolves
+/// before ever reaching the local-server launcher (see [`dev::run`]'s early return) — so a real
+/// [`RealLocalServerLauncher`] here never actually builds anything.
 fn run_dev(options: DevOptions) -> (anyhow::Result<i32>, Vec<TuiAttachOptions>) {
-    let dir = tempfile::tempdir().unwrap();
-    let tui = RecordingTui::default();
+    run_dev_with(options, &RealLocalServerLauncher)
+}
+
+fn run_dev_with(
+    options: DevOptions,
+    launcher: &dyn LocalServerLauncher,
+) -> (anyhow::Result<i32>, Vec<TuiAttachOptions>) {
+    run_dev_in(
+        &tempfile::tempdir().unwrap(),
+        options,
+        &RecordingTui::default(),
+        launcher,
+    )
+}
+
+fn run_dev_in(
+    dir: &tempfile::TempDir,
+    options: DevOptions,
+    tui: &RecordingTui,
+    launcher: &dyn LocalServerLauncher,
+) -> (anyhow::Result<i32>, Vec<TuiAttachOptions>) {
     let setup = PlainTerminalSetupBridge::default();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let root = dir.path().display().to_string();
-    let result = runtime.block_on(dev::run(&root, options, &setup, &tui));
-    let attached = tui.attached.into_inner().unwrap();
+    let result = runtime.block_on(dev::run(&root, options, &setup, tui, launcher));
+    let attached = tui.attached.lock().unwrap().clone();
     (result, attached)
 }
 
 fn run_interactive_dev(options: DevOptions) -> TuiAttachOptions {
     let (result, mut attached) = run_dev(options);
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(attached.len(), 1, "the TUI should attach exactly once");
+    attached.remove(0)
+}
+
+fn run_interactive_dev_with(
+    options: DevOptions,
+    launcher: &dyn LocalServerLauncher,
+) -> TuiAttachOptions {
+    let (result, mut attached) = run_dev_with(options, launcher);
     assert_eq!(result.unwrap(), 0);
     assert_eq!(attached.len(), 1, "the TUI should attach exactly once");
     attached.remove(0)
@@ -656,12 +699,15 @@ fn rejects_request_headers_without_a_url_target() {
     );
 }
 
-/// eve asks whether the URL is this app's running dev server (`isActiveDevelopmentServerForApp`);
-/// adam keeps no such registry and treats a loopback URL as the local credential path.
+/// eve "keeps an unverified loopback URL on the remote credential path": an explicit
+/// `--url`/bare URL is always eve's `kind: "remote"`, regardless of the host — there is no
+/// `isActiveDevelopmentServerForApp`-style registry in current eve to special-case a loopback
+/// address as local, so a `remote connect` to `127.0.0.1` still takes the remote credential path
+/// rather than being silently promoted to local.
 #[test]
-fn uses_the_local_tui_credential_path_for_a_loopback_dev_server() {
+fn keeps_an_unverified_loopback_url_on_the_remote_credential_path() {
     let attached = run_interactive_dev(remote("http://127.0.0.1:2000"));
-    assert!(!attached.remote);
+    assert!(attached.remote);
     assert_eq!(attached.server_url, "http://127.0.0.1:2000/");
 }
 
@@ -698,6 +744,327 @@ fn accepts_sandbox_as_the_initial_tui_log_mode() {
     assert_eq!(attached.server_url, "https://example.com/");
 }
 
+// --- adam dev (local): a fake LocalServerLauncher stands in for eve's mocked startHost ---------
+
+/// One `startHost(appRoot, options).start()` outcome eve's mocked `startHost` returns.
+#[derive(Clone)]
+struct FakeStartOutcome {
+    kind: LocalServerKind,
+    app_root: PathBuf,
+    url: String,
+    package_name: String,
+}
+
+/// A hook run against the options `start()` was called with, before resolving.
+type StartHook = Arc<dyn Fn(&LocalServerOptions) + Send + Sync>;
+
+/// eve's `vi.fn(() => ({ start, close }))`: a `LocalServerLauncher` fake that records every
+/// `start_host` call's options and how many times the returned server's `close` was awaited.
+#[derive(Default)]
+struct FakeLocalServerLauncher {
+    calls: Mutex<Vec<(String, LocalServerOptions)>>,
+    close_calls: Arc<AtomicUsize>,
+    outcome: Option<FakeStartOutcome>,
+    on_start: Option<StartHook>,
+}
+
+impl FakeLocalServerLauncher {
+    fn started(app_root: &str, url: &str) -> Self {
+        Self::with_outcome(FakeStartOutcome {
+            kind: LocalServerKind::Started,
+            app_root: PathBuf::from(app_root),
+            url: url.to_string(),
+            package_name: "App".to_string(),
+        })
+    }
+
+    fn existing(app_root: &str, url: &str) -> Self {
+        Self::with_outcome(FakeStartOutcome {
+            kind: LocalServerKind::Existing,
+            app_root: PathBuf::from(app_root),
+            url: url.to_string(),
+            package_name: "App".to_string(),
+        })
+    }
+
+    fn with_outcome(outcome: FakeStartOutcome) -> Self {
+        Self {
+            outcome: Some(outcome),
+            ..Self::default()
+        }
+    }
+
+    /// Runs `hook` against the options `start()` was called with, before resolving — eve's tests
+    /// use this to fire the host's own `onBootProgress` reporter mid-`start`.
+    fn on_start(mut self, hook: impl Fn(&LocalServerOptions) + Send + Sync + 'static) -> Self {
+        self.on_start = Some(Arc::new(hook));
+        self
+    }
+
+    fn calls(&self) -> Vec<(String, LocalServerOptions)> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn close_count(&self) -> usize {
+        self.close_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl LocalServerLauncher for FakeLocalServerLauncher {
+    fn start_host(&self, app_root: &str, options: LocalServerOptions) -> Box<dyn LocalServer> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((app_root.to_string(), options.clone()));
+        Box::new(FakeLocalServer {
+            outcome: self.outcome.clone().expect("outcome configured"),
+            close_calls: self.close_calls.clone(),
+            on_start: self.on_start.clone(),
+            options,
+        })
+    }
+}
+
+struct FakeLocalServer {
+    outcome: FakeStartOutcome,
+    close_calls: Arc<AtomicUsize>,
+    on_start: Option<StartHook>,
+    options: LocalServerOptions,
+}
+
+#[async_trait::async_trait(?Send)]
+impl LocalServer for FakeLocalServer {
+    async fn start(&self) -> anyhow::Result<LocalServerStarted> {
+        if let Some(hook) = &self.on_start {
+            hook(&self.options);
+        }
+        Ok(LocalServerStarted {
+            kind: self.outcome.kind,
+            app_root: self.outcome.app_root.clone(),
+            url: self.outcome.url.clone(),
+            package_name: self.outcome.package_name.clone(),
+            dev_host: adam_tui::dev_host::DevHost::default(),
+        })
+    }
+
+    async fn run_until_closed(&self) {
+        std::future::pending::<()>().await;
+    }
+
+    async fn close(&self) {
+        self.close_calls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A [`TuiBridge`] that always fails to attach, recording what it was handed first — eve's
+/// `runDevelopmentTui` mock throwing `"TUI startup failed"`.
+#[derive(Default)]
+struct FailingTui {
+    attached: Mutex<Vec<TuiAttachOptions>>,
+}
+
+#[async_trait::async_trait(?Send)]
+impl TuiBridge for FailingTui {
+    async fn attach(&self, options: &TuiAttachOptions) -> anyhow::Result<()> {
+        self.attached.lock().unwrap().push(options.clone());
+        Err(anyhow::anyhow!("TUI startup failed"))
+    }
+}
+
+/// A [`LiveRowOutput`] that records every raw chunk written to it, standing in for eve's
+/// `vi.spyOn(process.stdout, "write")`.
+#[derive(Default, Clone)]
+struct RecordingRowOutput {
+    writes: Arc<Mutex<Vec<String>>>,
+}
+
+impl RecordingRowOutput {
+    fn joined(&self) -> String {
+        self.writes.lock().unwrap().join("")
+    }
+}
+
+impl LiveRowOutput for RecordingRowOutput {
+    fn columns(&self) -> Option<usize> {
+        Some(80)
+    }
+
+    fn is_tty(&self) -> bool {
+        true
+    }
+
+    fn write(&self, chunk: &str) {
+        self.writes.lock().unwrap().push(chunk.to_string());
+    }
+}
+
+/// eve "runs dev from the enclosing eve application": a bare `adam` inside a resolvable project
+/// dispatches to `dev`, not `init`, and starts the local server against the resolved root.
+#[test]
+fn runs_dev_from_the_enclosing_eve_application() {
+    let project = project();
+    let root = project.path().display().to_string();
+    assert_eq!(
+        adam_cli::agent_command::bare_command(&root),
+        adam_cli::agent_command::BareCommand::Dev
+    );
+    let resolved = adam_cli::agent_command::resolve_agent_root(&root, None, true, None).unwrap();
+
+    let launcher = FakeLocalServerLauncher::started("/canonical/app", "http://127.0.0.1:4321/");
+    let tui = RecordingTui::default();
+    let setup = PlainTerminalSetupBridge::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(dev::run(
+        &resolved,
+        DevOptions::default(),
+        &setup,
+        &tui,
+        &launcher,
+    ));
+    assert_eq!(result.unwrap(), 0);
+
+    let calls = launcher.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, resolved);
+    assert_eq!(
+        calls[0].1.existing,
+        ExistingServerPolicy::AttachIfUnconfigured
+    );
+    assert!(calls[0].1.host.is_none());
+    assert!(calls[0].1.port.is_none());
+    assert!(calls[0].1.on_boot_progress.is_some());
+
+    let attached = tui.attached.lock().unwrap();
+    assert_eq!(attached.len(), 1, "the TUI should attach exactly once");
+    assert_eq!(launcher.close_count(), 1);
+}
+
+/// eve "uses the host's canonical root and leaves an attached server running": `dev` trusts the
+/// launcher's own resolved `appRoot`/`url` over its own guess at the project root, and an
+/// `existing` server is still closed like a freshly `started` one.
+#[test]
+fn uses_the_hosts_canonical_root_and_leaves_an_attached_server_running() {
+    let launcher = FakeLocalServerLauncher::existing("/canonical/app", "http://127.0.0.1:4321/");
+    let attached = run_interactive_dev_with(DevOptions::default(), &launcher);
+
+    let calls = launcher.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1.existing,
+        ExistingServerPolicy::AttachIfUnconfigured
+    );
+    assert!(calls[0].1.host.is_none());
+    assert!(calls[0].1.port.is_none());
+    assert!(calls[0].1.on_boot_progress.is_some());
+
+    assert_eq!(attached.app_root, PathBuf::from("/canonical/app"));
+    assert_eq!(attached.server_url, "http://127.0.0.1:4321/");
+    assert_eq!(attached.name.as_deref(), Some("App"));
+    assert!(!attached.remote);
+}
+
+/// eve "closes a server started for the interactive TUI".
+#[test]
+fn closes_a_server_started_for_the_interactive_tui() {
+    let launcher = FakeLocalServerLauncher::started("/canonical/app", "http://127.0.0.1:4321/");
+    let _ = run_interactive_dev_with(DevOptions::default(), &launcher);
+    assert_eq!(launcher.close_count(), 1);
+}
+
+/// eve "leaves the interactive startup banner to the TUI": with a host that reports no boot
+/// phases (eve's fake `startHost` here never calls `onBootProgress` either), `dev`'s own
+/// local-startup path prints nothing at all — no banner, no blank line — leaving the whole screen
+/// to the TUI. adam has no separate CLI `logger.log` eve's `runCli` threads through; the
+/// boot-progress row is the only console output `dev::run`'s interactive-TUI branch ever writes,
+/// so an empty row *is* "nothing printed outside the TUI".
+#[test]
+fn leaves_the_interactive_startup_banner_to_the_tui() {
+    let launcher = FakeLocalServerLauncher::started("/canonical/app", "http://127.0.0.1:2000");
+    let row_output = RecordingRowOutput::default();
+    let (result, attached) = run_dev_with(
+        DevOptions {
+            boot_row_output: Some(BootRowOutputOverride(Arc::new(row_output.clone()))),
+            ..DevOptions::default()
+        },
+        &launcher,
+    );
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(attached.len(), 1);
+    assert_eq!(row_output.joined(), "");
+}
+
+/// eve "passes one reporter through local startup and clears the row on failure": the same
+/// `onBootProgress` reporter [`dev::run`] hands the local server is the one the TUI receives, and
+/// the boot-progress row is cleared even when the TUI fails before ever reporting its own first
+/// phase.
+#[test]
+fn passes_one_reporter_through_local_startup_and_clears_the_row_on_failure() {
+    let host_reporter: Arc<Mutex<Option<adam_tui::runner::BootProgressFn>>> =
+        Arc::new(Mutex::new(None));
+    let captured = host_reporter.clone();
+    let launcher = FakeLocalServerLauncher::started("/canonical/app", "http://127.0.0.1:2000")
+        .on_start(move |options| {
+            let reporter = options.on_boot_progress.clone().expect("boot reporter");
+            reporter(adam_tui::runner::BootProgressEvent::PhaseStarted(
+                "compiling agent".to_string(),
+            ));
+            reporter(adam_tui::runner::BootProgressEvent::PhaseFinished {
+                phase: "compiling agent".to_string(),
+                elapsed_ms: 1,
+            });
+            *captured.lock().unwrap() = Some(reporter);
+        });
+    let row_output = RecordingRowOutput::default();
+    let tui = FailingTui::default();
+    let setup = PlainTerminalSetupBridge::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let result = runtime.block_on(dev::run(
+        &dir.path().display().to_string(),
+        DevOptions {
+            boot_row_output: Some(BootRowOutputOverride(Arc::new(row_output.clone()))),
+            ..DevOptions::default()
+        },
+        &setup,
+        &tui,
+        &launcher,
+    ));
+    assert_eq!(
+        format!("{:#}", result.expect_err("dev should fail")),
+        "TUI startup failed"
+    );
+
+    let attached = tui.attached.lock().unwrap();
+    assert_eq!(attached.len(), 1);
+    let tui_reporter = attached[0]
+        .on_boot_progress
+        .clone()
+        .expect("tui boot reporter");
+    let host_reporter = host_reporter
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("host reported");
+    assert!(Arc::ptr_eq(&tui_reporter, &host_reporter));
+
+    let painted = row_output.joined();
+    assert!(painted.contains("Starting your agent"), "{painted:?}");
+    assert!(!painted.contains("compiling agent"), "{painted:?}");
+    let clear = "\r\x1b[0J";
+    let last_clear = painted.rfind(clear).expect("row cleared on failure");
+    assert!(
+        painted[last_clear + clear.len()..].is_empty(),
+        "{painted:?}"
+    );
+    assert_eq!(launcher.close_count(), 1);
+}
+
 // --- adam eval --url / adam acp / adam invoke -------------------------------------------------
 
 #[test]
@@ -715,6 +1082,66 @@ fn acp_documents_the_client_workspace_boundary() {
         help.contains("ACP does not grant the agent access to the client's workspace or terminal."),
         "{help}"
     );
+}
+
+/// eve "starts an isolated local server and hands it to the ACP stdio adapter": a bare `adam acp`
+/// resolves the local project/package [`adam_cli::acp::run`] then builds and serves, rather than
+/// the remote branch. `adam_cli::acp::resolve_acp_plan` is `acp::run`'s own routing decision
+/// (`AcpPlan::Local` vs `AcpPlan::Remote`), so this asserts the local plan without a real build or
+/// worker spawn (eve's `startHost`/`runAcpServer` seam).
+#[test]
+fn starts_an_isolated_local_server_and_hands_it_to_the_acp_stdio_adapter() {
+    let project = project();
+    let plan = adam_cli::acp::resolve_acp_plan(
+        &project.path().display().to_string(),
+        &adam_cli::acp::AcpOptions::default(),
+    )
+    .unwrap();
+    match plan {
+        adam_cli::acp::AcpPlan::Local { app_root, package } => {
+            assert_eq!(app_root, project.path());
+            assert_eq!(package, "weather");
+        }
+        adam_cli::acp::AcpPlan::Remote { .. } => panic!("expected a local plan"),
+    }
+}
+
+/// eve "connects ACP to a remote agent without starting a local server": an `--url` target
+/// resolves straight to the remote branch, with userinfo lowered to a Basic authorization header
+/// alongside any explicit `-H` headers — and never touches the local project/package resolution
+/// `starts_an_isolated_local_server_and_hands_it_to_the_acp_stdio_adapter` exercises.
+#[test]
+fn connects_acp_to_a_remote_agent_without_starting_a_local_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = adam_cli::acp::resolve_acp_plan(
+        &dir.path().display().to_string(),
+        &adam_cli::acp::AcpOptions {
+            url: Some("https://user:pass@example.com".into()),
+            headers: vec![header("X-Tenant", "acme")],
+        },
+    )
+    .unwrap();
+    match plan {
+        adam_cli::acp::AcpPlan::Remote {
+            server_url,
+            headers,
+        } => {
+            assert_eq!(server_url, "https://example.com/");
+            let headers = match headers.expect("headers") {
+                adam_client::types::HeadersValue::Static(headers) => headers,
+                adam_client::types::HeadersValue::Resolver(_) => panic!("expected static headers"),
+            };
+            let encoded = base64::engine::general_purpose::STANDARD.encode("user:pass");
+            assert_eq!(
+                headers,
+                vec![
+                    header("Authorization", &format!("Basic {encoded}")),
+                    header("X-Tenant", "acme")
+                ]
+            );
+        }
+        adam_cli::acp::AcpPlan::Local { .. } => panic!("expected a remote plan"),
+    }
 }
 
 #[test]

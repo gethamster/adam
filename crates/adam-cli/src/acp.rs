@@ -22,22 +22,57 @@ pub struct AcpOptions {
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub async fn run(root: &str, options: AcpOptions) -> anyhow::Result<i32> {
+/// Which of `adam acp`'s two branches (`cli/acp/command.ts`'s `startHost`-or-not split)
+/// `resolve_acp_plan` chose: a remote agent dialed directly, or a local project built and served
+/// through an isolated worker. Split out so the routing decision (URL/header resolution, local
+/// project/package resolution) is testable without a real build or a live ACP connection — eve
+/// "starts an isolated local server and hands it to the ACP stdio adapter" and "connects ACP to a
+/// remote agent without starting a local server" assert exactly this choice and its inputs.
+pub enum AcpPlan {
+    Remote {
+        server_url: String,
+        headers: Option<HeadersValue>,
+    },
+    Local {
+        app_root: PathBuf,
+        package: String,
+    },
+}
+
+/// `adam acp`'s branch decision, with no side effects: resolves the remote target (URL parsing,
+/// userinfo-to-header lowering) or the local project/package, but never builds or connects.
+pub fn resolve_acp_plan(root: &str, options: &AcpOptions) -> anyhow::Result<AcpPlan> {
     if let Some(url) = options.url.as_deref() {
         let target = resolve_development_url_target(url, &options.headers)
             .map_err(|error| anyhow::anyhow!(error))?;
         let headers = target.headers_value();
-        run_acp(target.server_url, None, headers).await?;
-        return Ok(0);
+        return Ok(AcpPlan::Remote {
+            server_url: target.server_url,
+            headers,
+        });
     }
     if !options.headers.is_empty() {
         anyhow::bail!("The --header option can only be used with --url or a bare URL.");
     }
-    let headers = None;
-
     let project = resolve_project(root)?;
     let app_root = PathBuf::from(&project.app_root);
     let package = package_name(&app_root)?;
+    Ok(AcpPlan::Local { app_root, package })
+}
+
+pub async fn run(root: &str, options: AcpOptions) -> anyhow::Result<i32> {
+    let (app_root, package) = match resolve_acp_plan(root, &options)? {
+        AcpPlan::Remote {
+            server_url,
+            headers,
+        } => {
+            run_acp(server_url, None, headers).await?;
+            return Ok(0);
+        }
+        AcpPlan::Local { app_root, package } => (app_root, package),
+    };
+    let headers = None;
+
     let executable = cargo_build_package(&app_root, &package, "adam-dev", true)?;
     let addr = format!("127.0.0.1:{}", ephemeral_port()?).parse()?;
     let mut worker = Worker::spawn(

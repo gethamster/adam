@@ -11,6 +11,12 @@
 //! the already-resolved backend, template key and session key as input; the caller (adam-session,
 //! composing with adam-runtime) is responsible for that resolution and for retrying prewarm on
 //! [`SandboxTemplateNotProvisionedError`] via the optional `on_template_missing` hook.
+//!
+//! `InstalledSandboxAccess`'s internal `create_handle` tracks a freshly created handle with
+//! [`track_active_sandbox_handle`] only once its `on_session` hook (if any) has succeeded,
+//! matching eve's `resolveHandle`: a setup failure must not leave a handle counted as active when
+//! it was never installed into the slot (`execution/sandbox/ensure.test.ts`'s "retries session
+//! setup after a selector failure").
 
 use std::sync::{Arc, Weak};
 
@@ -190,7 +196,6 @@ impl InstalledSandboxAccess {
 
         let handle: Arc<dyn SandboxBackendHandle> =
             Arc::from(self.create_with_retry(create_input).await?);
-        track_active_sandbox_handle(self.backend.name(), &self.session_key, handle.clone());
 
         if !slot.initialized {
             if let Some(on_session) = &self.on_session {
@@ -204,6 +209,10 @@ impl InstalledSandboxAccess {
                     use_session,
                 };
                 let fut: BoxFuture<'static, Result<(), BoxError>> = on_session(ctx);
+                // Tracked only once setup succeeds (below), matching eve's
+                // `resolveHandle`: a setup failure must not leave a handle counted as
+                // active when it was never installed into the slot (`execution/sandbox/
+                // ensure.test.ts`'s "retries session setup after a selector failure").
                 match &self.run_on_session_step {
                     Some(wrap) => wrap(fut).await?,
                     None => fut.await?,
@@ -211,6 +220,8 @@ impl InstalledSandboxAccess {
             }
             slot.initialized = true;
         }
+
+        track_active_sandbox_handle(self.backend.name(), &self.session_key, handle.clone());
 
         Ok(handle)
     }

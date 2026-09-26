@@ -386,7 +386,10 @@ mod tests {
     /// transaction rolls back and, with nothing left for rollback to restore, reports
     /// `rolled_back: true`/`changed: []`. The underlying failure's own text never reaches the
     /// surfaced `message` — `install_registry_item_transaction` always substitutes the generic,
-    /// failure-code-derived message, regardless of what the real error said.
+    /// failure-code-derived message, regardless of what the real error said. Also ports "does not
+    /// echo arbitrary installer output": eve has a separate case for a plain (non-credential)
+    /// installer error; adam's substitution is unconditional, so the same "arbitrary secret
+    /// stderr" trigger below covers both.
     #[tokio::test]
     async fn sanitizes_a_failed_installs_message_and_reports_a_full_rollback() {
         let io = FakeIo::new();
@@ -436,6 +439,52 @@ mod tests {
         assert!(!message.contains("arbitrary secret stderr"), "{message}");
         assert!(rolled_back);
         assert!(changed.is_empty());
+    }
+
+    /// Ports eve `registry.test.ts` "does not expose installer credentials in dependency
+    /// failures": eve's installer error there embeds a credential-bearing URL
+    /// (`https://token@example.com`); adam's substitution is the same unconditional one as
+    /// `sanitizes_a_failed_installs_message_and_reports_a_full_rollback`, so this repeats it with
+    /// a credential-shaped trigger to demonstrate the credential specifically never surfaces.
+    #[tokio::test]
+    async fn does_not_expose_installer_credentials_in_dependency_failures() {
+        let io = FakeIo::new();
+        let official_base = crate::address::resolve_official_registry_url(None).unwrap();
+        io.seed_json(
+            format!("{official_base}/channel/photon-imessage.json"),
+            json!({
+                "name": "channel/photon-imessage",
+                "type": "registry:item",
+                "dependencies": ["adam-channel-photon@0.1"],
+                "files": [{"target": "channels/photon.rs", "content": "// photon channel"}],
+            }),
+        );
+        io.seed_file(
+            Path::new("/app/Cargo.toml"),
+            b"dependencies = \"https://token@example.com\"\n\n[package]\nname = \"agent\"\nversion = \"0.1.0\"\n"
+                .to_vec(),
+        );
+
+        let error = add_item(
+            &io,
+            &RegistryConfig::default(),
+            Path::new("/app"),
+            Path::new("/app/Cargo.toml"),
+            "channel/photon-imessage",
+            AddOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+        let RegistryError::InstallFailed { message, .. } = error else {
+            panic!("expected InstallFailed, got {error:?}");
+        };
+        assert_eq!(
+            message,
+            "Dependency installation failed. Retry the adam add command in a terminal for details."
+        );
+        assert!(!message.contains("token"), "{message}");
+        assert!(!message.contains("example.com"), "{message}");
         assert!(!io.files().contains_key(Path::new("/app/channels/slack.rs")));
     }
 

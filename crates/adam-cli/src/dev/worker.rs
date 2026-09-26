@@ -17,6 +17,29 @@
 //! collisions") have no adam equivalent — adapted. The append-order guarantee and the
 //! owner-only permissions **are** portable and ported as-is (eve's "creates a private per-process
 //! log and preserves append order" and "restricts the log directory and file to the owner").
+//!
+//! `cli/dev/local-server-process.test.ts`'s six cases: three port below, named to match the eve
+//! titles — "starts and hands cleanup to the child" (`tests::starts_and_hands_cleanup_to_the_child`),
+//! "escalates when graceful cleanup misses the deadline"
+//! (`tests::escalates_when_graceful_cleanup_misses_the_deadline`), "terminates surviving
+//! descendants after the server child exits"
+//! (`tests::terminates_surviving_descendants_after_the_server_child_exits`) — the same
+//! `SIGTERM`-then-`SIGKILL` group escalation [`Worker::drain`] already implements. The remaining
+//! three are eve-only:
+//! - "finishes the close escalation inside the CLI forced-exit backstop" compares two Node
+//!   constants (`DEV_SERVER_CLOSE_BUDGET_MS < FORCED_EXIT_BACKSTOP_MS`); [`crate::shutdown`]'s
+//!   module doc already documents that adam has no call site combining a shutdown-signal listener
+//!   with a live inherited-stdio subprocess, so there is no forced-exit backstop to compare
+//!   against.
+//! - "passes development extension selection to the child" forwards eve's `node_modules`-based
+//!   dynamic extension discovery to the forked child at fork time; adam resolves extensions
+//!   statically at Cargo-compile time (`adam_build::extension()`/codegen), so there is no runtime
+//!   discovery step to forward.
+//! - "can route child stdout to stderr for protocol-owning parents" redirects the dev-server
+//!   child's live stdout to the parent's own stdout or stderr depending on which owns the
+//!   terminal/protocol; [`crate::dev::output`] always pipes a worker's stdout/stderr into
+//!   `.adam/logs` (and, once attached, the TUI's captured-output feed) and never echoes it to the
+//!   parent's own live stdout/stderr, so there is no live stream to redirect.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -391,5 +414,120 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(file_mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    fn pid_alive(pid: u32) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 performs only the existence check; no signal is sent.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn test_addr() -> SocketAddr {
+        "127.0.0.1:0".parse().expect("addr")
+    }
+
+    /// eve: "starts and hands cleanup to the child". A child with no `SIGTERM` trap dies as soon
+    /// as `Worker::drain` signals its group, so drain returns well before its timeout without
+    /// ever needing the unconditional `SIGKILL` sweep.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn starts_and_hands_cleanup_to_the_child() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let worker = Worker::spawn(
+            Path::new("/bin/sh"),
+            dir.path(),
+            0,
+            test_addr(),
+            &["-c".to_string(), "sleep 30".to_string()],
+            &[],
+        )
+        .expect("spawn");
+        let started = std::time::Instant::now();
+        worker.drain(Duration::from_secs(5)).await;
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// eve: "escalates when graceful cleanup misses the deadline". A child that traps and ignores
+    /// `SIGTERM` survives the graceful stage, so `Worker::drain` falls through to its
+    /// unconditional group-wide `SIGKILL` once the timeout elapses.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn escalates_when_graceful_cleanup_misses_the_deadline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let worker = Worker::spawn(
+            Path::new("/bin/sh"),
+            dir.path(),
+            0,
+            test_addr(),
+            &["-c".to_string(), "trap '' TERM; sleep 30".to_string()],
+            &[],
+        )
+        .expect("spawn");
+        let pid = worker.pid().expect("pid");
+        assert!(pid_alive(pid));
+        worker.drain(Duration::from_millis(200)).await;
+        assert!(!pid_alive(pid));
+    }
+
+    /// eve: "terminates surviving descendants after the server child exits". The direct child
+    /// backgrounds a `SIGTERM`-ignoring grandchild in its own process group and exits on its own;
+    /// `Worker::drain`'s final unconditional `SIGKILL` group sweep still reaps the grandchild even
+    /// though the direct child was already gone before drain sent anything.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminates_surviving_descendants_after_the_server_child_exits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pidfile = dir.path().join("grandchild.pid");
+        let mut worker = Worker::spawn(
+            Path::new("/bin/sh"),
+            dir.path(),
+            0,
+            test_addr(),
+            &[
+                "-c".to_string(),
+                "(trap '' TERM; sleep 30) & echo $! > \"$1\"".to_string(),
+                "sh".to_string(),
+                pidfile.to_string_lossy().into_owned(),
+            ],
+            &[],
+        )
+        .expect("spawn");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while worker.exit_status().is_none() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            worker.exit_status().is_some(),
+            "direct child should have exited on its own"
+        );
+
+        let grandchild_pid: u32 = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&pidfile)
+                    && let Ok(pid) = text.trim().parse()
+                {
+                    return pid;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("grandchild pid written");
+
+        assert!(pid_alive(grandchild_pid));
+        worker.drain(Duration::from_millis(200)).await;
+
+        // The grandchild was reparented (its direct parent already exited), so it may briefly
+        // linger as a zombie under whatever reaps orphans here before `kill(pid, 0)` reports it
+        // gone; poll instead of asserting on the first check.
+        let reaped_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while pid_alive(grandchild_pid) && tokio::time::Instant::now() < reaped_deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!pid_alive(grandchild_pid));
     }
 }

@@ -321,6 +321,41 @@ async fn emits_a_terminal_failure_when_no_dynamic_model_selection_is_active() {
     assert_eq!(model.calls(), 0);
 }
 
+/// eve: "dispatches model selection with the active turn ID when a continuation has no turn
+/// input". Found a parity bug: the dispatch used `emission_state.turn_id` directly, which is
+/// still empty on a continuation (no step input skips `emit_turn_preamble`, which is what
+/// assigns it); fixed to go through `active_turn_id`, which mints `turn_{sequence}` in that case,
+/// as eve's `activeTurnId` does.
+#[tokio::test]
+async fn dispatches_model_selection_with_the_active_turn_id_when_a_continuation_has_no_turn_input()
+{
+    let model = hello_model();
+    let collector = EventCollector::new();
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    );
+    let dispatched_turn_id: StdArc<PlMutex<Option<String>>> = StdArc::new(PlMutex::new(None));
+    let captured = StdArc::clone(&dispatched_turn_id);
+    config.dispatch_dynamic_model_event = Some(Arc::new(move |input| {
+        if let StreamEventBody::StepStarted(data) = &input.event {
+            *captured.lock() = Some(data.turn_id.clone());
+        }
+        Box::pin(async { Ok(()) })
+    }));
+
+    adam_context::scoped(
+        context_with(|_| {}),
+        ToolLoopHarness::new(config).run_step(test_session(), None),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(*dispatched_turn_id.lock(), Some("turn_0".to_string()));
+}
+
 #[tokio::test]
 async fn emits_a_terminal_failure_when_a_turn_scoped_dynamic_model_resolver_throws() {
     let model = ok_model();
