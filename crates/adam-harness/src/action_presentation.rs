@@ -32,13 +32,15 @@ pub fn create_presented_runtime_action_request_from_tool_call(
     })
 }
 
-/// Calls a tool's start label callback with a detached, JSON-safe input copy.
+/// Calls a tool's start label callback with a detached, JSON-safe input copy. A callback that
+/// panics is treated as producing no label, mirroring eve's try/catch around the label call.
 pub fn project_tool_start_label(
     definition: Option<&HarnessToolDefinition>,
     input: &JsonValue,
 ) -> Option<String> {
     let start = definition?.label.as_ref()?.start.as_ref()?;
-    let label = normalize_presentation_text(&start(input));
+    let label = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start(input))).ok()?;
+    let label = normalize_presentation_text(&label);
     (!label.is_empty()).then_some(label)
 }
 
