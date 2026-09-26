@@ -924,6 +924,30 @@ fn print_conformance_table(rows: &[(String, String, String, String)]) {
     );
 }
 
+/// Ports eve's `internal/structural-tests/runtime-boundary.test.ts` ("keeps channel and harness
+/// code transitively workflow-agnostic"): a crate must not reach a forbidden lower-layer crate
+/// through an allowed intermediary, not just directly.
+fn find_forbidden_path<'a>(
+    file: &'a str,
+    forbidden: &[&str],
+    edges: &BTreeMap<&'a str, Vec<&'a str>>,
+    seen: &mut BTreeSet<&'a str>,
+) -> Option<Vec<&'a str>> {
+    if !seen.insert(file) {
+        return None;
+    }
+    for &next in edges.get(file).into_iter().flatten() {
+        if forbidden.contains(&next) {
+            return Some(vec![next]);
+        }
+        if let Some(mut path) = find_forbidden_path(next, forbidden, edges, seen) {
+            path.insert(0, next);
+            return Some(path);
+        }
+    }
+    None
+}
+
 fn check_deps() -> Result<()> {
     let meta = MetadataCommand::new().exec().context("cargo metadata")?;
     let workspace: BTreeSet<_> = meta.workspace_members.iter().cloned().collect();
@@ -1200,6 +1224,26 @@ fn check_deps() -> Result<()> {
             )
         })
         .collect();
+    // Transitive reachability: a crate can satisfy the direct-dependency checks above while
+    // still reaching a forbidden crate through an allowed intermediary. Direct hits (path length
+    // 1) are already reported by the per-crate checks above, so only report longer paths here.
+    let mut forbidden_transitive_targets: Vec<(&str, &[&str])> =
+        vec![("adam-harness", HARNESS_FORBIDDEN)];
+    for name in by_name.keys().filter(|n| n.starts_with("adam-channel")) {
+        forbidden_transitive_targets.push((*name, CHANNEL_FORBIDDEN));
+    }
+    for (name, forbidden) in forbidden_transitive_targets {
+        if let Some(path) = find_forbidden_path(name, forbidden, &edges, &mut BTreeSet::new())
+            && path.len() > 1
+        {
+            errors.push(format!(
+                "{name} transitively depends on {} via {name} -> {}",
+                path.last().expect("non-empty path"),
+                path.join(" -> ")
+            ));
+        }
+    }
+
     let mut state: BTreeMap<&str, u8> = BTreeMap::new();
     fn visit<'a>(
         n: &'a str,
@@ -1244,7 +1288,33 @@ fn check_deps() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_json_summary;
+    use super::{extract_json_summary, find_forbidden_path};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn finds_a_forbidden_path_through_an_allowed_intermediary() {
+        let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        edges.insert("adam-harness", vec!["adam-intermediary"]);
+        edges.insert("adam-intermediary", vec!["adam-runtime"]);
+        let forbidden = ["adam-runtime"];
+
+        let path = find_forbidden_path("adam-harness", &forbidden, &edges, &mut BTreeSet::new())
+            .expect("expected a forbidden path");
+
+        assert_eq!(path, vec!["adam-intermediary", "adam-runtime"]);
+    }
+
+    #[test]
+    fn reports_no_path_when_the_forbidden_crate_is_unreachable() {
+        let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        edges.insert("adam-harness", vec!["adam-protocol"]);
+        edges.insert("adam-protocol", vec![]);
+        let forbidden = ["adam-runtime"];
+
+        assert!(
+            find_forbidden_path("adam-harness", &forbidden, &edges, &mut BTreeSet::new()).is_none()
+        );
+    }
 
     #[test]
     fn extracts_pretty_printed_summary_after_preamble() {
