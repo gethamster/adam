@@ -531,6 +531,18 @@ mod tests {
     /// Rust equivalent: `Reasoning` is a closed enum with no runtime-invalid string state.
     #[test]
     fn rejects_invalid_configurations_and_input() {
+        let error = auto(AutoConfig::new(IndexMap::new())).unwrap_err();
+        assert!(error.to_string().contains("at least one option"));
+
+        let mut blank_description = IndexMap::new();
+        blank_description.insert("broken".to_string(), AutoOption::from(""));
+        assert!(auto(AutoConfig::new(blank_description)).is_err());
+
+        let mut config = AutoConfig::new(routing_options());
+        config.model = Some(EvaluationModel::Id(String::new()));
+        let error = auto(config).unwrap_err();
+        assert!(error.to_string().contains("valid evaluation model"));
+
         let mut options = IndexMap::new();
         options.insert(
             "broken".to_string(),
@@ -541,11 +553,6 @@ mod tests {
             },
         );
         assert!(auto(AutoConfig::new(options)).is_err());
-
-        let mut config = AutoConfig::new(routing_options());
-        config.model = Some(EvaluationModel::Id(String::new()));
-        let error = auto(config).unwrap_err();
-        assert!(error.to_string().contains("valid evaluation model"));
 
         let ctx = resolve_context(" ", None);
         let error = routing_state(&ctx).unwrap_err();
