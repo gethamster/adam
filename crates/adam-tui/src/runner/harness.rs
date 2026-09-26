@@ -1557,6 +1557,7 @@ pub(crate) fn outcome(message: &str) -> crate::prompt_command_handler::PromptCom
     crate::prompt_command_handler::PromptCommandOutcome {
         message: Some(message.to_string()),
         tone: None,
+        summary: None,
         effect: None,
         cancelled: false,
     }

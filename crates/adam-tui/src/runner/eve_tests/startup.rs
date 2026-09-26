@@ -392,6 +392,7 @@ async fn keeps_startup_input_through_login(cancelled: bool) {
                 crate::prompt_command_handler::PromptCommandOutcome {
                     message: Some("Connect a model with /login when you’re ready.".into()),
                     tone: None,
+                    summary: None,
                     effect: None,
                     cancelled: true,
                 }
@@ -399,6 +400,7 @@ async fn keeps_startup_input_through_login(cancelled: bool) {
                 crate::prompt_command_handler::PromptCommandOutcome {
                     message: Some("Could not connect. Retry with /login.".into()),
                     tone: Some(crate::prompt_command_handler::PromptCommandTone::Error),
+                    summary: None,
                     effect: None,
                     cancelled: false,
                 }

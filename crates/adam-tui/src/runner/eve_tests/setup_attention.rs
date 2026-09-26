@@ -106,6 +106,7 @@ async fn applies_deploy_effects_and_re_probes() {
         ready(PromptCommandOutcome {
             message: Some("Deployed.".into()),
             tone: None,
+            summary: None,
             effect: Some(SetupCommandEffect::Deployed),
             cancelled: false,
         })
@@ -166,6 +167,7 @@ async fn refreshes_agent_info_and_only_rebuilds_when_requested(reload: bool) {
             PromptCommandOutcome {
                 message: Some("Connected to AI Gateway.".into()),
                 tone: None,
+                summary: None,
                 effect: Some(SetupCommandEffect::ModelAccessChanged {
                     reload,
                     model: None,
@@ -176,6 +178,7 @@ async fn refreshes_agent_info_and_only_rebuilds_when_requested(reload: bool) {
             PromptCommandOutcome {
                 message: Some("Deployed.".into()),
                 tone: None,
+                summary: None,
                 effect: Some(SetupCommandEffect::Deployed),
                 cancelled: false,
             }
@@ -427,6 +430,7 @@ fn provider_setup_refresh_runner(
             PromptCommandOutcome {
                 message: Some("AI Gateway via API key selected.".into()),
                 tone: None,
+                summary: None,
                 effect: Some(SetupCommandEffect::ModelAccessChanged {
                     reload: false,
                     model: Some(ModelAccessModel {
@@ -532,6 +536,7 @@ async fn sends_the_first_message_while_post_login_info_is_pending() {
         ready(PromptCommandOutcome {
             message: Some("Connected.".into()),
             tone: None,
+            summary: None,
             effect: Some(SetupCommandEffect::ModelAccessChanged {
                 reload: false,
                 model: Some(ModelAccessModel {

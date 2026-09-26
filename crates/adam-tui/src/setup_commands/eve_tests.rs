@@ -1,5 +1,9 @@
 //! eve's `cli/dev/tui/setup-commands.test.ts`, ported 1:1 against [`TuiSetupFlows`] (eve's
-//! `flows` seam) and [`TuiSetupCommandInput::model_flow`] (eve's `runModelFlow` override).
+//! `flows` seam) and [`TuiSetupCommandInput::model_flow`] (eve's `runModelFlow` override, an
+//! adam-only extension: eve moved `/model` entirely out of `setup-commands.ts` and into
+//! `prompt-command-handler.ts`, so the current eve file no longer has any `/model` case here —
+//! adam keeps its own `TuiSetupCommand::Model` coverage in `setup_commands`'s own `mod tests`
+//! instead).
 //!
 //! eve's `createFakePrompter({ single })` answers `prompter.select`; adam's setup prompter *is*
 //! the renderer, so [`FakePanel`] answers `read_select` with the configured upgrade choice.
@@ -10,9 +14,7 @@ use parking_lot::Mutex;
 
 use super::*;
 use crate::provider_picker::{ProviderPickerChoice, ProviderPickerRequest};
-use crate::registry_result_message::{
-    RegistryFact, RegistryFailure, RegistryInstalledItem, RegistryOutcome,
-};
+use crate::registry_result_message::{RegistryFact, RegistryOutcome};
 use crate::setup_bridge::{BridgeFuture, RegistryEntry};
 use crate::setup_flow::{
     ChannelSetupChoiceOptions, FlowFuture, LineTone, PlannerNavigation, SelectNotice,
@@ -183,6 +185,7 @@ impl SetupBridge for NoBridge {
 /// eve's `fakeFlows()` defaults.
 fn fake_flows() -> TuiSetupFlows {
     TuiSetupFlows {
+        run_model_login: None,
         run_registry_flow: Some(registry(|| {
             Ok(registry_result(RegistrySessionResult::default()))
         })),
@@ -229,11 +232,7 @@ fn model_done(
 const APPLY_LINE: &str = "Model changed to openai/gpt-5.5. Live on your next prompt.";
 
 fn default_model() -> ModelFlowOverride {
-    fixed_model(model_done(true, Some(APPLY_LINE), None))
-}
-
-fn fixed_model(result: ModelFlowResult) -> ModelFlowOverride {
-    Arc::new(move |_input| Box::pin(std::future::ready(result.clone())))
+    Arc::new(|_input| Box::pin(std::future::ready(model_done(true, Some(APPLY_LINE), None))))
 }
 
 fn input<'a>(
@@ -248,6 +247,7 @@ fn input<'a>(
         renderer,
         bridge: &NoBridge,
         initial_model_step: false,
+        initial_login_connection: None,
         initial_registry_address: None,
         on_onboarding_screen: None,
         chatgpt_account_label: None,
@@ -258,62 +258,12 @@ fn input<'a>(
     }
 }
 
-fn result(
-    message: &str,
-    tone: Option<SetupResultTone>,
-    preserve: bool,
-    effect: Option<SetupCommandEffect>,
-) -> TuiSetupCommandResult {
-    TuiSetupCommandResult {
-        message: message.to_string(),
-        cancelled: false,
-        partial: false,
-        tone,
-        preserve_flow_diagnostics: preserve,
-        effect,
-    }
-}
-
-fn access_changed() -> Option<SetupCommandEffect> {
-    Some(SetupCommandEffect::ModelAccessChanged {
-        reload: true,
-        model: None,
-    })
-}
-
-fn cancelled_with(effect: Option<SetupCommandEffect>) -> TuiSetupCommandResult {
-    TuiSetupCommandResult {
-        message: String::new(),
-        cancelled: true,
-        partial: false,
-        tone: None,
-        preserve_flow_diagnostics: false,
-        effect,
-    }
-}
-
-fn item(title: &str) -> RegistryInstalledItem {
-    RegistryInstalledItem {
-        title: title.into(),
-        facts: vec![],
-        output: vec![],
-    }
-}
-
 fn human_action(kind: &str, command: &str, reason: &str) -> SetupFlowError {
     SetupFlowError::HumanAction(HumanActionRequired {
         kind: kind.into(),
         command: command.into(),
         reason: reason.into(),
     })
-}
-
-fn cli_upgrade_required() -> SetupFlowError {
-    human_action(
-        "vercel-cli-upgrade",
-        "vercel upgrade",
-        "The installed Vercel CLI does not support the required team-list options.",
-    )
 }
 
 /// Captures what a structured flow was called with.
@@ -326,6 +276,18 @@ impl Captured {
     }
     fn values(&self) -> Vec<String> {
         self.0.lock().clone()
+    }
+}
+
+fn cancelled_with(effect: Option<SetupCommandEffect>) -> TuiSetupCommandResult {
+    TuiSetupCommandResult {
+        message: String::new(),
+        cancelled: true,
+        partial: false,
+        tone: None,
+        preserve_flow_diagnostics: false,
+        effect,
+        summary: None,
     }
 }
 
@@ -357,6 +319,39 @@ async fn arms_the_interrupt_trap_before_an_addressed_add_opens_its_confirmation(
     assert_eq!(panel.calls()[..2], ["interrupt", "select"]);
 }
 
+/// "suspends the runtime during registry installation"
+#[tokio::test]
+async fn suspends_the_runtime_during_registry_installation() {
+    let panel = FakePanel::new();
+    let calls = Captured::default();
+    let mut flows = fake_flows();
+    let seen = calls.clone();
+    flows.run_registry_flow = Some(Arc::new(move |input: RegistryFlowInput<'_>| {
+        let seen = seen.clone();
+        Box::pin(async move {
+            if let Some(with_exclusive_terminal) = input.with_exclusive_terminal.clone() {
+                with_exclusive_terminal(Box::pin(async move {
+                    seen.push("install".to_string());
+                }))
+                .await;
+            }
+            Ok(registry_result(RegistrySessionResult::default()))
+        })
+    }));
+    let mut command = input(TuiSetupCommand::Add, &panel, flows);
+    let recorder = calls.clone();
+    command.with_exclusive_terminal = Some(Arc::new(move |task| {
+        let recorder = recorder.clone();
+        Box::pin(async move {
+            recorder.push("suspend".to_string());
+            task.await;
+            recorder.push("resume".to_string());
+        })
+    }));
+    run_tui_setup_command(command).await;
+    assert_eq!(calls.values(), ["suspend", "install", "resume"]);
+}
+
 /// "describes dependency installation while adding an item"
 #[tokio::test]
 async fn describes_dependency_installation_while_adding_an_item() {
@@ -382,272 +377,103 @@ async fn describes_dependency_installation_while_adding_an_item() {
     assert!(calls.contains(&"status:Adding Web Chat · 1 of 4".to_string()));
 }
 
-/// "edits the selected workspace agent while configuring project-level provider access"
-#[tokio::test]
-async fn edits_the_selected_workspace_agent_while_configuring_project_level_provider_access() {
-    let panel = FakePanel::new();
-    let captured = Captured::default();
-    let seen = captured.clone();
-    let mut command = input(TuiSetupCommand::Model, &panel, fake_flows());
-    command.agent_root = Some("/tmp/project/agents/researcher".into());
-    command.model_flow = Some(Arc::new(move |input: ModelFlowInput<'_>| {
-        seen.push(format!("{}|{}", input.app_root, input.environment_root));
-        Box::pin(std::future::ready(model_done(true, Some(APPLY_LINE), None)))
-    }));
-    run_tui_setup_command(command).await;
-    assert_eq!(
-        captured.values(),
-        [format!("/tmp/project/agents/researcher|{APP_ROOT}")]
-    );
-}
-
-/// "does not rebuild model access after a rejected edit"
-#[tokio::test]
-async fn does_not_rebuild_model_access_after_a_rejected_edit() {
-    let panel = FakePanel::new();
-    let mut command = input(TuiSetupCommand::Model, &panel, fake_flows());
-    command.model_flow = Some(fixed_model(model_done(
-        false,
-        Some("Couldn't confirm the id."),
-        None,
-    )));
-    assert_eq!(
-        run_tui_setup_command(command).await,
-        result("Couldn't confirm the id.", None, false, None)
-    );
-}
-
-/// "keeps model setup attached to the TUI panel"
-#[tokio::test]
-async fn keeps_model_setup_attached_to_the_tui_panel() {
-    let panel = FakePanel::new();
-    let exclusive_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = exclusive_calls.clone();
-    let mut command = input(TuiSetupCommand::Model, &panel, fake_flows());
-    command.with_exclusive_terminal = Some(Arc::new(move |task| {
-        counter.fetch_add(1, Ordering::SeqCst);
-        task
-    }));
-    run_tui_setup_command(command).await;
-    assert_eq!(exclusive_calls.load(Ordering::SeqCst), 0);
-}
-
-/// "forwards an automatic provider entry to the model flow"
-#[tokio::test]
-async fn forwards_an_automatic_provider_entry_to_the_model_flow() {
-    let panel = FakePanel::new();
-    let captured = Captured::default();
-    let seen = captured.clone();
-    let mut command = input(TuiSetupCommand::Model, &panel, fake_flows());
-    command.initial_model_step = true;
-    command.model_flow = Some(Arc::new(move |input: ModelFlowInput<'_>| {
-        seen.push(format!(
-            "{}|{}",
-            input.app_root, input.initial_step_provider
-        ));
-        Box::pin(std::future::ready(model_done(true, Some(APPLY_LINE), None)))
-    }));
-    run_tui_setup_command(command).await;
-    assert_eq!(captured.values(), [format!("{APP_ROOT}|true")]);
-}
-
-/// "reports the selected API-key provider without claiming a connection"
-#[tokio::test]
-async fn reports_the_selected_api_key_provider_without_claiming_a_connection() {
-    let panel = FakePanel::new();
-    let mut command = input(TuiSetupCommand::Model, &panel, fake_flows());
-    command.model_flow = Some(fixed_model(model_done(
-        true,
-        None,
-        Some(ProviderSelection::AiGatewayKey),
-    )));
-    assert_eq!(
-        run_tui_setup_command(command).await,
-        result(
-            "AI Gateway via API key selected.",
-            None,
-            false,
-            access_changed()
-        )
-    );
-}
-
-/// "reports the selected ChatGPT subscription"
-#[tokio::test]
-async fn reports_the_selected_chatgpt_subscription() {
-    let panel = FakePanel::new();
-    let mut command = input(TuiSetupCommand::Model, &panel, fake_flows());
-    command.model_flow = Some(fixed_model(model_done(
-        true,
-        None,
-        Some(ProviderSelection::Chatgpt),
-    )));
-    assert_eq!(
-        run_tui_setup_command(command).await,
-        result(
-            "ChatGPT subscription selected.",
-            None,
-            false,
-            access_changed()
-        )
-    );
-}
-
-fn upgrade_command<'a>(
-    panel: &'a FakePanel,
-    install_result: InstallVercelCliOverride,
-    captured: &Captured,
-) -> TuiSetupCommandInput<'a> {
-    let mut flows = fake_flows();
-    let seen = captured.clone();
-    flows.run_install_vercel_cli_flow = Some(Arc::new(move |input: InstallVercelCliInput<'_>| {
-        seen.push(format!("{}|{}", input.app_root, input.upgrade));
-        install_result(input)
-    }));
-    let mut command = input(TuiSetupCommand::Model, panel, flows);
-    command.model_flow = Some(fixed_model(ModelFlowResult::Failed(cli_upgrade_required())));
-    command
-}
-
-/// "prompts to upgrade an old Vercel CLI when setup reports it unsupported"
-#[tokio::test]
-async fn prompts_to_upgrade_an_old_vercel_cli_when_setup_reports_it_unsupported() {
-    let panel = FakePanel::answering("upgrade");
-    let captured = Captured::default();
-    let command = upgrade_command(
-        &panel,
-        install(|| Ok(InstallVercelCliResult::Installed)),
-        &captured,
-    );
-    assert_eq!(
-        run_tui_setup_command(command).await,
-        result(
-            "Upgraded the Vercel CLI. Retry /model.",
-            Some(SetupResultTone::Error),
-            false,
-            None
-        )
-    );
-    assert_eq!(captured.values(), [format!("{APP_ROOT}|true")]);
-}
-
-/// "gives the manual upgrade command when the old-CLI prompt is declined"
-#[tokio::test]
-async fn gives_the_manual_upgrade_command_when_the_old_cli_prompt_is_declined() {
-    let panel = FakePanel::answering("later");
-    let captured = Captured::default();
-    let command = upgrade_command(
-        &panel,
-        install(|| Ok(InstallVercelCliResult::Installed)),
-        &captured,
-    );
-    assert_eq!(
-        run_tui_setup_command(command).await,
-        result(
-            "The Vercel CLI needs an update — run `vercel upgrade`, then retry /model.",
-            Some(SetupResultTone::Error),
-            true,
-            None
-        )
-    );
-    assert!(captured.values().is_empty());
-}
-
-/// "prints a thrown upgrade error with the manual command"
-#[tokio::test]
-async fn prints_a_thrown_upgrade_error_with_the_manual_command() {
-    let panel = FakePanel::answering("upgrade");
-    let command = upgrade_command(
-        &panel,
-        install(|| Err(SetupFlowError::Failed("package manager failed".into()))),
-        &Captured::default(),
-    );
-    assert_eq!(
-        run_tui_setup_command(command).await,
-        result(
-            "Couldn't upgrade the Vercel CLI (package manager failed) — run `vercel upgrade`, then retry /model.",
-            Some(SetupResultTone::Error),
-            true,
-            None
-        )
-    );
-}
-
-/// "prints the native CLI failure reason with the manual command"
-#[tokio::test]
-async fn prints_the_native_cli_failure_reason_with_the_manual_command() {
-    let panel = FakePanel::answering("upgrade");
-    let command = upgrade_command(
-        &panel,
-        install(|| {
-            Ok(InstallVercelCliResult::Failed {
-                reason: Some(
-                    "ERR_PNPM_NO_GLOBAL_BIN_DIR Unable to find the global bin directory".into(),
-                ),
-            })
-        }),
-        &Captured::default(),
-    );
-    assert_eq!(
-        run_tui_setup_command(command).await,
-        result(
-            "Couldn't upgrade the Vercel CLI (ERR_PNPM_NO_GLOBAL_BIN_DIR Unable to find the global bin directory) — run `vercel upgrade`, then retry /model.",
-            Some(SetupResultTone::Error),
-            true,
-            None
-        )
-    );
-}
-
-/// "reports a %s registry flow"
+/// `it.each` "reports a %s registry flow": "reports a added registry flow", "reports a deployed
+/// registry flow", "reports a empty registry flow", "reports a cancelled registry flow".
 #[tokio::test]
 async fn reports_a_registry_flow() {
-    let cases: Vec<(&str, RegistryFlowResult, &str)> = vec![
+    let installed = RegistryOutcome::Installed {
+        title: "Agent Browser".to_string(),
+        facts: Vec::new(),
+        output: Vec::new(),
+    };
+    let cases: Vec<(
+        &str,
+        RegistryFlowResult,
+        &str,
+        bool,
+        Option<SetupCommandEffect>,
+    )> = vec![
         (
             "added",
             registry_result(RegistrySessionResult {
-                items: vec![item("Agent Browser")],
-                ..RegistrySessionResult::default()
+                outcomes: vec![installed.clone()],
+                cancelled: None,
             }),
-            "Added Agent Browser\n\n  ✓ Agent Browser\n    Installed.",
-        ),
-        (
-            "empty",
-            registry_result(RegistrySessionResult::default()),
-            "No integrations selected.",
+            "",
+            false,
+            None,
         ),
         (
             "deployed",
             RegistryFlowResult::Done {
-                result: RegistrySessionResult::default(),
+                result: RegistrySessionResult {
+                    outcomes: vec![installed],
+                    cancelled: None,
+                },
                 deployed_production: true,
             },
-            "No integrations selected.",
+            "",
+            false,
+            Some(SetupCommandEffect::Deployed),
         ),
-        ("cancelled", RegistryFlowResult::Cancelled, ""),
+        (
+            "empty",
+            registry_result(RegistrySessionResult::default()),
+            "",
+            true,
+            None,
+        ),
+        ("cancelled", RegistryFlowResult::Cancelled, "", true, None),
     ];
-    for (case, flow_result, message) in cases {
+    for (case, flow_result, message, cancelled, effect) in cases {
         let panel = FakePanel::new();
-        let captured = Captured::default();
-        let seen = captured.clone();
-        let returned = flow_result.clone();
         let mut flows = fake_flows();
-        flows.run_registry_flow = Some(Arc::new(move |input: RegistryFlowInput<'_>| {
-            seen.push(format!("{}|{:?}", input.app_root, input.install_root));
+        let returned = flow_result.clone();
+        flows.run_registry_flow = Some(Arc::new(move |_input: RegistryFlowInput<'_>| {
             Box::pin(std::future::ready(Ok(returned.clone())))
         }));
         let outcome = run_tui_setup_command(input(TuiSetupCommand::Add, &panel, flows)).await;
         assert_eq!(outcome.message, message, "{case}");
-        let done = !matches!(flow_result, RegistryFlowResult::Cancelled);
-        assert_eq!(outcome.preserve_flow_diagnostics, done, "{case}");
-        if case == "added" {
-            assert_eq!(outcome.tone, Some(SetupResultTone::Success));
-        }
-        if case == "deployed" {
-            assert_eq!(outcome.effect, Some(SetupCommandEffect::Deployed));
-        }
-        assert_eq!(captured.values(), [format!("{APP_ROOT}|None")], "{case}");
+        assert_eq!(outcome.cancelled, cancelled, "{case}");
+        assert_eq!(outcome.effect, effect, "{case}");
     }
+}
+
+/// "keeps flow warnings only as notes on the add outcome"
+#[tokio::test]
+async fn keeps_flow_warnings_only_as_notes_on_the_add_outcome() {
+    let panel = FakePanel::new();
+    let mut flows = fake_flows();
+    flows.run_registry_flow = Some(Arc::new(|input: RegistryFlowInput<'_>| {
+        input.renderer.render_line(
+            "Wait for the Slack request to expire before retrying.",
+            LineTone::Warning,
+        );
+        Box::pin(std::future::ready(Ok(registry_result(
+            RegistrySessionResult {
+                outcomes: vec![RegistryOutcome::Incomplete {
+                    title: "channel/slack".to_string(),
+                    resume_command: "eve add channel/slack --skip-install".to_string(),
+                }],
+                cancelled: None,
+            },
+        ))))
+    }));
+    let outcome = run_tui_setup_command(input(TuiSetupCommand::Add, &panel, flows)).await;
+    assert_eq!(
+        outcome,
+        TuiSetupCommandResult {
+            message: "Finish with `eve add channel/slack --skip-install`\n\
+                      ⚠ Wait for the Slack request to expire before retrying."
+                .to_string(),
+            summary: Some("Added channel/slack · setup not finished".to_string()),
+            cancelled: false,
+            partial: false,
+            tone: None,
+            preserve_flow_diagnostics: false,
+            effect: None,
+        }
+    );
 }
 
 /// "keeps shared setup at the workspace root while installing into its agent"
@@ -672,63 +498,76 @@ async fn keeps_shared_setup_at_the_workspace_root_while_installing_into_its_agen
     );
 }
 
-/// "reports completed items and skipped failures together"
+/// "reports a failed installation as an error without its flow logs"
 #[tokio::test]
-async fn reports_completed_items_and_skipped_failures_together() {
+async fn reports_a_failed_installation_as_an_error_without_its_flow_logs() {
     let panel = FakePanel::new();
     let mut flows = fake_flows();
     flows.run_registry_flow = Some(registry(|| {
         Ok(registry_result(RegistrySessionResult {
-            items: vec![RegistryInstalledItem {
-                title: "Photon iMessage".into(),
-                output: vec![],
-                facts: vec![RegistryFact {
-                    label: "Agent phone number".into(),
-                    value: "+15551234567".into(),
-                }],
+            outcomes: vec![RegistryOutcome::Failed {
+                title: "connection/github".to_string(),
+                message: "Refusing to overwrite github.ts".to_string(),
             }],
-            failures: vec![RegistryFailure {
-                title: "GitHub".into(),
-                message: "Refusing to overwrite github.ts".into(),
-            }],
-            ..RegistrySessionResult::default()
+            cancelled: None,
         }))
     }));
     let outcome = run_tui_setup_command(input(TuiSetupCommand::Add, &panel, flows)).await;
-    assert!(outcome.message.contains("⨯ GitHub"), "{}", outcome.message);
-    assert!(outcome.preserve_flow_diagnostics);
+    assert_eq!(
+        outcome,
+        TuiSetupCommandResult {
+            message: "Refusing to overwrite github.ts".to_string(),
+            summary: Some("Couldn't add connection/github".to_string()),
+            cancelled: false,
+            partial: false,
+            tone: Some(SetupResultTone::Error),
+            preserve_flow_diagnostics: false,
+            effect: None,
+        }
+    );
 }
 
-/// "headlines a completely failed registry batch"
+/// "summarizes a login with its connection"
 #[tokio::test]
-async fn headlines_a_completely_failed_registry_batch() {
+async fn summarizes_a_login_with_its_connection() {
     let panel = FakePanel::new();
     let mut flows = fake_flows();
-    flows.run_registry_flow = Some(registry(|| {
-        Ok(registry_result(RegistrySessionResult {
-            failures: vec![
-                RegistryFailure {
-                    title: "Web Chat".into(),
-                    message: "Dependency installation failed.".into(),
-                },
-                RegistryFailure {
-                    title: "Vercel".into(),
-                    message: "Connector setup failed.".into(),
-                },
-            ],
-            ..RegistrySessionResult::default()
+    flows.run_model_login = Some(Arc::new(|| {
+        Box::pin(std::future::ready(TuiModelLoginResult::Ready {
+            reload: false,
         }))
     }));
-    let outcome = run_tui_setup_command(input(TuiSetupCommand::Add, &panel, flows)).await;
-    assert!(
-        outcome
-            .message
-            .starts_with("/add failed — 2 additions: 2 failed"),
-        "{}",
-        outcome.message
+    let mut command = input(TuiSetupCommand::Login, &panel, flows);
+    command.initial_login_connection = Some("vercel".to_string());
+    let outcome = run_tui_setup_command(command).await;
+    assert_eq!(outcome.message, "");
+    assert_eq!(
+        outcome.summary.as_deref(),
+        Some("Connected with Vercel Account")
     );
-    assert_eq!(outcome.tone, Some(SetupResultTone::Error));
-    assert!(outcome.preserve_flow_diagnostics);
+}
+
+/// "summarizes a cancelled login without the onboarding hint"
+#[tokio::test]
+async fn summarizes_a_cancelled_login_without_the_onboarding_hint() {
+    let panel = FakePanel::new();
+    let mut flows = fake_flows();
+    flows.run_model_login = Some(Arc::new(|| {
+        Box::pin(std::future::ready(TuiModelLoginResult::Cancelled))
+    }));
+    let outcome = run_tui_setup_command(input(TuiSetupCommand::Login, &panel, flows)).await;
+    assert_eq!(
+        outcome,
+        TuiSetupCommandResult {
+            message: String::new(),
+            summary: Some("Login cancelled".to_string()),
+            cancelled: true,
+            partial: false,
+            tone: None,
+            preserve_flow_diagnostics: false,
+            effect: None,
+        }
+    );
 }
 
 /// "reports the production URL after a deploy"
@@ -746,12 +585,15 @@ async fn reports_the_production_url_after_a_deploy() {
     }));
     assert_eq!(
         run_tui_setup_command(input(TuiSetupCommand::Deploy, &panel, flows)).await,
-        result(
-            "Deployed: https://my-agent.vercel.app",
-            None,
-            true,
-            Some(SetupCommandEffect::Deployed)
-        )
+        TuiSetupCommandResult {
+            message: String::new(),
+            summary: Some("Deployed to https://my-agent.vercel.app".to_string()),
+            cancelled: false,
+            partial: false,
+            tone: None,
+            preserve_flow_diagnostics: true,
+            effect: Some(SetupCommandEffect::Deployed),
+        }
     );
     assert_eq!(captured.values(), ["interactive:true"]);
 }
@@ -767,23 +609,10 @@ async fn limits_an_installation_interrupt_to_the_active_registry_item() {
             item_signal.cancelled().await;
             drop(item_signal);
             Ok(registry_result(RegistrySessionResult {
-                items: vec![item("Web Chat"), item("Notion")],
-                outcomes: Some(vec![
-                    RegistryOutcome::Installed {
-                        title: "Web Chat".into(),
-                        facts: vec![],
-                        output: vec![],
-                    },
-                    RegistryOutcome::Cancelled {
-                        title: "Slack".into(),
-                    },
-                    RegistryOutcome::Installed {
-                        title: "Notion".into(),
-                        facts: vec![],
-                        output: vec![],
-                    },
-                ]),
-                ..RegistrySessionResult::default()
+                outcomes: vec![RegistryOutcome::Cancelled {
+                    title: "channel/slack".to_string(),
+                }],
+                cancelled: None,
             }))
         })
     }));
@@ -795,12 +624,40 @@ async fn limits_an_installation_interrupt_to_the_active_registry_item() {
     let (outcome, ()) = tokio::join!(command, fire);
     assert_eq!(
         outcome,
-        result(
-            "3 additions: 2 added, 1 cancelled\n\n  ✓ Web Chat\n    Installed.\n\n  – Slack\n    Cancelled.\n\n  ✓ Notion\n    Installed.",
-            None,
-            true,
-            None
-        )
+        TuiSetupCommandResult {
+            message: String::new(),
+            summary: Some("channel/slack not added".to_string()),
+            cancelled: true,
+            partial: false,
+            tone: None,
+            preserve_flow_diagnostics: false,
+            effect: None,
+        }
+    );
+}
+
+/// "summarizes an addressed add that fails before any item settles"
+#[tokio::test]
+async fn summarizes_an_addressed_add_that_fails_before_any_item_settles() {
+    let panel = FakePanel::new();
+    let mut flows = fake_flows();
+    flows.run_registry_flow = Some(registry(|| {
+        Err(SetupFlowError::Failed("Registry unavailable.".to_string()))
+    }));
+    let mut command = input(TuiSetupCommand::Add, &panel, flows);
+    command.initial_registry_address = Some("connection/sentry".to_string());
+    let outcome = run_tui_setup_command(command).await;
+    assert_eq!(
+        outcome,
+        TuiSetupCommandResult {
+            message: "Registry unavailable.".to_string(),
+            summary: Some("Couldn't add connection/sentry".to_string()),
+            cancelled: false,
+            partial: false,
+            tone: Some(SetupResultTone::Error),
+            preserve_flow_diagnostics: false,
+            effect: None,
+        }
     );
 }
 
@@ -862,14 +719,21 @@ async fn routes_a_vercel_login_action_error_without_dropping_completed_registry_
                 "Provisioning requires Vercel authentication.",
             )),
             completed: RegistrySessionResult {
-                items: vec![item("Web Chat")],
-                ..RegistrySessionResult::default()
+                outcomes: vec![RegistryOutcome::Installed {
+                    title: "Web Chat".to_string(),
+                    facts: vec![RegistryFact {
+                        label: "URL".to_string(),
+                        value: "http://localhost:3000".to_string(),
+                    }],
+                    output: Vec::new(),
+                }],
+                cancelled: None,
             },
         })
     }));
     let outcome = run_tui_setup_command(input(TuiSetupCommand::Add, &panel, flows)).await;
     assert!(
-        outcome.message.starts_with("Added Web Chat"),
+        outcome.message.starts_with("URL  http://localhost:3000\n"),
         "{}",
         outcome.message
     );
@@ -897,12 +761,16 @@ async fn routes_a_forbidden_sso_scope_error_to_deploy_with_a_re_auth_message() {
     ));
     assert_eq!(
         run_tui_setup_command(input(TuiSetupCommand::Deploy, &panel, flows)).await,
-        result(
-            "Vercel denied access to that team — check your team access and SSO, then retry /deploy.",
-            Some(SetupResultTone::Error),
-            true,
-            None
-        )
+        TuiSetupCommandResult {
+            message: "Vercel denied access to that team — check your team access and SSO, then retry /deploy."
+                .to_string(),
+            summary: Some("Couldn't deploy".to_string()),
+            cancelled: false,
+            partial: false,
+            tone: Some(SetupResultTone::Error),
+            preserve_flow_diagnostics: true,
+            effect: None,
+        }
     );
 }
 
@@ -916,11 +784,11 @@ async fn leaves_a_non_login_human_action_error_as_a_generic_failure() {
         "Deployment needs this directory linked to a Vercel project.",
     ));
     let outcome = run_tui_setup_command(input(TuiSetupCommand::Deploy, &panel, flows)).await;
-    assert!(
-        outcome.message.starts_with("/deploy failed: "),
-        "{}",
-        outcome.message
+    assert_eq!(
+        outcome.message,
+        "Human action required: `vercel link` — Deployment needs this directory linked to a Vercel project."
     );
+    assert_eq!(outcome.tone, Some(SetupResultTone::Error));
 }
 
 /// "routes a missing-CLI action to the install command instead of /deploy"
@@ -934,11 +802,16 @@ async fn routes_a_missing_cli_action_to_the_install_command_instead_of_deploy() 
     ));
     assert_eq!(
         run_tui_setup_command(input(TuiSetupCommand::Deploy, &panel, flows)).await,
-        result(
-            "The Vercel CLI isn't installed — run /deploy to install it, then retry /deploy.",
-            Some(SetupResultTone::Error),
-            true,
-            None
-        )
+        TuiSetupCommandResult {
+            message:
+                "The Vercel CLI isn't installed — run /deploy to install it, then retry /deploy."
+                    .to_string(),
+            summary: Some("Couldn't deploy".to_string()),
+            cancelled: false,
+            partial: false,
+            tone: Some(SetupResultTone::Error),
+            preserve_flow_diagnostics: true,
+            effect: None,
+        }
     );
 }

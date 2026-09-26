@@ -16,12 +16,21 @@
 //! `AgentTUIRenderer`, it should implement [`PromptCommandRenderer`] for it (or this module's
 //! context should be updated to borrow the real trait) rather than this port inventing a second,
 //! incompatible renderer surface.
+//!
+//! eve-only in `cli/dev/tui/prompt-command-handler.test.ts`: "folds setup-module load failures at
+//! the command adapter boundary" — that case exercises a failed dynamic `import("./setup-
+//! commands.js")` (a missing native dependency such as `oxc-parser`); adam is one statically
+//! linked binary with no module graph to fail a load against, so there is no equivalent boundary
+//! to port.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use adam_definitions::agent::parse_model_helper;
+use adam_definitions::agent::{Reasoning, parse_model_helper};
+use adam_source_change::{
+    AgentModelSettingsPatch, ApplyModelSettingsResult, FieldPatch, StaticSourceChange,
+};
 
 use crate::prompt_commands::{
     PromptCommand, PromptCommandExtensionName, PromptCommandTarget, is_prompt_command_available_for,
@@ -90,6 +99,8 @@ pub struct PromptCommandOutcome {
     pub message: Option<String>,
     /// Promotes an outcome to a top-level status.
     pub tone: Option<PromptCommandTone>,
+    /// Replaces the echoed invocation once the command settles.
+    pub summary: Option<String>,
     /// Post-command work after setup settles.
     pub effect: Option<SetupCommandEffect>,
     /// The user dismissed this command without completing it.
@@ -103,9 +114,21 @@ impl PromptCommandOutcome {
         Self {
             message: Some(message.into()),
             tone: None,
+            summary: None,
             effect: None,
             cancelled: false,
         }
+    }
+}
+
+/// eve's `modelFailure`.
+fn model_failure(message: impl Into<String>) -> PromptCommandOutcome {
+    PromptCommandOutcome {
+        message: Some(message.into()),
+        tone: Some(PromptCommandTone::Error),
+        summary: Some("Couldn't change the model".to_string()),
+        effect: None,
+        cancelled: false,
     }
 }
 
@@ -196,38 +219,127 @@ impl PromptCommandHandler for DefaultPromptCommandHandler {
                 && !is_prompt_command_available_for(command.name, PromptCommandTarget::Remote)
             {
                 return PromptCommandOutcome::message(format!(
-                    "/{} needs eve dev running the local server (it is not available with --url).",
+                    "/{} needs eve dev running the local server (it is not available when connected to a remote agent).",
                     command.name
                 ));
             }
 
-            // `/model <slug>` applies directly; only the bare command opens the configure-menu
-            // flow below.
-            if command.name == PromptCommandExtensionName::Model && !command.argument.is_empty() {
+            // Model selection is owned by the inline command drawer. Once the drawer submits,
+            // this is the command's single apply path.
+            if command.name == PromptCommandExtensionName::Model {
+                if command.argument.is_empty() {
+                    return PromptCommandOutcome::message(
+                        "Choose a model from the inline /model suggestions.",
+                    );
+                }
                 if !matches!(target, DevelopmentTuiTarget::Local(_)) {
                     return PromptCommandOutcome::message(
-                        "/model needs eve dev running the local server (it is not available with --url).",
+                        "/model needs eve dev running the local server (it is not available when connected to a remote agent).",
                     );
                 }
                 let app_root = target
                     .agent_root()
                     .unwrap_or_else(|| target.workspace_root())
                     .to_string();
+                let usage = model_failure(
+                    "Use `/model provider/model [default|none|minimal|low|medium|high|xhigh]`.",
+                );
+                let mut parts = command.argument.split_whitespace();
+                let Some(slug) = parts.next() else {
+                    return usage;
+                };
+                let reasoning = parts.next();
+                if parts.next().is_some() {
+                    return usage;
+                }
+                if let Some(reasoning) = reasoning
+                    && !MODEL_REASONING_LEVELS.contains(&reasoning)
+                {
+                    return usage;
+                }
 
                 let refusal = match &self.options.model_change_refusal {
                     Some(check) => check(app_root.clone()).await,
                     None => default_model_change_refusal(&app_root),
                 };
                 if let Some(refusal) = refusal {
-                    return PromptCommandOutcome::message(refusal);
+                    return model_failure(refusal);
+                }
+                let requested = match reasoning {
+                    Some(reasoning) => format!("{slug} {reasoning}"),
+                    None => slug.to_string(),
+                };
+                if let Some(reasoning) = reasoning {
+                    let patch_reasoning = if reasoning == "default" {
+                        FieldPatch::Remove
+                    } else {
+                        FieldPatch::Set(parse_reasoning_argument(reasoning))
+                    };
+                    return match default_apply_model_settings(&app_root, slug, patch_reasoning) {
+                        ApplyModelSettingsOutcome::Rejected(message) => model_failure(message),
+                        ApplyModelSettingsOutcome::Unchanged => PromptCommandOutcome {
+                            message: None,
+                            tone: None,
+                            summary: Some(format!("Model already set to {requested}")),
+                            effect: None,
+                            cancelled: false,
+                        },
+                        ApplyModelSettingsOutcome::Changed => PromptCommandOutcome {
+                            message: None,
+                            tone: None,
+                            summary: Some(format!("Model set to {requested}")),
+                            effect: None,
+                            cancelled: false,
+                        },
+                    };
                 }
 
                 let outcome = match &self.options.apply_model {
-                    Some(apply) => apply(app_root, command.argument.clone()).await,
-                    None => default_apply_model(&app_root, &command.argument),
+                    Some(apply) => apply(app_root, slug.to_string()).await,
+                    None => default_apply_model(&app_root, slug),
                 };
-                return PromptCommandOutcome::message(format_apply_model_outcome(&outcome));
+                return match outcome {
+                    ApplyModelOutcome::Rejected { message } => model_failure(message),
+                    ApplyModelOutcome::Unchanged { model } => PromptCommandOutcome {
+                        message: None,
+                        tone: None,
+                        summary: Some(format!("Model already set to {model}")),
+                        effect: None,
+                        cancelled: false,
+                    },
+                    ApplyModelOutcome::Changed { to } => PromptCommandOutcome {
+                        message: None,
+                        tone: None,
+                        summary: Some(format!("Model set to {to}")),
+                        effect: None,
+                        cancelled: false,
+                    },
+                };
             }
+
+            // Bare `/add` and `/login` are handled by the inline command drawer / connection
+            // argument below; `/add <item>` and `/login <connection>` still open the bordered
+            // setup panel to run the flow itself.
+            if command.name == PromptCommandExtensionName::Add && command.argument.is_empty() {
+                return PromptCommandOutcome::message(
+                    "Choose an integration from the inline /add suggestions.",
+                );
+            }
+
+            let login_connection = if command.name == PromptCommandExtensionName::Login
+                && !command.argument.is_empty()
+            {
+                match login_connection_for_command(&command.argument) {
+                    Some(connection) => Some(connection),
+                    None => {
+                        return PromptCommandOutcome::message(format!(
+                            "Use `/login {LOGIN_CONNECTION_COMMAND_HINT}`."
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
 
             let Some(flow) = context.renderer.setup_flow() else {
                 return PromptCommandOutcome::message(format!(
@@ -246,6 +358,7 @@ impl PromptCommandHandler for DefaultPromptCommandHandler {
                 renderer: flow,
                 bridge: self.options.bridge.as_ref(),
                 initial_model_step: context.initial_model_step,
+                initial_login_connection: login_connection.map(str::to_string),
                 initial_registry_address: None,
                 on_onboarding_screen: context.on_onboarding_screen.clone(),
                 chatgpt_account_label: context.chatgpt_account_label.clone(),
@@ -254,7 +367,8 @@ impl PromptCommandHandler for DefaultPromptCommandHandler {
                 model_catalog: self.options.model_catalog.clone(),
                 flows: self.options.bridge.setup_flows(),
             };
-            // `/add <item>` confirms and installs that address; bare `/add` opens the planner.
+            // `/add <item>` confirms and installs that address; bare `/add` was already handled
+            // above.
             if command.name == PromptCommandExtensionName::Add && !command.argument.is_empty() {
                 setup_input.initial_registry_address = Some(command.argument.clone());
             }
@@ -264,6 +378,7 @@ impl PromptCommandHandler for DefaultPromptCommandHandler {
             let mut outcome = PromptCommandOutcome {
                 message: (!result.message.is_empty()).then_some(result.message),
                 tone: result.tone.map(PromptCommandTone::from),
+                summary: result.summary,
                 effect: result.effect,
                 cancelled: result.cancelled,
             };
@@ -273,6 +388,98 @@ impl PromptCommandHandler for DefaultPromptCommandHandler {
             flow.end(preserve_flow_diagnostics);
             outcome
         })
+    }
+}
+
+/// eve's `["default", "none", "minimal", "low", "medium", "high", "xhigh"]` reasoning-argument
+/// allowlist for `/model <slug> <reasoning>`.
+const MODEL_REASONING_LEVELS: &[&str] = &[
+    "default", "none", "minimal", "low", "medium", "high", "xhigh",
+];
+
+/// eve's `LOGIN_CONNECTION_OPTIONS`, narrowed to the `command` → `value` mapping
+/// `loginConnectionForCommand` reads (`#setup/flows/model-login-options.js`).
+const LOGIN_CONNECTION_COMMANDS: &[(&str, &str)] = &[
+    ("vercel", "vercel"),
+    ("chatgpt", "chatgpt"),
+    ("vercel-api-key", "ai-gateway-key"),
+    ("openai-api-key", "openai"),
+    ("anthropic-api-key", "anthropic"),
+];
+
+/// eve's `LOGIN_CONNECTION_COMMAND_HINT`.
+const LOGIN_CONNECTION_COMMAND_HINT: &str =
+    "vercel|chatgpt|vercel-api-key|openai-api-key|anthropic-api-key";
+
+/// eve's `loginConnectionForCommand`.
+fn login_connection_for_command(command: &str) -> Option<&'static str> {
+    LOGIN_CONNECTION_COMMANDS
+        .iter()
+        .find(|(name, _)| *name == command)
+        .map(|(_, value)| *value)
+}
+
+/// Parses one of [`MODEL_REASONING_LEVELS`]' non-`"default"` values into
+/// `adam_definitions::agent::Reasoning`; the caller has already validated `value` against the
+/// allowlist.
+fn parse_reasoning_argument(value: &str) -> Reasoning {
+    match value {
+        "none" => Reasoning::None,
+        "minimal" => Reasoning::Minimal,
+        "low" => Reasoning::Low,
+        "medium" => Reasoning::Medium,
+        "high" => Reasoning::High,
+        "xhigh" => Reasoning::Xhigh,
+        other => unreachable!("validated against MODEL_REASONING_LEVELS: {other}"),
+    }
+}
+
+/// The result [`default_apply_model_settings`] can produce (eve's `ApplyModelSettingsOutcome`,
+/// narrowed to what the `/model <slug> <reasoning>` branch reads — the specific settings changed
+/// don't affect its wording, which always reports the requested `slug reasoning` pair).
+enum ApplyModelSettingsOutcome {
+    Changed,
+    Unchanged,
+    Rejected(String),
+}
+
+/// eve's `changeAgentModelSettings`, narrowed the same way as [`default_apply_model`] — see its
+/// doc and the module doc for why there is no AI Gateway catalog confirmation or discovery-crate
+/// manifest lookup.
+fn default_apply_model_settings(
+    app_root: &str,
+    slug: &str,
+    reasoning: FieldPatch<Reasoning>,
+) -> ApplyModelSettingsOutcome {
+    if let Some(message) = validate_model_slug(slug) {
+        return ApplyModelSettingsOutcome::Rejected(message);
+    }
+    let patch = AgentModelSettingsPatch {
+        model: FieldPatch::Set(slug.to_string()),
+        reasoning,
+        gateway_service_tier: FieldPatch::Keep,
+    };
+    let change = StaticSourceChange::new(
+        app_root.to_string(),
+        Some(AGENT_CONFIG_LOGICAL_PATH.to_string()),
+    );
+    match change.update_model_settings(&patch) {
+        Ok(ApplyModelSettingsResult::Bail { reason, at }) => {
+            ApplyModelSettingsOutcome::Rejected(format!(
+                "Couldn't edit {}: {reason}. Change the model settings by hand.",
+                at.logical_path
+            ))
+        }
+        Ok(ApplyModelSettingsResult::Applied { changed }) => {
+            if changed.is_empty() {
+                ApplyModelSettingsOutcome::Unchanged
+            } else {
+                ApplyModelSettingsOutcome::Changed
+            }
+        }
+        Err(io_error) => ApplyModelSettingsOutcome::Rejected(format!(
+            "Couldn't edit {AGENT_CONFIG_LOGICAL_PATH}: {io_error}."
+        )),
     }
 }
 
@@ -300,23 +507,6 @@ pub enum ApplyModelOutcome {
         /// The refusal message.
         message: String,
     },
-}
-
-/// eve's `formatApplyModelOutcome`, minus the inline ANSI bold `pc.bold` wraps around the slug:
-/// this crate's outcome/result types are plain `String`s consumed by a renderer that styles text
-/// through `ratatui::text::Span`s, not raw terminal escapes (matching the already-ported
-/// `SetupOutcome`/`RegistryEntry` in `setup_bridge.rs`, which keep their message fields plain
-/// too) — embedding `\x1b[1m...\x1b[22m` here would conflict with that rendering model rather
-/// than compose with it.
-#[must_use]
-pub fn format_apply_model_outcome(outcome: &ApplyModelOutcome) -> String {
-    match outcome {
-        ApplyModelOutcome::Changed { to } => {
-            format!("Model changed to {to}. Live on your next prompt.")
-        }
-        ApplyModelOutcome::Unchanged { model } => format!("Model is already `{model}`."),
-        ApplyModelOutcome::Rejected { message } => message.clone(),
-    }
 }
 
 /// eve's `validateModelSlug`, adapted two ways:
@@ -406,6 +596,8 @@ pub fn default_model_change_refusal(app_root: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use crate::setup_bridge::{
         BridgeFuture, RegistryEntry, SetupBridge, SetupOutcome, UnavailableSetupBridge,
@@ -455,6 +647,14 @@ mod tests {
             server_url: "https://example.com/".to_string(),
             workspace_root: root.to_string(),
             agent_root: None,
+        })
+    }
+
+    fn workspace_target(workspace_root: &str, agent_root: &str) -> DevelopmentTuiTarget {
+        DevelopmentTuiTarget::Local(crate::target::DevelopmentTargetBase {
+            server_url: "http://localhost:3000".to_string(),
+            workspace_root: workspace_root.to_string(),
+            agent_root: Some(agent_root.to_string()),
         })
     }
 
@@ -538,6 +738,85 @@ mod tests {
         }
     }
 
+    /// Like [`FakeFlowRenderer`], but records whether `end` has been called — used to prove a
+    /// command's flow panel stays open until an async `settle_outcome` resolves.
+    struct RecordingFlowRenderer {
+        ended: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl SetupFlowRenderer for RecordingFlowRenderer {
+        fn begin(&self, _title: &str, _indicator: SetupFlowIndicator) {}
+        fn set_navigation(&self, _navigation: Option<PlannerNavigation>) {}
+        fn end(&self, _preserve_diagnostics: bool) {
+            self.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn read_select<'a>(
+            &'a self,
+            _request: SetupSelectRequest,
+        ) -> FlowFuture<'a, SetupSelectResult> {
+            Box::pin(std::future::ready(SetupSelectResult::Cancelled))
+        }
+        fn read_editable_select<'a>(
+            &'a self,
+            _message: String,
+            _options: Vec<SetupPanelOption>,
+            _initial_value: Option<String>,
+            _editable: SetupEditableField,
+        ) -> FlowFuture<'a, Option<SetupEditableSelectResult>> {
+            Box::pin(std::future::ready(None))
+        }
+        fn read_provider_picker<'a>(
+            &'a self,
+            _request: crate::provider_picker::ProviderPickerRequest,
+        ) -> FlowFuture<'a, Option<crate::provider_picker::ProviderPickerChoice>> {
+            Box::pin(std::future::ready(None))
+        }
+        fn read_model_picker<'a>(
+            &'a self,
+            _request: crate::model_picker::ModelSettingsRequest,
+        ) -> FlowFuture<'a, Option<crate::model_picker::ModelSettingsResult>> {
+            Box::pin(std::future::ready(None))
+        }
+        fn read_text<'a>(
+            &'a self,
+            _message: String,
+            _placeholder: Option<String>,
+            _default_value: Option<String>,
+            _mask: bool,
+            _notices: Vec<SelectNotice>,
+        ) -> FlowFuture<'a, Option<String>> {
+            Box::pin(std::future::ready(None))
+        }
+        fn read_acknowledge<'a>(
+            &'a self,
+            _message: String,
+            _lines: Vec<String>,
+        ) -> FlowFuture<'a, ()> {
+            Box::pin(std::future::ready(()))
+        }
+        fn read_choice<'a>(
+            &'a self,
+            _options: ChannelSetupChoiceOptions,
+        ) -> FlowFuture<'a, Option<String>> {
+            Box::pin(std::future::ready(None))
+        }
+        fn set_status(&self, _status: Option<SetupFlowStatus>) {}
+        fn render_line(&self, _text: &str, _tone: LineTone) {}
+        fn replace_content(&self, _content: Option<SetupFlowContent>) {}
+        fn render_output(&self, _text: &str) {}
+        fn wait_for_interrupt(&self, _interruptible: bool) -> FlowFuture<'_, SetupFlowInterrupt> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    struct RecordingFlowContext {
+        flow: RecordingFlowRenderer,
+    }
+    impl PromptCommandRenderer for RecordingFlowContext {
+        fn setup_flow(&self) -> Option<&dyn SetupFlowRenderer> {
+            Some(&self.flow)
+        }
+    }
+
     fn context(renderer: &dyn PromptCommandRenderer) -> PromptCommandHandlerContext<'_> {
         PromptCommandHandlerContext {
             renderer,
@@ -557,6 +836,8 @@ mod tests {
         }
     }
 
+    /// eve `cli/dev/tui/prompt-command-handler.test.ts`: "applies an explicit model slug without
+    /// opening the picker".
     #[tokio::test]
     async fn applies_an_explicit_model_slug_without_opening_the_picker() {
         let root = app_root();
@@ -587,19 +868,52 @@ mod tests {
                 context(&renderer),
             )
             .await;
+        assert_eq!(outcome.message, None);
         assert_eq!(
-            outcome,
-            PromptCommandOutcome::message(
-                "Model changed to anthropic/claude-opus-4.6. Live on your next prompt."
-            )
+            outcome.summary.as_deref(),
+            Some("Model set to anthropic/claude-opus-4.6")
         );
     }
 
+    /// eve `cli/dev/tui/prompt-command-handler.test.ts`: "marks an unchanged model as neutral".
+    #[tokio::test]
+    async fn marks_an_unchanged_model_as_neutral() {
+        let root = app_root();
+        let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
+            target: local_target(root.path().to_str().unwrap()),
+            bridge: Arc::new(UnavailableSetupBridge),
+            apply_model: Some(Arc::new(|_, slug| {
+                Box::pin(async move { ApplyModelOutcome::Unchanged { model: slug } })
+            })),
+            model_change_refusal: Some(Arc::new(|_| Box::pin(std::future::ready(None)))),
+            model_flow: None,
+            model_catalog: None,
+        });
+        let renderer = NoSetupFlowRenderer;
+        let outcome = handler
+            .handle(
+                extension(PromptCommandExtensionName::Model, "openai/gpt-5.5"),
+                context(&renderer),
+            )
+            .await;
+        assert_eq!(outcome.message, None);
+        assert_eq!(
+            outcome.summary.as_deref(),
+            Some("Model already set to openai/gpt-5.5")
+        );
+    }
+
+    /// eve `cli/dev/tui/prompt-command-handler.test.ts`: "refuses an explicit model slug when the
+    /// model is an external provider".
     #[tokio::test]
     async fn refuses_an_explicit_model_slug_when_the_model_is_an_external_provider() {
         let root = app_root();
-        let apply_model: ApplyModelFn =
-            Arc::new(|_, slug| Box::pin(async move { ApplyModelOutcome::Changed { to: slug } }));
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_writer = called.clone();
+        let apply_model: ApplyModelFn = Arc::new(move |_, slug| {
+            called_writer.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { ApplyModelOutcome::Changed { to: slug } })
+        });
         let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
             target: local_target(root.path().to_str().unwrap()),
             bridge: Arc::new(UnavailableSetupBridge),
@@ -621,17 +935,31 @@ mod tests {
             .await;
         assert_eq!(
             outcome,
-            PromptCommandOutcome::message("Model is pinned to the external provider `anthropic`.")
+            PromptCommandOutcome {
+                message: Some("Model is pinned to the external provider `anthropic`.".to_string()),
+                tone: Some(PromptCommandTone::Error),
+                summary: Some("Couldn't change the model".to_string()),
+                effect: None,
+                cancelled: false,
+            }
         );
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    /// eve `cli/dev/tui/prompt-command-handler.test.ts`: "requires the inline drawer to complete
+    /// a bare /model".
     #[tokio::test]
-    async fn a_bare_model_command_reports_when_the_renderer_has_no_setup_flow() {
+    async fn requires_the_inline_drawer_to_complete_a_bare_model() {
         let root = app_root();
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_writer = called.clone();
         let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
             target: local_target(root.path().to_str().unwrap()),
             bridge: Arc::new(UnavailableSetupBridge),
-            apply_model: None,
+            apply_model: Some(Arc::new(move |_, slug| {
+                called_writer.store(true, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move { ApplyModelOutcome::Changed { to: slug } })
+            })),
             model_change_refusal: None,
             model_flow: None,
             model_catalog: None,
@@ -645,10 +973,13 @@ mod tests {
             .await;
         assert_eq!(
             outcome,
-            PromptCommandOutcome::message("/model is not supported by this renderer.")
+            PromptCommandOutcome::message("Choose a model from the inline /model suggestions.")
         );
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    /// eve `cli/dev/tui/prompt-command-handler.test.ts`: "reports that model changes need the
+    /// local dev server".
     #[tokio::test]
     async fn reports_that_model_changes_need_the_local_dev_server() {
         let root = app_root();
@@ -670,7 +1001,7 @@ mod tests {
         assert_eq!(
             outcome,
             PromptCommandOutcome::message(
-                "/model needs eve dev running the local server (it is not available with --url)."
+                "/model needs eve dev running the local server (it is not available when connected to a remote agent)."
             )
         );
     }
@@ -696,7 +1027,7 @@ mod tests {
         assert_eq!(
             outcome,
             PromptCommandOutcome::message(
-                "/deploy needs eve dev running the local server (it is not available with --url)."
+                "/deploy needs eve dev running the local server (it is not available when connected to a remote agent)."
             )
         );
     }
@@ -782,9 +1113,10 @@ mod tests {
                 context(&renderer),
             )
             .await;
+        assert_eq!(outcome.message, None);
         assert_eq!(
-            outcome.message.as_deref(),
-            Some("Deployed: https://agent.example.com")
+            outcome.summary.as_deref(),
+            Some("Deployed to https://agent.example.com")
         );
         assert_eq!(outcome.effect, Some(SetupCommandEffect::Deployed));
     }
@@ -830,6 +1162,137 @@ mod tests {
         }
     }
 
+    /// A bridge whose host supplies eve's structured `/login` flow (`runModelLogin`), always
+    /// ready.
+    struct LoginFlowBridge;
+    impl SetupBridge for LoginFlowBridge {
+        fn login<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn add<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+            _query: &'a str,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn deploy<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn run_wizard<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn refresh_credentials<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+            _provider: &'a str,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn setup_issues(&self) -> BridgeFuture<'_, Vec<crate::setup_issues::SetupIssue>> {
+            Box::pin(std::future::ready(Vec::new()))
+        }
+        fn registry_entries<'a>(&'a self, _query: &'a str) -> BridgeFuture<'a, Vec<RegistryEntry>> {
+            Box::pin(std::future::ready(Vec::new()))
+        }
+        fn setup_flows(&self) -> crate::setup_commands::TuiSetupFlows {
+            crate::setup_commands::TuiSetupFlows {
+                run_model_login: Some(Arc::new(|| {
+                    Box::pin(std::future::ready(
+                        crate::setup_commands::TuiModelLoginResult::Ready { reload: false },
+                    ))
+                })),
+                ..Default::default()
+            }
+        }
+    }
+
+    /// A bridge whose host supplies eve's structured `/add` flow (`runRegistryFlow`), recording
+    /// each call's `(app_root, install_root, initial_address)`.
+    struct RegistryFlowBridge {
+        calls: Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>>,
+    }
+    impl RegistryFlowBridge {
+        fn new() -> (
+            Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>>,
+            Self,
+        ) {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            (calls.clone(), Self { calls })
+        }
+    }
+    impl SetupBridge for RegistryFlowBridge {
+        fn login<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn add<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+            _query: &'a str,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn deploy<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn run_wizard<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn refresh_credentials<'a>(
+            &'a self,
+            _renderer: &'a dyn SetupFlowRenderer,
+            _provider: &'a str,
+        ) -> BridgeFuture<'a, SetupOutcome> {
+            Box::pin(std::future::ready(SetupOutcome::Cancelled))
+        }
+        fn setup_issues(&self) -> BridgeFuture<'_, Vec<crate::setup_issues::SetupIssue>> {
+            Box::pin(std::future::ready(Vec::new()))
+        }
+        fn registry_entries<'a>(&'a self, _query: &'a str) -> BridgeFuture<'a, Vec<RegistryEntry>> {
+            Box::pin(std::future::ready(Vec::new()))
+        }
+        fn setup_flows(&self) -> crate::setup_commands::TuiSetupFlows {
+            let calls = self.calls.clone();
+            crate::setup_commands::TuiSetupFlows {
+                run_registry_flow: Some(Arc::new(
+                    move |input: crate::setup_commands::RegistryFlowInput<'_>| {
+                        calls.lock().unwrap().push((
+                            input.app_root.clone(),
+                            input.install_root.clone(),
+                            input.initial_address.clone(),
+                        ));
+                        Box::pin(std::future::ready(Ok(
+                            crate::setup_commands::RegistryFlowResult::Done {
+                                result:
+                                    crate::registry_result_message::RegistrySessionResult::default(),
+                                deployed_production: false,
+                            },
+                        )))
+                    },
+                )),
+                ..Default::default()
+            }
+        }
+    }
+
     #[tokio::test]
     async fn forwards_automatic_provider_entry_and_model_access_changes_from_login() {
         let root = app_root();
@@ -868,8 +1331,9 @@ mod tests {
         assert!(!outcome.cancelled);
     }
 
-    #[tokio::test]
-    async fn holds_login_open_through_a_runtime_refresh_settle() {
+    /// Drives eve `cli/dev/tui/prompt-command-handler.test.ts`'s `it.each` "holds login open
+    /// through runtime refresh (failure: %s)" for one case; `fail` selects the case.
+    async fn holds_login_open_through_runtime_refresh(fail: bool) -> PromptCommandOutcome {
         let root = app_root();
         let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
             target: local_target(root.path().to_str().unwrap()),
@@ -884,24 +1348,188 @@ mod tests {
             model_flow: None,
             model_catalog: None,
         });
-        let renderer = FakeFlowContext {
-            flow: FakeFlowRenderer,
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let renderer = RecordingFlowContext {
+            flow: RecordingFlowRenderer {
+                ended: ended.clone(),
+            },
         };
         let mut ctx = context(&renderer);
         let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let settled_writer = settled.clone();
-        ctx.settle_outcome = Some(Arc::new(move |mut outcome| {
+        let ended_at_settle = ended.clone();
+        ctx.settle_outcome = Some(Arc::new(move |_outcome| {
             settled_writer.store(true, std::sync::atomic::Ordering::SeqCst);
-            outcome.effect = None;
-            outcome.message = Some("Connected.".to_string());
-            Box::pin(std::future::ready(outcome))
+            assert!(
+                !ended_at_settle.load(std::sync::atomic::Ordering::SeqCst),
+                "the setup panel must stay open until settle_outcome resolves"
+            );
+            Box::pin(std::future::ready(if fail {
+                PromptCommandOutcome {
+                    message: Some("The agent could not reload.".to_string()),
+                    tone: Some(PromptCommandTone::Error),
+                    summary: None,
+                    effect: None,
+                    cancelled: false,
+                }
+            } else {
+                PromptCommandOutcome::message("Connected.")
+            }))
         }));
         let outcome = handler
             .handle(extension(PromptCommandExtensionName::Login, ""), ctx)
             .await;
         assert!(settled.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(outcome.message.as_deref(), Some("Connected."));
+        assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(outcome.effect, None);
+        outcome
+    }
+
+    #[tokio::test]
+    async fn holds_login_open_through_runtime_refresh_success() {
+        let outcome = holds_login_open_through_runtime_refresh(false).await;
+        assert_eq!(outcome.message.as_deref(), Some("Connected."));
+        assert_eq!(outcome.tone, None);
+    }
+
+    #[tokio::test]
+    async fn holds_login_open_through_runtime_refresh_failure() {
+        let outcome = holds_login_open_through_runtime_refresh(true).await;
+        assert_eq!(outcome.tone, Some(PromptCommandTone::Error));
+        assert!(
+            outcome
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("could not reload"),
+            "{:?}",
+            outcome.message
+        );
+        assert!(
+            !outcome
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("private runtime failure")
+        );
+    }
+
+    /// eve `cli/dev/tui/prompt-command-handler.test.ts`: "routes a /login argument to its
+    /// connection".
+    #[tokio::test]
+    async fn routes_a_login_argument_to_its_connection() {
+        let root = app_root();
+        let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
+            target: local_target(root.path().to_str().unwrap()),
+            bridge: Arc::new(LoginFlowBridge),
+            apply_model: None,
+            model_change_refusal: None,
+            model_flow: None,
+            model_catalog: None,
+        });
+        let renderer = FakeFlowContext {
+            flow: FakeFlowRenderer,
+        };
+        let outcome = handler
+            .handle(
+                extension(PromptCommandExtensionName::Login, "openai-api-key"),
+                context(&renderer),
+            )
+            .await;
+        assert_eq!(
+            outcome.summary.as_deref(),
+            Some("Connected with OpenAI API Key")
+        );
+    }
+
+    /// eve `cli/dev/tui/prompt-command-handler.test.ts`: "rejects an unknown /login connection".
+    #[tokio::test]
+    async fn rejects_an_unknown_login_connection() {
+        let root = app_root();
+        let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
+            target: local_target(root.path().to_str().unwrap()),
+            bridge: Arc::new(UnavailableSetupBridge),
+            apply_model: None,
+            model_change_refusal: None,
+            model_flow: None,
+            model_catalog: None,
+        });
+        let renderer = FakeFlowContext {
+            flow: FakeFlowRenderer,
+        };
+        let outcome = handler
+            .handle(
+                extension(PromptCommandExtensionName::Login, "other"),
+                context(&renderer),
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            PromptCommandOutcome::message(
+                "Use `/login vercel|chatgpt|vercel-api-key|openai-api-key|anthropic-api-key`."
+            )
+        );
+    }
+
+    /// eve `cli/dev/tui/prompt-command-handler.test.ts`: "routes a /add argument to the registry
+    /// flow's initial address".
+    #[tokio::test]
+    async fn routes_an_add_argument_to_the_registry_flows_initial_address() {
+        let (calls, bridge) = RegistryFlowBridge::new();
+        let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
+            target: local_target("/tmp/weather-agent"),
+            bridge: Arc::new(bridge),
+            apply_model: None,
+            model_change_refusal: None,
+            model_flow: None,
+            model_catalog: None,
+        });
+        let renderer = FakeFlowContext {
+            flow: FakeFlowRenderer,
+        };
+        handler
+            .handle(
+                extension(PromptCommandExtensionName::Add, "channel/slack"),
+                context(&renderer),
+            )
+            .await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].2.as_deref(), Some("channel/slack"));
+    }
+
+    /// eve `cli/dev/tui/prompt-command-handler.test.ts`: "installs /add items into the selected
+    /// workspace agent".
+    #[tokio::test]
+    async fn installs_add_items_into_the_selected_workspace_agent() {
+        let (calls, bridge) = RegistryFlowBridge::new();
+        let handler = create_prompt_command_handler(PromptCommandHandlerOptions {
+            target: workspace_target(
+                "/tmp/weather-workspace",
+                "/tmp/weather-workspace/agents/support",
+            ),
+            bridge: Arc::new(bridge),
+            apply_model: None,
+            model_change_refusal: None,
+            model_flow: None,
+            model_catalog: None,
+        });
+        let renderer = FakeFlowContext {
+            flow: FakeFlowRenderer,
+        };
+        handler
+            .handle(
+                extension(PromptCommandExtensionName::Add, "channel/slack"),
+                context(&renderer),
+            )
+            .await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "/tmp/weather-workspace");
+        assert_eq!(
+            calls[0].1.as_deref(),
+            Some("/tmp/weather-workspace/agents/support")
+        );
     }
 
     #[test]
@@ -989,27 +1617,5 @@ mod tests {
         )
         .unwrap();
         assert!(default_model_change_refusal(dir.path().to_str().unwrap()).is_some());
-    }
-
-    #[test]
-    fn format_apply_model_outcome_matches_eve_wording() {
-        assert_eq!(
-            format_apply_model_outcome(&ApplyModelOutcome::Changed {
-                to: "openai/gpt-5.6".to_string()
-            }),
-            "Model changed to openai/gpt-5.6. Live on your next prompt."
-        );
-        assert_eq!(
-            format_apply_model_outcome(&ApplyModelOutcome::Unchanged {
-                model: "openai/gpt-5.6".to_string()
-            }),
-            "Model is already `openai/gpt-5.6`."
-        );
-        assert_eq!(
-            format_apply_model_outcome(&ApplyModelOutcome::Rejected {
-                message: "nope".to_string()
-            }),
-            "nope"
-        );
     }
 }

@@ -83,6 +83,7 @@ async fn suspends_the_idle_prompt_before_opening_a_subagent_registry_handoff() {
         ready(crate::prompt_command_handler::PromptCommandOutcome {
             message: Some("Slack setup completed.".into()),
             tone: Some(crate::prompt_command_handler::PromptCommandTone::Success),
+            summary: None,
             effect: None,
             cancelled: false,
         })
