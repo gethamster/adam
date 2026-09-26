@@ -23,6 +23,7 @@ expression: text
     "extensions": [],
     "resolvedExtensions": [],
     "hooks": [],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {

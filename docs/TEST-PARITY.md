@@ -337,7 +337,7 @@ row's `eve-only` cell is set.
 |---|---:|---|---:|---:|---|---|
 | `discover/agent.integration.test.ts` | 44 | `adam-discover/tests/agent_integration.rs` | 44 | 0 | complete |  |
 | `discover/extension-specifier.test.ts` | 7 | `adam-discover/src/extension_specifier.rs` | 7 | 0 | complete |  |
-| `discover/extensions.test.ts` | 7 | `adam-discover/src/extensions.rs` | 3 | 0 | ported | hand-checked: the four packageStateNamespace cases are consolidated in `package_state_namespaces` |
+| `discover/extensions.test.ts` | 7 | `adam-discover/src/extensions.rs` | 7 | 0 | complete | hand-checked: the four packageStateNamespace cases are consolidated in `package_state_namespaces` |
 | `discover/filesystem.test.ts` | 2 | `adam-discover/src/filesystem.rs` | 2 | 0 | complete |  |
 | `discover/grammar.test.ts` | 6 | `adam-discover/tests/grammar.rs` | 6 | 0 | complete |  |
 | `discover/project-source.test.ts` | 7 | `adam-discover/src/project_source.rs` | 7 | 0 | complete | hand-checked: "accepts both string and {content} values" is unrepresentable (`MemoryProjectSourceInput.files` is `Vec<(String, String)>`) |

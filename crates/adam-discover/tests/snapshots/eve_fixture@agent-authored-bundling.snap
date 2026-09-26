@@ -17,6 +17,13 @@ expression: text
     "extensions": [],
     "resolvedExtensions": [],
     "hooks": [],
+    "instrumentation": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "instrumentation/bundling.ts",
+        "sourceId": "instrumentation/bundling.ts"
+      }
+    ],
     "memories": [],
     "instructions": [
       {

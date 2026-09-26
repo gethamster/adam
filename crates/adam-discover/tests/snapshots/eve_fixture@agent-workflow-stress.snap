@@ -17,6 +17,18 @@ expression: text
     "extensions": [],
     "resolvedExtensions": [],
     "hooks": [],
+    "instrumentation": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "instrumentation/e2e.ts",
+        "sourceId": "instrumentation/e2e.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "instrumentation/otel.ts",
+        "sourceId": "instrumentation/otel.ts"
+      }
+    ],
     "memories": [],
     "instructions": [
       {
