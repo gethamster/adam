@@ -1268,6 +1268,10 @@ mod tests {
         );
     }
 
+    /// `resolveRemoteAgentStreamHeaders`: "resolves static and dynamic authored credentials
+    /// without storing them in events" (static half; the dynamic half is below, in
+    /// `a_stream_resolver_resolves_dynamic_credentials_by_step_id`) and "rejects a static
+    /// resolver whose authored URL does not match the event".
     #[tokio::test]
     async fn a_stream_resolver_must_match_the_authored_remote() {
         let mut registry = RuntimeSubagentRegistry::default();
@@ -1275,6 +1279,16 @@ mod tests {
             "node-1".to_string(),
             adam_runtime::subagent_registry::RuntimeRegisteredSubagent {
                 definition: ResolvedRuntimeDelegationNode::Remote(ResolvedRuntimeRemoteAgentNode {
+                    auth: Some(std::sync::Arc::new(|| {
+                        Box::pin(async {
+                            Ok(adam_definitions::subagent::OutboundAuth {
+                                headers: BTreeMap::from([(
+                                    "authorization".to_string(),
+                                    "Bearer static".to_string(),
+                                )]),
+                            })
+                        })
+                    })),
                     headers: Some(HeadersValue::Static(BTreeMap::from([(
                         "x-tenant".to_string(),
                         "acme".to_string(),
@@ -1294,10 +1308,11 @@ mod tests {
                 None
             )
             .await
-            .expect("headers")
-            .get("x-tenant")
-            .map(String::as_str),
-            Some("acme")
+            .expect("headers"),
+            BTreeMap::from([
+                ("authorization".to_string(), "Bearer static".to_string()),
+                ("x-tenant".to_string(), "acme".to_string()),
+            ])
         );
         assert!(
             resolve_remote_agent_stream_headers(
@@ -1539,7 +1554,7 @@ mod tests {
         );
     }
 
-    /// eve: "sends a declared outputSchema on the remote create-session request".
+    /// eve: "sends a requested outputSchema on the remote create-session request".
     #[tokio::test]
     async fn sends_a_declared_outputschema_on_the_remote_create_session_request() {
         let http = accepted_202();
@@ -1561,7 +1576,7 @@ mod tests {
         assert_eq!(body["capabilities"], json!({}));
     }
 
-    /// eve: "ignores an empty model-passed outputSchema instead of forwarding it".
+    /// eve: "ignores an empty requested outputSchema instead of forwarding it".
     #[tokio::test]
     async fn ignores_an_empty_model_passed_outputschema_instead_of_forwarding_it() {
         let http = accepted_202();
@@ -1619,6 +1634,11 @@ mod tests {
 
     // ---- eve cases (`describe("cancelRemoteAgentTurn")`, `describe("resetRemoteAgentSession")`) ----
 
+    /// eve-only: "adds the Vercel automation bypass secret to callback URLs" — adam has no Vercel
+    /// Deployment Protection / automation-bypass secret; see
+    /// `adam-session/src/workflow_callback_url.rs`'s no-Vercel-bypass rationale, which the
+    /// callback URL built by `startRemoteAgentSession`/`start_with` here reuses.
+    ///
     /// eve's `createRemoteAgent()`: a static header plus bearer auth resolved per request; the
     /// counter makes each resolution distinguishable ("Bearer first", "Bearer second", ...).
     fn eve_remote(url: &str, bearer: Option<Vec<&'static str>>) -> ResolvedRuntimeRemoteAgentNode {
