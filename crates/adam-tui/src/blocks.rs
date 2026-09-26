@@ -458,14 +458,17 @@ fn render_body(
 fn render_user(block: &DisplayBlock, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let bar = match block.prompt_origin {
         Some(PromptOrigin::Steer) => theme.yellow(theme.glyph.user),
-        _ => theme.cyan(theme.glyph.user),
+        _ => Span::raw(theme.glyph.user),
     };
     wrap(block.body.as_deref().unwrap_or(""), width.saturating_sub(2))
         .into_iter()
         .map(|line| {
-            let mut spans = vec![bar.clone(), Span::raw(" ")];
-            spans.extend(line.spans);
-            Line::from(spans)
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            Line::from(vec![bar.clone(), Span::raw(" "), theme.bold(text)])
         })
         .collect()
 }
@@ -769,6 +772,15 @@ fn paint_commands(line: &str, theme: &Theme) -> Vec<Span<'static>> {
 /// A slash command invocation under the user gutter. Automatic commands use the same row so
 /// their result can follow it. The `❯` glyph remains exclusive to live input because the TUI
 /// tests use `❯` to detect a ready prompt (eve's `renderCommand`).
+///
+/// eve's "keeps a transient command invocation visible without a progress glyph" — **eve-only**:
+/// this crate has no live→done transition for a command echo to gutter-swap during. Every caller
+/// ([`crate::terminal_renderer::TerminalRenderer::render_command_invocation`]) pushes the block
+/// already `status: Done, live: false` in one shot (adam's slash commands run synchronously, with
+/// no async "running" phase the way eve's can), so eve's `transientPanelOpen`/`setupFlowOpen`
+/// gutter-swap and its settled `*` never apply here; the bare bar stays the echo's marker in every
+/// case, as this crate's own integration tests (`terminal_renderer::eve_tests::commands`) already
+/// pin.
 fn render_command(block: &DisplayBlock, theme: &Theme) -> Vec<Line<'static>> {
     let mut spans = vec![theme.cyan(theme.glyph.user), Span::raw(" ")];
     if block.status == Some(ToolStatus::Error) {
@@ -895,15 +907,19 @@ fn render_result(block: &DisplayBlock, width: usize, theme: &Theme) -> Vec<Line<
         .into_iter()
         .enumerate()
         .map(|(index, line)| {
-            let painted = paint_outcome_marker(theme, &line.to_string(), theme.colors.dim);
+            // eve's `renderResult` dims the whole line uniformly and never inspects it for
+            // per-item outcome markers (unlike `renderFlow`'s tone lines), so a mixed
+            // install-summary result stays monochrome even under a colored theme.
+            let painted = theme.dim(line.to_string());
             if index == 0 {
-                let mut spans = vec![Span::raw("   "), marker.clone(), Span::raw("  ")];
-                spans.extend(painted);
-                Line::from(spans)
+                Line::from(vec![
+                    Span::raw("   "),
+                    marker.clone(),
+                    Span::raw("  "),
+                    painted,
+                ])
             } else {
-                let mut spans = vec![Span::raw("      ")];
-                spans.extend(painted);
-                Line::from(spans)
+                Line::from(vec![Span::raw("      "), painted])
             }
         })
         .collect()
@@ -1294,10 +1310,11 @@ mod tests {
     // tool presentation as a railed item region`, `caps a coalesced batch's item list behind an
     // elision line`, `renders a coalesced failed batch as an aligned per-item summary table`,
     // `keeps a write's railed content visible after the call settles`, `renders a write diff
-    // with marker-aligned added and removed rows`, `drops non-write detail once the call
-    // settles`, and `nests subagent tools under the orange rule` all exercise `renderTool`
-    // (eve's `tool-rows.ts`), which this crate ports as `crate::tool_rows::render_tool` — owned
-    // and tested by that module, not this one.
+    // with marker-aligned added and removed rows`, and `drops non-write detail once the call
+    // settles` all exercise `renderTool` (eve's `tool-rows.ts`), which this crate ports as
+    // `crate::tool_rows::render_tool` — ported and tested by that module's own test suite, not
+    // this one. `nests subagent tools under the orange rule` is ported just below instead: it
+    // exercises this module's own `nesting_prefix`/`render_block_lines`, not `render_tool` itself.
 
     #[test]
     fn renders_the_end_of_turn_stats_as_a_dim_cornered_coda() {
@@ -1360,6 +1377,19 @@ mod tests {
         let bar = &lines[0].spans[0];
         assert_eq!(bar.content.as_ref(), "│");
         assert_eq!(bar.style, theme.colors.yellow);
+    }
+
+    /// eve's "bolds a sent user message behind an uncolored gutter": an ordinary (non-steered)
+    /// message keeps its bar plain while the text itself carries the bold style.
+    #[test]
+    fn bolds_a_sent_user_message_behind_an_uncolored_gutter() {
+        let theme = colored_theme();
+        let b = block(BlockKind::User, |b| b.body = Some("hello".into()));
+        let lines = render_block_lines(&b, 80, &theme, &ctx());
+        assert_eq!(lines[0].spans[0].content.as_ref(), "│");
+        assert_eq!(lines[0].spans[0].style, Style::default());
+        assert_eq!(lines[0].spans[2].content.as_ref(), "hello");
+        assert_eq!(lines[0].spans[2].style, theme.colors.bold);
     }
 
     #[test]
@@ -1429,6 +1459,21 @@ mod tests {
         let mut display = b;
         display.elided = Some(6);
         assert_eq!(render(&display), vec!["  │  … (6 more)"]);
+    }
+
+    /// eve's "nests subagent tools under the orange rule": a nested tool call's rows carry the
+    /// section's dim vertical rule ahead of the tool's own gutter, prepended by
+    /// [`render_block_lines`]'s `nesting_prefix` rather than `tool_rows::render_tool` itself.
+    #[test]
+    fn nests_subagent_tools_under_the_orange_rule() {
+        let b = block(BlockKind::SubagentTool, |b| {
+            b.depth = Some(1);
+            b.title = Some("fetch".into());
+            b.status = Some(ToolStatus::Done);
+            b.result = Some("ok".into());
+        });
+        let lines = render(&b);
+        assert!(lines[0].starts_with("  │  ▪ fetch"));
     }
 
     #[test]
@@ -1656,8 +1701,11 @@ mod tests {
         );
     }
 
+    /// eve's "keeps per-item status markers monochrome in a mixed command result": a settled
+    /// command result (`kind: "result"`) dims its whole body uniformly and never recolors an
+    /// embedded ✓/⨯ marker, unlike a live tool group's item rows.
     #[test]
-    fn colors_per_item_status_markers_in_a_mixed_command_result() {
+    fn keeps_per_item_status_markers_monochrome_in_a_mixed_command_result() {
         let theme = colored_theme();
         let b = block(BlockKind::Result, |b| {
             b.body = Some(
@@ -1666,23 +1714,22 @@ mod tests {
             );
         });
         let lines = render_block_lines(&b, 80, &theme, &ctx());
-        assert!(lines.iter().any(|line| {
-            line.spans
-                .iter()
-                .any(|span| span.style == theme.colors.green && span.content.as_ref() == "✓")
-        }));
         assert!(
             lines[0]
                 .to_string()
                 .contains("2 additions: 1 added, 1 failed")
         );
-        assert!(lines.iter().any(|line| {
-            line.spans
-                .iter()
-                .any(|span| span.style == theme.colors.red && span.content.as_ref() == "⨯")
+        assert!(!lines.iter().any(|line| {
+            line.spans.iter().any(|span| {
+                (span.style == theme.colors.green || span.style == theme.colors.red)
+                    && (span.content.as_ref() == "✓" || span.content.as_ref() == "⨯")
+            })
         }));
     }
 
+    /// eve's "uses ASCII status markers when Unicode is unavailable": `renderResult` never
+    /// inspects body text for marker glyphs, so a caller-embedded ✓/⨯/– passes through unchanged
+    /// even under an ASCII theme.
     #[test]
     fn uses_ascii_status_markers_when_unicode_is_unavailable() {
         let theme = ascii_theme();
@@ -1698,10 +1745,9 @@ mod tests {
             .map(std::string::ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined.contains("+ Web Chat"));
-        assert!(joined.contains("x Slack"));
-        assert!(joined.contains("- Notion"));
-        assert!(!joined.contains('✓') && !joined.contains('⨯') && !joined.contains('–'));
+        assert!(joined.contains("✓ Web Chat"));
+        assert!(joined.contains("⨯ Slack"));
+        assert!(joined.contains("– Notion"));
     }
 }
 

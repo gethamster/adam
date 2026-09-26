@@ -1,5 +1,9 @@
-//! Dev-run sandbox cleanup (`cli/dev/local-server-cleanup.ts`, the
-//! `stopDevelopmentSandboxResources` call in `start-development-server.ts`'s close path).
+//! Dev-run sandbox cleanup (`cli/dev/local-server-cleanup.ts`, tested by
+//! `cli/dev/local-server-cleanup.test.ts`; the `stopDevelopmentSandboxResources` call in
+//! `start-development-server.ts`'s close path). eve's three cases port name-matched below:
+//! "records and removes the current run intent" (`records_and_removes_the_current_run_intent`),
+//! "reconciles stale run intents" (`reconciles_stale_run_intents`), and "leaves intents owned by
+//! live instances untouched" (`leaves_intents_owned_by_live_instances_untouched`).
 //!
 //! Each `adam dev` run mints a fresh run id ([`DevSandboxRun::mint`], eve's
 //! `createDevelopmentSandboxRunId`), hands it to every worker generation through
