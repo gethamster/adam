@@ -1,7 +1,9 @@
-//! The `harness/tool-loop.test.ts` audit: every eve `it(...)` title in that file (221 in the
-//! current eve checkout, an `it.each` counted once) and the adam test that covers it. adam test
-//! names are eve's titles snake_cased; an `it.each` either loops over its rows in one test or
-//! expands into one test per row (`_literal_`/`_html_escaped_`, `_task_mode`, ...).
+//! The `harness/tool-loop.test.ts` audit: every eve `it(...)` title in that file (208 in the
+//! current eve checkout as of 2026-09-26, an `it.each` counted once; re-audited from an earlier
+//! 221, itself down from an even-earlier 226 — the file keeps shrinking as eve consolidates
+//! `it.each` parametrizations into plain tests and renames titles) and the adam test that covers
+//! it. adam test names are eve's titles snake_cased; an `it.each` either loops over its rows in
+//! one test or expands into one test per row (`_literal_`/`_html_escaped_`, `_task_mode`, ...).
 //!
 //! Titles that had no same-named adam test before this audit are ported in this module on the
 //! scripted model (eve mocks the AI SDK `ToolLoopAgent`; adam drives the real step through
@@ -9,9 +11,14 @@
 //! resumes in `approval_resume.rs`, provider `web_search` in `provider_search.rs`, and one
 //! normalizer-level case in `provider_tool_history.rs`. Paths below are relative to `crates/`.
 //!
-//! Not covered (3 of 221): three titles exercise AI SDK or JavaScript internals with no adam
+//! Not covered (3 of 208): three titles exercise AI SDK or JavaScript internals with no adam
 //! counterpart. They are marked in the table. The two task-delivery-policy titles are ported in
-//! `task_delivery_policy.rs`.
+//! `task_delivery_policy.rs`. The 2026-09-26 re-audit found three eve titles with no matching
+//! citation (`dispatches model selection with the active turn ID when a continuation has no turn
+//! input`, `permits fresh reads in the empty-response retry instruction`, `warns the model not to
+//! repeat a completed write`); each pointed at a real parity bug (see their table rows and
+//! `tool_loop.rs`'s `git log -L`), now ported and fixed. Four other titles had only drifted in
+//! wording (a rename or a dropped `it.each` parametrization) and needed no new test.
 //!
 //! | eve title | adam test |
 //! |---|---|
@@ -35,6 +42,7 @@
 //! | passes projected history and incoming input to turn.started on every turn | `adam-harness/src/tool_loop/tests/ported/dynamic_model.rs` `passes_projected_history_and_incoming_input_to_turn_started_on_every_turn` |
 //! | emits a terminal failure when no dynamic model selection is active | `adam-harness/src/tool_loop/tests/ported/dynamic_model.rs` `emits_a_terminal_failure_when_no_dynamic_model_selection_is_active` |
 //! | emits a terminal failure when a turn-scoped dynamic model resolver throws | `adam-harness/src/tool_loop/tests/ported/dynamic_model.rs` `emits_a_terminal_failure_when_a_turn_scoped_dynamic_model_resolver_throws` |
+//! | dispatches model selection with the active turn ID when a continuation has no turn input | `adam-harness/src/tool_loop/tests/ported/dynamic_model.rs` `dispatches_model_selection_with_the_active_turn_id_when_a_continuation_has_no_turn_input`. New in the current eve checkout; found a parity bug while porting: the dispatch used `emission_state.turn_id` directly, which is still empty on a continuation because `emit_turn_preamble` (the only place that assigns it) is skipped when there is no step input, so the event carried an empty turnId instead of the minted `turn_0` (fixed in `tool_loop.rs` to go through `active_turn_id`, as eve's `activeTurnId` does) |
 //! | keeps declared subagent tools visible in delegated sessions | `adam-harness/src/tool_loop/tests/ported/subagents.rs` `keeps_declared_subagent_tools_visible_in_delegated_sessions` |
 //! | publishes declared subagent calls from nested sessions | `adam-harness/src/tool_loop/tests/ported/subagents.rs` `publishes_declared_subagent_calls_from_nested_sessions` |
 //! | does not park dynamic background subagent calls on the turn | `adam-runtime/src/lifecycles/dynamic_subagent_lifecycle.rs` `does_not_park_dynamic_background_subagent_calls_on_the_turn` |
@@ -49,7 +57,7 @@
 //! | grants the budget when the user types the continue option as plain text | `adam-harness/src/tool_loop/tests/ported.rs` `grants_the_budget_when_the_user_types_the_continue_option_as_plain_text` |
 //! | cancels the turn when the user declines the limit continuation prompt | `adam-harness/src/tool_loop/tests/ported.rs` `cancels_the_turn_when_the_user_declines_the_limit_continuation_prompt` |
 //! | declines with the same cancellation when the prompt was proxied to a task session | `adam-harness/src/tool_loop/tests/ported.rs` `declines_with_the_same_cancellation_when_the_prompt_was_proxied_to_a_task_session` |
-//! | fails a zero-budget task instead of raising a continuation that cannot grant tokens | `adam-harness/src/tool_loop/tests/ported.rs` `fails_a_zero_budget_task_instead_of_raising_a_continuation_that_cannot_grant_tokens` |
+//! | fails a zero-budget session instead of raising a continuation that cannot grant tokens | `adam-harness/src/tool_loop/tests/ported.rs` `fails_a_zero_budget_session_instead_of_raising_a_continuation_that_cannot_grant_tokens` |
 //! | keeps one limit prompt pending when the user replies without answering it | `adam-harness/src/tool_loop/tests/ported.rs` `keeps_one_limit_prompt_pending_when_the_user_replies_without_answering_it` |
 //! | preserves approval gates on step-scoped dynamic tools | adapted: the durable dynamic-callback registry lives in adam-runtime; `adam-runtime/src/lifecycles/dynamic_tool_lifecycle_parity_tests.rs` `propagates_approval_from_a_step_scoped_entry_into_the_harness_tool`, with the harness side in `approval_resume.rs` `records_the_scoped_key_for_a_structured_approval_of_a_step_dynamic_tool` |
 //! | preserves a user-authored web_search tool instead of replacing it with the provider tool | `adam-harness/src/tool_loop/tests/ported/audit.rs` `preserves_a_user_authored_web_search_tool_instead_of_replacing_it_with_the_provider_tool` |
@@ -72,7 +80,7 @@
 //! | emits session, turn, and step lifecycle events on first user message | `adam-harness/src/tool_loop.rs` `emits_session_turn_and_step_lifecycle_events_on_first_user_message` |
 //! | does not emit turn preamble on tool continuation (no input) | `adam-harness/src/tool_loop.rs` `does_not_emit_turn_preamble_on_tool_continuation_no_input` |
 //! | preserves turn ids across recreated harness instances during tool continuation | `adam-harness/src/tool_loop/tests/ported/model_call_options.rs` `preserves_turn_ids_across_recreated_harness_instances_during_tool_continuation` |
-//! | reports content-filter without retrying in %s mode (text: %j) | `adam-harness/src/tool_loop/tests/ported/audit.rs` `reports_content_filter_without_retrying_in_each_mode` (all four cases) |
+//! | reports content-filter without retrying (text: %j) | `adam-harness/src/tool_loop/tests/ported/audit.rs` `reports_content_filter_without_retrying_in_each_mode`, which also covers `RunMode::Task` (current eve dropped the `%s mode` parametrization the title once carried; `each_mode` is a superset) |
 //! | throws a distinct content-filter error on the non-streaming path without reissue | `adam-harness/src/tool_loop/tests/ported.rs` `throws_a_distinct_content_filter_error_on_the_non_streaming_path_without_reissue` |
 //! | emits session.completed instead of session.waiting in task mode | `adam-harness/src/tool_loop/tests/ported.rs` `emits_session_completed_instead_of_session_waiting_in_task_mode` |
 //! | emits actions.requested and action.result on tool call step | `adam-harness/src/tool_loop.rs` `emits_actions_requested_and_action_result_on_tool_call_step` |
@@ -104,6 +112,8 @@
 //! | falls through to terminal cascade when recovery retry also fails | `adam-harness/src/tool_loop/tests/ported/recovery.rs` `falls_through_to_terminal_cascade_when_recovery_retry_also_fails` |
 //! | does not retry when the error is unrelated to unsupported provider tools | `adam-harness/src/tool_loop/tests/ported/recovery.rs` `does_not_retry_when_the_error_is_unrelated_to_unsupported_provider_tools` |
 //! | reissues an empty 'other' response once within the same step and recovers | `adam-harness/src/tool_loop/tests/ported.rs` `reissues_an_empty_other_response_once_within_the_same_step_and_recovers` |
+//! | permits fresh reads in the empty-response retry instruction | `adam-harness/src/tool_loop/tests/ported/recovery.rs` `permits_fresh_reads_in_the_empty_response_retry_instruction`. New in the current eve checkout; found a parity bug while porting: `EMPTY_RESPONSE_NUDGE` still had adam's older wording, an outright "do not re-run tools" ban that contradicts eve's current instruction, which explicitly permits fresh reads (fixed in `tool_loop.rs` to match eve's exact string) |
+//! | warns the model not to repeat a completed write | `adam-harness/src/tool_loop/tests/ported/recovery.rs` `warns_the_model_not_to_repeat_a_completed_write`. New in the current eve checkout; same `EMPTY_RESPONSE_NUDGE` fix as the case above |
 //! | offers conditional delivery on an empty-response retry for a scheduled turn | `adam-harness/src/tool_loop/tests/ported/recovery.rs` `offers_conditional_delivery_on_an_empty_response_retry_for_a_scheduled_turn` |
 //! | does not offer silent delivery on an initiating-task retry | `adam-harness/src/tool_loop/tests/ported/recovery.rs` `does_not_offer_silent_delivery_on_an_initiating_task_retry` |
 //! | offers silent delivery on a user-auth scheduled initiating retry | `adam-harness/src/tool_loop/tests/ported/recovery.rs` `offers_silent_delivery_on_a_user_auth_scheduled_initiating_retry` |
@@ -207,8 +217,8 @@
 //! | skips empty skill announcements without rewriting earlier history | `adam-harness/src/tool_loop/tests/ported.rs` `skips_empty_skill_announcements_without_rewriting_earlier_history` |
 //! | keeps ephemeral client context out of compaction and its token baseline | `adam-harness/src/tool_loop/tests/ported/compaction_context.rs` `keeps_ephemeral_client_context_out_of_compaction_and_its_token_baseline` |
 //! | leaves instructions unchanged when no context is provided | `adam-harness/src/tool_loop/tests/ported.rs` `leaves_instructions_unchanged_when_no_context_is_provided` |
-//! | adds conditional-delivery guidance to a top-level scheduled %s turn | `adam-harness/src/tool_loop/tests/ported.rs` `adds_conditional_delivery_guidance_to_a_top_level_scheduled_conversation_turn`, `adds_conditional_delivery_guidance_to_a_top_level_scheduled_task_turn` |
-//! | does not add conditional-delivery guidance when a scheduled %s turn has an output schema | `adam-harness/src/tool_loop/tests/ported.rs` `does_not_add_conditional_delivery_guidance_when_a_scheduled_conversation_turn_has_an_output_schema`, `does_not_add_conditional_delivery_guidance_when_a_scheduled_task_turn_has_an_output_schema` |
+//! | adds conditional-delivery guidance to a top-level scheduled turn | `adam-harness/src/tool_loop/tests/ported.rs` `adds_conditional_delivery_guidance_to_a_top_level_scheduled_conversation_turn`, `adds_conditional_delivery_guidance_to_a_top_level_scheduled_task_turn` (current eve dropped the `%s` conversation/task parametrization the title once carried and tests only the conversation path; adam keeps both, a superset) |
+//! | does not add conditional-delivery guidance when a scheduled turn has an output schema | `adam-harness/src/tool_loop/tests/ported.rs` `does_not_add_conditional_delivery_guidance_when_a_scheduled_conversation_turn_has_an_output_schema`, `does_not_add_conditional_delivery_guidance_when_a_scheduled_task_turn_has_an_output_schema` (same drop of the `%s` parametrization; adam keeps both) |
 //! | does not add conditional-delivery guidance to an ordinary task run | `adam-harness/src/tool_loop/tests/ported.rs` `does_not_add_conditional_delivery_guidance_to_an_ordinary_task_run` |
 //! | adds initiating task-reporting guidance without enabling silent delivery | `adam-harness/src/tool_loop/tests/ported.rs` `adds_initiating_task_reporting_guidance_without_enabling_silent_delivery` |
 //! | routes later-turn initiating task context through user messages | `adam-harness/src/tool_loop/tests/ported.rs` `routes_later_turn_initiating_task_context_through_user_messages` |
