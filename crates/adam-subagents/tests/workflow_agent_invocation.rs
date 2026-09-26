@@ -783,9 +783,10 @@ fn agent_invoke_message_with_turn(
 /// `agentId`, exactly as `#execution/tools/subagent/invoke-preparation.ts`'s
 /// `OwnerAgentDispatchPlanEntry::Resume` (`plan_agent_dispatch`) resolves it.
 ///
-/// Not ported: eve's second case, "continues one parked remote agent with its retained
-/// conversation" — no existing adam test drives a remote agent through a real HTTP loopback, and
-/// building one is out of scope for this parity sweep.
+/// eve's second case, "continues one parked remote agent with its retained conversation", is
+/// ported as `e2e/fixtures/agent-subagents/evals/evals/remote-memory-continuation.eval.rs`, which
+/// drives the same dispatch/continue cycle through a real `remote-loopback` HTTP hop instead of a
+/// workflow-owned local child.
 #[tokio::test]
 async fn continues_one_parked_child_with_its_retained_conversation_and_terminates_it_with_the_parent()
  {

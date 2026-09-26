@@ -101,7 +101,11 @@ pub async fn dispatch_framework_route(
 }
 
 /// Authorization links minted before the session upgrade are gone
-/// (`handleExpiredLegacyAuthorization`).
+/// (`handleExpiredLegacyAuthorization`, `execution/legacy-session/authorization.ts`). Port of
+/// `execution/legacy-session/authorization.test.ts`'s "expires historical URLs that do not
+/// identify an authorization attempt": unlike that file's `resumeAuthorizationCallback` (eve-only;
+/// it migrates wire envelopes minted by *eve's own* pre-cutover driver, a predecessor adam never
+/// had), this handler is unconditional and has a direct adam port.
 pub async fn handle_expired_legacy_authorization() -> Result<ChannelResponse, BoxError> {
     Ok(ChannelResponse::json(
         StatusCode::GONE,
@@ -110,4 +114,19 @@ pub async fn handle_expired_legacy_authorization() -> Result<ChannelResponse, Bo
             "error": "This authorization link predates the session upgrade. Request authorization again."
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `execution/legacy-session/authorization.test.ts`: "expires historical URLs that do not
+    /// identify an authorization attempt".
+    #[tokio::test]
+    async fn expires_historical_urls_that_do_not_identify_an_authorization_attempt() {
+        let response = handle_expired_legacy_authorization()
+            .await
+            .expect("infallible");
+        assert_eq!(response.status, StatusCode::GONE);
+    }
 }

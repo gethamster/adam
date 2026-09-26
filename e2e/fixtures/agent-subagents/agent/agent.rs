@@ -15,8 +15,8 @@ use adam_protocol::model_message::UserMessageContent;
 use adam_protocol::user_content::UserContentPart;
 
 use crate::constants::{
-    SCHEDULED_REMOTE_CHILD_SCENARIO, SCHEDULED_REMOTE_ROOT_SCENARIO, WORKSPACE_FORWARDING_MARKER,
-    WORKSPACE_LOOKUP_MESSAGE,
+    REMOTE_MEMORY_CODEWORD, REMOTE_MEMORY_MARKER, SCHEDULED_REMOTE_CHILD_SCENARIO,
+    SCHEDULED_REMOTE_ROOT_SCENARIO, WORKSPACE_FORWARDING_MARKER, WORKSPACE_LOOKUP_MESSAGE,
 };
 
 const MOCK_MODEL_CONTEXT_WINDOW_TOKENS: u64 = 1_000_000;
@@ -149,6 +149,119 @@ fn scheduled_remote(request: &MockModelRequest) -> MockModelResponse {
     "Weekly report could not be completed before delivery because the analytics query did not return a result.".into()
 }
 
+/// The caller message the dispatcher sends remote-loopback on its first exchange, asking it to
+/// remember [`REMOTE_MEMORY_CODEWORD`].
+fn remember_codeword_message() -> String {
+    format!("Remember the codeword {REMOTE_MEMORY_CODEWORD}. Confirm that you stored it.")
+}
+
+/// The caller message the dispatcher sends remote-loopback on its second exchange, asking it to
+/// recall the codeword.
+const RECALL_CODEWORD_MESSAGE: &str = "What codeword did I ask you to remember? Reply with the codeword.";
+
+/// Whether `text` is the remote-memory child's wrapped prompt for one of its two scripted
+/// exchanges. adam's remote create request wraps the caller message in the subagent prompt (see
+/// [`is_workspace_lookup`]), ending with `Caller message:\n<message>`; matching by suffix (rather
+/// than a substring of the codeword) keeps this from also matching the *parent's* own
+/// background-task-completion notification, which quotes the recalled codeword in its result text.
+fn is_remote_memory_child_message(text: &str) -> bool {
+    let remember = remember_codeword_message();
+    text == remember
+        || text.ends_with(&format!("\n{remember}"))
+        || text == RECALL_CODEWORD_MESSAGE
+        || text.ends_with(&format!("\n{RECALL_CODEWORD_MESSAGE}"))
+}
+
+/// eve's `MEMORY_AGENT_SOURCE` mock model (`createScriptedParentAgentSource`'s remote counterpart),
+/// run on the remote-loopback child side: stores a codeword on its first turn and recalls it on
+/// its second, exactly as `adam-subagents/tests/workflow_agent_invocation.rs` already ports for a
+/// *local* child.
+fn remote_memory_child(request: &MockModelRequest) -> MockModelResponse {
+    match request.user_message_count {
+        1 => {
+            let stored = request
+                .last_user_message
+                .as_deref()
+                .is_some_and(|message| message.contains(REMOTE_MEMORY_CODEWORD));
+            if stored {
+                format!("STORED={REMOTE_MEMORY_CODEWORD}").into()
+            } else {
+                "FIRST_EXCHANGE_MISSING_CODEWORD".into()
+            }
+        }
+        2 => {
+            let retained_first_exchange = request
+                .user_messages
+                .first()
+                .is_some_and(|message| message.contains(REMOTE_MEMORY_CODEWORD));
+            let asks_for_codeword = request
+                .last_user_message
+                .as_deref()
+                .is_some_and(|message| message.contains("What codeword"));
+            if retained_first_exchange && asks_for_codeword {
+                REMOTE_MEMORY_CODEWORD.into()
+            } else {
+                "CONTEXT_LOST".into()
+            }
+        }
+        other => format!("Child model received an unexpected conversation length: {other}").into(),
+    }
+}
+
+/// eve's memory-scenario parent model (`createScriptedParentAgentSource`): asks remote-loopback to
+/// remember a codeword on the parent's first turn, then continues that same remote child by its
+/// `agentId` to recall it on the second — the remote counterpart of the local-child port in
+/// `adam-subagents/tests/workflow_agent_invocation.rs`. Structured like [`workspace_dispatcher`]:
+/// a marker in every request identifies this scenario, and whether a tool reply already followed
+/// the marker distinguishes "issue the call" from "acknowledge its receipt".
+fn remote_memory_dispatcher(request: &MockModelRequest) -> Result<MockModelResponse, String> {
+    let request_index = request.messages.iter().rposition(|message| {
+        message.role == "user" && message.text.contains(REMOTE_MEMORY_MARKER)
+    });
+    let Some(request_index) = request_index else {
+        return Ok("The remote memory scenario was submitted.".into());
+    };
+    if request.messages[request_index + 1..]
+        .iter()
+        .any(|message| message.role == "tool")
+    {
+        return Ok("The remote memory exchange was submitted.".into());
+    }
+    let agent_id = request
+        .tool_results
+        .iter()
+        .rev()
+        .find(|result| result.name == "remote-loopback")
+        .and_then(|result| result.output.get("agentId"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let request_count = request
+        .messages
+        .iter()
+        .filter(|message| message.role == "user" && message.text.contains(REMOTE_MEMORY_MARKER))
+        .count();
+    if request_count > 1 && agent_id.is_none() {
+        return Err("Remote memory continuation has no existing remote agent receipt.".to_string());
+    }
+    let message = if request_count > 1 {
+        RECALL_CODEWORD_MESSAGE.to_string()
+    } else {
+        remember_codeword_message()
+    };
+    let mut input = adam::serde_json::Map::new();
+    if let Some(agent_id) = agent_id {
+        input.insert("agentId".into(), agent_id.into());
+    }
+    input.insert("message".into(), message.into());
+    Ok(MockModelResponse {
+        tool_calls: vec![MockModelToolCall {
+            id: Some(format!("remote-memory-{request_count}")),
+            ..MockModelToolCall::new("remote-loopback", adam::JsonValue::Object(input))
+        }],
+        ..Default::default()
+    })
+}
+
 /// eve's `completedTaskOutput`: the named task's completed `result` output from the latest
 /// `[Task state]` context message.
 fn completed_task_output(messages: &[String], name: &str) -> Option<String> {
@@ -200,6 +313,24 @@ fn select_model(ctx: &adam::DynamicResolveContext) -> adam::ModelSelection {
         return mock_selection(adam::models::mock_fn(
             "scheduled-remote-completion",
             scheduled_remote,
+        ));
+    }
+    if messages
+        .iter()
+        .any(|message| is_remote_memory_child_message(message))
+    {
+        return mock_selection(adam::models::mock_fn(
+            "remote-memory-child",
+            remote_memory_child,
+        ));
+    }
+    if messages
+        .iter()
+        .any(|message| message.contains(REMOTE_MEMORY_MARKER))
+    {
+        return mock_selection(adam::models::mock_fn(
+            "remote-memory-dispatcher",
+            remote_memory_dispatcher,
         ));
     }
     e2e_config::e2e_model_selection("agent-subagents-root")
