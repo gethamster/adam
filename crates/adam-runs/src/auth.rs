@@ -67,6 +67,12 @@ pub struct Grant {
 #[derive(Deserialize)]
 struct Claims {
     sub: String,
+    #[serde(default)]
+    nonce: Option<String>,
+    exp: u64,
+    aud: serde_json::Value,
+    #[serde(default)]
+    azp: Option<String>,
 }
 
 struct CachedKeys {
@@ -217,6 +223,45 @@ impl JwksAuthorizer {
         Ok(Principal { actor_id })
     }
 
+    #[cfg(test)]
+    #[allow(clippy::disallowed_methods)] // Authentication cache time, not a workflow clock.
+    pub(crate) async fn seed_key(&self, key: Jwk) {
+        let mut cache = self.keys.write().await;
+        cache.keys.insert(key.common.key_id.clone().unwrap(), key);
+        cache.fetched_at = Some(Instant::now());
+    }
+
+    pub fn is_invited(&self, subject: &str) -> bool {
+        self.grants.iter().any(|grant| grant.subject == subject)
+    }
+
+    pub fn is_google_client(&self, client_id: &str) -> bool {
+        self.issuer == "https://accounts.google.com"
+            && self.audience == client_id
+            && self.jwks_url == "https://www.googleapis.com/oauth2/v3/certs"
+    }
+
+    pub async fn validate_login(
+        &self,
+        token: &str,
+        nonce: &str,
+    ) -> Result<(String, u64), AuthError> {
+        let claims = self.verified_claims(token, true).await?;
+        let audience_matches = claims.aud == serde_json::Value::String(self.audience.clone())
+            || claims.aud == serde_json::json!([self.audience]);
+        if claims.nonce.as_deref() != Some(nonce)
+            || !self.is_invited(&claims.sub)
+            || !audience_matches
+            || claims
+                .azp
+                .as_deref()
+                .is_some_and(|azp| azp != self.audience)
+        {
+            return Err(AuthError::Unauthenticated);
+        }
+        Ok((claims.sub, claims.exp))
+    }
+
     async fn verified_subject(&self, headers: &HeaderMap) -> Result<String, AuthError> {
         let token = headers
             .get(header::AUTHORIZATION)
@@ -224,6 +269,10 @@ impl JwksAuthorizer {
             .and_then(|value| value.strip_prefix("Bearer "))
             .filter(|value| !value.is_empty())
             .ok_or(AuthError::Unauthenticated)?;
+        Ok(self.verified_claims(token, false).await?.sub)
+    }
+
+    async fn verified_claims(&self, token: &str, strict_time: bool) -> Result<Claims, AuthError> {
         let header = decode_header(token).map_err(|_| AuthError::Unauthenticated)?;
         if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256) {
             return Err(AuthError::Unauthenticated);
@@ -235,6 +284,9 @@ impl JwksAuthorizer {
         validation.set_issuer(&[&self.issuer]);
         validation.set_audience(&[&self.audience]);
         validation.validate_nbf = true;
+        if strict_time {
+            validation.leeway = 0;
+        }
         validation.required_spec_claims.insert("sub".to_string());
         let claims = decode::<Claims>(token, &decoding_key, &validation)
             .map_err(|_| AuthError::Unauthenticated)?
@@ -242,7 +294,7 @@ impl JwksAuthorizer {
         if claims.sub.is_empty() {
             return Err(AuthError::Unauthenticated);
         }
-        Ok(claims.sub)
+        Ok(claims)
     }
 }
 

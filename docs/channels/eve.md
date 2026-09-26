@@ -32,6 +32,21 @@ adam::export!(eve_channel(EveChannelInput::new(vec![local_dev(), placeholder_aut
 (Compiled version: `docs/snippets/src/channels/eve_channel.rs`, function
 `eve_channel_with_custom_auth`.)
 
+## Conversation ownership
+
+Applications with multiple users can enable
+`EveChannelInput::new(auth).enforce_session_ownership(true)`. Adam records the
+route-authenticated caller as an immutable owner when creating an ordinary
+conversation. Every subsequent session operation, stream, subagent stream, and
+operation-ID retry checks that owner before reading or controlling the runtime.
+An `on_message` hook can change dispatch auth without changing ownership.
+
+The default is disabled for compatibility. When enabled, ownerless legacy
+sessions, unknown sessions, and another caller's sessions return 403. An
+unavailable ownership lookup returns 503. Custom hosts must install
+`RouteInvocationRuns`; the standard engine host supplies it. Authentication
+remains responsible for current invitations and project grants.
+
 ## Routes
 
 The default eve channel inspects the agent, creates sessions, accepts callbacks and task input,
