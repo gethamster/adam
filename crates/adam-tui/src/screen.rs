@@ -226,7 +226,8 @@ pub trait Screen {
     /// Full-screen views — the `/traces` viewer, the setup wizard's takeover — open here so the
     /// transcript is restored untouched when they close. The default is a no-op for surfaces
     /// with no second buffer.
-    fn enter_alt_screen(&mut self) -> std::io::Result<()> {
+    fn enter_alt_screen(&mut self, options: AltScreenOptions) -> std::io::Result<()> {
+        let _ = options;
         Ok(())
     }
 
@@ -243,6 +244,26 @@ pub trait Screen {
     }
 }
 
+/// [`Screen::enter_alt_screen`]'s options (eve's `AltScreenEnterOptions`).
+#[derive(Clone, Copy, Debug)]
+pub struct AltScreenOptions {
+    /// Interactive subprocesses need the terminal cursor; rendered views do not. eve default:
+    /// hidden.
+    pub cursor_visible: bool,
+    /// Rendered views use mouse events; inherited subprocesses retain native selection. eve
+    /// default: `true`.
+    pub mouse: bool,
+}
+
+impl Default for AltScreenOptions {
+    fn default() -> Self {
+        Self {
+            cursor_visible: false,
+            mouse: true,
+        }
+    }
+}
+
 /// The production [`Screen`]: ANSI on a real terminal through `crossterm`.
 ///
 /// This is the only module allowed to talk to the host terminal, so it carries the crate-level
@@ -256,6 +277,12 @@ pub struct TerminalScreen<W: Write> {
     saved_live_rows: Option<usize>,
     tty: bool,
     color: bool,
+    /// Whether the alternate screen is currently entered (eve's `AltScreen#active`), so a repeat
+    /// `enter_alt_screen` is a no-op, matching eve's `if (this.#active) return`.
+    alt_active: bool,
+    /// The `mouse` option the alternate screen was entered with, remembered so `leave_alt_screen`
+    /// emits the matching mouse-tracking-off sequence (eve's `AltScreen#mouse`).
+    alt_mouse: bool,
 }
 
 impl TerminalScreen<std::io::Stdout> {
@@ -328,6 +355,8 @@ impl<W: Write> TerminalScreen<W> {
             saved_live_rows: None,
             tty,
             color,
+            alt_active: false,
+            alt_mouse: false,
         }
     }
 
@@ -337,6 +366,12 @@ impl<W: Write> TerminalScreen<W> {
     /// [`Screen::set_size`].
     pub fn resize(&mut self, size: (u16, u16)) {
         self.size = size;
+    }
+
+    /// Whether the alternate screen is currently entered (eve's `AltScreen#active`).
+    #[must_use]
+    pub fn is_alt_screen_active(&self) -> bool {
+        self.alt_active
     }
 
     fn write_line(&mut self, line: &Line<'static>) -> std::io::Result<()> {
@@ -423,40 +458,79 @@ impl<W: Write> Screen for TerminalScreen<W> {
         self.tty
     }
 
-    fn enter_alt_screen(&mut self) -> std::io::Result<()> {
+    fn enter_alt_screen(&mut self, options: AltScreenOptions) -> std::io::Result<()> {
+        // eve's `AltScreen#enter`: a no-op while already active, so signature-compatible callers
+        // that enter twice (e.g. a double keypress) only pay for one escape write.
+        if self.alt_active {
+            return Ok(());
+        }
         if self.tty {
-            write!(self.out, "\x1b[?1049h")?;
+            write!(
+                self.out,
+                "\x1b[?1049h{}{}",
+                if options.cursor_visible {
+                    "\x1b[?25h"
+                } else {
+                    "\x1b[?25l"
+                },
+                if options.mouse {
+                    "\x1b[?1002h\x1b[?1006h"
+                } else {
+                    ""
+                },
+            )?;
         }
         self.saved_live_rows = Some(self.live_rows);
         self.live_rows = 0;
+        self.alt_active = true;
+        self.alt_mouse = options.mouse;
         Ok(())
     }
 
     fn leave_alt_screen(&mut self) -> std::io::Result<()> {
+        // eve's `AltScreen#exit`: a no-op while not active.
+        if !self.alt_active {
+            return Ok(());
+        }
         if self.tty {
-            write!(self.out, "\x1b[?1049l")?;
+            // eve always shows the cursor on exit regardless of the `cursor` option entered
+            // with; only the mouse-tracking-off sequence is conditional, on the `mouse` option.
+            write!(
+                self.out,
+                "{}\x1b[?25h\x1b[?1049l",
+                if self.alt_mouse {
+                    "\x1b[?1006l\x1b[?1002l"
+                } else {
+                    ""
+                },
+            )?;
         }
         // The terminal restores the main screen exactly as it was, live region included, so
         // the next paint re-anchors on the same row count (eve's `#closeTraceViewer`).
         self.live_rows = self.saved_live_rows.take().unwrap_or(0);
+        self.alt_active = false;
+        self.alt_mouse = false;
         Ok(())
     }
 
     fn paint_alt_screen(&mut self, lines: &[Line<'static>]) -> std::io::Result<()> {
+        // eve's `AltScreen#paint`: a no-op before `enter` (`if (!this.#active) return`).
+        if !self.alt_active {
+            return Ok(());
+        }
         if !self.tty {
             return self.set_live_region(lines);
         }
-        // A full-screen frame: home the cursor and overwrite row by row, clearing each row's
-        // tail and everything below the frame, so nothing scrolls.
-        write!(self.out, "\x1b[H")?;
-        for (index, line) in lines.iter().enumerate() {
-            if index > 0 {
-                write!(self.out, "\r\n")?;
-            }
+        // eve's `AltScreen#paint`: rows beyond the terminal height are dropped, and the frame is
+        // wrapped in synchronized-update markers so a shrinking frame never flashes stale text.
+        let height = usize::from(self.size.1);
+        let visible = &lines[..lines.len().min(height)];
+        write!(self.out, "\x1b[?2026h\x1b[H\x1b[0J")?;
+        for (index, line) in visible.iter().enumerate() {
+            write!(self.out, "\x1b[{}H", index + 1)?;
             self.write_span_run(line)?;
-            write!(self.out, "\x1b[K")?;
         }
-        write!(self.out, "\x1b[J")?;
+        write!(self.out, "\x1b[?2026l")?;
         Ok(())
     }
 }
@@ -600,5 +674,71 @@ mod tests {
         // `Line::raw` splits on newlines itself, so an embedded newline only reaches the
         // rasterizer when a caller builds the span by hand.
         assert_eq!(wrapped_rows(&Line::from(vec![Span::raw("a\nb")]), 4), 2);
+    }
+
+    /// eve `cli/ui/alt-screen.test.ts`: "enters and exits the alternate buffer once".
+    #[test]
+    fn enters_and_exits_the_alternate_buffer_once() {
+        let mut screen = TerminalScreen::new(Vec::<u8>::new(), (80, 24), true, false);
+        screen
+            .enter_alt_screen(AltScreenOptions::default())
+            .expect("enter");
+        screen
+            .enter_alt_screen(AltScreenOptions::default())
+            .expect("enter");
+        assert_eq!(
+            String::from_utf8(screen.out.clone()).unwrap(),
+            "\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h"
+        );
+        assert!(screen.is_alt_screen_active());
+
+        screen.leave_alt_screen().expect("exit");
+        screen.leave_alt_screen().expect("exit");
+        assert_eq!(
+            String::from_utf8(screen.out.clone()).unwrap(),
+            "\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l"
+        );
+        assert!(!screen.is_alt_screen_active());
+    }
+
+    /// eve `cli/ui/alt-screen.test.ts`: "can leave the cursor visible without claiming mouse
+    /// input".
+    #[test]
+    fn can_leave_the_cursor_visible_without_claiming_mouse_input() {
+        let mut screen = TerminalScreen::new(Vec::<u8>::new(), (80, 24), true, false);
+        screen
+            .enter_alt_screen(AltScreenOptions {
+                cursor_visible: true,
+                mouse: false,
+            })
+            .expect("enter");
+        screen.leave_alt_screen().expect("exit");
+        assert_eq!(
+            String::from_utf8(screen.out.clone()).unwrap(),
+            "\x1b[?1049h\x1b[?25h\x1b[?25h\x1b[?1049l"
+        );
+    }
+
+    /// eve `cli/ui/alt-screen.test.ts`: "paints frames with absolute row positions, clipped to
+    /// the height".
+    #[test]
+    fn paints_frames_with_absolute_row_positions_clipped_to_the_height() {
+        let mut screen = TerminalScreen::new(Vec::<u8>::new(), (80, 2), true, false);
+        screen
+            .paint_alt_screen(&[Line::from("ignored")])
+            .expect("paint before enter is a no-op");
+        assert!(screen.out.is_empty());
+
+        screen
+            .enter_alt_screen(AltScreenOptions::default())
+            .expect("enter");
+        let after_enter = screen.out.len();
+        screen
+            .paint_alt_screen(&[Line::from("one"), Line::from("two"), Line::from("three")])
+            .expect("paint");
+        assert_eq!(
+            String::from_utf8(screen.out[after_enter..].to_vec()).unwrap(),
+            "\x1b[?2026h\x1b[H\x1b[0J\x1b[1Hone\x1b[2Htwo\x1b[?2026l"
+        );
     }
 }
