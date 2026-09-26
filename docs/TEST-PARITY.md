@@ -305,7 +305,7 @@ row's `eve-only` cell is set.
 
 | eve test | cases | adam location | matched | eve-only | status | notes |
 |---|---:|---|---:|---:|---|---|
-| `connections/errors.test.ts` | 13 | `adam-connections/src/errors_tests.rs` | 10 | 0 | ported | this branch: 1:1; the "look-alike" and "non-error values" guard cases are unrepresentable (guards take a typed `ConnectionAuthError`) |
+| `connections/errors.test.ts` | 13 | `adam-connections/src/errors_tests.rs` | 10 | 3 | complete | this branch: 1:1 for the 10 matched cases; eve-only: "returns true for look-alike errors (dual-instance hazard)" and "returns true for look-alike errors" (name-based duck-typing guards against JS's dual-instance hazard in bundled output, which a closed Rust enum cannot have), and "returns false for non-error values" (exercises an `unknown`-typed guard; adam's guard takes a typed `&ConnectionAuthError`, so it is TypeScript type-level-only) |
 
 ### eve/context
 
