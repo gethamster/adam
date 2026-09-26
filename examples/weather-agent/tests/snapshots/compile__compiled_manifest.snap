@@ -143,23 +143,6 @@ expression: normalized
         "runtimeEntry": true
       }
     },
-    "eve:defaults:tools/ask_question.rs": {
-      "backing": {
-        "kind": "programmatic",
-        "moduleId": "tools/ask_question.rs",
-        "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
-      },
-      "logicalPath": "tools/ask_question.rs",
-      "owner": {
-        "feature": "eve:defaults",
-        "kind": "framework"
-      },
-      "usage": {
-        "compile": true,
-        "runtimeEntry": false
-      }
-    },
     "eve:defaults:tools/task_cancel.rs": {
       "backing": {
         "kind": "programmatic",
@@ -1084,103 +1067,6 @@ expression: normalized
     {
       "behavior": {
         "availability": [
-          "requires-request-input"
-        ],
-        "handling": {
-          "kind": "request-input",
-          "request": "question"
-        },
-        "shape": {
-          "lifetime": "step",
-          "suspend": "none"
-        }
-      },
-      "description": "Ask the user a question and wait for their response before continuing. Use this when you need clarification or a choice from the user.",
-      "hasExecute": false,
-      "hasModelOutputProjection": false,
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "allowFreeform": {
-            "description": "Whether the user may answer with freeform text instead of selecting one of the provided options.",
-            "type": "boolean"
-          },
-          "options": {
-            "description": "Selectable answer options to present to the user.",
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "description": {
-                  "description": "Optional additional context for this option.",
-                  "type": "string"
-                },
-                "id": {
-                  "description": "Stable identifier for the option.",
-                  "type": "string"
-                },
-                "label": {
-                  "description": "User-facing label for the option.",
-                  "type": "string"
-                },
-                "style": {
-                  "description": "Visual treatment hint for the option.",
-                  "type": "string",
-                  "enum": [
-                    "primary",
-                    "danger",
-                    "default"
-                  ]
-                }
-              },
-              "required": [
-                "id",
-                "label"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "prompt": {
-            "description": "The prompt to present to the user.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "prompt"
-        ],
-        "additionalProperties": false
-      },
-      "logicalPath": "tools/ask_question.rs",
-      "name": "ask_question",
-      "outputSchema": {
-        "type": "object",
-        "properties": {
-          "optionId": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "answered",
-              "ignored"
-            ]
-          },
-          "text": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "status"
-        ],
-        "additionalProperties": false
-      },
-      "requiresApproval": false,
-      "sourceId": "eve:defaults:tools/ask_question.rs",
-      "sourceKind": "module"
-    },
-    {
-      "behavior": {
-        "availability": [
           "root-session"
         ],
         "handling": {
@@ -1645,23 +1531,6 @@ expression: normalized
             "usage": {
               "compile": true,
               "runtimeEntry": true
-            }
-          },
-          "eve:defaults:tools/ask_question.rs": {
-            "backing": {
-              "kind": "programmatic",
-              "moduleId": "tools/ask_question.rs",
-              "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
-            },
-            "logicalPath": "tools/ask_question.rs",
-            "owner": {
-              "feature": "eve:defaults",
-              "kind": "framework"
-            },
-            "usage": {
-              "compile": true,
-              "runtimeEntry": false
             }
           },
           "eve:defaults:tools/task_cancel.rs": {
@@ -2203,103 +2072,6 @@ expression: normalized
             },
             "requiresApproval": false,
             "sourceId": "eve:defaults:tools/load_skill.rs",
-            "sourceKind": "module"
-          },
-          {
-            "behavior": {
-              "availability": [
-                "requires-request-input"
-              ],
-              "handling": {
-                "kind": "request-input",
-                "request": "question"
-              },
-              "shape": {
-                "lifetime": "step",
-                "suspend": "none"
-              }
-            },
-            "description": "Ask the user a question and wait for their response before continuing. Use this when you need clarification or a choice from the user.",
-            "hasExecute": false,
-            "hasModelOutputProjection": false,
-            "inputSchema": {
-              "type": "object",
-              "properties": {
-                "allowFreeform": {
-                  "description": "Whether the user may answer with freeform text instead of selecting one of the provided options.",
-                  "type": "boolean"
-                },
-                "options": {
-                  "description": "Selectable answer options to present to the user.",
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "description": {
-                        "description": "Optional additional context for this option.",
-                        "type": "string"
-                      },
-                      "id": {
-                        "description": "Stable identifier for the option.",
-                        "type": "string"
-                      },
-                      "label": {
-                        "description": "User-facing label for the option.",
-                        "type": "string"
-                      },
-                      "style": {
-                        "description": "Visual treatment hint for the option.",
-                        "type": "string",
-                        "enum": [
-                          "primary",
-                          "danger",
-                          "default"
-                        ]
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "label"
-                    ],
-                    "additionalProperties": false
-                  }
-                },
-                "prompt": {
-                  "description": "The prompt to present to the user.",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "prompt"
-              ],
-              "additionalProperties": false
-            },
-            "logicalPath": "tools/ask_question.rs",
-            "name": "ask_question",
-            "outputSchema": {
-              "type": "object",
-              "properties": {
-                "optionId": {
-                  "type": "string"
-                },
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "answered",
-                    "ignored"
-                  ]
-                },
-                "text": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "status"
-              ],
-              "additionalProperties": false
-            },
-            "requiresApproval": false,
-            "sourceId": "eve:defaults:tools/ask_question.rs",
             "sourceKind": "module"
           },
           {
