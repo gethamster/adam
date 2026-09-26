@@ -1251,6 +1251,7 @@ dependencies = [
  "adam-protocol",
  "adam-sandbox",
  "adam-sandbox-egress",
+ "async-stream",
  "bollard",
  "bytes",
  "futures",

@@ -21,6 +21,7 @@ pub mod daemon;
 pub mod development;
 pub mod egress;
 pub mod exec;
+pub mod multiplexed_command;
 pub mod network;
 pub mod options;
 pub mod registration;
