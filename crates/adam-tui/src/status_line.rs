@@ -647,6 +647,34 @@ mod tests {
         assert_eq!(model_span.style, theme.colors.dim);
     }
 
+    /// eve's "dims the model segment": with an endpoint and Vercel identity present, only the
+    /// model span is dimmed (no reasoning level or fast marker in play here).
+    #[test]
+    fn dims_the_model_segment() {
+        let theme = color();
+        let vercel = identity("my-agent");
+        let endpoint = connected_oidc();
+        let line = build_status_line(&StatusLineInput {
+            dev_build: None,
+            model: Some("anthropic/claude-sonnet-5"),
+            reasoning: None,
+            fast_mode: false,
+            log_level: None,
+            endpoint: Some(&endpoint),
+            vercel: Some(&vercel),
+            remote: None,
+            theme: &theme,
+            width: 120,
+        })
+        .unwrap();
+        let model_span = line
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "anthropic/claude-sonnet-5")
+            .expect("model span");
+        assert_eq!(model_span.style, theme.colors.dim);
+    }
+
     #[test]
     fn renders_the_fast_marker_with_ascii_glyphs_when_unicode_is_unavailable() {
         let theme = ascii();
