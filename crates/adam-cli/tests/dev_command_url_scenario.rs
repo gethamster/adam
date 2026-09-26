@@ -80,6 +80,7 @@ fn connects_the_default_terminal_ui_with(args: &[&str], options: DevOptions) {
             options,
             &PlainTerminalSetupBridge::default(),
             &tui,
+            &adam_cli::dev::RealLocalServerLauncher,
         ))
         .unwrap();
     assert_eq!(code, 0);
@@ -206,6 +207,7 @@ fn loads_local_development_env_files_before_connecting() {
             },
             &PlainTerminalSetupBridge::default(),
             &tui,
+            &adam_cli::dev::RealLocalServerLauncher,
         ))
         .unwrap();
     assert_eq!(code, 0);
