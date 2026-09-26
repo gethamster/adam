@@ -21,7 +21,7 @@
 //!   `adam-tui/src/remote_auth.rs`) and is not produced by `run_login_flow`.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adam_definitions::BoxFuture;
@@ -149,6 +149,7 @@ fn base_input<'a>(
         signal,
         force: false,
         allow_login: true,
+        open: Arc::new(|_| panic!("unexpected browser launch")),
         chatgpt: None,
         home: None,
     }
@@ -262,7 +263,12 @@ async fn keeps_the_sign_in_url_visible_then_cancels_when_the_signal_aborts_mid_f
     let (signal, aborter) = Signal::new();
     let (prompter, out) = PlainPrompter::scripted(Vec::<String>::new());
 
-    let input = base_input(dir.path(), &keyring, &vault, &clock, &prompter, &signal);
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let recorded = opened.clone();
+    let mut input = base_input(dir.path(), &keyring, &vault, &clock, &prompter, &signal);
+    input.open = Arc::new(move |url| {
+        recorded.lock().expect("opened URLs").push(url.to_string());
+    });
     let flow = run_login_flow(input);
     tokio::pin!(flow);
     let result = tokio::time::timeout(Duration::from_secs(10), async {
@@ -282,6 +288,16 @@ async fn keeps_the_sign_in_url_visible_then_cancels_when_the_signal_aborts_mid_f
     .expect("does not hit the real login timeout");
 
     assert_eq!(result.expect("flow"), LoginFlowResult::Cancelled);
+    {
+        let opened = opened.lock().expect("opened URLs");
+        assert_eq!(
+            opened.len(),
+            1,
+            "the injected opener handles the browser launch"
+        );
+        assert!(opened[0].starts_with("https://auth.openai.com/oauth/authorize?"));
+        assert!(out.contents().contains(&opened[0]));
+    }
     assert!(
         out.contents()
             .contains("Sign in to ChatGPT in your browser:\n")

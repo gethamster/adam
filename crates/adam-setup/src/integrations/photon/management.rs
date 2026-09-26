@@ -81,14 +81,15 @@ fn require_valid_phone_number(phone_number: &str) -> SetupResult<()> {
 pub type PhotonDelay =
     Arc<dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-/// The HTTP seams eve injects as `PhotonManagementDeps`: the two hosts, the
-/// client and the poll delay. Tests point the hosts at a mock server.
+/// Photon setup dependencies: the two hosts, HTTP client, poll delay, and
+/// browser handoff. Tests replace the hosts and side effects.
 #[derive(Clone)]
 pub struct PhotonApi {
     pub dashboard_host: String,
     pub spectrum_host: String,
     client: reqwest::Client,
     delay: PhotonDelay,
+    open_url: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl std::fmt::Debug for PhotonApi {
@@ -117,6 +118,7 @@ impl PhotonApi {
             // workspace lint targets durable workflow bodies, which this is not.
             #[allow(clippy::disallowed_methods)]
             delay: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
+            open_url: Arc::new(crate::primitives::open_url::open_url),
         }
     }
 
@@ -124,6 +126,15 @@ impl PhotonApi {
     pub fn with_delay(mut self, delay: PhotonDelay) -> Self {
         self.delay = delay;
         self
+    }
+
+    /// Replaces the browser handoff, allowing tests to record authorization URLs.
+    pub fn with_open_url(self, open_url: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
+        Self { open_url, ..self }
+    }
+
+    pub(super) fn open_authorization_url(&self, url: &str) {
+        (self.open_url)(url);
     }
 
     fn dashboard(&self, path: &str) -> String {

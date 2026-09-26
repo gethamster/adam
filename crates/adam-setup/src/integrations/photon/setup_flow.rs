@@ -48,7 +48,6 @@ use super::management::{
     register_photon_webhook, validate_photon_phone_number,
 };
 use crate::integrations::types::ExternalActionInput;
-use crate::primitives::open_url::open_url;
 
 /// The generated module's path inside the agent crate.
 pub const PHOTON_CHANNEL_RELATIVE_PATH: &str = "agent/channels/photon.rs";
@@ -363,7 +362,7 @@ async fn resolve_photon_project(
                 url: authorization.verification_url.clone(),
                 user_code: Some(authorization.user_code.clone()),
             }));
-            open_url(&authorization.verification_url);
+            api.open_authorization_url(&authorization.verification_url);
         },
         &context.signal,
     )
@@ -664,6 +663,7 @@ mod tests {
     fn mock_api(server: &MockServer) -> PhotonApi {
         PhotonApi::new(&server.uri(), &server.uri())
             .with_delay(Arc::new(|_duration: Duration| Box::pin(async {})))
+            .with_open_url(Arc::new(|_| panic!("unexpected Photon browser handoff")))
     }
 
     async fn mount_device_code_and_token(server: &MockServer) {
@@ -758,7 +758,11 @@ mod tests {
         mount_device_code_and_token(&server).await;
         mount_project_and_secret(&server, "photon", "secret").await;
         mount_register_user(&server, "photon", "+15550000000").await;
-        let api = mock_api(&server);
+        let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&opened);
+        let api = mock_api(&server).with_open_url(Arc::new(move |url| {
+            recorded.lock().expect("lock").push(url.to_string());
+        }));
 
         let mut answers = BTreeMap::new();
         answers.insert(
@@ -787,6 +791,11 @@ mod tests {
         apply_photon_setup(plan, &contexts.apply, &api)
             .await
             .expect("applies");
+
+        assert_eq!(
+            *opened.lock().expect("lock"),
+            ["https://app.photon.codes/device?code=ABCD-1234"]
+        );
 
         let env_text = std::fs::read_to_string(contexts.apply.project_root.join(".env.local"))
             .expect("read .env.local");
