@@ -20,4 +20,4 @@ expression: screen.transcript_snapshot()
 │ go north
 
 ▲ Heading north.
-☰eve  v0.1.0
+☰eve  v0.1.1
