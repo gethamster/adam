@@ -251,6 +251,23 @@ pub fn parse_built_in_extension_package_roots(
 
 #[cfg(test)]
 mod tests {
+    //! Ports of `public/definitions/extension.test.ts` (`describe("defineExtension")`), together
+    //! with `adam-runtime/src/extension_config.rs`'s tests.
+    //!
+    //! Three eve cases are eve-only, with no adam counterpart:
+    //!
+    //! - "exposes the declared schema" and "has an empty config and undefined schema with no
+    //!   config declared": eve's `ext.schema` reads the zod/Standard Schema object a runtime
+    //!   `defineExtension({ config: schema }, ns)` builder call was given. adam has no such
+    //!   builder — [`ExtensionPackage::config_schema`] is `Option<&'static str>`, a plain JSON
+    //!   Schema string baked into the package at compile time by codegen, so there is nothing to
+    //!   construct-and-read-back the way eve's handle does.
+    //! - "rejects a config schema that validates asynchronously": eve's `config` accepts any
+    //!   Standard Schema, including a custom validator whose `validate()` returns a `Promise`;
+    //!   adam's schemas are plain JSON Schema strings validated synchronously by
+    //!   `validate_extension_config` (`adam-runtime/src/extension_config.rs`), with no pluggable
+    //!   custom-validator interface that could be asynchronous.
+
     use super::*;
     use serde_json::json;
 
@@ -285,6 +302,11 @@ mod tests {
 
     // Each test uses a distinct namespace because the config registry is process-global.
 
+    /// Also covers the runtime half of eve's "types the config reader from the schema"
+    /// (`public/definitions/extension.test.ts`): binding `{ apiKey, tier }` and reading both
+    /// fields back. The test's other half is a `tsc`-only assertion that `ext.config.apiKey` is
+    /// a `string`, enforced here by [`ExtensionPackage::config`]'s `C: DeserializeOwned` generic
+    /// signature rather than by a runtime check.
     #[test]
     fn binds_and_reads_the_typed_mount_value() {
         bind_extension_config(

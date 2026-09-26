@@ -1,13 +1,16 @@
 //! Cases ported from eve's `public/definitions/channel.test.ts` (`describe("defineChannel")`).
 //!
-//! Type-level cases with no runtime assertion are enforced by the Rust signatures instead:
-//! "infers channel metadata from metadata() return values", "infers state, context, and metadata
-//! without explicit channel generics", "falls back to open metadata for channels without
-//! metadata()", "preserves wrapper metadata on Slack and Twilio channel return types", and
-//! "type-checks channel metadata projections against the declared shape" (`metadata()` returns a
-//! `JsonValue` projection; `ChannelDefinition<C>` fixes the context type), and "advertises typed
-//! cross-channel receive targets from raw defineChannel" (the typed view is
-//! `ReceiveInput::target_as::<T>()`, exercised below).
+//! "advertises typed cross-channel receive targets from raw defineChannel" is ported below as
+//! `advertises_typed_cross_channel_receive_targets_from_raw_definechannel` (the typed view is
+//! `ReceiveInput::target_as::<T>()`).
+//!
+//! Five cases are TS type-level-only in eve (no runtime `expect()`, purely `@ts-expect-error`/
+//! type-assignment checks) and have no Rust test to port to; they are enforced by the Rust
+//! signatures instead: "infers channel metadata from metadata() return values", "infers state,
+//! context, and metadata without explicit channel generics", "falls back to open metadata for
+//! channels without metadata()", "preserves wrapper metadata on Slack and Twilio channel return
+//! types", and "type-checks channel metadata projections against the declared shape" (`metadata()`
+//! returns a `JsonValue` projection; `ChannelDefinition<C>` fixes the context type).
 
 use std::sync::Arc;
 
