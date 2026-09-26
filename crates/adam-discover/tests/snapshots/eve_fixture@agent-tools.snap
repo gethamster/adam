@@ -39,6 +39,7 @@ expression: text
         "sourceId": "hooks/tool-result-narrowing.ts"
       }
     ],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {

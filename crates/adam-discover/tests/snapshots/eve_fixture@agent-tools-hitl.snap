@@ -23,6 +23,7 @@ expression: text
     "extensions": [],
     "resolvedExtensions": [],
     "hooks": [],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {
@@ -35,7 +36,18 @@ expression: text
         "sourceId": "instructions.md"
       }
     ],
-    "lib": [],
+    "lib": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/continuation/model.ts",
+        "sourceId": "lib/continuation/model.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/continuation/respond.ts",
+        "sourceId": "lib/continuation/respond.ts"
+      }
+    ],
     "kind": "eve-agent-discovery-manifest",
     "sandbox": null,
     "sandboxWorkspaces": [],
@@ -44,13 +56,38 @@ expression: text
     "tools": [
       {
         "sourceKind": "module",
+        "logicalPath": "tools/ask_question.ts",
+        "sourceId": "tools/ask_question.ts"
+      },
+      {
+        "sourceKind": "module",
         "logicalPath": "tools/auth-probe.ts",
         "sourceId": "tools/auth-probe.ts"
       },
       {
         "sourceKind": "module",
+        "logicalPath": "tools/authorized-change.ts",
+        "sourceId": "tools/authorized-change.ts"
+      },
+      {
+        "sourceKind": "module",
         "logicalPath": "tools/authorized-gate.ts",
         "sourceId": "tools/authorized-gate.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/background-draft.ts",
+        "sourceId": "tools/background-draft.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/change-a.ts",
+        "sourceId": "tools/change-a.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/change-b.ts",
+        "sourceId": "tools/change-b.ts"
       },
       {
         "sourceKind": "module",
@@ -84,8 +121,33 @@ expression: text
       },
       {
         "sourceKind": "module",
+        "logicalPath": "tools/read-draft.ts",
+        "sourceId": "tools/read-draft.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/read-status.ts",
+        "sourceId": "tools/read-status.ts"
+      },
+      {
+        "sourceKind": "module",
         "logicalPath": "tools/responder-gate.ts",
         "sourceId": "tools/responder-gate.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/save-draft.ts",
+        "sourceId": "tools/save-draft.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/unavailable-draft.ts",
+        "sourceId": "tools/unavailable-draft.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/workflow-draft.ts",
+        "sourceId": "tools/workflow-draft.ts"
       }
     ],
     "version": 15,

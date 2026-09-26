@@ -125,7 +125,6 @@ pub fn discover_instructions_source(
                 recursive: false,
                 markdown_lowerer: Some(&lower),
                 validate_segment: None,
-                skip_leaf_file_name: None,
                 unsupported_file_code: None,
                 unsupported_file_message: None,
                 unsupported_entry_code: None,

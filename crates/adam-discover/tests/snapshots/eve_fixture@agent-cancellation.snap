@@ -23,6 +23,7 @@ expression: text
     "extensions": [],
     "resolvedExtensions": [],
     "hooks": [],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {
@@ -86,11 +87,12 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
               "definition": {
-                "content": "# Identity\n\nYou are a cancellation test sleeper.\n\n# Rules\n\n- If the message contains `RESUME-CANCELLED-SLEEPER`, do not call any tool. Reply with exactly `CANCELLED-SUBAGENT-RECOVERED`.\n- If the message contains `GENERATED-PROGRAM-CHILD-HITL`, call `ask_question` exactly once with the prompt `What marker should the child return?`, then reply with `CHILD_HITL_RESULT=` followed by the answer.\n- Otherwise, call `wait-for-cancellation` exactly once, immediately, with no preamble.\n- Do not call any other tool.\n",
+                "content": "# Identity\n\nYou are a cancellation test sleeper.\n\n# Rules\n\n- If the message contains `RESUME-CANCELLED-SLEEPER`, do not call any tool. Reply with exactly `CANCELLED-SUBAGENT-RECOVERED`.\n- If the message contains `GENERATED-PROGRAM-CHILD-HITL`, call `ask_question` exactly once with the question `What marker should the child return?`, then reply with `CHILD_HITL_RESULT=` followed by the answer.\n- Otherwise, call `wait-for-cancellation` exactly once, immediately, with no preamble.\n- Do not call any other tool.\n",
                 "role": "system"
               },
               "sourceKind": "markdown",
@@ -105,6 +107,11 @@ expression: text
           "schedules": [],
           "skills": [],
           "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/ask_question.ts",
+              "sourceId": "tools/ask_question.ts"
+            },
             {
               "sourceKind": "module",
               "logicalPath": "tools/wait-for-cancellation.ts",
@@ -139,6 +146,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {

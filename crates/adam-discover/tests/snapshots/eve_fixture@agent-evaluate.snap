@@ -17,6 +17,7 @@ expression: text
     "extensions": [],
     "resolvedExtensions": [],
     "hooks": [],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {
@@ -36,6 +37,11 @@ expression: text
     "schedules": [],
     "skills": [],
     "tools": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/ask_question.ts",
+        "sourceId": "tools/ask_question.ts"
+      },
       {
         "sourceKind": "module",
         "logicalPath": "tools/automatic-review.ts",
@@ -65,6 +71,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {

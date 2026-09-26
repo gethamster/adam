@@ -29,6 +29,13 @@ expression: text
         "sourceId": "hooks/admission.ts"
       }
     ],
+    "instrumentation": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "instrumentation/otel.ts",
+        "sourceId": "instrumentation/otel.ts"
+      }
+    ],
     "memories": [],
     "instructions": [
       {
