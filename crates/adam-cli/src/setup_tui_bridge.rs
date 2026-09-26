@@ -827,6 +827,7 @@ impl AdamSetupTuiBridge {
             signal: &signal,
             force,
             allow_login: true,
+            open: Arc::new(adam_setup::primitives::open_url::open_url),
             chatgpt: Some(chatgpt_broker_auth(vault.clone())),
             home: home.as_deref(),
         };
