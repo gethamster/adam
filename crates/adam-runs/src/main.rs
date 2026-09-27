@@ -23,15 +23,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let bind: SocketAddr = env::var("ADAM_RUNS_BIND")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())
         .parse()?;
-    let store = RunStore::open(database).await?;
-    let authorizer = JwksAuthorizer::new(issuer, audience, jwks_url, grants)?;
+    let store = RunStore::open(&database).await?;
+    let authorizer = Arc::new(JwksAuthorizer::new(
+        issuer.clone(),
+        audience.clone(),
+        jwks_url,
+        grants,
+    )?);
     authorizer.preflight().await?;
     let signing_key = base64::engine::general_purpose::STANDARD
         .decode(required("ADAM_RUNS_ACCEPTANCE_HMAC_KEY")?)?;
     if signing_key.len() != 32 {
         return Err("ADAM_RUNS_ACCEPTANCE_HMAC_KEY must decode to 32 bytes".into());
     }
-    let mut api = RunApi::new(store.clone(), Arc::new(authorizer)).with_acceptance_key(signing_key);
+    let mut api = RunApi::new(store.clone(), authorizer.clone()).with_acceptance_key(signing_key);
     if let Ok(token) = env::var("ADAM_RUNS_AGENT_TOKEN") {
         if token.len() < 32 {
             return Err("ADAM_RUNS_AGENT_TOKEN must be at least 32 bytes".into());
@@ -97,7 +102,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
         (None, None) => {}
         _ => return Err("both Horde bridge settings must be configured together".into()),
     }
-    let app = router(api);
+    let mut app = router(api);
+    let browser_settings = [
+        "ADAM_BROWSER_PUBLIC_ORIGIN",
+        "ADAM_BROWSER_GOOGLE_CLIENT_ID",
+        "ADAM_BROWSER_GOOGLE_CLIENT_SECRET",
+    ]
+    .map(|name| env::var(name).ok());
+    match browser_settings {
+        [Some(public_origin), Some(client_id), Some(client_secret)] => {
+            if issuer != "https://accounts.google.com" || audience != client_id {
+                return Err(
+                    "browser login requires the Google issuer and matching client audience".into(),
+                );
+            }
+            let browser = adam_runs::browser_auth::BrowserAuth::new(
+                &database,
+                adam_runs::browser_auth::BrowserConfig {
+                    public_origin,
+                    client_id,
+                    client_secret,
+                },
+                authorizer,
+                required("ADAM_RUNS_AGENT_TOKEN")?,
+            )
+            .await?;
+            app = app.merge(adam_runs::browser_auth::router(browser));
+        }
+        [None, None, None] => {}
+        _ => return Err("all browser login settings must be configured together".into()),
+    }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     axum::serve(listener, app).await?;
     Ok(())

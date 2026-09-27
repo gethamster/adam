@@ -1,6 +1,10 @@
 //! Command execution over `docker exec` (`execution/sandbox/bindings/docker-session.ts`'s
 //! `spawn`): the pid-recording wrapper, in-container tree kill, streaming stdout/stderr,
 //! timeouts, and the one-shot helpers the file-transfer surface builds on.
+//!
+//! `spawn_exec` demultiplexes bollard's single tagged `LogOutput` stream through
+//! [`crate::multiplexed_command`] (eve's `execution/sandbox/multiplexed-command.ts`), feeding it
+//! the exec-status poll and the pid-file tree-kill as the underlying command's `wait`/`kill`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,9 +16,11 @@ use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecResults};
 use bytes::Bytes;
 use futures::StreamExt;
-use parking_lot::Mutex as SyncMutex;
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
-use tokio_stream::wrappers::UnboundedReceiverStream;
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::multiplexed_command::{
+    MultiplexedCommandAdapter, MultiplexedOutput, adapt_multiplexed_command,
+};
 
 /// Prefix of the per-spawn pid file the exec wrapper records its own pid into.
 pub const DOCKER_SPAWN_PID_FILE_PREFIX: &str = "/tmp/.eve-sbx-spawn-";
@@ -164,98 +170,105 @@ pub async fn spawn_exec(
         None => Some(input),
     };
 
-    let (stdout_tx, stdout_rx) = mpsc::unbounded_channel::<Result<Bytes, BoxError>>();
-    let (stderr_tx, stderr_rx) = mpsc::unbounded_channel::<Result<Bytes, BoxError>>();
-    let (done_tx, mut done_rx) = tokio::sync::watch::channel(false);
-    let reader = tokio::spawn(async move {
-        let mut output = output;
-        while let Some(chunk) = output.next().await {
+    // A single tagged log stream demultiplexed into independent stdout/stderr streams, with a
+    // unified wait() and a kill() that reaches the container exactly once
+    // (`execution/sandbox/multiplexed-command.ts`'s adapter; `StdIn` echo chunks are dropped, as
+    // the prior inline reader did).
+    let logs: BoxStream<'static, Result<(MultiplexedOutput, Bytes), BoxError>> =
+        Box::pin(output.filter_map(|chunk| async move {
             match chunk {
                 Ok(LogOutput::StdOut { message }) | Ok(LogOutput::Console { message }) => {
-                    let _ = stdout_tx.send(Ok(message));
+                    Some(Ok((MultiplexedOutput::Stdout, message)))
                 }
-                Ok(LogOutput::StdErr { message }) => {
-                    let _ = stderr_tx.send(Ok(message));
-                }
-                Ok(LogOutput::StdIn { .. }) => {}
-                Err(error) => {
-                    let _ = stdout_tx.send(Err(error.to_string().into()));
-                    break;
-                }
+                Ok(LogOutput::StdErr { message }) => Some(Ok((MultiplexedOutput::Stderr, message))),
+                Ok(LogOutput::StdIn { .. }) => None,
+                Err(error) => Some(Err(error.to_string().into())),
             }
-        }
-        let _ = done_tx.send(true);
-    });
+        }));
+
+    let timeout_ms = options.timeout_ms;
+    let wait_docker = docker.clone();
+    let wait_exec_id = exec.id.clone();
+    let wait_container_id = container_id.clone();
+    let wait_pid_file = pid_file.clone();
+    let command_wait = move || -> BoxFuture<'static, Result<i32, BoxError>> {
+        let docker = wait_docker.clone();
+        let exec_id = wait_exec_id.clone();
+        let container_id = wait_container_id.clone();
+        let pid_file = wait_pid_file.clone();
+        Box::pin(async move {
+            let poll = async {
+                loop {
+                    let inspect = docker.inspect_exec(&exec_id).await?;
+                    if inspect.running != Some(true) {
+                        return Ok::<i32, BoxError>(inspect.exit_code.unwrap_or(-1) as i32);
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            };
+            match timeout_ms {
+                Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), poll).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        kill_spawn_tree(&docker, &container_id, &pid_file).await;
+                        Err(format!("command timed out after {ms}ms").into())
+                    }
+                },
+                None => poll.await,
+            }
+        })
+    };
+
+    let kill_docker = docker.clone();
+    let kill_container_id = container_id.clone();
+    let kill_pid_file = pid_file.clone();
+    let command_kill = move || -> BoxFuture<'static, Result<(), BoxError>> {
+        let docker = kill_docker.clone();
+        let container_id = kill_container_id.clone();
+        let pid_file = kill_pid_file.clone();
+        Box::pin(async move {
+            kill_spawn_tree(&docker, &container_id, &pid_file).await;
+            Ok(())
+        })
+    };
+
+    let multiplexed = Arc::new(adapt_multiplexed_command(logs, command_wait, command_kill));
 
     if let Some(abort) = options.abort.clone() {
         let docker = docker.clone();
         let container_id = container_id.clone();
         let pid_file = pid_file.clone();
+        let multiplexed = multiplexed.clone();
         tokio::spawn(async move {
-            let finished = async move {
-                // A dropped sender also means the reader is gone.
-                while done_rx.changed().await.is_ok() {
-                    let done = *done_rx.borrow_and_update();
-                    if done {
-                        break;
-                    }
-                }
-            };
             tokio::select! {
                 _ = abort.cancelled() => {
                     kill_spawn_tree(&docker, &container_id, &pid_file).await;
                 }
-                _ = finished => {}
+                _ = multiplexed.wait() => {}
             }
         });
     }
 
     Ok(Box::new(DockerProcess {
-        docker,
-        container_id,
-        pid_file,
-        exec_id: exec.id,
         stdin: AsyncMutex::new(stdin),
-        stdout: SyncMutex::new(Some(UnboundedReceiverStream::new(stdout_rx).boxed())),
-        stderr: SyncMutex::new(Some(UnboundedReceiverStream::new(stderr_rx).boxed())),
-        reader: SyncMutex::new(Some(reader)),
-        timeout_ms: options.timeout_ms,
+        multiplexed,
     }))
 }
 
 type ExecInput = std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>;
 
 struct DockerProcess {
-    docker: Arc<Docker>,
-    container_id: String,
-    pid_file: String,
-    exec_id: String,
     stdin: AsyncMutex<Option<ExecInput>>,
-    stdout: SyncMutex<Option<BoxStream<'static, Result<Bytes, BoxError>>>>,
-    stderr: SyncMutex<Option<BoxStream<'static, Result<Bytes, BoxError>>>>,
-    reader: SyncMutex<Option<tokio::task::JoinHandle<()>>>,
-    timeout_ms: Option<u64>,
-}
-
-impl DockerProcess {
-    async fn kill_tree(&self) {
-        kill_spawn_tree(&self.docker, &self.container_id, &self.pid_file).await;
-    }
+    multiplexed: Arc<MultiplexedCommandAdapter>,
 }
 
 impl SandboxProcess for DockerProcess {
     fn stdout(&self) -> BoxStream<'_, Result<Bytes, BoxError>> {
-        self.stdout
-            .lock()
-            .take()
-            .unwrap_or_else(|| futures::stream::empty().boxed())
+        self.multiplexed.take_stdout()
     }
 
     fn stderr(&self) -> BoxStream<'_, Result<Bytes, BoxError>> {
-        self.stderr
-            .lock()
-            .take()
-            .unwrap_or_else(|| futures::stream::empty().boxed())
+        self.multiplexed.take_stderr()
     }
 
     fn write_stdin(&self, bytes: Bytes) -> BoxFuture<'_, Result<(), BoxError>> {
@@ -283,38 +296,15 @@ impl SandboxProcess for DockerProcess {
     }
 
     fn wait(&self) -> BoxFuture<'_, Result<i32, BoxError>> {
-        Box::pin(async move {
-            let poll = async {
-                loop {
-                    let inspect = self.docker.inspect_exec(&self.exec_id).await?;
-                    if inspect.running != Some(true) {
-                        return Ok::<i32, BoxError>(inspect.exit_code.unwrap_or(-1) as i32);
-                    }
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-            };
-            match self.timeout_ms {
-                Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), poll).await {
-                    Ok(result) => result,
-                    Err(_) => {
-                        self.kill_tree().await;
-                        Err(format!("command timed out after {ms}ms").into())
-                    }
-                },
-                None => poll.await,
-            }
-        })
+        self.multiplexed.wait()
     }
 
     fn kill(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
             // Tree-kill inside the container first, then drop the local exec client, so the
             // leaked-process window stays closed.
-            self.kill_tree().await;
+            self.multiplexed.kill().await?;
             self.stdin.lock().await.take();
-            if let Some(reader) = self.reader.lock().take() {
-                reader.abort();
-            }
             Ok(())
         })
     }

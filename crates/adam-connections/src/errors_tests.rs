@@ -1,6 +1,18 @@
-//! Port of eve's `connections/errors.test.ts`. The "look-alike" and "non-error values" guard
-//! cases are unrepresentable: the guards take a typed [`ConnectionAuthError`], never an
-//! arbitrary value, so a foreign error cannot carry the name without being the variant.
+//! Port of eve's `connections/errors.test.ts`. Eve's guards duck-type on `err.name` instead of
+//! `instanceof` specifically to survive the "dual-instance hazard in Nitro output" (bundling can
+//! give user code and framework internals distinct class identities for the same source class);
+//! adam's guards match a closed [`ConnectionAuthError`] enum, which has no bundler and thus no
+//! such hazard, so the following eve cases have no adam equivalent by design:
+//!
+//! - "returns true for look-alike errors (dual-instance hazard)" (`isConnectionAuthorizationRequiredError`
+//!   describe block): asserts the name-based guard accepts a plain `Error` whose `name` was set to
+//!   `"ConnectionAuthorizationRequiredError"`, i.e. the duck-typing this hazard requires.
+//! - "returns true for look-alike errors" (`isConnectionAuthorizationFailedError` describe block):
+//!   same duck-typing hazard for the `Failed` variant's name-based guard.
+//! - "returns false for non-error values" (`isConnectionAuthorizationRequiredError` describe
+//!   block): exercises passing `undefined`, a string, and a plain object to the `unknown`-typed
+//!   guard; adam's guard takes a statically typed `&ConnectionAuthError`, so this is a
+//!   TypeScript type-level-only check with no Rust analogue.
 
 use super::*;
 

@@ -15,6 +15,7 @@ chrono.workspace = true
 hmac = "0.12"
 jsonwebtoken = "9"
 hex.workspace = true
+getrandom = "0.3"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -27,6 +28,7 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

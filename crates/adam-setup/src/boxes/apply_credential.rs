@@ -138,6 +138,10 @@ mod tests {
         Arc::new(prompter)
     }
 
+    /// eve `apply-ai-gateway-credential.test.ts` "writes a pasted key and never pulls env
+    /// (byok)": a `Byok` plan always writes the pasted key without any env-pull step; adam has
+    /// no `vercel env pull` at all, so every `Byok` write is trivially "never pulls env" — here
+    /// it writes to the OS keychain, adam's default rung, rather than eve's dotenv file.
     #[tokio::test]
     async fn writes_a_pasted_key_to_the_keychain_byok() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -204,6 +208,9 @@ mod tests {
         );
     }
 
+    /// eve `apply-ai-gateway-credential.test.ts` "warns and stays unresolved when inheriting
+    /// without a linked project": adam's `Inherit` has no linked-Vercel-project gate, so the
+    /// analogous unresolved case is nothing to reuse in the dotenv/keychain ladder.
     #[tokio::test]
     async fn warns_and_stays_unresolved_when_inheriting_with_nothing_to_reuse() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -225,6 +232,10 @@ mod tests {
         assert_eq!(payload, ResolvedCredentialStore::Unresolved);
     }
 
+    /// eve `apply-ai-gateway-credential.test.ts` "leaves provider-owned credentials alone for
+    /// byop" and "skips byop because provider credentials are scaffold-owned": both eve cases
+    /// exercise the same `byop` plan through `shouldRun` and `perform` respectively; this one
+    /// test asserts both — `should_run` is false and `perform` leaves the keyring untouched.
     #[tokio::test]
     async fn leaves_provider_owned_credentials_alone_for_byop() {
         let dir = tempfile::tempdir().expect("tempdir");

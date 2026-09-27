@@ -404,7 +404,14 @@ enum Item {
         open: bool,
     },
     Reasoning {
-        id: String,
+        /// The outer Responses item id (`rs_1`), reused as `provider_options.openai.itemId`.
+        item_id: String,
+        /// The stream id of the currently open summary sub-block.
+        sub_id: String,
+        /// The `summary_index` of the currently open sub-block, so a new index can close it and
+        /// open a fresh one (each `summary_index` becomes its own [`AssistantContentPart::Reasoning`],
+        /// matching the AI SDK's OpenAI Responses provider).
+        summary_index: Option<u64>,
         open: bool,
     },
     FunctionCall {
@@ -523,9 +530,11 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                 "reasoning" => {
                     let reasoning_id = format!("reasoning_{id}");
                     state.items.insert(
-                        id,
+                        id.clone(),
                         Item::Reasoning {
-                            id: reasoning_id.clone(),
+                            item_id: id,
+                            sub_id: reasoning_id.clone(),
+                            summary_index: None,
                             open: true,
                         },
                     );
@@ -563,11 +572,43 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                 });
             }
         }
+        "response.reasoning_summary_part.added" => {
+            // A new `summary_index` on an already-open reasoning item closes the previous
+            // summary as its own `AssistantContentPart::Reasoning` and opens a fresh one, all
+            // sharing `item_id` (the AI SDK's OpenAI Responses provider does the same: multiple
+            // summary parts on one reasoning item become multiple reasoning content parts).
+            let item_id = value["item_id"].as_str().unwrap_or("");
+            let summary_index = value["summary_index"].as_u64();
+            if let Some(Item::Reasoning {
+                item_id: base_id,
+                sub_id,
+                summary_index: current_index,
+                ..
+            }) = state.items.get_mut(item_id)
+                && summary_index.is_some()
+                && *current_index != summary_index
+            {
+                if current_index.is_some() {
+                    parts.push(ModelStreamPart::ReasoningEnd {
+                        id: sub_id.clone(),
+                        provider_metadata: json!({ "openai": { "itemId": base_id } })
+                            .as_object()
+                            .cloned(),
+                    });
+                    *sub_id = format!("reasoning_{base_id}_{}", summary_index.unwrap_or_default());
+                    parts.push(ModelStreamPart::ReasoningStart {
+                        id: sub_id.clone(),
+                        provider_metadata: None,
+                    });
+                }
+                *current_index = summary_index;
+            }
+        }
         "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
             let item_id = value["item_id"].as_str().unwrap_or("");
-            if let Some(Item::Reasoning { id, .. }) = state.items.get(item_id) {
+            if let Some(Item::Reasoning { sub_id, .. }) = state.items.get(item_id) {
                 parts.push(ModelStreamPart::ReasoningDelta {
-                    id: id.clone(),
+                    id: sub_id.clone(),
                     delta: value["delta"].as_str().unwrap_or("").to_string(),
                 });
             }
@@ -598,17 +639,14 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                         });
                     }
                 }
-                Some(Item::Reasoning {
-                    id: reasoning_id,
-                    open,
-                }) => {
+                Some(Item::Reasoning { sub_id, open, .. }) => {
                     if open {
                         let mut metadata = json!({ "openai": { "itemId": id } });
                         if let Some(encrypted) = item["encrypted_content"].as_str() {
                             metadata["openai"]["reasoningEncryptedContent"] = json!(encrypted);
                         }
                         parts.push(ModelStreamPart::ReasoningEnd {
-                            id: reasoning_id,
+                            id: sub_id,
                             provider_metadata: metadata.as_object().cloned(),
                         });
                     }
@@ -767,5 +805,56 @@ mod tests {
             }
             _ => panic!(),
         }
+    }
+
+    /// Two `summary_index` values on one reasoning item stream as two separate
+    /// [`GeneratedPart::Reasoning`] parts sharing `provider_metadata.openai.itemId`, only the
+    /// last carrying `reasoningEncryptedContent`, matching the AI SDK's OpenAI Responses provider
+    /// (see `public/models/openai/chatgpt/model.integration.test.ts`'s "preserves all summaries
+    /// and encrypted reasoning through a tool and durable history").
+    #[tokio::test]
+    async fn splits_multiple_reasoning_summary_indices_into_separate_parts() {
+        let raw = concat!(
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"encrypted_content\":null}}\n\n",
+            "event: response.reasoning_summary_part.added\ndata: {\"type\":\"response.reasoning_summary_part.added\",\"item_id\":\"rs_1\",\"summary_index\":0}\n\n",
+            "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"summary_index\":0,\"delta\":\"Checking invoice fields.\"}\n\n",
+            "event: response.reasoning_summary_part.done\ndata: {\"type\":\"response.reasoning_summary_part.done\",\"item_id\":\"rs_1\",\"summary_index\":0}\n\n",
+            "event: response.reasoning_summary_part.added\ndata: {\"type\":\"response.reasoning_summary_part.added\",\"item_id\":\"rs_1\",\"summary_index\":1}\n\n",
+            "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"summary_index\":1,\"delta\":\"Reading the total.\"}\n\n",
+            "event: response.reasoning_summary_part.done\ndata: {\"type\":\"response.reasoning_summary_part.done\",\"item_id\":\"rs_1\",\"summary_index\":1}\n\n",
+            "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"encrypted_content\":\"encrypted-reasoning\"}}\n\n",
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+        );
+        let mut parser = SseParser::new();
+        let events = parser.feed(raw.as_bytes());
+        let stream =
+            parse_responses_stream(futures::stream::iter(events.into_iter().map(Ok)), None);
+        let result = collect_stream(stream).await.unwrap();
+        let reasoning: Vec<&GeneratedPart> = result
+            .content
+            .iter()
+            .filter(|part| matches!(part, GeneratedPart::Reasoning { .. }))
+            .collect();
+        assert_eq!(reasoning.len(), 2);
+        assert_eq!(
+            reasoning[0],
+            &GeneratedPart::Reasoning {
+                text: "Checking invoice fields.".into(),
+                provider_metadata: json!({ "openai": { "itemId": "rs_1" } })
+                    .as_object()
+                    .cloned(),
+            }
+        );
+        assert_eq!(
+            reasoning[1],
+            &GeneratedPart::Reasoning {
+                text: "Reading the total.".into(),
+                provider_metadata: json!({
+                    "openai": { "itemId": "rs_1", "reasoningEncryptedContent": "encrypted-reasoning" },
+                })
+                .as_object()
+                .cloned(),
+            }
+        );
     }
 }

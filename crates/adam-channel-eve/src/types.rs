@@ -110,6 +110,9 @@ pub struct EveChannelInput {
     /// Route auth policy walked in order by `route_auth`. Exhaustion (including the empty list)
     /// rejects with 401; include `none()` last for anonymous traffic.
     pub auth: Vec<AuthFn>,
+    /// Require the verified route caller to own the addressed durable session.
+    /// Requires the host-provided RouteInvocationRuns extension; defaults to false.
+    pub enforce_session_ownership: bool,
     /// Conversation audience classification, fixed when the session is created. Defaults to
     /// `private` for user / service / runtime principals and `unknown` otherwise.
     pub audience: Option<EveAudience>,
@@ -130,6 +133,7 @@ impl EveChannelInput {
     pub fn new(auth: Vec<AuthFn>) -> Self {
         Self {
             auth,
+            enforce_session_ownership: false,
             audience: None,
             trusted_forwarders: None,
             upload_policy: UploadPolicyInput::Default,
@@ -138,6 +142,10 @@ impl EveChannelInput {
             on_message: None,
             events: EveChannelEvents::default(),
         }
+    }
+    pub fn enforce_session_ownership(mut self, enforce: bool) -> Self {
+        self.enforce_session_ownership = enforce;
+        self
     }
     pub fn audience(mut self, audience: ChannelAudience) -> Self {
         self.audience = Some(EveAudience::Constant(audience));
