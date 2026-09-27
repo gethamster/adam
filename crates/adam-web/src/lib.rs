@@ -18,6 +18,9 @@
 
 pub mod agent_bridge;
 pub mod assets;
+#[cfg(target_arch = "wasm32")]
+pub mod auth_shell;
+pub mod browser_auth;
 
 #[cfg(target_arch = "wasm32")]
 pub mod app;
