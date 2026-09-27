@@ -464,7 +464,7 @@ async fn add_feedback(
     if feedback.delivery_state == "delivered" {
         return Ok(Json(run));
     }
-    horde.steer_feedback(&run, feedback).await?;
+    horde.steer_feedback(&api.store, &run, feedback).await?;
     Ok(Json(
         api.store
             .mark_feedback_delivered(&scope, &input.feedback_id)

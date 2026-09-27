@@ -78,6 +78,73 @@ async fn action_intent_is_durable_and_rejects_changed_replay() {
     ));
 }
 
+#[tokio::test]
+async fn feedback_worker_route_is_durable_scoped_and_immutable() {
+    let (dir, store, scope) = fixture().await;
+    store
+        .add_feedback(
+            &scope,
+            "human-a",
+            &FeedbackInput {
+                tenant_id: scope.tenant_id.clone(),
+                project_id: scope.project_id.clone(),
+                feedback_id: "feedback-a".into(),
+                idempotency_key: "feedback-key-a".into(),
+                commit_sha: A.into(),
+                body: "Revise this".into(),
+                path: None,
+                line: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.feedback_target(&scope, "feedback-a").await.unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .bind_feedback_target(&scope, "feedback-a", "implement-worker")
+            .await
+            .unwrap(),
+        "implement-worker"
+    );
+    assert_eq!(
+        store
+            .bind_feedback_target(&scope, "feedback-a", "different-worker")
+            .await
+            .unwrap(),
+        "implement-worker"
+    );
+    drop(store);
+    let reopened = RunStore::open(dir.path().join("runs.db")).await.unwrap();
+    assert_eq!(
+        reopened
+            .feedback_target(&scope, "feedback-a")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("implement-worker")
+    );
+    let other = RunScope {
+        project_id: "other-project".into(),
+        ..scope.clone()
+    };
+    assert_eq!(
+        reopened
+            .feedback_target(&other, "feedback-a")
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        reopened
+            .bind_feedback_target(&scope, "missing-feedback", "implement-worker")
+            .await,
+        Err(RunError::NotFound)
+    ));
+}
+
 async fn fixture() -> (tempfile::TempDir, RunStore, RunScope) {
     let dir = tempfile::tempdir().unwrap();
     let store = RunStore::open(dir.path().join("runs.db")).await.unwrap();

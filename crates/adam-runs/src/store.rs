@@ -42,6 +42,13 @@ CREATE TABLE IF NOT EXISTS feedback (
   UNIQUE (tenant_id, project_id, run_id, idempotency_key),
   FOREIGN KEY (tenant_id, project_id, run_id) REFERENCES runs(tenant_id, project_id, run_id)
 );
+CREATE TABLE IF NOT EXISTS feedback_targets (
+  tenant_id TEXT NOT NULL, project_id TEXT NOT NULL, run_id TEXT NOT NULL,
+  feedback_id TEXT NOT NULL, worker_id TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, project_id, run_id, feedback_id),
+  FOREIGN KEY (tenant_id, project_id, run_id, feedback_id)
+    REFERENCES feedback(tenant_id, project_id, run_id, feedback_id)
+);
 CREATE TABLE IF NOT EXISTS preview_attempts (
   tenant_id TEXT NOT NULL, project_id TEXT NOT NULL, run_id TEXT NOT NULL,
   idempotency_key TEXT NOT NULL, kind TEXT NOT NULL, commit_sha TEXT NOT NULL,
@@ -709,6 +716,38 @@ impl RunStore {
             Some(&input.commit_sha), json!({"feedback_id":input.feedback_id,"actor_id":actor_id,"target_commit_sha":input.commit_sha,"path":input.path,"line":input.line})).await?;
         tx.commit().await?;
         self.get(scope).await
+    }
+
+    /// Bind a feedback message to one Horde worker before calling the bridge.
+    /// The binding survives a lost response and keeps the retry payload identical.
+    pub async fn feedback_target(
+        &self,
+        scope: &RunScope,
+        feedback_id: &str,
+    ) -> Result<Option<String>, RunError> {
+        valid_scope(&scope.tenant_id, &scope.project_id, &scope.run_id)?;
+        valid_id(feedback_id, "feedback_id")?;
+        let row = sqlx::query("SELECT worker_id FROM feedback_targets WHERE tenant_id = ? AND project_id = ? AND run_id = ? AND feedback_id = ?")
+            .bind(&scope.tenant_id).bind(&scope.project_id).bind(&scope.run_id).bind(feedback_id)
+            .fetch_optional(&self.pool).await?;
+        Ok(row.map(|row| row.get("worker_id")))
+    }
+
+    pub async fn bind_feedback_target(
+        &self,
+        scope: &RunScope,
+        feedback_id: &str,
+        worker_id: &str,
+    ) -> Result<String, RunError> {
+        valid_scope(&scope.tenant_id, &scope.project_id, &scope.run_id)?;
+        valid_id(feedback_id, "feedback_id")?;
+        valid_id(worker_id, "worker_id")?;
+        sqlx::query("INSERT OR IGNORE INTO feedback_targets (tenant_id, project_id, run_id, feedback_id, worker_id) SELECT tenant_id, project_id, run_id, feedback_id, ? FROM feedback WHERE tenant_id = ? AND project_id = ? AND run_id = ? AND feedback_id = ? AND delivery_state = 'pending'")
+            .bind(worker_id).bind(&scope.tenant_id).bind(&scope.project_id).bind(&scope.run_id).bind(feedback_id)
+            .execute(&self.pool).await?;
+        self.feedback_target(scope, feedback_id)
+            .await?
+            .ok_or(RunError::NotFound)
     }
 
     pub async fn mark_feedback_delivered(
