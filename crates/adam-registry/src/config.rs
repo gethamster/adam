@@ -8,9 +8,12 @@
 //! equivalent (adam channels are native Rust/axum per the plan's `adam-channel-*` crates).
 //! adapted (`cli/commands/registry-project.test.ts`'s `addWebRegistryTsconfig` suite, for the
 //! same reason): "adds the shadcn import alias while preserving JSONC"; "does not duplicate an
-//! existing compatible alias"; "rejects an incompatible existing alias". Also adapted, same
-//! reason: `registry-project.integration.test.ts`'s `prepareWebRegistryProject` case "leaves a
-//! fresh app for the registry transaction to create".
+//! existing compatible alias"; "rejects an incompatible existing alias".
+//!
+//! `registry-project.integration.test.ts` has 2 cases: "reads registry mappings from an agent
+//! workspace package" is ported (see `adam-cli`'s `registry_cmd::tests`); "leaves a fresh app for
+//! the registry transaction to create" (`prepareWebRegistryProject`) is eve-only for the same
+//! Next.js-`tsconfig.json`-scaffolding reason as the `addWebRegistryTsconfig` suite above.
 
 use std::collections::BTreeMap;
 use std::path::Path;

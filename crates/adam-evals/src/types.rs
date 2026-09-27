@@ -711,6 +711,53 @@ pub struct EvalRunSummary {
 // Eval run configuration
 // ---------------------------------------------------------------------------
 
+/// Opaque value returned by [`EvalConfigInput::setup`], shared with every eval's
+/// `t.context::<T>()` and passed back to [`EvalConfigInput::teardown`] (eve's untyped
+/// `context`).
+pub type EvalSharedContext = Arc<dyn std::any::Any + Send + Sync>;
+
+/// Run-wide setup callback, run once before the first eval starts
+/// (`defineEvalConfig({ setup })`).
+pub type EvalSetupFn =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<Option<EvalSharedContext>, EvalAbort>> + Send + Sync>;
+
+/// Run-wide teardown callback, always run after the run finishes, even when `setup` or the run
+/// itself failed (`defineEvalConfig({ teardown })`).
+pub type EvalTeardownFn = Arc<
+    dyn Fn(Option<EvalSharedContext>) -> BoxFuture<'static, Result<(), EvalAbort>> + Send + Sync,
+>;
+
+/// Wraps a plain `Fn() -> impl Future<Output = Result<V, EvalAbort>>` into an [`EvalSetupFn`],
+/// boxing the resolved value as an [`EvalSharedContext`] (`adam::eval_config!`'s `setup` key).
+pub fn eval_setup<F, Fut, V>(setup: F) -> EvalSetupFn
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<V, EvalAbort>> + Send + 'static,
+    V: Send + Sync + 'static,
+{
+    Arc::new(
+        move || -> BoxFuture<'static, Result<Option<EvalSharedContext>, EvalAbort>> {
+            let future = setup();
+            Box::pin(async move {
+                let value = future.await?;
+                Ok(Some(Arc::new(value) as EvalSharedContext))
+            })
+        },
+    )
+}
+
+/// Wraps a plain `Fn(Option<EvalSharedContext>) -> impl Future<Output = Result<(), EvalAbort>>`
+/// into an [`EvalTeardownFn`] (`adam::eval_config!`'s `teardown` key).
+pub fn eval_teardown<F, Fut>(teardown: F) -> EvalTeardownFn
+where
+    F: Fn(Option<EvalSharedContext>) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<(), EvalAbort>> + Send + 'static,
+{
+    Arc::new(
+        move |context| -> BoxFuture<'static, Result<(), EvalAbort>> { Box::pin(teardown(context)) },
+    )
+}
+
 /// Run-wide eval configuration authored in `evals/evals.config.rs` (`EveEvalConfigInput`).
 #[derive(Clone, Default)]
 pub struct EvalConfigInput {
@@ -722,6 +769,11 @@ pub struct EvalConfigInput {
     pub max_concurrency: Option<usize>,
     /// Default per-eval timeout in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// Runs once before the first eval starts; its returned value is shared with every eval
+    /// through `t.context::<T>()` and passed to `teardown`.
+    pub setup: Option<EvalSetupFn>,
+    /// Always runs after the run finishes, even when `setup` or an eval failed.
+    pub teardown: Option<EvalTeardownFn>,
 }
 
 impl fmt::Debug for EvalConfigInput {
@@ -731,6 +783,8 @@ impl fmt::Debug for EvalConfigInput {
             .field("reporters", &self.reporters.len())
             .field("max_concurrency", &self.max_concurrency)
             .field("timeout_ms", &self.timeout_ms)
+            .field("has_setup", &self.setup.is_some())
+            .field("has_teardown", &self.teardown.is_some())
             .finish()
     }
 }
@@ -759,3 +813,34 @@ pub(crate) fn json_map(entries: impl IntoIterator<Item = (String, JsonValue)>) -
 
 /// Sorted string map used by the Datadog reporter's tag payloads.
 pub(crate) type TagMap = BTreeMap<String, String>;
+
+#[cfg(test)]
+mod setup_teardown_tests {
+    use super::*;
+
+    struct Database(u32);
+
+    #[tokio::test]
+    async fn eval_setup_boxes_the_resolved_value_as_a_shared_context() {
+        let setup = eval_setup(|| async { Ok::<_, EvalAbort>(Database(7)) });
+        let context = setup().await.unwrap().unwrap();
+        assert_eq!(context.downcast_ref::<Database>().unwrap().0, 7);
+    }
+
+    #[tokio::test]
+    async fn eval_setup_forwards_a_failure() {
+        let setup = eval_setup(|| async { Err::<Database, _>(EvalAbort::failed("boom")) });
+        let error = setup().await.unwrap_err();
+        assert_eq!(error.to_string(), "boom");
+    }
+
+    #[tokio::test]
+    async fn eval_teardown_forwards_the_shared_context() {
+        let teardown = eval_teardown(|context: Option<EvalSharedContext>| async move {
+            let context = context.expect("context");
+            assert_eq!(context.downcast_ref::<Database>().unwrap().0, 9);
+            Ok(())
+        });
+        teardown(Some(Arc::new(Database(9)))).await.unwrap();
+    }
+}

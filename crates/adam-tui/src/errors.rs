@@ -374,4 +374,71 @@ mod tests {
         assert_eq!(format_failure_detail(&event), None);
         assert_eq!(local_failure_hint(&event), None);
     }
+
+    /// eve's `errors.test.ts` > `failureDetails` > "projects the structured catalog fields and
+    /// drops everything else".
+    #[test]
+    fn failure_details_projects_the_structured_catalog_fields_and_drops_everything_else() {
+        let mut details = JsonObject::new();
+        details.insert(
+            "semanticErrorId".into(),
+            "gateway-auth-invalid-api-key".into(),
+        );
+        details.insert("hint".into(), "  Run `eve link`.  ".into());
+        details.insert("detail".into(), "TypeError: boom\n    at x".into());
+        details.insert("gatewayName".into(), "GatewayAuthenticationError".into());
+        let event = turn_failure("MODEL_CALL_FAILED", "model call failed", Some(details));
+        let projected = failure_details(&event);
+        assert_eq!(
+            projected,
+            FailureDetails {
+                semantic_error_id: Some("gateway-auth-invalid-api-key".to_string()),
+                hint: Some("Run `eve link`.".to_string()),
+                detail: Some("TypeError: boom\n    at x".to_string()),
+            }
+        );
+    }
+
+    /// eve's `errors.test.ts` > `failureDetails` > "returns an empty projection for missing or
+    /// malformed details".
+    #[test]
+    fn failure_details_returns_an_empty_projection_for_missing_or_malformed_details() {
+        let no_details = turn_failure("MODEL_CALL_FAILED", "model call failed", None);
+        assert_eq!(failure_details(&no_details), FailureDetails::default());
+
+        let mut blank_hint = JsonObject::new();
+        blank_hint.insert("hint".into(), "   ".into());
+        let event = turn_failure("MODEL_CALL_FAILED", "model call failed", Some(blank_hint));
+        assert_eq!(failure_details(&event), FailureDetails::default());
+    }
+
+    /// eve's `errors.test.ts` > `localFailureHint` > "swaps gateway-auth catalog ids for the
+    /// in-session /model fix".
+    #[test]
+    fn local_failure_hint_swaps_gateway_auth_catalog_ids_for_the_in_session_model_fix() {
+        for id in [
+            "gateway-auth-invalid-api-key",
+            "gateway-auth-invalid-oidc-token",
+            "gateway-auth-missing-credentials",
+        ] {
+            let mut details = JsonObject::new();
+            details.insert("semanticErrorId".into(), id.into());
+            let event = turn_failure("MODEL_CALL_FAILED", "model call failed", Some(details));
+            let hint = local_failure_hint(&event);
+            assert!(hint.is_some_and(|hint| hint.contains("/model")), "id: {id}");
+        }
+    }
+
+    /// eve's `errors.test.ts` > `localFailureHint` > "keeps the harness hint for every other
+    /// failure".
+    #[test]
+    fn local_failure_hint_keeps_the_harness_hint_for_every_other_failure() {
+        let mut details = JsonObject::new();
+        details.insert("semanticErrorId".into(), "network-request-failed".into());
+        let event = turn_failure("MODEL_CALL_FAILED", "model call failed", Some(details));
+        assert_eq!(local_failure_hint(&event), None);
+
+        let no_details = turn_failure("MODEL_CALL_FAILED", "model call failed", None);
+        assert_eq!(local_failure_hint(&no_details), None);
+    }
 }

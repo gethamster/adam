@@ -1437,3 +1437,133 @@ mod redirect_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod notify_turn_caller_tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc as StdArc, Mutex as StdMutex};
+
+    use adam_harness::types::SettledTurn;
+    use adam_protocol::{TurnCaller, TurnReplyTo};
+    use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
+    use adam_session::child_session_runtime::{
+        CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput,
+    };
+    use adam_workflow::{Engine, EngineConfig, MemoryStore, WorkflowRegistry};
+
+    use super::SubagentChildRuntime;
+    use crate::child_runtime::SubagentTierConfig;
+
+    struct FieldVisitor<'a>(&'a mut BTreeMap<String, String>);
+
+    impl tracing::field::Visit for FieldVisitor<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+    }
+
+    struct CaptureSubscriber {
+        events: StdArc<StdMutex<Vec<BTreeMap<String, String>>>>,
+    }
+
+    impl tracing::Subscriber for CaptureSubscriber {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = BTreeMap::new();
+            event.record(&mut FieldVisitor(&mut fields));
+            self.events
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(fields);
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    fn capture_logs() -> (
+        tracing::subscriber::DefaultGuard,
+        StdArc<StdMutex<Vec<BTreeMap<String, String>>>>,
+    ) {
+        let events = StdArc::new(StdMutex::new(Vec::new()));
+        let guard = tracing::subscriber::set_default(CaptureSubscriber {
+            events: StdArc::clone(&events),
+        });
+        (guard, events)
+    }
+
+    fn runtime_over_empty_engine() -> StdArc<SubagentChildRuntime> {
+        let engine = Engine::new(
+            StdArc::new(MemoryStore::new()),
+            WorkflowRegistry::new(),
+            EngineConfig::for_deployment("build:test"),
+        );
+        SubagentChildRuntime::new(SubagentTierConfig::new(
+            engine,
+            RuntimeCompiledArtifactsSource::Bundled,
+        ))
+    }
+
+    /// eve: "warns and returns when the caller hook no longer exists"
+    /// (`subagents/parent-notification.test.ts`). `notifyTurnCallerStep` swallows a
+    /// `HookNotFoundError` from `resumeHook` and warns instead of propagating; adam's
+    /// `SubagentChildRuntime::deliver_settled_result` does the same for its `TurnReplyTo::Hook`
+    /// branch, driven here through the `ChildSessionRuntime::notify_turn_caller` entry point.
+    #[tokio::test]
+    async fn warns_and_returns_when_the_caller_hook_no_longer_exists() {
+        let (_log_guard, events) = capture_logs();
+        let runtime = runtime_over_empty_engine();
+
+        let caller = TurnCaller {
+            activity_observer: None,
+            call_id: "call-1".to_string(),
+            subagent_name: "research".to_string(),
+            task_id: None,
+            reply_to: TurnReplyTo::Hook {
+                token: "missing-token".to_string(),
+            },
+        };
+        let result = runtime
+            .notify_turn_caller(NotifyTurnCallerInput {
+                caller,
+                lifecycle: CallerLifecycle::Parked,
+                session_id: "child-session".to_string(),
+                settled: SettledTurn {
+                    output: serde_json::json!("late answer"),
+                    is_error: None,
+                    usage: None,
+                    notify_caller: None,
+                },
+            })
+            .await;
+
+        assert!(result.is_ok());
+
+        let warning = events
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .find(|fields| {
+                fields
+                    .get("message")
+                    .is_some_and(|message| message == "turn caller hook no longer exists")
+            })
+            .cloned()
+            .expect("warn breadcrumb");
+        assert_eq!(warning.get("call_id").map(String::as_str), Some("call-1"));
+        assert_eq!(
+            warning.get("caller_token").map(String::as_str),
+            Some("missing-token")
+        );
+    }
+}

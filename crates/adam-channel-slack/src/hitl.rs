@@ -7,6 +7,10 @@
 //! Buttons surface the selected option on `action.value`; radio and static selects surface it on
 //! `selected_option.value`. The decoder picks whichever is set so the renderer can pick a widget
 //! kind on UX grounds without changing the read path.
+//!
+//! eve-only: "keeps Slack classification outside the durable input response type" — a
+//! `@ts-expect-error` compile-time check that Slack's `kind` field cannot leak into eve's
+//! `InputResponse` type; Rust has no equivalent structural-typing hole to guard against.
 
 use std::sync::LazyLock;
 

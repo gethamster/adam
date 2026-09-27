@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const dist=fileURLToPath(new URL('../../dist/',import.meta.url));
-let server,browser,origin,authStatus=200,authSubject="alice",authDelay=0,authRequired=true,requests=[],openStreams=[],forbidden=false,holdStream=false,closedStreams=0;
+let server,browser,origin,authStatus=200,authSubject="alice",authDelay=0,authRequired=true,requests=[],openStreams=[],forbidden=false,holdStream=false,closedStreams=0,manualStream=false,currentStream;
 const csrf='mock-csrf';
 const json=(res,status,value)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
 const events=[
@@ -32,7 +32,8 @@ before(async()=>{
    if(forbidden)return json(res,403,{error:'Session access denied.'});
    if(path.endsWith('/stream')){
     res.writeHead(200,{'content-type':'application/x-ndjson','x-eve-stream-version':'25'});
-    for(const event of (holdStream?events.slice(0,1):events))res.write(JSON.stringify(event)+'\n');
+    currentStream=res;
+    for(const event of (manualStream?[]:holdStream?events.slice(0,1):events))res.write(JSON.stringify(event)+'\n');
     res.on("close",()=>closedStreams++);openStreams.push(res); return;
    }
    if(path.endsWith('/cancel'))return json(res,200,{ok:true,sessionId:'s1',status:'cancelling'});
@@ -53,7 +54,7 @@ before(async()=>{
 });
 after(async()=>{for(const res of openStreams)res.end();await browser?.close();await new Promise(resolve=>server.close(resolve));});
 async function page(path='/'){
- requests=[];authStatus=200;authSubject="alice";authDelay=0;authRequired=true;forbidden=false;holdStream=false;closedStreams=0;
+ requests=[];authStatus=200;authSubject="alice";authDelay=0;authRequired=true;forbidden=false;holdStream=false;closedStreams=0;manualStream=false;currentStream=null;
  const context=await browser.newContext();
  // Catch accidental Google navigation or other network traffic in these tests.
  await context.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort());
@@ -61,6 +62,96 @@ async function page(path='/'){
  await page.goto(origin+path);await page.locator("textarea").waitFor();return {page,context,errors};
 }
 async function contains(page,text){await page.getByText(text,{exact:true}).waitFor();}
+
+async function startManualStream(p){
+ manualStream=true;
+ await p.locator('textarea').fill('Stream a reply');await p.getByText('Send',{exact:true}).click();
+ for(let attempt=0;!currentStream&&attempt<100;attempt++)await new Promise(resolve=>setTimeout(resolve,10));
+ assert.ok(currentStream,'the chat must attach its NDJSON stream');
+ streamEvent('turn.started',{sequence:1,turnId:'t1'});
+ streamEvent('step.started',{modelId:'mock',sequence:2,stepIndex:0,turnId:'t1'});
+ await p.locator('.message-assistant').waitFor({state:'attached',timeout:5000});
+ await p.evaluate(()=>{window.assistantRow=document.querySelector('.message-assistant');});
+}
+function streamEvent(type,data){currentStream.write(JSON.stringify({type,data,meta:{at:'test',deliveryIds:['d1']}})+'\n');}
+
+test('an existing assistant row reacts to delayed text and reasoning chunks',async()=>{
+ const {page:p,context,errors}=await page();
+ try{
+  await startManualStream(p);
+  streamEvent('reasoning.appended',{reasoningDelta:'Thinking aloud',sequence:3,stepIndex:0,turnId:'t1'});
+  await contains(p,'Thinking aloud');
+  streamEvent('message.appended',{messageDelta:'ADAM_',sequence:4,stepIndex:0,turnId:'t1'});
+  await contains(p,'ADAM_');
+  await p.evaluate(()=>{window.textPart=document.querySelector('.message-assistant .part-text');});
+  streamEvent('message.appended',{messageDelta:'SMOKE_OK',sequence:5,stepIndex:0,turnId:'t1'});
+  await contains(p,'ADAM_SMOKE_OK');
+  streamEvent('reasoning.completed',{reasoning:'Thinking complete',sequence:6,stepIndex:0,turnId:'t1'});
+  await p.getByText('Thinking complete',{exact:true}).waitFor({state:'attached'});
+  assert.equal(await p.locator('.part-reasoning').getAttribute('open'),null);
+  streamEvent('message.completed',{finishReason:'stop',message:'ADAM_FINAL_OK',sequence:7,stepIndex:0,turnId:'t1'});
+  await contains(p,'ADAM_FINAL_OK');
+  streamEvent('session.completed');
+  assert.equal(await p.locator('.message-assistant .part-text').count(),1);
+  assert.ok(await p.evaluate(()=>window.assistantRow===document.querySelector('.message-assistant')));
+  assert.ok(await p.evaluate(()=>window.textPart===document.querySelector('.message-assistant .part-text')));
+  assert.deepEqual(errors,[]);
+ }finally{await context.close();}
+});
+
+test('tool and authorization parts update without replacing their DOM rows',async()=>{
+ const {page:p,context,errors}=await page();
+ try{
+  await startManualStream(p);
+  streamEvent('actions.requested',{actions:[{callId:'tool1',input:{query:'test'},kind:'tool-call',toolName:'lookup'}],sequence:3,stepIndex:0,turnId:'t1'});
+  await contains(p,'lookup — ready');
+  await p.locator('.part-tool summary').click();
+  await p.evaluate(()=>{window.toolRow=document.querySelector('.part-tool');});
+  streamEvent('action.result',{result:{callId:'tool1',kind:'tool-result',output:'Found it',toolName:'lookup'},status:'completed',sequence:4,stepIndex:0,turnId:'t1'});
+  await contains(p,'lookup — done');
+  assert.match(await p.locator('.tool-output').textContent(),/Found it/);
+  assert.ok(await p.evaluate(()=>window.toolRow===document.querySelector('.part-tool')));
+  streamEvent('authorization.required',{authorization:{displayName:'Notion',url:origin+'/authorize'},description:'Connect account',name:'notion',sequence:5,stepIndex:0,turnId:'t1',webhookUrl:origin+'/callback'});
+  await contains(p,'Connect Notion');
+  await p.evaluate(()=>{window.authRow=document.querySelector('.part-authorization');});
+  streamEvent('authorization.completed',{name:'notion',outcome:'authorized',sequence:6,stepIndex:0,turnId:'t1'});
+  await contains(p,'Notion connected');
+  assert.equal(await p.locator('.authorization-link').count(),0);
+  assert.ok(await p.evaluate(()=>window.authRow===document.querySelector('.part-authorization')));
+  assert.deepEqual(errors,[]);
+ }finally{await context.close();}
+});
+
+test('input request drafts survive sibling updates and react to submitted responses',async()=>{
+ const {page:p,context,errors}=await page();
+ try{
+  await startManualStream(p);
+  streamEvent('input.requested',{requests:[{action:{callId:'q1',input:{prompt:'Which environment?'},kind:'tool-call',toolName:'ask_question'},allowFreeform:true,display:'text',kind:'question',prompt:'Which environment?',requestId:'q1'}],sequence:3,stepIndex:0,turnId:'t1'});
+  streamEvent('session.waiting',{continuationToken:'s1',wait:'next-user-message'});
+  await contains(p,'Which environment?');
+  const input=p.locator('.input-request-freeform input');
+  await input.fill('production');
+  await p.evaluate(()=>{window.questionInput=document.querySelector('.input-request-freeform input');});
+  streamEvent('message.appended',{messageDelta:'Additional context',sequence:4,stepIndex:0,turnId:'t1'});
+  await contains(p,'Additional context');
+  assert.equal(await input.inputValue(),'production');
+  assert.ok(await p.evaluate(()=>window.questionInput===document.querySelector('.input-request-freeform input')));
+  streamEvent('session.waiting',{continuationToken:'s1',wait:'next-user-message'});
+  await p.waitForFunction(()=>!document.querySelector('.input-request-freeform input').disabled);
+  await input.focus();
+  assert.ok(await p.evaluate(()=>document.activeElement===window.questionInput));
+  currentStream.write([
+   {type:'message.appended',data:{messageDelta:' remains available',sequence:5,stepIndex:0,turnId:'t1'}},
+   {type:'session.waiting',data:{continuationToken:'s1',wait:'next-user-message'}}
+  ].map(event=>JSON.stringify({...event,meta:{at:'test',deliveryIds:['d1']}})+'\n').join(''));
+  await contains(p,'Additional context remains available');
+  assert.ok(await p.evaluate(()=>window.questionInput===document.querySelector('.input-request-freeform input')&&document.activeElement===window.questionInput));
+  await p.locator('.input-request-freeform button').click();
+  await contains(p,'Responded: production');
+  assert.equal(await p.locator('.input-request-freeform input').count(),0);
+  assert.deepEqual(errors,[]);
+ }finally{await context.close();}
+});
 
 for (const status of [401,403]) test(`loading and signed-out HTTP ${status} states provide the Google login link`,async()=>{
  const {page:p,context,errors}=await page();authStatus=status;authDelay=400;

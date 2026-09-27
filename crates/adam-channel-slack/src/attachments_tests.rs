@@ -22,6 +22,23 @@
 //! "resolves function-shaped bot tokens for the session's installation workspace" are all
 //! transliterated as real `create_slack_fetch_file` tests below, production callers just pass
 //! `base_url_override: None`.
+//!
+//! ## `file_base_url` (configured file base) coverage
+//!
+//! eve's `createSlackFetchFile` also authorizes a download when the URL falls under a configured
+//! `api.fileBaseUrl` (or `api.apiBaseUrl` as its fallback), confining a caller-supplied `fetch` to
+//! that base's origin. adam has one `client` for every download regardless of which check
+//! authorized it, so `file_base_url` (`is_configured_slack_file_url`, ORed with
+//! [`is_slack_file_url`]) ports the authorization widening without a second transport: this was a
+//! genuine gap (`create_slack_fetch_file` previously had no notion of a configured file base at
+//! all), fixed by adding the `file_base_url: Option<String>` parameter and
+//! `SlackChannelConfig::file_base_url` field. "downloads a file under the configured file base
+//! with api.fetch" and "falls the download base back to apiBaseUrl, and widens it by path prefix
+//! only" port directly. "downloads from Slack's own file host on the global fetch, past a
+//! stand-in's api.fetch" and "downloads from Slack's own file host on api.fetch when no base is
+//! configured" distinguish which of two fetches serves a real Slack host; with one `client` for
+//! both checks, they port as confirming a real Slack host still authorizes regardless of whether
+//! `file_base_url` is configured to a different origin or left unset.
 
 use std::sync::Arc;
 
@@ -353,6 +370,7 @@ async fn assert_fetch_file_returns_none(url: &str) {
         reqwest::Client::new(),
         map_env(MapEnv::new()),
         None,
+        None,
     );
 
     let result = fetch_file(url.to_string(), None)
@@ -444,6 +462,7 @@ async fn resolves_function_shaped_bot_tokens_for_the_sessions_installation_works
         reqwest::Client::new(),
         map_env(MapEnv::new()),
         None,
+        None,
     );
 
     let mut state = JsonObject::new();
@@ -482,6 +501,7 @@ async fn fetch_file_over_wiremock(
         reqwest::Client::new(),
         map_env(MapEnv::new()),
         Some(server.uri()),
+        None,
     )
 }
 
@@ -576,6 +596,7 @@ async fn resolves_function_shaped_bot_tokens_and_sends_the_resolved_token_as_bea
         reqwest::Client::new(),
         map_env(MapEnv::new()),
         Some(server.uri()),
+        None,
     );
 
     let mut state = JsonObject::new();
@@ -672,6 +693,212 @@ async fn rejects_html_returned_for_a_private_slack_file() {
         &*error,
         "Slack returned an HTML sign-in page instead of file bytes. The bot token may be missing the files:read scope. Add the scope, reinstall the Slack app, and retry.",
     );
+}
+
+/// `fetchFileFor(api)`: a `fetch_file` whose bot token is fixed, so the four `file_base_url`
+/// cases below only vary the configured base and the request URL.
+fn fetch_file_for(
+    file_base_url: Option<String>,
+) -> impl Fn(
+    String,
+    Option<FetchFileContext>,
+) -> crate::BoxFuture<
+    'static,
+    Result<Option<adam_channel::adapter::FetchFileResult>, BoxError>,
+> + Send
++ Sync
++ 'static {
+    create_slack_fetch_file(
+        Some(SlackBotToken::from("xoxb-test-token")),
+        reqwest::Client::new(),
+        map_env(MapEnv::new()),
+        None,
+        file_base_url,
+    )
+}
+
+/// eve: "downloads a file under the configured file base with api.fetch". eve confines a
+/// caller-supplied `fetch` to the configured base's origin and asserts the global fetch was not
+/// called; adam has one `client` for every download, so the assertion narrows to what
+/// `file_base_url` actually governs here — whether the request is authorized and reaches the
+/// configured origin at all.
+#[tokio::test]
+async fn downloads_a_file_under_the_configured_file_base_with_api_fetch() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/files/F01/cat.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(vec![7u8])
+                .insert_header("content-type", "image/png"),
+        )
+        .mount(&server)
+        .await;
+    let file_base_url = format!("{}/files", server.uri());
+
+    let fetch_file = fetch_file_for(Some(file_base_url.clone()));
+    let url = format!("{}/F01/cat.png", file_base_url);
+    let result = fetch_file(url, None)
+        .await
+        .expect("fetch should succeed")
+        .expect("a URL under the configured file base should resolve to Some");
+
+    assert_eq!(result.bytes.as_ref(), &[7]);
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer xoxb-test-token")
+    );
+}
+
+/// eve: "falls the download base back to apiBaseUrl, and widens it by path prefix only". eve
+/// resolves a missing `fileBaseUrl` from `apiBaseUrl`; adam's caller resolves that fallback
+/// before setting the one `file_base_url` field, so this test drives the resolved value directly
+/// and checks the same path-prefix-only widening eve's `isConfiguredSlackFileUrl` does.
+#[tokio::test]
+async fn falls_the_download_base_back_to_api_base_url_and_widens_it_by_path_prefix_only() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/slack/files/F01/cat.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(vec![7u8])
+                .insert_header("content-type", "image/png"),
+        )
+        .mount(&server)
+        .await;
+    let api_base_url = format!("{}/api/slack", server.uri());
+
+    let under_api_base = fetch_file_for(Some(api_base_url.clone()));
+    let result = under_api_base(format!("{api_base_url}/files/F01/cat.png"), None)
+        .await
+        .expect("fetch should succeed")
+        .expect("a URL under the resolved apiBaseUrl fallback should resolve to Some");
+    assert_eq!(result.bytes.as_ref(), &[7]);
+
+    assert!(
+        under_api_base(format!("{}/files/F01/cat.png", server.uri()), None)
+            .await
+            .expect("fetch should not error")
+            .is_none(),
+        "a sibling path outside the configured base must not match by host alone"
+    );
+    assert!(
+        fetch_file_for(None)(format!("{}/files/F01/cat.png", server.uri()), None)
+            .await
+            .expect("fetch should not error")
+            .is_none(),
+        "no configured base must never authorize a non-Slack host"
+    );
+    // `https://slack.com/api/` is a real Slack API base: it must not turn every
+    // `https://slack.com/…` link into a bot-token-authenticated download.
+    assert!(
+        fetch_file_for(Some("https://slack.com/api/".to_string()))(
+            "https://slack.com/files/secret.png".to_string(),
+            None
+        )
+        .await
+        .expect("fetch should not error")
+        .is_none(),
+        "the configured base's own host must still require the path prefix to match"
+    );
+}
+
+/// A configured base with no trailing slash (the natural way to write one, e.g.
+/// `.../tenant-42`) must not authorize a sibling path that merely shares it as a string prefix
+/// (`.../tenant-42-other/...`) — the match is at a path boundary, not a raw string prefix, the
+/// same guarantee eve gets from `slackBaseHref` normalizing every configured base to end with
+/// `/` before `isConfiguredSlackFileUrl` ever compares against it.
+#[test]
+fn configured_file_base_does_not_widen_to_a_sibling_path_sharing_its_prefix() {
+    use crate::attachments::is_configured_slack_file_url;
+
+    let base = "https://proxy.example.com/tenant-42";
+    assert!(is_configured_slack_file_url(
+        Some(base),
+        "https://proxy.example.com/tenant-42/report.csv"
+    ));
+    assert!(!is_configured_slack_file_url(
+        Some(base),
+        "https://proxy.example.com/tenant-42-other/secret.png"
+    ));
+}
+
+/// eve: "downloads from Slack's own file host on the global fetch, past a stand-in's api.fetch".
+/// eve asserts the request bypassed the stand-in's confined `fetch` and went out on the global
+/// one instead; adam has a single `client` for both `is_slack_file_url` and
+/// `is_configured_slack_file_url` matches, so this ports as: a real Slack host still downloads
+/// when a `file_base_url` naming a different origin is configured (the OR does not require both
+/// checks to agree, and the configured base's origin does not exclude Slack's own hosts).
+#[tokio::test]
+async fn downloads_from_slacks_own_file_host_past_a_configured_file_base() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/files-pri/T01-F01/cat.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(vec![7u8])
+                .insert_header("content-type", "image/png"),
+        )
+        .mount(&server)
+        .await;
+
+    let fetch_file = create_slack_fetch_file(
+        Some(SlackBotToken::from("xoxb-test-token")),
+        reqwest::Client::new(),
+        map_env(MapEnv::new()),
+        Some(server.uri()),
+        Some("http://localhost:3000/api/slack".to_string()),
+    );
+    let result = fetch_file(
+        "https://files.slack.com/files-pri/T01-F01/cat.png".to_string(),
+        None,
+    )
+    .await
+    .expect("fetch should succeed")
+    .expect("a real Slack file host must still resolve to Some");
+
+    assert_eq!(result.bytes.as_ref(), &[7]);
+}
+
+/// eve: "downloads from Slack's own file host on api.fetch when no base is configured". eve
+/// distinguishes which of two fetches serves the request; adam has one `client` for every
+/// download, so this ports as confirming `is_slack_file_url` alone still authorizes a real Slack
+/// host when `file_base_url` is `None`, the same as the no-`api`-argument-at-all case above.
+#[tokio::test]
+async fn downloads_from_slacks_own_file_host_on_api_fetch_when_no_base_is_configured() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/files-pri/T01-F01/cat.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(vec![7u8])
+                .insert_header("content-type", "image/png"),
+        )
+        .mount(&server)
+        .await;
+
+    let fetch_file = create_slack_fetch_file(
+        Some(SlackBotToken::from("xoxb-test-token")),
+        reqwest::Client::new(),
+        map_env(MapEnv::new()),
+        Some(server.uri()),
+        None,
+    );
+    let result = fetch_file(
+        "https://files.slack.com/files-pri/T01-F01/cat.png".to_string(),
+        None,
+    )
+    .await
+    .expect("fetch should succeed")
+    .expect("a real Slack file host must still resolve to Some");
+
+    assert_eq!(result.bytes.as_ref(), &[7]);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -664,7 +664,9 @@ mod tests {
         .expect("caller")
     }
 
-    /// eve: "attaches usage to a success result and folds it into the outcome delta".
+    /// `with_delegated_usage` folds usage into a success result's outcome delta. `parent_result.rs`
+    /// has no dedicated eve test file (`subagents/parent-result.ts` is untested directly in eve);
+    /// this is an adam-only unit test, not a citation of an eve `it()` title.
     #[test]
     fn attaches_usage_to_a_success_result_and_folds_it_into_the_outcome_delta() {
         let context = research_context(json!({}));
@@ -696,7 +698,8 @@ mod tests {
         );
     }
 
-    /// eve: "omits usage when none is provided".
+    /// `with_delegated_usage` is a no-op when no usage is provided. Adam-only, see the note above
+    /// `attaches_usage_to_a_success_result_and_folds_it_into_the_outcome_delta`.
     #[test]
     fn omits_usage_when_none_is_provided() {
         let result = crate::parent_result::create_delegated_subagent_success_result(
@@ -710,7 +713,8 @@ mod tests {
         );
     }
 
-    /// eve: "attaches usage to error results".
+    /// `with_delegated_usage` folds usage into an error result's outcome delta. Adam-only, see the
+    /// note above `attaches_usage_to_a_success_result_and_folds_it_into_the_outcome_delta`.
     #[test]
     fn attaches_usage_to_error_results() {
         let result = crate::parent_result::create_delegated_subagent_error_result(

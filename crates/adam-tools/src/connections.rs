@@ -71,10 +71,12 @@ pub trait ConnectionRegistryAccess: Send + Sync {
         connection_name: &str,
     ) -> BoxFuture<'_, Option<Result<StartedAuthorization, ConnectionAuthError>>>;
     /// Completes pending authorization callbacks for the connection before it is used again.
+    /// Returns whether a callback was completed and a fresh token minted this call, so callers
+    /// can treat an immediate re-`Required` as a terminal rejection instead of re-challenging.
     fn complete_pending_authorization(
         &self,
         connection_name: &str,
-    ) -> BoxFuture<'_, Result<(), ConnectionAuthError>>;
+    ) -> BoxFuture<'_, Result<bool, ConnectionAuthError>>;
 }
 
 context_key!(

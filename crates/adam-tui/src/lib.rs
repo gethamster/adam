@@ -44,6 +44,7 @@ pub mod mcp_connection_status;
 pub mod message_queue;
 pub mod mock;
 pub mod model_catalog;
+pub mod model_login_options;
 pub mod model_picker;
 pub mod option_row;
 pub mod prompt_command_handler;

@@ -13,6 +13,17 @@
 //! and `instrumentation/providers.integration.test.ts`'s "awaits setup in slot order while event
 //! handlers overlap" (the registry's async-setup-ordering/event-overlap semantics): both are the
 //! same run-time registry architecture with nothing to port against.
+//!
+//! `instrumentation/providers-local.scenario.test.ts`'s single case ("registers default local
+//! traces and an authored destination in one pipeline") is *not* part of that architectural
+//! carve-out: eve's `seedInstrumentationProviders` unconditionally seeds a `"local"` registry slot
+//! whenever the dev worker app root env var is set, before any authored slot registers, so the
+//! zero-config local trace store and an author's own OTel destination end up merged into the same
+//! pipeline. [`boot_instrumentation`] ports this by folding a local-traces destination into
+//! `exports` up front whenever `development` is set and nothing already declares one, so the rest
+//! of the function (providers/`collect_otel_pipeline`/`install_instrumentation_runtime`) treats it
+//! like any other declared destination. See `combines_local_traces_with_an_authored_destination_in_development`
+//! in `tests/span_tree.rs`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,15 +36,19 @@ use adam_session::session::instrumentation::{
     BoundTerminalSessionEvent, PublishBackgroundTaskSettlementsInput,
     SessionInstrumentationInstaller, install_session_instrumentation,
 };
-use adam_tracing::otel_declaration::collect_otel_pipeline;
+use adam_tracing::local_traces::{
+    RealLocalTracesProcessor, create_local_traces_processor, resolve_local_traces_export_policy,
+};
+use adam_tracing::otel_declaration::{
+    OtelIntegrationOptions, OtelOptions, as_otel_declaration, as_otel_integration,
+    collect_otel_pipeline, otel, otel_integration,
+};
 
 use crate::harness_instrumentation::HarnessStepInstrumentation;
 use crate::install_instrumentation_runtime::{
     InstallInstrumentationRuntimeInput, install_instrumentation_runtime,
 };
-use crate::local_instrumentation_runtime::{
-    InstallLocalInstrumentationRuntimeInput, install_local_instrumentation_runtime,
-};
+use crate::local_instrumentation_runtime::local_trace_policy;
 use crate::runtime::{
     InstrumentationRuntime, StepInstrumentationInput, bind_session_instrumentation,
 };
@@ -47,7 +62,8 @@ pub struct BootInstrumentationInput {
     pub service_name: String,
     /// Where the local `.adam/traces` store lives.
     pub app_root: PathBuf,
-    /// `--dev`: with nothing declared, the local trace store is the zero-config default.
+    /// `--dev`: the local trace store is folded in as a zero-config destination alongside
+    /// whatever else is declared (or on its own, with nothing declared).
     pub development: bool,
     pub env: HashMap<String, String>,
 }
@@ -60,13 +76,53 @@ pub fn boot_instrumentation(
     input: BootInstrumentationInput,
 ) -> Option<Arc<InstrumentationRuntime>> {
     let disabled = input.exports.iter().any(is_instrumentation_disabled);
-    let providers: Vec<_> = input
-        .exports
+    let mut exports = input.exports;
+    // eve's `seedInstrumentationProviders` unconditionally seeds a `"local"` registry slot
+    // whenever the dev worker app root env var is set, before any authored slot registers; an
+    // author's own destination named `"local"` (or their own `otel()` singleton) still wins.
+    let local_spool = if input.development && !disabled {
+        let already_declared = exports
+            .iter()
+            .filter_map(as_otel_integration)
+            .any(|integration| integration.name == "local");
+        if already_declared {
+            None
+        } else {
+            let spool = Arc::new(create_local_traces_processor(
+                Some(input.app_root.clone()),
+                &input.env,
+            ));
+            if !exports
+                .iter()
+                .any(|export| as_otel_declaration(export).is_some())
+            {
+                exports.push(otel(OtelOptions {
+                    trace_policy: Some(local_trace_policy()),
+                    ..Default::default()
+                }));
+            }
+            exports.push(otel_integration(
+                "local",
+                OtelIntegrationOptions {
+                    export_policy: resolve_local_traces_export_policy(Vec::new(), &input.env),
+                    span_processors: vec![
+                        spool.clone() as Arc<dyn opentelemetry_sdk::trace::SpanProcessor>
+                    ],
+                    ..Default::default()
+                },
+            ));
+            Some(spool)
+        }
+    } else {
+        None
+    };
+
+    let providers: Vec<_> = exports
         .iter()
         .filter_map(as_instrumentation_provider)
         .cloned()
         .collect();
-    let collected = match collect_otel_pipeline(&input.exports) {
+    let collected = match collect_otel_pipeline(&exports) {
         Ok(collected) => collected,
         Err(error) => {
             tracing::error!(%error, "instrumentation declared an invalid OpenTelemetry pipeline");
@@ -74,28 +130,21 @@ pub fn boot_instrumentation(
         }
     };
 
-    let runtime = if !collected.declared && providers.is_empty() {
-        if disabled || !input.development {
-            return None;
-        }
-        // `adam dev`'s zero-config default: spool spans into `.adam/traces`.
-        install_local_instrumentation_runtime(InstallLocalInstrumentationRuntimeInput {
-            app_root: input.app_root,
-            framework_version: input.framework_version,
-            service_name: input.service_name,
-            env: input.env,
-        })
-    } else {
-        let runtime_context_resolvers = collected.runtime_context_resolvers.clone();
-        install_instrumentation_runtime(InstallInstrumentationRuntimeInput {
-            collected,
-            framework_version: input.framework_version,
-            providers,
-            runtime_context_resolvers,
-            service_name: input.service_name,
-            conversation_release: Vec::new(),
-        })
-    };
+    if !collected.declared && providers.is_empty() {
+        return None;
+    }
+
+    let runtime_context_resolvers = collected.runtime_context_resolvers.clone();
+    let runtime = install_instrumentation_runtime(InstallInstrumentationRuntimeInput {
+        collected,
+        framework_version: input.framework_version,
+        providers,
+        runtime_context_resolvers,
+        service_name: input.service_name,
+        conversation_release: local_spool
+            .map(|spool: Arc<RealLocalTracesProcessor>| vec![spool])
+            .unwrap_or_default(),
+    });
     install_runtime_session_instrumentation();
     Some(runtime)
 }

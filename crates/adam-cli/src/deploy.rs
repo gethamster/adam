@@ -11,19 +11,24 @@
 //! agent", `deploy_refuses_one_member_of_a_workspace_and_names_the_root` ≈ "refuses to deploy one
 //! member of a workspace").
 //!
-//! Adapted (no adam/Rust equivalent), titles as in eve's `cli/commands/deploy.integration.test.ts`:
+//! Adapted (no adam/Rust equivalent), titles as in eve's `cli/commands/deploy.integration.test.ts`
+//! (recounted against current eve HEAD: the file has 10 cases, not 4 — two `test.each` blocks
+//! (2 and 4 parameter sets) were missed in an earlier recount and are restored below):
 //! - "points an unlinked non-interactive run at eve link": eve's non-interactive deploy detects an
 //!   unlinked Vercel project and tells the caller to run `eve link` first; adam's deploy targets
 //!   (docker, systemd) have no link/unlink state to detect.
 //! - "deploys a linked project headlessly and reports the production URL": Vercel production
 //!   deploy API call and URL reporting; adam's targets report a local image tag or unit path, not
 //!   a hosted URL.
-//! - "passes the deploy tracing default to interactive linking" (`test.each`): asserts the
-//!   `traceSampling` default eve's interactive `linkProject` receives; adam has no Vercel link
-//!   step to pass tracing configuration into.
-//! - "non-interactive deploy: existing=$existing traceSampling=$traceSampling" (`test.each`):
-//!   Vercel project-resolution-by-name-or-id and trace-sampling-drain-config specifics with no
-//!   adam target concept.
+//! - "passes the deploy tracing default to interactive linking" (`test.each` over
+//!   `traceSampling: undefined | false`, 2 cases): asserts the trace-sampling default is forwarded
+//!   into interactive Vercel project linking; adam's targets have no Vercel trace-drain concept to
+//!   configure.
+//! - "non-interactive deploy: existing=$existing traceSampling=$traceSampling" (`test.each` over
+//!   `existing: false | true | "unknown"` combined with `traceSampling`, 4 cases): asserts a
+//!   non-interactive deploy PUTs `https://api.vercel.com/v1/drains/tracing/config` when the
+//!   resolved project needs tracing configured; adam's docker/systemd targets have no Vercel
+//!   trace-drain API to call.
 
 use std::path::Path;
 use std::process::{Command, Stdio};

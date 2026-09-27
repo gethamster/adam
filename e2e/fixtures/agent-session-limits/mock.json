@@ -6,6 +6,10 @@
 
     { "whenUserMessageIncludes": "\"first ping\"", "text": "first ping" },
     { "whenUserMessageIncludes": "\"limit pong\"", "text": "limit pong" },
-    { "whenUserMessageIncludes": "\"stop ping\"", "text": "stop ping" }
+    { "whenUserMessageIncludes": "\"stop ping\"", "text": "stop ping" },
+
+    { "whenUserMessageIncludes": "delegate to quota-child",
+      "toolCalls": [{ "name": "workflow",
+        "input": { "js": "return await ctx.agent(\"quota-child\", { message: \"QUOTA-CHILD-NEVER-RUNS\" });" } }] }
   ]
 }

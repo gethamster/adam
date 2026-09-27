@@ -280,6 +280,11 @@ pub struct SettledTurn {
     /// Filled by the durable turn step before the answer crosses the park boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
+    /// False for an interim settlement reported while this turn's own background tasks are
+    /// still working (the caller is notified later, when they finish); omitted callers default
+    /// to eve's final-settlement behaviour (`true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_caller: Option<bool>,
 }
 
 /// A durable task started by a background tool and awaiting the parent commit barrier.

@@ -16,7 +16,7 @@ use adam_harness::types::HarnessToolMap;
 // Include exactly the authored constructors and source identities used by the binary.
 include!(concat!(env!("OUT_DIR"), "/adam_modules.rs"));
 
-fn compiled_model() -> CompiledRuntimeModelReference {
+fn compiled_manifest() -> serde_json::Value {
     let fixture = tempfile::tempdir().unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"));
     let result = adam::compile::compile_linked_in_workspace(
@@ -29,8 +29,20 @@ fn compiled_model() -> CompiledRuntimeModelReference {
     )
     .expect("compile the authored branch agent without calling a provider");
     let raw = std::fs::read(result.paths.compiled_manifest_path).unwrap();
-    let manifest: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-    serde_json::from_value(manifest["config"]["model"].clone()).unwrap()
+    serde_json::from_slice(&raw).unwrap()
+}
+
+fn compiled_model() -> CompiledRuntimeModelReference {
+    serde_json::from_value(compiled_manifest()["config"]["model"].clone()).unwrap()
+}
+
+#[test]
+fn branch_agent_uses_the_framework_conversation_lifetime() {
+    let manifest = compiled_manifest();
+    assert!(
+        manifest["config"]["limits"]["sessionTimeoutMs"].is_null(),
+        "the interactive branch agent must not impose a short absolute lifetime"
+    );
 }
 
 #[test]

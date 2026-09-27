@@ -390,3 +390,165 @@ fn a_production_process_with_no_declared_instrumentation_installs_nothing() {
     assert!(installed.is_none());
     reset_instrumentation_runtime();
 }
+
+/// Port of `instrumentation/providers-local.scenario.test.ts`'s "registers default local traces
+/// and an authored destination in one pipeline": eve's `seedInstrumentationProviders` seeds a
+/// `"local"` registry slot whenever the dev worker app root env var is set, and
+/// `finalizeInstrumentationProviders` folds it into the same OTel pipeline as whatever else was
+/// registered (there `getInstrumentationProviders().map(slot)` comes back `["backend", "local"]`).
+/// adam has no such registry (see `installer.rs`'s module doc), so this drives
+/// [`boot_instrumentation`] directly with one authored destination and `development: true`, and
+/// checks the pipeline-merge behavior it stands in for: both the authored exporter and the local
+/// `.adam/traces` store receive the same span.
+// `LocalTraceSpanProcessor::force_flush` blocks on its pending writes with
+// `tokio::task::block_in_place`, which only a multi-threaded runtime supports.
+#[tokio::test(flavor = "multi_thread")]
+async fn combines_local_traces_with_an_authored_destination_in_development() {
+    use adam_tracing::local_trace_reader::list_local_trace_ids;
+
+    let _global = GLOBAL_RUNTIME.lock().await;
+    reset_instrumentation_runtime();
+    let app_root = tempfile::tempdir().expect("temp dir");
+    let exporter = InMemorySpanExporter::default();
+    let processor = Arc::new(SimpleSpanProcessor::new(exporter.clone()));
+    let backend = otel_integration(
+        "backend",
+        OtelIntegrationOptions {
+            span_processors: vec![processor],
+            ..Default::default()
+        },
+    );
+
+    let installed = boot_instrumentation(BootInstrumentationInput {
+        exports: vec![backend],
+        framework_version: "0.1.0".into(),
+        service_name: "weather".into(),
+        app_root: app_root.path().to_path_buf(),
+        development: true,
+        env: Default::default(),
+    })
+    .expect("an authored destination in development still installs a runtime");
+
+    let mut container = ContextContainer::new();
+    container.set(&SESSION_ID_KEY, SESSION_ID.to_string());
+    container.set(&CONVERSATION_CONTEXT_KEY, conversation());
+    let ctx = share(container);
+
+    // A minimal turn (no tool call): just enough for the harness to mint and close the
+    // `invoke_agent`/`agent.step` spans this test needs to observe on both destinations.
+    scoped(ctx.clone(), async {
+        let execution = bind_session_instrumentation(&ctx, "weather", SESSION_ID, SESSION_ID)
+            .expect("the installed runtime binds");
+        let step = execution.prepare_execution();
+        let scope = step
+            .begin_step(StepInstrumentationInput {
+                environment: "development".into(),
+                adam_version: "0.1.0".into(),
+                has_input: true,
+                session_id: SESSION_ID.into(),
+                session_state: None,
+            })
+            .await;
+        let publisher = scope.event_publisher();
+        let harness = HarnessStepInstrumentation::new(scope.clone());
+
+        let trace = harness
+            .prepare_preamble(PreparePreambleInput {
+                sequence: 1,
+                session_started: false,
+                turn_id: TURN_ID.into(),
+            })
+            .await
+            .expect("preamble");
+
+        publisher(
+            StreamEventBody::SessionStarted(SessionStartedData {
+                invocation: None,
+                runtime: None,
+                trace: trace.clone(),
+            }),
+            None,
+        )
+        .await
+        .expect("session.started");
+        publisher(
+            StreamEventBody::TurnStarted(TurnStartedData {
+                sequence: 1,
+                turn_id: TURN_ID.into(),
+                trace,
+            }),
+            None,
+        )
+        .await
+        .expect("turn.started");
+
+        let attempt = harness
+            .prepare_attempt(PrepareAttemptInput {
+                attempt_index: 0,
+                runtime_context: adam_protocol::JsonObject::new(),
+                step_index: 0,
+                turn_id: TURN_ID.into(),
+            })
+            .expect("an installed runtime prepares the attempt");
+
+        publisher(
+            StreamEventBody::StepStarted(StepStartedData {
+                model_id: MODEL_ID.into(),
+                sequence: 1,
+                step_index: 0,
+                turn_id: TURN_ID.into(),
+            }),
+            None,
+        )
+        .await
+        .expect("step.started");
+        publisher(
+            StreamEventBody::StepCompleted(StepCompletedData {
+                finish_reason: AssistantStepFinishReason::Stop,
+                sequence: 2,
+                step_index: 0,
+                turn_id: TURN_ID.into(),
+                usage: None,
+                provider_metadata: None,
+            }),
+            None,
+        )
+        .await
+        .expect("step.completed");
+        attempt.complete().await;
+
+        publisher(
+            StreamEventBody::TurnCompleted(TurnCompletedData {
+                sequence: 3,
+                turn_id: TURN_ID.into(),
+            }),
+            None,
+        )
+        .await
+        .expect("turn.completed");
+        publisher(StreamEventBody::SessionCompleted, None)
+            .await
+            .expect("session.completed");
+        scope.finish();
+    })
+    .await;
+    (installed.force_flush)().await;
+
+    assert!(
+        !exporter
+            .get_finished_spans()
+            .expect("exporter spans")
+            .is_empty(),
+        "the authored destination should still receive spans"
+    );
+    let trace_ids = list_local_trace_ids(app_root.path())
+        .await
+        .expect("reads the local trace store");
+    assert_eq!(
+        trace_ids.len(),
+        1,
+        "the zero-config local store should receive the same span"
+    );
+
+    reset_instrumentation_runtime();
+}

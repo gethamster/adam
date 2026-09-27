@@ -44,8 +44,9 @@ pub fn resolve_hook_definition(
     }
 }
 
-/// eve `runtime/resolve-hook.test.ts`. The "rejects a non-function event handler" case has no
-/// Rust analogue: a `HookDefinition`'s handlers are typed closures.
+/// eve `runtime/resolve-hook.test.ts`. eve-only (no Rust equivalent), listed here: "rejects a
+/// non-function event handler with a typed error" — a `HookDefinition`'s handlers are typed
+/// `HookHandler` closures, so a non-function value cannot be authored.
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

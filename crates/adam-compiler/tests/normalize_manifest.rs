@@ -1,5 +1,10 @@
 //! Transliteration of eve's `compiler/normalize-manifest.test.ts` (the discovery/compile half;
 //! runtime graph resolution assertions live with `adam-runtime`).
+//!
+//! Eve-only (no adam equivalent): "freezes source metadata behind an immutable registry map" —
+//! it asserts `Object.isFrozen(sourceRegistry)` and `"set" in sourceRegistry.sources === false`,
+//! JS-runtime mutability reflection with no Rust analogue; `AgentSourceRegistry`'s fields carry
+//! no public mutator methods at the type level, so there is nothing to freeze or unit-test.
 
 mod common;
 
@@ -252,6 +257,15 @@ fn does_not_install_task_update_from_the_framework_registry() {
     );
 }
 
+/// eve `compiler/normalize-manifest.test.ts` "does not install ask_question from the framework
+/// registry".
+#[test]
+fn does_not_install_ask_question_from_the_framework_registry() {
+    let test = TestEnvironment::eve();
+    let compiled = compile(&test, vec![], &manifest()).unwrap();
+    assert!(!tool_names(&compiled).contains(&"ask_question"));
+}
+
 #[test]
 fn allows_an_authored_tool_in_the_agent_slot() {
     let test = TestEnvironment::eve();
@@ -331,6 +345,10 @@ fn preserves_the_trusted_budget_in_the_compiled_definition() {
     );
 }
 
+/// eve `compiler/normalize-manifest.test.ts` "preserves selected native behavior through
+/// serialization and runtime preparation"; only the serialization half is ported here per this
+/// file's header note (runtime graph resolution assertions — the `graph.root.turnAgent.tools`
+/// half — belong with `adam-runtime`, which has no equivalent case yet).
 #[test]
 fn preserves_selected_native_behavior_through_serialization() {
     let test = TestEnvironment::eve();
@@ -349,18 +367,6 @@ fn preserves_selected_native_behavior_through_serialization() {
             .find(|t| t.name == "agent")
             .unwrap()
             .has_execute
-    );
-    let ask = serialized
-        .tools
-        .iter()
-        .find(|t| t.name == "ask_question")
-        .unwrap();
-    assert_match_object(
-        &json(ask),
-        &json!({
-            "behavior": {"availability": ["requires-request-input"], "handling": {"kind": "request-input", "request": "question"}},
-            "hasExecute": false
-        }),
     );
     let web_search = serialized
         .tools
@@ -571,6 +577,11 @@ fn rejects_step_scoped_dynamic_connections() {
     ));
 }
 
+/// eve `compiler/normalize-manifest.test.ts` "projects the root node once and finalizes its
+/// filesystem bindings after config". Only the `externalDependencies` half is ported; the
+/// `toolSourceIterations === 1` half probes a JS `Proxy` trap on `Symbol.iterator`, which has no
+/// Rust equivalent since iterating a `Vec` is a side-effect-free value operation with nothing to
+/// intercept.
 #[test]
 fn finalizes_filesystem_bindings_after_config() {
     let test = TestEnvironment::eve();
@@ -761,6 +772,11 @@ fn reserves_the_agent_subagent_name_for_root_self_delegation() {
     );
 }
 
+/// eve `compiler/normalize-manifest.test.ts` "projects a local subagent node once" (heuristic
+/// name miss: renamed for what it actually asserts). Only the rejection is ported; the
+/// `toolSourceIterations === 1` half probes a JS `Proxy` trap on `Symbol.iterator`, which has no
+/// Rust equivalent since iterating a `Vec` is a side-effect-free value operation with nothing to
+/// intercept.
 #[test]
 fn requires_a_local_subagent_description() {
     let test = TestEnvironment::eve();

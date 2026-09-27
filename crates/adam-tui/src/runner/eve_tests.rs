@@ -9,6 +9,7 @@ mod registry;
 mod remote;
 mod session;
 mod setup_attention;
+mod setup_issues_integration;
 mod startup;
 
 use crate::client_turns::registry_handoff_address;

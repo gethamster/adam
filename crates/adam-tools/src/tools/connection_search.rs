@@ -1,7 +1,7 @@
 //! Dynamic connection tool discovery (`tools/framework/connection-search.ts`,
 //! `execution/tools/connection-search.ts`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use adam_context::{context_key, get_context, load_context};
@@ -179,11 +179,18 @@ pub async fn execute_connection_search(
             registry.connection_names().join(", ")
         )));
     }
+    // Connections whose pending sign-in callback was completed (a fresh token minted) this call.
+    // An immediate re-`Required` for one of these is the service rejecting that token, not a
+    // fresh authorization need, so it fails terminally instead of issuing another challenge.
+    let mut just_authorized: HashSet<String> = HashSet::new();
     for connection in &target_connections {
-        registry
+        let completed = registry
             .complete_pending_authorization(&connection.connection_name)
             .await
             .map_err(|error| ToolError::message(error.to_string()))?;
+        if completed {
+            just_authorized.insert(connection.connection_name.clone());
+        }
     }
     let mut results: Vec<(ConnectionSearchResultItem, u32)> = Vec::new();
     let mut failed: Vec<ConnectionSearchResultItem> = Vec::new();
@@ -192,6 +199,17 @@ pub async fn execute_connection_search(
         let tools = match registry.tool_metadata(&connection.connection_name).await {
             Ok(tools) => tools,
             Err(ConnectionToolError::Authorization(ConnectionAuthError::Required(_))) => {
+                if just_authorized.contains(&connection.connection_name) {
+                    failed.push(failure(
+                        connection,
+                        Some(format!(
+                            "Authorization for \"{}\" failed: the service rejected the token immediately after authorization.",
+                            connection.connection_name
+                        )),
+                        false,
+                    ));
+                    continue;
+                }
                 match registry
                     .start_authorization(&connection.connection_name)
                     .await
@@ -341,6 +359,10 @@ pub async fn execute_connection_search(
 pub struct DiscoveredToolClosure {
     pub connection_name: String,
     pub tool_name: String,
+    /// The connection's resolved instance identity when this tool was discovered, so a replay
+    /// can detect that the connection since resolved to a different instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 
 fn read_discovered_tool_closure(closure: &JsonObject) -> Result<DiscoveredToolClosure, ToolError> {
@@ -358,6 +380,18 @@ pub async fn execute_discovered_connection_tool(
     let registry = registry()?.ok_or_else(|| {
         ToolError::message("Connection registry is unavailable while replaying a discovered tool.")
     })?;
+    if let Some(instance_id) = &closure.instance_id {
+        let current_instance_id = registry
+            .connections()
+            .into_iter()
+            .find(|connection| connection.connection_name == closure.connection_name)
+            .and_then(|connection| connection.instance_id);
+        if current_instance_id.as_deref() != Some(instance_id.as_str()) {
+            return Err(ToolError::message(
+                "The connection for this tool call changed or is unavailable. Request a new tool call and approval.",
+            ));
+        }
+    }
     registry
         .complete_pending_authorization(&closure.connection_name)
         .await
@@ -468,9 +502,15 @@ fn discovered_tool(
     result: &ConnectionSearchResultItem,
 ) -> Option<ToolDefinition> {
     let tool_name = result.tool.clone()?;
+    let instance_id = registry
+        .connections()
+        .into_iter()
+        .find(|connection| connection.connection_name == result.connection)
+        .and_then(|connection| connection.instance_id);
     let closure = DiscoveredToolClosure {
         connection_name: result.connection.clone(),
         tool_name,
+        instance_id,
     };
     let closure_json: JsonObject = match serde_json::to_value(&closure) {
         Ok(JsonValue::Object(object)) => object,

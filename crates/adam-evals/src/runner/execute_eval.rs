@@ -9,7 +9,7 @@ use crate::runner::execute_task::{ExecuteTaskOptions, execute_task};
 use crate::runner::verdict::compute_eval_verdict;
 use crate::session::EvalSessionStartedEvent;
 use crate::target::EvalTargetHandle;
-use crate::types::{Eval, EvalOutcome, EvalResult, EvalTaskResult};
+use crate::types::{Eval, EvalOutcome, EvalResult, EvalSharedContext, EvalTaskResult};
 
 type LogSink = Arc<dyn Fn(String) + Send + Sync>;
 type SessionStartSink = Arc<dyn Fn(EvalSessionStartedEvent) + Send + Sync>;
@@ -28,6 +28,8 @@ pub struct ExecuteEvalOptions {
     pub started_at: Option<String>,
     /// Pre-configured client for communicating with the adam agent.
     pub client: Arc<Client>,
+    /// The run-wide config's `setup` return value, exposed to the eval body's `t.context::<T>()`.
+    pub shared_context: Option<EvalSharedContext>,
 }
 
 /// Runs `test(t)`, collects its assertions, and computes the verdict.
@@ -45,6 +47,7 @@ pub async fn execute_eval(options: ExecuteEvalOptions) -> EvalResult {
         on_session_start: options.on_session_start,
         target: options.target,
         timeout_ms,
+        shared_context: options.shared_context,
     })
     .await;
 
@@ -118,6 +121,7 @@ mod tests {
             timeout_ms: None,
             started_at: None,
             client,
+            shared_context: None,
         })
         .await
     }
@@ -300,6 +304,7 @@ mod tests {
             timeout_ms: Some(1_000),
             started_at: None,
             client,
+            shared_context: None,
         })
         .await;
         let error = result.error.unwrap();

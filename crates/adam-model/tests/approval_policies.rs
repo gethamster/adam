@@ -2,10 +2,15 @@
 //!
 //! eve mocks `#ai/evaluate.js`; here the evaluation runs against a [`MockModel`] passed as the
 //! explicit evaluation model, and the assertions read the request the mock recorded.
-//! Not representable in Rust: the "requires approval without evaluating lossy input %#" cases
-//! (`Date`/`Map`/`Set`/`NaN` cannot appear in a `serde_json::Value`), and eve's
-//! `readDurableDynamicCallback` replay descriptor (adam policies are plain closures, so the
-//! replay cases assert the replayed decision only).
+//!
+//! eve-only: "requires approval without evaluating lossy input %#". eve's `autoApproval` catches
+//! `parseJsonValue` throwing on a `Date`/`Map`/`Set`/`NaN` `toolInput` and returns
+//! `"user-approval"` without evaluating it; adam's `ApprovalContext::tool_input` is a
+//! `serde_json::Value`, whose `Number` variant rejects non-finite floats and which has no
+//! `Date`/`Map`/`Set` variant at all, so that input can never be constructed here.
+//!
+//! Also note: eve's `readDurableDynamicCallback` replay descriptor has no adam equivalent (adam
+//! policies are plain closures), so the replay cases below assert only the replayed decision.
 
 use std::collections::HashSet;
 use std::sync::Arc;

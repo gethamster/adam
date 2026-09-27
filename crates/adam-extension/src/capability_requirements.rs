@@ -32,16 +32,23 @@
 //! eve `internal/nitro/host/extension-state-usage.integration.test.ts` parity: `returns false for
 //! a tree without state` is `tests::returns_false_for_a_tree_without_state` below; `ignores an
 //! imported defineState that is never called` is
-//! `ast_scan::tests::ignores_an_imported_macro_path_that_is_never_invoked`. The other six
-//! cases — `detects a direct aliased import`, `detects usage through a local re-export barrel`,
-//! `detects usage through an aliased multi-hop barrel chain`, `` detects usage through an `export
-//! *` barrel and a namespace import ``, `detects an import-then-re-export barrel`, and `ignores an
-//! unrelated local function named defineState` — are adapted, not ported. The first five exercise
-//! eve's ECMAScript import/export barrel resolution (aliased imports, re-export chains, `export
-//! *`, namespace imports); the sixth is a same-named local binding that was never imported from
-//! `eve/context` at all. Both need the same thing adam's macro-name matching deliberately does not
-//! attempt — tracing an identifier back to where it was bound/imported, not just its spelling —
-//! see [`crate::ast_scan`]'s module doc for why.
+//! `ast_scan::tests::ignores_an_imported_macro_path_that_is_never_invoked`; `detects a direct
+//! aliased import` is `ast_scan::tests::detects_a_direct_aliased_import` (same-file `use ... as
+//! <alias>;` tracking); `ignores an unrelated local function named defineState` is
+//! `ast_scan::tests::ignores_an_unrelated_local_macro_rules_of_the_same_name` (the Rust analogue of
+//! a same-named unrelated local binding is a same-named local `macro_rules!` definition, which
+//! shadows the imported macro of that name). The remaining four cases — `detects usage through a
+//! local re-export barrel`, `detects usage through an aliased multi-hop barrel chain`, `` detects
+//! usage through an `export *` barrel and a namespace import ``, and `detects an import-then-
+//! re-export barrel` — are eve-only: they exercise eve's ECMAScript import/export barrel
+//! resolution *across files* (re-export chains, `export *`, namespace imports), which needs
+//! mapping Rust module paths to file paths (`mod` declarations, `#[path]`, crate-relative
+//! `super`/`self`/`crate` paths) — a genuinely different capability (a module-graph resolver) than
+//! this crate's per-file `syn` scan. adam-extension is a Tier-1, discovery-only producer that
+//! deliberately never resolves Rust's module tree elsewhere in this crate either (its whole-tree
+//! scan just walks directories, with no `mod`-file mapping at all), so building one only for this
+//! signal would be a scope change beyond a test-parity port — see [`crate::ast_scan`]'s module doc
+//! for the same-file/cross-file boundary.
 //!
 //! "config" is detected by checking whether `adam-extension.schema.json` exists next to the
 //! extension crate's `Cargo.toml` — the exact file `adam-build`'s `extension_with()` already reads

@@ -1160,10 +1160,14 @@ mod tests {
         assert_eq!(registered, allowlisted);
     }
 
-    /// Ports eve's `register-integration-commands.test.ts` case "documents setup while keeping
-    /// the registry-only connect command hidden": the `integration` subcommand's help documents
-    /// `setup` and never mentions a `connect` subcommand, since adam has no CLI-driven `connect`
-    /// step (see `integration.rs`'s module doc for why `integration-connect.test.ts` is adapted).
+    /// Regression test for an adam-specific design decision, not a port: eve's current
+    /// `register-integration-commands.test.ts` ("hides the registry-owned command group") fully
+    /// hides `integration`/`setup`/`connect` from `--help`, but adam deliberately keeps
+    /// `integration setup` documented and discoverable (see `integration.rs`'s module doc), so
+    /// that case is eve-only. This only checks the `connect` half still holds: the `integration`
+    /// subcommand's help documents `setup` and never mentions a `connect` subcommand, since adam
+    /// has no CLI-driven `connect` step (see `integration.rs`'s module doc for why
+    /// `integration-connect.test.ts` is adapted).
     #[test]
     fn integration_help_documents_setup_and_hides_connect() {
         let mut integration = Cli::command()

@@ -6,7 +6,11 @@
 //! workflow-tool body, then read the durable effects back off the engine (`list_hooks`, the
 //! `ManualClock`'s elapsed time) instead of a mock's call log.
 //!
-//! Not ported, adapted:
+//! eve's `it.each(["manual", new Response(...)])("preserves the webhook response mode as hook
+//! metadata", ...)` runs as two cases; the `Response`-object case is ported below and the
+//! `"manual"` case is eve-only, so this file's 6 eve cases split 3 ported / 3 eve-only.
+//!
+//! Not ported, eve-only:
 //! - "rejects use outside a workflow body": eve's free-standing `sleep()` reads a bundler-injected
 //!   global that may be absent at call time. `WorkflowToolContext::sleep` has no default
 //!   implementation, so calling it outside a workflow body context is a compile error, not a
@@ -14,10 +18,9 @@
 //! - "rejects authored tokens before creating a public hook": `WebhookOptions` has no `token`
 //!   field, so an authored token cannot be constructed at all — a compile-time exclusion of the
 //!   case eve rejects at runtime.
-//! - The `"manual"` string half of "preserves the webhook response mode as hook metadata":
+//! - The `"manual"` case of "preserves the webhook response mode as hook metadata":
 //!   `WebhookOptions::respond_with` is `Option<WebhookResponse>`, a typed static-response object,
-//!   with no variant for eve's opaque `"manual"` sentinel string. The `Response`-object half is
-//!   ported below.
+//!   with no variant for eve's opaque `"manual"` sentinel string.
 
 mod support;
 

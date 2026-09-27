@@ -12,21 +12,12 @@
 //! `crates/adam/tests/mcp_invocation_lifecycle.rs` runs the lifecycle half in process against a
 //! programmatic bundle; this one runs the whole scenario against the real binary.
 //!
-//! Adapted (no reliable adam equivalent): eve's other scenario app in this file,
-//! `MCP_BACKGROUND_SUBAGENT_DESCRIPTOR`, backs one case, "returns a background subagent result
-//! from a durable MCP invocation". Every declared local subagent dispatches as a background child
-//! task in adam (`adam-runtime/src/subagent_registry.rs`, `adam-subagents/src/dynamic_tools.rs`),
-//! and both eve's and adam's session finalization terminate a session's owned child tasks once
-//! its own turn ends without further tool calls (`crates/adam-session/src/session/finalization.rs`
-//! ports eve's `terminateChildSessionsStep` faithfully; `crates/adam-session/src/session/turn.rs`
-//! returns `TurnOutcome::Done` regardless of outstanding `background_tasks`, exactly as eve's
-//! `execution/session/turn.ts` does). A `RunMode::Task` invocation (what `agent_start` uses) has
-//! no park state for an owned-but-unsettled background task, so the delegating turn's own
-//! response always finalizes the invocation before the child's self-delivered answer can land,
-//! terminating the child. Verified empirically: a scenario agent that keeps re-issuing the
-//! delegate call instead of finalizing still times out after 30s, because each redispatch
-//! supersedes and cancels whichever child was still pending — there is no sequence of mock-model
-//! responses through the real channel that lets the child settle before the parent does.
+//! eve's current reference file (`internal/invocation/mcp-agent-channel.scenario.test.ts`) has a
+//! single case, "runs a durable input lifecycle through modern and legacy Nitro requests", fully
+//! covered end to end by `runs_a_durable_input_lifecycle_through_modern_and_legacy_requests` below
+//! and by the in-process half in `crates/adam/tests/mcp_invocation_lifecycle.rs`. An earlier
+//! revision of this file tracked a second eve case, "returns a background subagent result from a
+//! durable MCP invocation", as adapted; that case is no longer present in eve's reference clone.
 
 // A harness driving a real server reads the wall clock for its own deadlines; the workspace lint
 // exists for workflow bodies, which this is not.

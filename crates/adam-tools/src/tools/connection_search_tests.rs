@@ -3,13 +3,15 @@
 //! eve drives `connectionSearch`'s `step.started` resolver against a fake `ConnectionRegistry`;
 //! adam drives [`resolve_connection_search_dynamic_tools`] against a fake
 //! [`ConnectionRegistryAccess`], the projection the framework tool sees. Three cases exercise the
-//! connection registry's own authorization completion rather than the tool, and are ported where
-//! adam implements it: "does not pass a parked callback to a newly resolved connection instance"
-//! (`adam-harness`'s `authorization.rs`, "resolved connection changed while sign-in was
-//! pending") and both "completes connection auth through the shared token cache" cases
-//! (`adam-connections`' `scoped_authorization.rs`). Here the tool's half of "does not complete an
-//! unrelated connection authorization" is checked: pending authorization is only completed for
-//! the targeted connection.
+//! connection registry's own authorization completion rather than the tool, and are ported
+//! against the real completion path in `adam-connections/tests/connection_search_authorization.rs`
+//! instead of this file's fake registry: "does not pass a parked callback to a newly resolved
+//! connection instance" (`adam-harness`'s `authorization.rs`, "resolved connection changed while
+//! sign-in was pending") and both "completes connection auth through the shared token cache"
+//! cases (`adam-connections`' `scoped_authorization.rs`, plus the `just_authorized` loop guard
+//! this branch added to [`execute_connection_search`]). Here the tool's half of "does not
+//! complete an unrelated connection authorization" is checked: pending authorization is only
+//! completed for the targeted connection.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -62,7 +64,7 @@ enum StartAuthorization {
 
 /// eve's `registry({ connections, loadTools })`.
 struct FakeRegistry {
-    connections: Vec<ConnectionSummary>,
+    connections: Mutex<Vec<ConnectionSummary>>,
     tools: BTreeMap<String, Tools>,
     start: StartAuthorization,
     executed_call_ids: Mutex<Vec<String>>,
@@ -80,7 +82,7 @@ impl FakeRegistry {
         start: StartAuthorization,
     ) -> Arc<Self> {
         Arc::new(FakeRegistry {
-            connections,
+            connections: Mutex::new(connections),
             tools: tools
                 .into_iter()
                 .map(|(name, tools)| (name.to_string(), tools))
@@ -90,17 +92,30 @@ impl FakeRegistry {
             completed: Mutex::new(Vec::new()),
         })
     }
+
+    /// Re-resolves `connection_name` to a newly instanced connection, simulating eve's mutable
+    /// `instanceId` closure variable + overridden `getConnections`.
+    fn set_instance_id(&self, connection_name: &str, instance_id: &str) {
+        let mut connections = self.connections.lock();
+        if let Some(connection) = connections
+            .iter_mut()
+            .find(|connection| connection.connection_name == connection_name)
+        {
+            connection.instance_id = Some(instance_id.to_string());
+        }
+    }
 }
 
 impl ConnectionRegistryAccess for FakeRegistry {
     fn connection_names(&self) -> Vec<String> {
         self.connections
+            .lock()
             .iter()
             .map(|connection| connection.connection_name.clone())
             .collect()
     }
     fn connections(&self) -> Vec<ConnectionSummary> {
-        self.connections.clone()
+        self.connections.lock().clone()
     }
     fn tool_metadata(
         &self,
@@ -134,6 +149,7 @@ impl ConnectionRegistryAccess for FakeRegistry {
     ) -> BoxFuture<'_, Option<Result<StartedAuthorization, ConnectionAuthError>>> {
         let instance_id = self
             .connections
+            .lock()
             .iter()
             .find(|connection| connection.connection_name == connection_name)
             .and_then(|connection| connection.instance_id.clone());
@@ -159,9 +175,9 @@ impl ConnectionRegistryAccess for FakeRegistry {
     fn complete_pending_authorization(
         &self,
         connection_name: &str,
-    ) -> BoxFuture<'_, Result<(), ConnectionAuthError>> {
+    ) -> BoxFuture<'_, Result<bool, ConnectionAuthError>> {
         self.completed.lock().push(connection_name.to_string());
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Ok(false) })
     }
 }
 
@@ -354,6 +370,54 @@ async fn uses_the_shared_resolver_and_public_tool_definitions() {
             .as_ref()
             .is_some_and(|callbacks| callbacks.execute.is_some())
     }));
+}
+
+/// eve: "keeps the connection identity in durable callback closures without separate call state".
+#[tokio::test]
+async fn keeps_the_connection_identity_in_durable_callback_closures_without_separate_call_state() {
+    let registry = FakeRegistry::new(
+        vec![connection("linear", Some("account-a"))],
+        vec![("linear", Tools::Loaded(vec![list_issues()]))],
+    );
+    let closure = scoped(context(registry.clone()), async {
+        let initial = resolve().await;
+        inline(&initial["connection_search"])(
+            json!({ "keywords": "list issues" }),
+            tool_context("search-call"),
+        )
+        .await
+        .unwrap();
+        let tools = resolve().await;
+        let closure = tools["linear__list_issues"]
+            .durable_callbacks
+            .as_ref()
+            .and_then(|callbacks| callbacks.execute.as_ref())
+            .expect("a durable execute callback")
+            .closure
+            .clone();
+        assert_eq!(closure["connectionName"], json!("linear"));
+        assert_eq!(closure["instanceId"], json!("account-a"));
+        closure
+    })
+    .await;
+
+    // The connection re-resolves to a new instance before the discovered tool is replayed.
+    registry.set_instance_id("linear", "account-b");
+
+    let outcome = scoped(
+        context(registry.clone()),
+        execute_discovered_connection_tool(&closure, json!({}), tool_context("call-1")),
+    )
+    .await;
+    let error = match outcome {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("expected the replay to fail"),
+    };
+    assert!(
+        error.contains("connection for this tool call changed or is unavailable"),
+        "{error}"
+    );
+    assert!(registry.executed_call_ids.lock().is_empty());
 }
 
 #[tokio::test]

@@ -340,6 +340,10 @@ mod tests {
             json!(null),
             json!({"action": "record", "recordInputs": "yes", "recordOutputs": true}),
             json!({"action": "unknown"}),
+            // Extra coverage beyond eve's triplet, kept from the earlier
+            // `reads_decisions_and_fails_closed`: a `record` with its flags absent (not just
+            // mistyped) also fails closed, as eve's `typeof ... === "boolean"` guard does.
+            json!({"action": "record"}),
         ] {
             assert_eq!(
                 read_instrumentation_decision(Some(&value)),

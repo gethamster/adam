@@ -1577,6 +1577,112 @@ fn a_setup_issue_paints_an_attention_line_until_it_resolves() {
     insta::assert_snapshot!(screen.transcript_snapshot());
 }
 
+/// A scratch directory with `.vercel/project.json`, so `path_exists` sees a real linked project
+/// (eve's `linkedAppRoot`, which uses `mkdtemp`).
+fn linked_app_root() -> std::path::PathBuf {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "adam-tui-boot-detect-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let vercel_dir = root.join(".vercel");
+    std::fs::create_dir_all(&vercel_dir).expect("create .vercel dir");
+    std::fs::write(vercel_dir.join("project.json"), "{}").expect("write project.json");
+    root
+}
+
+/// eve's `DISCONNECTED_GATEWAY_INFO`: a compiled gateway model whose endpoint reports
+/// disconnected.
+fn disconnected_gateway_info() -> adam_tui::setup_issues::AgentModelSnapshot {
+    use adam_tui::setup_issues::{
+        AgentModelSnapshot, GatewayCredential, ModelEndpoint, ModelRouting,
+    };
+
+    AgentModelSnapshot {
+        model_id: Some("openai/gpt-5.5".to_string()),
+        routing: ModelRouting::Gateway,
+        endpoint: Some(ModelEndpoint::Gateway {
+            connected: false,
+            credential: GatewayCredential::ApiKey,
+        }),
+    }
+}
+
+/// "stays quiet when a compiled gateway model has a credential present"
+#[tokio::test]
+async fn stays_quiet_when_a_compiled_gateway_model_has_a_credential_present() {
+    use adam_tui::env::MapEnv;
+    use adam_tui::setup_issues::{
+        BootDetectionContext, default_boot_detections, detect_setup_issues,
+    };
+
+    let app_root = linked_app_root();
+    let info = disconnected_gateway_info();
+    let env = MapEnv::empty().with("AI_GATEWAY_API_KEY", "k");
+    let exists = |path: &std::path::Path| path.exists();
+    let context = BootDetectionContext {
+        app_root: app_root.clone(),
+        env: &env,
+        info: Some(&info),
+        path_exists: &exists,
+    };
+    let issues = detect_setup_issues(&default_boot_detections(), &context).await;
+    let _ = std::fs::remove_dir_all(&app_root);
+    assert_eq!(issues, Vec::new());
+}
+
+/// "defers model diagnosis when runtime info is unavailable"
+#[tokio::test]
+async fn defers_model_diagnosis_when_runtime_info_is_unavailable() {
+    use adam_tui::env::MapEnv;
+    use adam_tui::setup_issues::{
+        BootDetectionContext, default_boot_detections, detect_setup_issues,
+    };
+
+    let app_root = linked_app_root();
+    let env = MapEnv::empty();
+    let exists = |path: &std::path::Path| path.exists();
+    let context = BootDetectionContext {
+        app_root: app_root.clone(),
+        env: &env,
+        info: None,
+        path_exists: &exists,
+    };
+    let issues = detect_setup_issues(&default_boot_detections(), &context).await;
+    let _ = std::fs::remove_dir_all(&app_root);
+    assert_eq!(issues, Vec::new());
+}
+
+/// "diagnoses a linked project with disconnected model access"
+#[tokio::test]
+async fn diagnoses_a_linked_project_with_disconnected_model_access() {
+    use adam_tui::env::MapEnv;
+    use adam_tui::setup_issues::{
+        BootDetectionContext, SetupIssue, default_boot_detections, detect_setup_issues,
+    };
+
+    let app_root = linked_app_root();
+    let info = disconnected_gateway_info();
+    let env = MapEnv::empty();
+    let exists = |path: &std::path::Path| path.exists();
+    let context = BootDetectionContext {
+        app_root: app_root.clone(),
+        env: &env,
+        info: Some(&info),
+        path_exists: &exists,
+    };
+    let issues = detect_setup_issues(&default_boot_detections(), &context).await;
+    let _ = std::fs::remove_dir_all(&app_root);
+    assert_eq!(
+        issues,
+        vec![SetupIssue::attention(
+            "AI Gateway credentials missing",
+            "/login"
+        )]
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Prompt behaviour shared across the scripts.
 // ---------------------------------------------------------------------------------------------

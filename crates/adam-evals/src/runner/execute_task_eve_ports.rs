@@ -131,6 +131,7 @@ async fn run(
         on_session_start: None,
         target,
         timeout_ms,
+        shared_context: None,
     })
     .await
 }

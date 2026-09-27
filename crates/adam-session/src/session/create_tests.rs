@@ -215,6 +215,7 @@ fn renders_canonical_symbolic_paths_for_static_skills() {
             available_skills: vec![AvailableSkillDescription {
                 description: "Research topics.".into(),
                 name: "research".into(),
+                has_files: None,
             }],
             ..test_turn_agent()
         },

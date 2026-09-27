@@ -23,6 +23,7 @@ use adam_channel::adapter::ChannelAdapter;
 use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
 use adam_compiler::source_graph::ProgrammaticAgentModule;
 use adam_definitions::Export;
+use adam_definitions::approval::Approval;
 use adam_definitions::connection::{
     ConnectionAuthError, ConnectionPrincipal, InteractiveAuthorizationDefinition,
     StartedAuthorization, TokenResult, ToolAuthOptions, define_interactive_authorization,
@@ -1026,7 +1027,21 @@ async fn notifies_each_delegated_conversation_turn_and_remains_available_via_age
 
 #[tokio::test(flavor = "multi_thread")]
 async fn forwards_continued_turn_hitl_through_the_rebound_caller() {
-    let runtime = TestRuntime::start(TestApp::named("workflow-entry-delegated-hitl-rebind")).await;
+    // eve authors an always-approval `approve_change` tool: `ask_question` is not a framework
+    // default, so the HITL request comes from the approval gate.
+    let mut approve_change = ToolDefinition::new(
+        "Apply a change after the user approves it.",
+        serde_json::Map::new(),
+        Arc::new(|_input, _ctx| {
+            Box::pin(async { Ok(ToolOutcome::Value(json!({ "applied": true }))) })
+        }),
+    );
+    approve_change.approval = Some(Approval::always());
+    let runtime = TestRuntime::start(
+        TestApp::named("workflow-entry-delegated-hitl-rebind")
+            .with_tool("approve_change", approve_change),
+    )
+    .await;
     let first_caller_token = "subagent:parent-session:call-1";
     let mut child = runtime
         .create_session(delegated_child_input(
@@ -1045,7 +1060,7 @@ async fn forwards_continued_turn_hitl_through_the_rebound_caller() {
             follow_up_command(
                 "call-2",
                 &session_inbox_hook_token(&session_command_hook_token(&child.session_id)),
-                "Use the ask_question tool exactly once to ask for a color.",
+                "Use the approve_change tool exactly once.",
             ),
         )
         .await

@@ -118,6 +118,7 @@ pub fn create_resolved_runtime_turn_agent(
             .map(|skill| AvailableSkillDescription {
                 description: skill.description.clone(),
                 name: skill.name.clone(),
+                has_files: None,
             })
             .collect(),
         id,

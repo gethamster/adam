@@ -23,6 +23,7 @@ expression: text
         "sourceId": "hooks/stop-sandbox.ts"
       }
     ],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {
@@ -73,11 +74,6 @@ expression: text
       },
       {
         "sourceKind": "module",
-        "logicalPath": "tools/network-probe.ts",
-        "sourceId": "tools/network-probe.ts"
-      },
-      {
-        "sourceKind": "module",
         "logicalPath": "tools/run_python.ts",
         "sourceId": "tools/run_python.ts"
       }
@@ -85,11 +81,11 @@ expression: text
     "version": 15,
     "subagents": [
       {
-        "entryPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/shared-sandbox",
-        "logicalPath": "subagents/shared-sandbox",
+        "entryPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/custom-provider",
+        "logicalPath": "subagents/custom-provider",
         "manifest": {
-          "agentId": "shared-sandbox",
-          "agentRoot": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/shared-sandbox",
+          "agentId": "custom-provider",
+          "agentRoot": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/custom-provider",
           "appRoot": "<eve>/e2e/fixtures/agent-tools-sandbox",
           "channels": [],
           "connections": [],
@@ -100,6 +96,103 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": {
+            "sourceKind": "module",
+            "logicalPath": "sandbox.ts",
+            "sourceId": "sandbox.ts"
+          },
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/verify-provider-session.ts",
+              "sourceId": "tools/verify-provider-session.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/custom-provider",
+        "sourceId": "subagents/custom-provider",
+        "subagentId": "custom-provider"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/deny-all",
+        "logicalPath": "subagents/deny-all",
+        "manifest": {
+          "agentId": "deny-all",
+          "agentRoot": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/deny-all",
+          "appRoot": "<eve>/e2e/fixtures/agent-tools-sandbox",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "instrumentation": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": {
+            "sourceKind": "module",
+            "logicalPath": "sandbox.ts",
+            "sourceId": "sandbox.ts"
+          },
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/verify-typed-sandbox.ts",
+              "sourceId": "tools/verify-typed-sandbox.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/deny-all",
+        "sourceId": "subagents/deny-all",
+        "subagentId": "deny-all"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/parent-sandbox",
+        "logicalPath": "subagents/parent-sandbox",
+        "manifest": {
+          "agentId": "parent-sandbox",
+          "agentRoot": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/parent-sandbox",
+          "appRoot": "<eve>/e2e/fixtures/agent-tools-sandbox",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [],
           "lib": [],
@@ -121,9 +214,9 @@ expression: text
             "sourceId": "agent.ts"
           }
         },
-        "rootPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/shared-sandbox",
-        "sourceId": "subagents/shared-sandbox",
-        "subagentId": "shared-sandbox"
+        "rootPath": "<eve>/e2e/fixtures/agent-tools-sandbox/agent/subagents/parent-sandbox",
+        "sourceId": "subagents/parent-sandbox",
+        "subagentId": "parent-sandbox"
       }
     ],
     "configModule": {

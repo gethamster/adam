@@ -16,7 +16,14 @@ expression: text
     },
     "extensions": [],
     "resolvedExtensions": [],
-    "hooks": [],
+    "hooks": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "hooks/input-audit.ts",
+        "sourceId": "hooks/input-audit.ts"
+      }
+    ],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {
@@ -40,10 +47,59 @@ expression: text
         "sourceKind": "module",
         "logicalPath": "tools/collision-gate.ts",
         "sourceId": "tools/collision-gate.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/read_input_hooks.ts",
+        "sourceId": "tools/read_input_hooks.ts"
       }
     ],
     "version": 15,
     "subagents": [
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/approval-child",
+        "logicalPath": "subagents/approval-child",
+        "manifest": {
+          "agentId": "approval-child",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/approval-child",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents-hitl",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "instrumentation": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/ask_question.ts",
+              "sourceId": "tools/ask_question.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/approval-child",
+        "sourceId": "subagents/approval-child",
+        "subagentId": "approval-child"
+      },
       {
         "entryPath": "<eve>/e2e/fixtures/agent-subagents-hitl/agent/subagents/collision-child",
         "logicalPath": "subagents/collision-child",
@@ -60,6 +116,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -107,6 +164,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {

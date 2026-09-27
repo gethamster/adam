@@ -57,7 +57,7 @@ mod tests {
     //! the durable chunk — there is no separate low-level "publish only" entry point the way eve's
     //! `createSessionEventSink(...).emit()` bypasses `emitSubagentEventStep`'s own hook wiring, so
     //! "the event sink publishes $type without preparing hook or model context" has no adam
-    //! counterpart; it is cited as adapted in `docs/TEST-PARITY.md`. "fails hook context setup
+    //! counterpart; it is cited as eve-only in `docs/TEST-PARITY.md`. "fails hook context setup
     //! before publishing so a retry cannot duplicate the event" is a checkpoint-version guard that
     //! in adam lives one layer up, in `apply_agent_settled`
     //! (`adam-subagents/src/runtime.rs`) — already ported as the corrupted-checkpoint case at the

@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use adam_runs::auth::{Grant, JwksAuthorizer};
-use adam_runs::http::{ActionPolicy, SignalsProjectToken};
+use adam_runs::http::{ActionPolicy, ProjectRepository, SignalsProjectToken};
 use adam_runs::reconcile::{PreviewReconciler, ReleasesClient};
 use adam_runs::{HordeClient, RunApi, RunStore, router};
 use base64::Engine as _;
@@ -37,6 +37,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         return Err("ADAM_RUNS_ACCEPTANCE_HMAC_KEY must decode to 32 bytes".into());
     }
     let mut api = RunApi::new(store.clone(), authorizer.clone()).with_acceptance_key(signing_key);
+    if let Ok(repositories) = env::var("ADAM_RUNS_PROJECT_REPOSITORIES_JSON") {
+        let repositories: Vec<ProjectRepository> = serde_json::from_str(&repositories)?;
+        api = api.with_project_repositories(repositories)?;
+    }
     if let Ok(token) = env::var("ADAM_RUNS_AGENT_TOKEN") {
         if token.len() < 32 {
             return Err("ADAM_RUNS_AGENT_TOKEN must be at least 32 bytes".into());

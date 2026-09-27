@@ -18,6 +18,11 @@ expression: text
         "sourceKind": "module",
         "logicalPath": "channels/scheduled-remote-sink.ts",
         "sourceId": "channels/scheduled-remote-sink.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/verification.ts",
+        "sourceId": "channels/verification.ts"
       }
     ],
     "connections": [],
@@ -28,6 +33,7 @@ expression: text
     "extensions": [],
     "resolvedExtensions": [],
     "hooks": [],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {
@@ -40,7 +46,13 @@ expression: text
         "sourceId": "instructions.md"
       }
     ],
-    "lib": [],
+    "lib": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "lib/verification-gate.ts",
+        "sourceId": "lib/verification-gate.ts"
+      }
+    ],
     "kind": "eve-agent-discovery-manifest",
     "sandbox": null,
     "sandboxWorkspaces": [],
@@ -97,6 +109,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -144,6 +157,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -191,6 +205,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -238,6 +253,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -276,6 +292,89 @@ expression: text
         "subagentId": "limited-worker"
       },
       {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/local-detector",
+        "logicalPath": "subagents/local-detector",
+        "manifest": {
+          "agentId": "local-detector",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/local-detector",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "instrumentation": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [],
+          "version": 15,
+          "subagents": [
+            {
+              "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/local-detector/subagents/verification-worker",
+              "logicalPath": "subagents/verification-worker",
+              "manifest": {
+                "agentId": "verification-worker",
+                "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/local-detector/subagents/verification-worker",
+                "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+                "channels": [],
+                "connections": [],
+                "diagnosticsSummary": {
+                  "errors": 0,
+                  "warnings": 0
+                },
+                "extensions": [],
+                "resolvedExtensions": [],
+                "hooks": [],
+                "instrumentation": [],
+                "memories": [],
+                "instructions": [],
+                "lib": [],
+                "kind": "eve-agent-discovery-manifest",
+                "sandbox": null,
+                "sandboxWorkspaces": [],
+                "schedules": [],
+                "skills": [],
+                "tools": [
+                  {
+                    "sourceKind": "module",
+                    "logicalPath": "tools/verification_gate.ts",
+                    "sourceId": "tools/verification_gate.ts"
+                  }
+                ],
+                "version": 15,
+                "subagents": [],
+                "configModule": {
+                  "sourceKind": "module",
+                  "logicalPath": "agent.ts",
+                  "sourceId": "agent.ts"
+                }
+              },
+              "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/local-detector/subagents/verification-worker",
+              "sourceId": "subagents/verification-worker",
+              "subagentId": "verification-worker"
+            }
+          ],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/local-detector",
+        "sourceId": "subagents/local-detector",
+        "subagentId": "local-detector"
+      },
+      {
         "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/omitted-marker",
         "logicalPath": "subagents/omitted-marker",
         "manifest": {
@@ -291,6 +390,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [],
           "lib": [],
@@ -328,6 +428,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [],
           "lib": [],
@@ -365,6 +466,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -412,6 +514,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -459,6 +562,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -506,6 +610,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -553,6 +658,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [
             {
@@ -583,6 +689,50 @@ expression: text
         "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/tool-hidden",
         "sourceId": "subagents/tool-hidden",
         "subagentId": "tool-hidden"
+      },
+      {
+        "entryPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/verification-worker",
+        "logicalPath": "subagents/verification-worker",
+        "manifest": {
+          "agentId": "verification-worker",
+          "agentRoot": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/verification-worker",
+          "appRoot": "<eve>/e2e/fixtures/agent-subagents",
+          "channels": [],
+          "connections": [],
+          "diagnosticsSummary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "extensions": [],
+          "resolvedExtensions": [],
+          "hooks": [],
+          "instrumentation": [],
+          "memories": [],
+          "instructions": [],
+          "lib": [],
+          "kind": "eve-agent-discovery-manifest",
+          "sandbox": null,
+          "sandboxWorkspaces": [],
+          "schedules": [],
+          "skills": [],
+          "tools": [
+            {
+              "sourceKind": "module",
+              "logicalPath": "tools/verification_gate.ts",
+              "sourceId": "tools/verification_gate.ts"
+            }
+          ],
+          "version": 15,
+          "subagents": [],
+          "configModule": {
+            "sourceKind": "module",
+            "logicalPath": "agent.ts",
+            "sourceId": "agent.ts"
+          }
+        },
+        "rootPath": "<eve>/e2e/fixtures/agent-subagents/agent/subagents/verification-worker",
+        "sourceId": "subagents/verification-worker",
+        "subagentId": "verification-worker"
       }
     ],
     "configModule": {
