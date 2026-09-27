@@ -3,7 +3,7 @@
 Generated from the per-file map in [TEST-PARITY.md](TEST-PARITY.md) by `cargo xtask parity-summary`.
 Do not edit or commit this file from a PR: the `parity-summary` workflow regenerates it after every push to `main`.
 
-9572 of 9647 eve cases determined (99.2%): 7952 ported, 1620 eve-only, 75 undecided.
+9590 of 9656 eve cases determined (99.3%): 7969 ported, 1621 eve-only, 66 undecided.
 
 | Area | eve test files | complete | ported | partial | missing | adapted | eve cases | cases matched | eve-only | undecided |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -13,7 +13,7 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/ai | 2 | 1 | 0 | 0 | 0 | 1 | 7 | 5 | 2 | 0 |
 | eve/approval | 1 | 1 | 0 | 0 | 0 | 0 | 3 | 3 | 0 | 0 |
 | eve/channel | 14 | 14 | 0 | 0 | 0 | 0 | 117 | 111 | 6 | 0 |
-| eve/cli | 101 | 91 | 3 | 2 | 0 | 5 | 1362 | 1239 | 93 | 30 |
+| eve/cli | 101 | 94 | 2 | 0 | 0 | 5 | 1371 | 1256 | 94 | 21 |
 | eve/client | 18 | 18 | 0 | 0 | 0 | 0 | 201 | 198 | 3 | 0 |
 | eve/compiler | 16 | 15 | 0 | 0 | 0 | 1 | 118 | 107 | 11 | 0 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 0 | 13 | 10 | 3 | 0 |
@@ -42,4 +42,4 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/tools | 12 | 10 | 0 | 0 | 0 | 2 | 60 | 34 | 26 | 0 |
 | eve/tracing | 26 | 22 | 0 | 0 | 0 | 4 | 250 | 207 | 43 | 0 |
 | eve/vue | 1 | 0 | 0 | 0 | 0 | 1 | 12 | 0 | 12 | 0 |
-| **all** | 1058 | 846 | 7 | 8 | 3 | 194 | 9647 | 7952 | 1620 | 75 |
+| **all** | 1058 | 849 | 6 | 6 | 3 | 194 | 9656 | 7969 | 1621 | 66 |
