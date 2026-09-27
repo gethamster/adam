@@ -25,3 +25,7 @@ adam-build.workspace = true
 
 [dev-dependencies]
 axum = "0.8"
+adam-compiler.workspace = true
+adam-context.workspace = true
+adam-harness.workspace = true
+tempfile.workspace = true

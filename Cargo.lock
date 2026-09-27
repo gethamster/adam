@@ -3411,6 +3411,9 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-compiler",
+ "adam-context",
+ "adam-harness",
  "adam-protocol",
  "adam-runs",
  "adam-web",
@@ -3421,6 +3424,7 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "url",
 ]
