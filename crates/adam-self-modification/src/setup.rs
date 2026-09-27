@@ -12,8 +12,21 @@
 //! (`findOrCreateConnector`/`attachConnector`, `captureVercel`) has no adam counterpart and is
 //! deliberately absent; [`connector_name`] is kept because the name is also the natural binding
 //! name for any future credential broker.
+//!
+//! `self-modification/setup.test.ts` has 3 titles with no adam equivalent, by the design above:
+//! - "adapts Connect tokens to checkout and publish credential requests" — exercises Vercel
+//!   Connect's capability-scoped GitHub App token exchange (different OAuth scopes for checkout
+//!   vs. publish); adam's PAT model (`CredentialsValue::pat`) supplies one static credential with
+//!   no per-capability scope negotiation.
+//! - "preserves Connect setup guidance when the generated provider fails" — asserts Connect's
+//!   "install and attach the configured GitHub connector" error text; there is no connector to
+//!   attach in adam's PAT model.
+//! - "finds a connector on a later Vercel list page" — tests `findOrCreateConnector`'s pagination
+//!   through `vercel connect list --next <cursor>`; that connector management is absent here, as
+//!   above.
 
 use adam_definitions::BoxFuture;
+use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use sha2::{Digest, Sha256};
 
 use crate::git_workspace::SELF_MODIFICATION_CONFIG_PATH;
@@ -76,6 +89,24 @@ pub fn self_modification_config_path() -> &'static str {
     SELF_MODIFICATION_CONFIG_PATH
 }
 
+/// Whether an HTTP-channel principal is authorized for this deployment. Adapts eve's
+/// `authorize`'s OIDC-issuer / `VERCEL_PROJECT_ID` check (`self-modification/setup.test.ts`,
+/// "checks the generated policy's issuer %s") to adam's self-hosted binding: the deployment's own
+/// id, carried by an `oidc` principal's `deployment_id` attribute, in place of Vercel's project id.
+/// The generated mount's `http_case` calls this directly rather than inlining the check, since
+/// `AuthAttributeValue` has no string accessor to inline against.
+pub fn http_channel_authorized(
+    deployment_id: &str,
+    principal: Option<&SessionAuthContext>,
+) -> bool {
+    !deployment_id.is_empty()
+        && principal.is_some_and(|principal| {
+            principal.authenticator == "oidc"
+                && principal.attributes.get("deployment_id")
+                    == Some(&AuthAttributeValue::One(deployment_id.to_string()))
+        })
+}
+
 /// A stable, repository-specific credential-binding name.
 pub fn connector_name(owner: &str, repo: &str) -> String {
     format!("selfmod-{owner}-{repo}")
@@ -120,14 +151,19 @@ pub fn render_self_modification_config(values: Option<&SelfModificationSetupValu
         String::new()
     };
     let http_case = if values.deployment_http_authorization {
-        "                Some(\"http\") => {\n                    let deployment = std::env::var(\"ADAM_DEPLOYMENT_ID\").unwrap_or_default();\n                    !deployment.is_empty()\n                        && context.principal.as_ref().is_some_and(|principal| {\n                            principal.authenticator == \"oidc\"\n                                && principal.attributes.get(\"deployment_id\").and_then(|value| value.as_str())\n                                    == Some(deployment.as_str())\n                        })\n                }\n"
+        "                Some(\"http\") => {\n                    let deployment = std::env::var(\"ADAM_DEPLOYMENT_ID\").unwrap_or_default();\n                    http_channel_authorized(&deployment, context.principal.as_ref())\n                }\n"
             .to_string()
     } else {
         String::new()
     };
+    let setup_import = if values.deployment_http_authorization {
+        "use adam_self_modification::setup::http_channel_authorized;\n"
+    } else {
+        ""
+    };
 
     let body = format!(
-        "use std::sync::Arc;\n\nuse adam_self_modification::config::{{CredentialsValue, DeployedSelfModificationConfig, SelfModificationAuthorizationContext, SelfModificationConfig}};\nuse adam_self_modification::self_modification;\n\npub fn extension() -> adam::MountedExtension {{\n    self_modification(SelfModificationConfig {{\n        deployed: Some(DeployedSelfModificationConfig::new(\n            {repository},\n            {directory},\n            {branch},\n            Arc::new(|context: SelfModificationAuthorizationContext| {{\n                Box::pin(async move {{\n                    Ok(match context.channel.kind.as_deref() {{\n{http_case}{channel_cases}                        // Add another branch when you add a trusted channel.\n                        _ => false,\n                    }})\n                }})\n            }}),\n            // The deployment environment supplies ADAM_SELF_MODIFICATION_GITHUB_TOKEN; the\n            // sandbox never sees it.\n            CredentialsValue::pat(),\n        )),\n        ..Default::default()\n    }})\n}}\n",
+        "use std::sync::Arc;\n\nuse adam_self_modification::config::{{CredentialsValue, DeployedSelfModificationConfig, SelfModificationAuthorizationContext, SelfModificationConfig}};\nuse adam_self_modification::self_modification;\n{setup_import}\npub fn extension() -> adam::MountedExtension {{\n    self_modification(SelfModificationConfig {{\n        deployed: Some(DeployedSelfModificationConfig::new(\n            {repository},\n            {directory},\n            {branch},\n            Arc::new(|context: SelfModificationAuthorizationContext| {{\n                Box::pin(async move {{\n                    Ok(match context.channel.kind.as_deref() {{\n{http_case}{channel_cases}                        // Add another branch when you add a trusted channel.\n                        _ => false,\n                    }})\n                }})\n            }}),\n            // The deployment environment supplies ADAM_SELF_MODIFICATION_GITHUB_TOKEN; the\n            // sandbox never sees it.\n            CredentialsValue::pat(),\n        )),\n        ..Default::default()\n    }})\n}}\n",
         repository = quote(&values.repository),
         directory = quote(&values.directory),
         branch = quote(&values.branch),
@@ -255,6 +291,8 @@ fn quote(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     fn values() -> SelfModificationSetupValues {
@@ -300,12 +338,59 @@ mod tests {
         assert!(source.contains("\"release/production\""), "{source}");
         assert!(source.contains("CredentialsValue::pat()"), "{source}");
         assert!(source.contains("Some(\"channel:slack\")"), "{source}");
+        assert!(
+            source.contains("use adam_self_modification::setup::http_channel_authorized;"),
+            "{source}"
+        );
+        assert!(
+            source.contains("http_channel_authorized(&deployment, context.principal.as_ref())"),
+            "{source}"
+        );
         // The `adam` channel is the framework's own and is never authorized here.
         assert!(!source.contains("channel:adam"), "{source}");
         assert_eq!(
             classify_self_modification_config(Some(&source)),
             SelfModificationConfigClass::Generated
         );
+    }
+
+    /// Ports `self-modification/setup.test.ts`'s "checks the generated policy's issuer %s": eve's
+    /// generated `authorize` validates an OIDC principal's `issuer` against
+    /// `https://oidc.vercel.com(/...)` plus a `VERCEL_PROJECT_ID` match; adam's adaptation (no
+    /// Vercel project to bind to) checks `ADAM_DEPLOYMENT_ID` against a `deployment_id` principal
+    /// attribute instead. This exercises `http_channel_authorized`, which the generated `http_case`
+    /// template calls, against eve's equivalent boundary cases.
+    #[test]
+    fn checks_the_generated_policys_issuer() {
+        let principal = |authenticator: &str, deployment_id: &str| SessionAuthContext {
+            attributes: BTreeMap::from([(
+                "deployment_id".to_string(),
+                AuthAttributeValue::One(deployment_id.to_string()),
+            )]),
+            authenticator: authenticator.to_string(),
+            issuer: None,
+            principal_id: "caller".to_string(),
+            principal_type: "service".to_string(),
+            subject: None,
+        };
+
+        assert!(http_channel_authorized(
+            "dpl_123",
+            Some(&principal("oidc", "dpl_123"))
+        ));
+        assert!(!http_channel_authorized(
+            "dpl_123",
+            Some(&principal("oidc", "dpl_other"))
+        ));
+        assert!(!http_channel_authorized(
+            "dpl_123",
+            Some(&principal("jwt-hmac", "dpl_123"))
+        ));
+        assert!(!http_channel_authorized("dpl_123", None));
+        assert!(!http_channel_authorized(
+            "",
+            Some(&principal("oidc", "dpl_123"))
+        ));
     }
 
     #[test]

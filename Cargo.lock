@@ -1483,6 +1483,7 @@ dependencies = [
  "adam-oauth",
  "adam-protocol",
  "adam-registry",
+ "adam-self-modification",
  "async-trait",
  "base64 0.22.1",
  "chrono",

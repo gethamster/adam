@@ -553,6 +553,16 @@ fn truncate_snippet(value: &str, max_length: usize) -> String {
     )
 }
 
+// eve `harness/model-call-error.test.ts`, `describe("normalizeModelStreamError")`, is eve-only
+// with no port here:
+// - "retains a plain provider payload for classification"
+// - "returns Error instances unchanged"
+// `normalizeModelStreamError` is a `toError`-style coercion of an `unknown` stream payload that
+// may or may not already be a JS `Error`, with identity preserved when it already is one. adam's
+// equivalent boundary, `impl From<ModelError> for HarnessError` (`error.rs`), is a total,
+// compile-time-enforced conversion: `HarnessStreamPart::Error` always carries an already-built
+// `HarnessError` by the time this module sees it, so there is no "maybe raw, maybe already
+// normalized" case for a coercion helper to handle or for identity-preservation to be tested.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,6 +669,13 @@ mod tests {
         })
     }
 
+    // eve `harness/model-call-error.test.ts`: "matches a prototype-stripped plain-object shape"
+    // is eve-only. That case checks that a raw JS object literal (never an `Error` instance, so
+    // it has no `Error.prototype` to strip) still matches by `name` after `toError`'s
+    // structured-clone coercion. adam's `HarnessError::Shape` is already the single, uniform
+    // representation for every boundary-crossing failure regardless of the original JS value's
+    // prototype, so `matches_the_ai_sdk_error_by_name` below (built from `ErrorShape` alone, with
+    // no class/prototype involved) already exercises the same shape this case checks.
     mod is_no_output_generated_error {
         use super::*;
 

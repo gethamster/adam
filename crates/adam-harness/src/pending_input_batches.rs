@@ -463,8 +463,16 @@ mod tests {
             ..Default::default()
         };
 
-        let error = resolve_pending_input(false, None, None, &persisted, Some(&step_input))
-            .expect_err("duplicate ids are refused");
+        let error = resolve_pending_input(
+            false,
+            None,
+            None,
+            None,
+            false,
+            &persisted,
+            Some(&step_input),
+        )
+        .expect_err("duplicate ids are refused");
 
         assert_eq!(error.to_string(), DUPLICATE_ID_ERROR);
     }
@@ -498,7 +506,7 @@ mod tests {
         );
         let persisted = session(Some(state));
 
-        let error = resolve_pending_input(false, None, None, &persisted, None)
+        let error = resolve_pending_input(false, None, None, None, false, &persisted, None)
             .expect_err("an unknown kind is refused");
 
         assert_eq!(

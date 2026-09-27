@@ -145,18 +145,27 @@ mod tests {
         let arrived = Arc::new(Barrier::new(3)); // both workers, plus this test thread
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let release_rx = Arc::new(Mutex::new(release_rx));
+        let (failing_tx, failing_rx) = mpsc::channel::<()>();
+        let failing_tx = Arc::new(Mutex::new(failing_tx));
         let values = Arc::new(vec![0i32, 1, 2]);
 
         let handle = {
             let started = Arc::clone(&started);
             let arrived = Arc::clone(&arrived);
             let release_rx = Arc::clone(&release_rx);
+            let failing_tx = Arc::clone(&failing_tx);
             let values = Arc::clone(&values);
             std::thread::spawn(move || {
                 map_concurrent(&values, 2, |value, _index| {
                     started.lock().unwrap().push(*value);
+                    // Only the first two values rendezvous; a third that slipped through must not
+                    // block on a barrier generation nobody else will join (that hung CI).
+                    if *value == 2 {
+                        return Ok(*value);
+                    }
                     arrived.wait();
                     if *value == 0 {
+                        failing_tx.lock().unwrap().send(()).unwrap();
                         return Err("failed");
                     }
                     release_rx.lock().unwrap().recv().unwrap();
@@ -171,6 +180,11 @@ mod tests {
         seen.sort_unstable();
         assert_eq!(seen, vec![0, 1]);
 
+        // eve settles the rejection before the other operation resolves (one JS event loop); with
+        // real threads, wait until index 0 is returning its error, then give the pool a moment to
+        // record it before releasing index 1.
+        failing_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
         release_tx.send(()).unwrap();
         let result = handle.join().unwrap();
         assert!(matches!(
