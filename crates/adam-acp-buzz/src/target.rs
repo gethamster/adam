@@ -107,6 +107,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// eve `eve-target.test.ts`: "reads local CLI information"
+    /// (`parseEveTargetInfo({ appRoot, model })`).
     #[test]
     fn reads_local_cli_information() {
         let raw = json!({

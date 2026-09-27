@@ -61,10 +61,17 @@ enum PendingInputRoute<'a> {
 /// Resolves pending input at the start of a harness step. Session-limit prompts own resolution
 /// while open; approval batches preserve the tail-message requirement; question-only batches
 /// retain dismiss-and-continue behavior.
+///
+/// An internal tool-loop step (`internal_step`) must not be parked by input emitted by an older
+/// turn (`active_turn_id` names the turn currently advancing); the current turn can still park
+/// on its own HITL request, and session-limit prompts remain a harness gate regardless of the
+/// turn that created them.
 pub fn resolve_pending_input(
     defer_messages_while_approvals_pending: bool,
     history: Option<&[ModelMessage]>,
     resolve_approval_key: Option<ResolveApprovalKeyFn<'_>>,
+    active_turn_id: Option<&str>,
+    internal_step: bool,
     session: &HarnessSession,
     step_input: Option<&StepInput>,
 ) -> HarnessResult<ResolvePendingInputResult> {
@@ -101,6 +108,25 @@ pub fn resolve_pending_input(
             .and_then(|r| r.input.input_responses.as_deref())
             .unwrap_or(&[]),
     );
+
+    if internal_step
+        && can_continue_past_historical_input(active_turn_id, &batches, &responses, &route)
+        && resolved_step_input
+            .as_ref()
+            .is_none_or(|r| r.input.message.is_none())
+    {
+        let next_session = match &resolved_step_input {
+            None => session.clone(),
+            Some(resolved) => {
+                queue_deferred_step_input(session, &compact_step_input(Some(resolved)).input)
+            }
+        };
+        return Ok(ResolvePendingInputResult::simple(
+            ResolutionOutcome::Continue,
+            base_history,
+            next_session,
+        ));
+    }
 
     if let PendingInputRoute::Approval {
         approval_batches, ..
@@ -167,6 +193,32 @@ pub fn resolve_pending_input(
         ),
         PendingInputRoute::Question => Ok(resolve_question_only_input_batches(resolver_input)),
     }
+}
+
+/// An internal tool-loop step must not be parked by input emitted by an older turn. The current
+/// turn can still park on its own HITL request; session-limit prompts remain a harness gate
+/// regardless of the turn that created them.
+fn can_continue_past_historical_input(
+    active_turn_id: Option<&str>,
+    batches: &[PendingInputBatch],
+    responses: &[InputResponse],
+    route: &PendingInputRoute<'_>,
+) -> bool {
+    let Some(active_turn_id) = active_turn_id else {
+        return false;
+    };
+    if matches!(route, PendingInputRoute::SessionLimit(_)) {
+        return false;
+    }
+    if !responses.is_empty() && has_answered_approval_batch(batches, responses) {
+        return false;
+    }
+    batches.iter().all(|batch| {
+        batch
+            .event
+            .as_ref()
+            .is_some_and(|event| event.turn_id != active_turn_id)
+    })
 }
 
 fn route_pending_input(batches: &[PendingInputBatch]) -> HarnessResult<PendingInputRoute<'_>> {
@@ -256,9 +308,10 @@ fn resolve_text_message_input(
 mod tests {
     //! Port of `harness/input-requests.test.ts`.
     //!
-    //! `createRuntimeToolCallActionFromToolCall` is covered where it lives
-    //! (`tool_call_action.rs`), and eve's "approval survives the authorization park" test drives
-    //! `buildToolSet`/`buildToolApproval` in `tools.rs`, so neither is ported here.
+    //! `createRuntimeToolCallActionFromToolCall` is covered where it lives (`tool_call_action.rs`);
+    //! eve's "approval survives the authorization park so an auth+approval tool is not approved
+    //! twice" is ported as `tools::tests::approval_survives_the_authorization_park_so_an_auth_and_approval_tool_is_not_approved_twice`,
+    //! since it drives `build_tool_set`/`resolve_tool_approval` in `tools.rs`.
 
     use super::*;
     use crate::hitl::approval_input_requests::get_approved_tools;
@@ -467,7 +520,8 @@ mod tests {
         session: &HarnessSession,
         step_input: Option<&StepInput>,
     ) -> crate::hitl::pending_input_resolution::ResolvePendingInputResult {
-        resolve_pending_input(false, None, None, session, step_input).expect("resolves")
+        resolve_pending_input(false, None, None, None, false, session, step_input)
+            .expect("resolves")
     }
 
     fn resolve_with_key(
@@ -475,7 +529,23 @@ mod tests {
         step_input: Option<&StepInput>,
         resolve_approval_key: ResolveApprovalKeyFn<'_>,
     ) -> crate::hitl::pending_input_resolution::ResolvePendingInputResult {
-        resolve_pending_input(false, None, Some(resolve_approval_key), session, step_input)
+        resolve_pending_input(
+            false,
+            None,
+            Some(resolve_approval_key),
+            None,
+            false,
+            session,
+            step_input,
+        )
+        .expect("resolves")
+    }
+
+    fn resolve_internal_step(
+        session: &HarnessSession,
+        active_turn_id: &str,
+    ) -> crate::hitl::pending_input_resolution::ResolvePendingInputResult {
+        resolve_pending_input(false, None, None, Some(active_turn_id), true, session, None)
             .expect("resolves")
     }
 
@@ -1321,6 +1391,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn continues_an_internal_step_past_hitl_emitted_by_an_older_turn() {
+        let session = append(
+            &create_harness_session(),
+            Some(PendingInputBatchEvent {
+                sequence: 5,
+                step_index: 1,
+                turn_id: "turn_0".into(),
+            }),
+            vec![bash_approval("approval-1", "call-1", "pwd")],
+            vec![batch_output("call-1", "bash")],
+        );
+
+        let result = resolve_internal_step(&session, "turn_1");
+
+        assert_eq!(result.outcome, ResolutionOutcome::Continue);
+        assert_eq!(
+            get_pending_input_request_ids(result.session.state.as_ref()),
+            ids(&["approval-1"])
+        );
+    }
+
+    #[test]
+    fn parks_when_the_current_turn_emitted_the_pending_hitl() {
+        let session = append(
+            &create_harness_session(),
+            Some(PendingInputBatchEvent {
+                sequence: 5,
+                step_index: 1,
+                turn_id: "turn_1".into(),
+            }),
+            vec![bash_approval("approval-1", "call-1", "pwd")],
+            vec![batch_output("call-1", "bash")],
+        );
+
+        let result = resolve_internal_step(&session, "turn_1");
+
+        assert_eq!(result.outcome, ResolutionOutcome::Unresolved);
+        assert_eq!(
+            get_pending_input_request_ids(result.session.state.as_ref()),
+            ids(&["approval-1"])
+        );
+    }
+
     // ---------------------------------------------------------------------------------------
     // session-limit continuation batches
     // ---------------------------------------------------------------------------------------
@@ -1346,7 +1460,7 @@ mod tests {
             Vec::new(),
         );
 
-        let error = resolve_pending_input(false, None, None, &session, None)
+        let error = resolve_pending_input(false, None, None, None, false, &session, None)
             .expect_err("mixed session-limit batches are refused");
         assert_eq!(
             error.to_string(),

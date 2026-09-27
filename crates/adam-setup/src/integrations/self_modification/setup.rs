@@ -13,18 +13,16 @@
 //! [`crate::connection_connector::setup_connection_connector`] instead of reimplementing a
 //! connector directory.
 //!
-//! `adam-self-modification` (the crate that would own git-workspace introspection, the extension
-//! runtime, and legacy-scaffold migration) is **not** a declared dependency of `adam-setup`, so
-//! this module cannot call it. Per the brief's rule 4 ("if you are certain you need a new
-//! dependency, do not add it — report it"), [`SelfModificationSetupOperations`] keeps eve's own
-//! injection seam and this module's default implementation reimplements only the minimal,
-//! self-contained parts (git remote/branch introspection via `git`, channel-name detection by
-//! scanning `agent/channels/*.rs`, and the generated extension file) rather than eve's fuller
-//! `discoverAgent`-based channel discovery. eve's "legacy scaffold" migration
-//! (`detectLegacySelfModificationScaffold`/`removeLegacySelfModificationScaffold`) detects an
-//! *eve-generation* scaffold format that has no adam predecessor to migrate from at all; the
-//! seam is kept for structural parity (so a future adam-self-modification format change has
-//! somewhere to hook in) but the default implementation never finds one to remove.
+//! [`SelfModificationSetupOperations`] keeps eve's own injection seam; this module's default
+//! implementation reimplements only the minimal, self-contained parts (git remote/branch
+//! introspection via `git`, channel-name detection by scanning `agent/channels/*.rs`, and the
+//! generated extension file) rather than eve's fuller `discoverAgent`-based channel discovery.
+//! eve's "legacy scaffold" migration (`detectLegacySelfModificationScaffold`/
+//! `removeLegacySelfModificationScaffold`) does have an adam counterpart —
+//! `adam_self_modification::migration` detects and removes the retired
+//! `agent/subagents/self-modification/*` scaffold — so the default operations call straight
+//! through to it (`adam-setup` depends on `adam-self-modification`; that edge is acyclic and
+//! permitted by `cargo xtask check-deps`'s `SELF_MODIFICATION_ALLOWED`/`SETUP_FORBIDDEN` lists).
 //!
 //! [`prepare_self_modification_setup`] calls `context.resolve_deploy_target("self-modification")`
 //! before collecting the repository/branch answers, mirroring eve's `resolveVercelProject` call
@@ -44,6 +42,12 @@
 //! (eve's Vercel CLI-state taxonomy — `logged-out`/`cli-missing`/`unavailable` — has no adam
 //! counterpart; adam's single `Unavailable` reason never distinguishes a missing CLI): "describes
 //! unavailable Vercel setup without suggesting portable credentials".
+//!
+//! Also ports the two integration-level cases of `self-modification/migration.integration.test.ts`
+//! that drive this module's `prepare`/`apply` pair rather than `migration.ts` directly: "defaults
+//! to removing a legacy scaffold without reporting customizations" and "keeps a declined legacy
+//! scaffold while continuing setup" (`defaults_to_removing_a_legacy_scaffold_without_reporting_customizations`,
+//! `keeps_a_declined_legacy_scaffold_while_continuing_setup` below).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -249,12 +253,10 @@ pub fn directory_error(value: &str) -> Option<String> {
     None
 }
 
-/// A legacy scaffold [`SelfModificationSetupOperations::detect_legacy_scaffold`] would remove;
-/// kept for structural parity with eve (see the module doc).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacySelfModificationScaffold {
-    pub root: PathBuf,
-}
+/// A legacy scaffold [`SelfModificationSetupOperations::detect_legacy_scaffold`] would remove
+/// (eve `LegacySelfModificationScaffold`).
+pub type LegacySelfModificationScaffold =
+    adam_self_modification::migration::LegacySelfModificationScaffold;
 
 /// Effects the setup flow depends on (eve `SelfModificationSetupOperations`, expanded with the
 /// legacy-scaffold hooks eve keeps as free functions).
@@ -373,20 +375,37 @@ impl SelfModificationSetupOperations for DefaultSelfModificationSetupOperations 
     }
 
     async fn detect_legacy_scaffold(&self) -> Option<LegacySelfModificationScaffold> {
-        None
+        adam_self_modification::migration::detect_legacy_self_modification_scaffold(&self.app_root)
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn remove_legacy_scaffold(
         &self,
-        _scaffold: &LegacySelfModificationScaffold,
+        scaffold: &LegacySelfModificationScaffold,
     ) -> SetupResult<()> {
-        Ok(())
+        adam_self_modification::migration::remove_legacy_self_modification_scaffold(
+            &self.app_root,
+            scaffold,
+        )
+        .await
+        .map_err(|error| {
+            crate::error::SetupError::io("removing the legacy self-modification scaffold", error)
+        })
     }
 }
 
 /// What either self-modification integration decided (eve `SelfModificationSetupPlan`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SelfModificationSetupPlan {
+pub struct SelfModificationSetupPlan {
+    pub kind: SelfModificationSetupPlanKind,
+    /// A legacy scaffold approved for removal (eve's `withLegacyScaffold`); applied before `kind`.
+    pub legacy_scaffold: Option<LegacySelfModificationScaffold>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelfModificationSetupPlanKind {
     Authored,
     Local,
     Deployed {
@@ -395,13 +414,28 @@ pub enum SelfModificationSetupPlan {
     },
 }
 
+/// Detects a legacy scaffold and, if found, asks whether to remove it (eve
+/// `prepareLegacyCleanup`). Declining leaves the scaffold in place and returns `None`.
 async fn prepare_legacy_cleanup(
     operations: &dyn SelfModificationSetupOperations,
-    _context: &SetupPrepareContext,
-) -> Option<LegacySelfModificationScaffold> {
-    // adam has no predecessor scaffold format to migrate from (see the module doc); the seam
-    // stays wired for a future format change.
-    operations.detect_legacy_scaffold().await
+    context: &SetupPrepareContext,
+) -> SetupResult<Option<LegacySelfModificationScaffold>> {
+    let Some(scaffold) = operations.detect_legacy_scaffold().await else {
+        return Ok(None);
+    };
+    let approved = ask_as::<bool>(
+        &*context.asker,
+        &Question::confirm(
+            "self-modification-cleanup",
+            format!(
+                "A legacy self-modification scaffold was found at {}. This scaffold format is no longer supported. Do you want to remove it?",
+                adam_self_modification::migration::LEGACY_SELF_MODIFICATION_ROOT,
+            ),
+        )
+        .recommended(serde_json::json!(true)),
+    )
+    .await?;
+    Ok(approved.then_some(scaffold))
 }
 
 /// eve `prepareLocalSelfModificationSetup`.
@@ -409,7 +443,7 @@ pub async fn prepare_local_self_modification_setup(
     context: &SetupPrepareContext,
     operations: &dyn SelfModificationSetupOperations,
 ) -> SetupResult<SelfModificationSetupPlan> {
-    let _ = prepare_legacy_cleanup(operations, context).await;
+    let legacy_scaffold = prepare_legacy_cleanup(operations, context).await?;
     let existing = operations.read_config().await;
     if matches!(
         classify_self_modification_config(existing.as_deref()),
@@ -422,9 +456,15 @@ pub async fn prepare_local_self_modification_setup(
             Some("Manual update required"),
             NoteTone::Warning,
         );
-        return Ok(SelfModificationSetupPlan::Authored);
+        return Ok(SelfModificationSetupPlan {
+            kind: SelfModificationSetupPlanKind::Authored,
+            legacy_scaffold,
+        });
     }
-    Ok(SelfModificationSetupPlan::Local)
+    Ok(SelfModificationSetupPlan {
+        kind: SelfModificationSetupPlanKind::Local,
+        legacy_scaffold,
+    })
 }
 
 /// eve `prepareSelfModificationSetup`.
@@ -432,7 +472,7 @@ pub async fn prepare_self_modification_setup(
     context: &SetupPrepareContext,
     operations: &dyn SelfModificationSetupOperations,
 ) -> SetupResult<SelfModificationSetupPlan> {
-    let _ = prepare_legacy_cleanup(operations, context).await;
+    let legacy_scaffold = prepare_legacy_cleanup(operations, context).await?;
     let existing = operations.read_config().await;
     if matches!(
         classify_self_modification_config(existing.as_deref()),
@@ -445,7 +485,10 @@ pub async fn prepare_self_modification_setup(
             Some("Manual update required"),
             NoteTone::Warning,
         );
-        return Ok(SelfModificationSetupPlan::Authored);
+        return Ok(SelfModificationSetupPlan {
+            kind: SelfModificationSetupPlanKind::Authored,
+            legacy_scaffold,
+        });
     }
 
     let mode = ask_as::<String>(
@@ -462,7 +505,10 @@ pub async fn prepare_self_modification_setup(
     )
     .await?;
     if mode == "local" {
-        return Ok(SelfModificationSetupPlan::Local);
+        return Ok(SelfModificationSetupPlan {
+            kind: SelfModificationSetupPlanKind::Local,
+            legacy_scaffold,
+        });
     }
 
     let _ = (context.resolve_deploy_target)("self-modification".to_string()).await?;
@@ -535,13 +581,16 @@ pub async fn prepare_self_modification_setup(
         .recommended(serde_json::json!(false)),
     )
     .await?;
-    Ok(if confirmed {
-        SelfModificationSetupPlan::Deployed {
-            connector_name: name,
-            values,
-        }
-    } else {
-        SelfModificationSetupPlan::Local
+    Ok(SelfModificationSetupPlan {
+        kind: if confirmed {
+            SelfModificationSetupPlanKind::Deployed {
+                connector_name: name,
+                values,
+            }
+        } else {
+            SelfModificationSetupPlanKind::Local
+        },
+        legacy_scaffold,
     })
 }
 
@@ -570,8 +619,15 @@ pub async fn apply_self_modification_setup(
     connector_deps: &dyn ConnectionConnectorDeps,
     apply_deps: &SelfModificationApplyDeps,
 ) -> SetupResult<RegistrySetupCompletion> {
-    match plan {
-        SelfModificationSetupPlan::Authored => Ok(RegistrySetupCompletion {
+    if let Some(scaffold) = &plan.legacy_scaffold {
+        operations.remove_legacy_scaffold(scaffold).await?;
+        context
+            .presenter
+            .log()
+            .success("Removed the retired self-modification scaffold.");
+    }
+    match plan.kind {
+        SelfModificationSetupPlanKind::Authored => Ok(RegistrySetupCompletion {
             facts: vec![RegistrySetupFact {
                 label: "Self-modification".to_string(),
                 value: "manual configuration update required".to_string(),
@@ -579,8 +635,8 @@ pub async fn apply_self_modification_setup(
             }],
             deployment_required: false,
         }),
-        SelfModificationSetupPlan::Local => Ok(RegistrySetupCompletion::default()),
-        SelfModificationSetupPlan::Deployed {
+        SelfModificationSetupPlanKind::Local => Ok(RegistrySetupCompletion::default()),
+        SelfModificationSetupPlanKind::Deployed {
             connector_name,
             values,
         } => {
@@ -908,7 +964,8 @@ mod tests {
         let plan = prepare_local_self_modification_setup(&contexts.prepare, &operations)
             .await
             .expect("prepares");
-        assert_eq!(plan, SelfModificationSetupPlan::Authored);
+        assert_eq!(plan.kind, SelfModificationSetupPlanKind::Authored);
+        assert_eq!(plan.legacy_scaffold, None);
         let completion = apply_self_modification_setup(
             plan,
             &contexts.apply,
@@ -923,6 +980,115 @@ mod tests {
         assert_eq!(
             operations.read_config().await.as_deref(),
             Some("// hand authored\n")
+        );
+    }
+
+    /// A minimal legacy scaffold `detect_legacy_self_modification_scaffold` recognizes: only
+    /// `agent.rs` is load-bearing (see `adam_self_modification::migration`'s `AGENT_MARKER`).
+    async fn write_legacy_scaffold(app_root: &Path) {
+        let legacy = app_root.join("agent/subagents/self-modification");
+        tokio::fs::create_dir_all(&legacy)
+            .await
+            .expect("creates the legacy scaffold directory");
+        tokio::fs::write(
+            legacy.join("agent.rs"),
+            "use adam_self_modification::agent::define_self_modification_agent;\n",
+        )
+        .await
+        .expect("writes the legacy agent.rs");
+    }
+
+    // ---- eve `self-modification/migration.integration.test.ts` (setup-driven cases) ---------
+
+    /// eve "defaults to removing a legacy scaffold without reporting customizations".
+    #[tokio::test]
+    async fn defaults_to_removing_a_legacy_scaffold_without_reporting_customizations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_legacy_scaffold(dir.path()).await;
+        let operations = app_root_operations(dir.path());
+
+        // An empty line accepts the select's recommended default (`run_single_select`), the same
+        // way eve's fake prompter answers "yes" to the scaffold-removal confirm's `initialValue`.
+        let (plain, out) = crate::prompter::PlainPrompter::scripted([""]);
+        let prompter: Arc<dyn crate::prompter::Prompter> = Arc::new(plain);
+        let contexts = create_setup_contexts(CreateSetupContextsInput {
+            app_root: dir.path().to_path_buf(),
+            project_root: None,
+            asker: crate::ask::interactive_asker(Arc::clone(&prompter)),
+            environment: IntegrationSetupEnvironment::available(DeployResolution::Unresolved),
+            prompter: Arc::clone(&prompter),
+            resolve_deploy_target: Arc::new(|_kind| {
+                Box::pin(async { Ok(DeployResolution::Unresolved) })
+            }),
+            signal: Signal::none(),
+            force: false,
+            begin_external_action: None,
+        });
+
+        let plan = prepare_local_self_modification_setup(&contexts.prepare, &operations)
+            .await
+            .expect("prepares");
+        apply_self_modification_setup(
+            plan,
+            &contexts.apply,
+            &operations,
+            &UnconfiguredConnectorDeps,
+            &SelfModificationApplyDeps::default(),
+        )
+        .await
+        .expect("applies");
+
+        assert!(
+            adam_self_modification::migration::detect_legacy_self_modification_scaffold(dir.path())
+                .await
+                .expect("detects")
+                .is_none(),
+            "the scaffold is removed"
+        );
+        assert!(
+            out.contents()
+                .contains("Removed the retired self-modification scaffold."),
+        );
+    }
+
+    /// eve "keeps a declined legacy scaffold while continuing setup".
+    #[tokio::test]
+    async fn keeps_a_declined_legacy_scaffold_while_continuing_setup() {
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "self-modification-cleanup".to_string(),
+            serde_json::json!(false),
+        );
+        let (contexts, _requested) = contexts(answers);
+        write_legacy_scaffold(&contexts.prepare.app_root).await;
+        let operations = app_root_operations(&contexts.prepare.app_root);
+
+        let plan = prepare_local_self_modification_setup(&contexts.prepare, &operations)
+            .await
+            .expect("prepares");
+        assert_eq!(
+            plan.legacy_scaffold, None,
+            "a declined scaffold is dropped from the plan"
+        );
+
+        apply_self_modification_setup(
+            plan,
+            &contexts.apply,
+            &operations,
+            &UnconfiguredConnectorDeps,
+            &SelfModificationApplyDeps::default(),
+        )
+        .await
+        .expect("applies");
+
+        assert!(
+            adam_self_modification::migration::detect_legacy_self_modification_scaffold(
+                &contexts.apply.app_root
+            )
+            .await
+            .expect("detects")
+            .is_some(),
+            "the declined scaffold is left in place"
         );
     }
 
@@ -1124,7 +1290,7 @@ mod tests {
             .await
             .expect("prepares");
 
-        assert_eq!(plan, SelfModificationSetupPlan::Local);
+        assert_eq!(plan.kind, SelfModificationSetupPlanKind::Local);
         assert_eq!(*operations.detect_git_repository_calls.lock().unwrap(), 0);
         assert_eq!(*operations.detect_channel_names_calls.lock().unwrap(), 0);
     }

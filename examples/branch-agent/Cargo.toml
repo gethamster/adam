@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 http = "1"
 adam.workspace = true
+adam-web.workspace = true
 adam-runs.workspace = true
 reqwest.workspace = true
 url.workspace = true
@@ -24,3 +25,7 @@ adam-build.workspace = true
 
 [dev-dependencies]
 axum = "0.8"
+adam-compiler.workspace = true
+adam-context.workspace = true
+adam-harness.workspace = true
+tempfile.workspace = true
