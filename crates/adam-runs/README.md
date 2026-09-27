@@ -175,7 +175,9 @@ using Delivery's durable request ID; never replace the key to escape an error.
 Submission and summary each have a 15-second HTTP deadline. The conversation
 tool permits 35 seconds for both requests and database bookkeeping. An uncertain
 submission returns 504 with `error.code=outcome_unknown`, `retryable=false`;
-reconciliation with the same key remains safe. Error responses include
+reconciliation with the same key remains safe. Releases errors also mark
+`retryable=false`: policy holds and uncertain promotion responses require
+inspection and reconciliation with the existing release key. Error responses include
 `schema_version:1` and `error:{code,message,retryable}`.
 
 This slice provides submission and the agent tool, with mock bridge tests. It

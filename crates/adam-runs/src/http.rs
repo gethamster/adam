@@ -221,6 +221,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let outcome_unknown = matches!(&self, Self::Bridge(HordeError::OutcomeUnknown));
         let bridge_rejected = matches!(&self, Self::Bridge(HordeError::Rejected));
+        let releases_error = matches!(&self, Self::Releases(_));
         let (status, message) = match self {
             Self::Auth(AuthError::Unauthenticated) => {
                 (StatusCode::UNAUTHORIZED, "authentication required")
@@ -285,7 +286,8 @@ impl IntoResponse for ApiError {
                 _ => "internal_error",
             }
         };
-        let retryable = status.is_server_error() && !outcome_unknown && !bridge_rejected;
+        let retryable =
+            status.is_server_error() && !outcome_unknown && !bridge_rejected && !releases_error;
         (status, Json(json!({"schema_version":1,"error":{"code":code,"message":message,"retryable":retryable}}))).into_response()
     }
 }
@@ -974,4 +976,26 @@ async fn close_if_succeeded(
         )
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod error_contract_tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn releases_failures_never_authorize_automatic_mutation_retry() {
+        for error in [
+            ReconcileError::ReleasesRejected,
+            ReconcileError::ReleasesUnavailable,
+            ReconcileError::ReleasesInvalidResponse,
+        ] {
+            let response = ApiError::Releases(error).into_response();
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["schema_version"], 1);
+            assert_eq!(body["error"]["retryable"], false);
+        }
+    }
 }
