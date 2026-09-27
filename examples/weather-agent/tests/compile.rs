@@ -1,6 +1,32 @@
 use std::path::Path;
 use std::process::Command;
 
+/// Replaces the framework version inside every `adam@<version>:compiled-manifest-vN` source
+/// revision with `<version>`, so a workspace version bump does not invalidate the snapshot (the
+/// manifest schema suffix is kept).
+fn versionless_framework_revisions(text: &str) -> String {
+    const PREFIX: &str = "adam@";
+    const SUFFIX: &str = ":compiled-manifest-v";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(PREFIX) {
+        let after = &rest[start + PREFIX.len()..];
+        match after.find(SUFFIX) {
+            Some(end) if !after[..end].contains(['"', '\n']) => {
+                out.push_str(&rest[..start]);
+                out.push_str("adam@<version>");
+                rest = &after[end..];
+            }
+            _ => {
+                out.push_str(&rest[..start + PREFIX.len()]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Runs the built agent binary's `adam-compile` and snapshots the compiled manifest.
 #[test]
 fn adam_compile_writes_artifacts() {
@@ -19,7 +45,7 @@ fn adam_compile_writes_artifacts() {
     let manifest_path = root.join(".adam/compile/compiled-agent-manifest.json");
     let raw = std::fs::read_to_string(&manifest_path).expect("compiled manifest");
     let root_text = root.to_string_lossy().replace('\\', "/");
-    let normalized = raw.replace(&root_text, "<app>");
+    let normalized = versionless_framework_revisions(&raw.replace(&root_text, "<app>"));
     let manifest: serde_json::Value = serde_json::from_str(&normalized).unwrap();
     assert_eq!(manifest["kind"], "eve-agent-compiled-manifest");
     insta::assert_snapshot!("compiled_manifest", normalized);

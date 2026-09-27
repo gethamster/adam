@@ -11,7 +11,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "sandbox.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50",
+        "revision": "adam@<version>:compiled-manifest-v50",
         "semanticRevision": "eve:default-sandbox:v1"
       },
       "logicalPath": "sandbox.rs",
@@ -29,7 +29,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/bash.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/bash.rs",
       "owner": {
@@ -46,7 +46,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/read_file.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/read_file.rs",
       "owner": {
@@ -63,7 +63,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/write_file.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/write_file.rs",
       "owner": {
@@ -80,7 +80,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/todo.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/todo.rs",
       "owner": {
@@ -97,7 +97,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/web_fetch.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/web_fetch.rs",
       "owner": {
@@ -114,7 +114,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/load_skill.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/load_skill.rs",
       "owner": {
@@ -131,7 +131,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/connection_search.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/connection_search.rs",
       "owner": {
@@ -143,12 +143,32 @@ expression: normalized
         "runtimeEntry": true
       }
     },
+<<<<<<< HEAD
+=======
+    "eve:defaults:tools/ask_question.rs": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/ask_question.rs",
+        "registryId": "eve:defaults",
+        "revision": "adam@<version>:compiled-manifest-v50"
+      },
+      "logicalPath": "tools/ask_question.rs",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+>>>>>>> origin/main
     "eve:defaults:tools/task_cancel.rs": {
       "backing": {
         "kind": "programmatic",
         "moduleId": "tools/task_cancel.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/task_cancel.rs",
       "owner": {
@@ -165,7 +185,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/web_search.rs",
         "registryId": "eve:defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/web_search.rs",
       "owner": {
@@ -182,7 +202,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "tools/agent.rs",
         "registryId": "eve:root-defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "tools/agent.rs",
       "owner": {
@@ -199,7 +219,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "channels/eve.rs",
         "registryId": "eve:root-defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "channels/eve.rs",
       "owner": {
@@ -216,7 +236,7 @@ expression: normalized
         "kind": "programmatic",
         "moduleId": "channels/home.rs",
         "registryId": "eve:root-defaults",
-        "revision": "adam@0.1.0:compiled-manifest-v50"
+        "revision": "adam@<version>:compiled-manifest-v50"
       },
       "logicalPath": "channels/home.rs",
       "owner": {
@@ -555,7 +575,7 @@ expression: normalized
             "kind": "programmatic",
             "moduleId": "agent.rs",
             "registryId": "eve:defaults",
-            "revision": "adam@0.1.0:compiled-manifest-v50"
+            "revision": "adam@<version>:compiled-manifest-v50"
           },
           "form": "direct",
           "layer": "framework-default",
@@ -1401,7 +1421,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "sandbox.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50",
+              "revision": "adam@<version>:compiled-manifest-v50",
               "semanticRevision": "eve:default-sandbox:v1"
             },
             "logicalPath": "sandbox.rs",
@@ -1419,7 +1439,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/bash.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v50"
             },
             "logicalPath": "tools/bash.rs",
             "owner": {
@@ -1436,7 +1456,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/read_file.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v50"
             },
             "logicalPath": "tools/read_file.rs",
             "owner": {
@@ -1453,7 +1473,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/write_file.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v50"
             },
             "logicalPath": "tools/write_file.rs",
             "owner": {
@@ -1470,7 +1490,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/todo.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v50"
             },
             "logicalPath": "tools/todo.rs",
             "owner": {
@@ -1487,7 +1507,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/web_fetch.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v50"
             },
             "logicalPath": "tools/web_fetch.rs",
             "owner": {
@@ -1504,7 +1524,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/load_skill.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v50"
             },
             "logicalPath": "tools/load_skill.rs",
             "owner": {
@@ -1521,7 +1541,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/connection_search.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v50"
             },
             "logicalPath": "tools/connection_search.rs",
             "owner": {
@@ -1533,12 +1553,32 @@ expression: normalized
               "runtimeEntry": true
             }
           },
+<<<<<<< HEAD
+=======
+          "eve:defaults:tools/ask_question.rs": {
+            "backing": {
+              "kind": "programmatic",
+              "moduleId": "tools/ask_question.rs",
+              "registryId": "eve:defaults",
+              "revision": "adam@<version>:compiled-manifest-v50"
+            },
+            "logicalPath": "tools/ask_question.rs",
+            "owner": {
+              "feature": "eve:defaults",
+              "kind": "framework"
+            },
+            "usage": {
+              "compile": true,
+              "runtimeEntry": false
+            }
+          },
+>>>>>>> origin/main
           "eve:defaults:tools/task_cancel.rs": {
             "backing": {
               "kind": "programmatic",
               "moduleId": "tools/task_cancel.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v50"
             },
             "logicalPath": "tools/task_cancel.rs",
             "owner": {
@@ -1555,7 +1595,7 @@ expression: normalized
               "kind": "programmatic",
               "moduleId": "tools/web_search.rs",
               "registryId": "eve:defaults",
-              "revision": "adam@0.1.0:compiled-manifest-v50"
+              "revision": "adam@<version>:compiled-manifest-v50"
             },
             "logicalPath": "tools/web_search.rs",
             "owner": {
@@ -1603,7 +1643,7 @@ expression: normalized
                   "kind": "programmatic",
                   "moduleId": "agent.rs",
                   "registryId": "eve:defaults",
-                  "revision": "adam@0.1.0:compiled-manifest-v50"
+                  "revision": "adam@<version>:compiled-manifest-v50"
                 },
                 "form": "direct",
                 "layer": "framework-default",

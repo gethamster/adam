@@ -386,8 +386,17 @@ mod tests {
         BACKGROUND_TOOL_EXECUTOR_KEY, BackgroundToolExecutor, create_background_tool_call_batch,
     };
     use crate::execute_tool::ToolExecutionMode;
+    use crate::hitl::approval_input_requests::get_approved_tools;
+    use crate::hitl::pending_input_resolution::ResolutionOutcome;
+    use crate::input_requests::resolve_pending_input;
+    use crate::pending_input_batches::append_pending_input_batch;
     use crate::provider_tools::resolve_web_search_output_schema;
     use crate::tool_auth::create_tool_execute_with_auth;
+    use crate::types::{HarnessSession, StepInput};
+    use adam_protocol::{
+        AssistantContentPart, AssistantMessageContent, InputDisplay, InputOption, InputRequest,
+        InputRequestKind, InputResponse, ModelMessage, ToolCallActionRequest,
+    };
 
     fn object(value: JsonValue) -> adam_protocol::JsonObject {
         value.as_object().cloned().expect("an object")
@@ -1204,6 +1213,98 @@ mod tests {
     async fn once_skips_approval_when_the_tool_is_already_approved() {
         assert_eq!(
             resolve_bash_approval(adam_model::once(), HashSet::from(["bash".to_string()])).await,
+            Some(ApprovalStatus::NotApplicable)
+        );
+    }
+
+    /// eve's "approval survives the authorization park so an auth+approval tool is not approved
+    /// twice" (`harness/input-requests.test.ts`). A tool requiring both approval and auth is
+    /// approved first, then its execute parks for sign-in. On resume the step re-runs and the
+    /// toolset is rebuilt from the persisted approvedTools; the recorded approval must survive on
+    /// session.state across the park, so approval returns `NotApplicable` and the user is never
+    /// asked to approve a second time.
+    #[tokio::test]
+    async fn approval_survives_the_authorization_park_so_an_auth_and_approval_tool_is_not_approved_twice()
+     {
+        let request = InputRequest {
+            action: ToolCallActionRequest {
+                call_id: "approval-call".into(),
+                input: object(json!({})),
+                kind: Default::default(),
+                tool_name: "linear_whoami".into(),
+            },
+            allow_freeform: Some(false),
+            display: Some(InputDisplay::Confirmation),
+            kind: InputRequestKind::ToolApproval,
+            options: Some(vec![
+                InputOption {
+                    description: None,
+                    id: "approve".into(),
+                    label: "Yes".into(),
+                    style: None,
+                },
+                InputOption {
+                    description: None,
+                    id: "cancel".into(),
+                    label: "No".into(),
+                    style: None,
+                },
+            ]),
+            prompt: "Approve tool call: linear_whoami".into(),
+            request_id: "approval-1".into(),
+        };
+        let response_message = ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(vec![
+                AssistantContentPart::ToolCall {
+                    tool_call_id: "approval-call".into(),
+                    tool_name: "linear_whoami".into(),
+                    input: json!({}),
+                    provider_executed: None,
+                    provider_options: None,
+                },
+                AssistantContentPart::ToolApprovalRequest {
+                    approval_id: "approval-1".into(),
+                    tool_call_id: "approval-call".into(),
+                    is_automatic: None,
+                },
+            ]),
+            provider_options: None,
+        };
+        let session = append_pending_input_batch(
+            &HarnessSession::default(),
+            None,
+            None,
+            vec![request],
+            None,
+            vec![response_message],
+        );
+
+        let step_input = StepInput {
+            input_responses: Some(vec![InputResponse {
+                request_id: "approval-1".into(),
+                option_id: Some("approve".into()),
+                text: None,
+            }]),
+            ..Default::default()
+        };
+        let result =
+            resolve_pending_input(false, None, None, None, false, &session, Some(&step_input))
+                .expect("resolves");
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+
+        // The resume-after-sign-in step rebuilds the toolset from the persisted approvals.
+        // once() must not re-request approval for the now-approved tool.
+        let mut whoami = value_tool("linear_whoami", json!({"ok": true}));
+        whoami.approval = Some(adam_model::once());
+        let tools = build_with(
+            &tool_map(vec![whoami]),
+            None,
+            &get_approved_tools(&result.session, None),
+            None,
+        );
+
+        assert_eq!(
+            resolve_approval(&tools, "linear_whoami", json!({}), None, None).await,
             Some(ApprovalStatus::NotApplicable)
         );
     }

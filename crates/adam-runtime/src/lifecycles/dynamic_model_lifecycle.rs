@@ -4,6 +4,16 @@
 //! `EVE_DYNAMIC_MODEL_SELECTION_FAILED`) already lives in `adam-harness`
 //! ([`HarnessError::DynamicModelSelection`]); this module re-exports the constructor and the
 //! predicate under eve's names so the port stays reviewable.
+//!
+//! eve's "rejects null and malformed selections" is **eve-only**: adam's dynamic model resolver
+//! returns a statically typed [`ModelSelection`] from a native Rust closure
+//! (`Result<ModelSelection, BoxError>`), so there is no runtime "returned no model" / "unknown
+//! key(s)" JSON-shape validation surface to probe, the same reason `context/
+//! dynamic-connection-lifecycle.test.ts`'s "fails closed when a handler returns an unbranded
+//! connection" and `context/dynamic-instruction-lifecycle.test.ts`'s "logs and skips unbranded
+//! return values" have no adam port. The existing `rejects_malformed_selections` test below
+//! (empty-model-id validation) is unrelated adam-only extra coverage, uncounted, like
+//! `ignores_events_the_resolver_did_not_declare`.
 
 use std::sync::Arc;
 
@@ -74,6 +84,11 @@ pub struct DispatchDynamicModelEventInput<'a> {
     pub catalog: &'a dyn RuntimeModelCatalog,
     /// The active channel adapter's kind, for the resolve context.
     pub channel_kind: Option<String>,
+    /// `shouldMockAuthoredRuntimeModels()`: whether step-scoped live provider instances should be
+    /// stripped down to their reference. Read once at the real dispatch boundary
+    /// ([`create_runtime_dynamic_model_event_dispatcher`]) instead of read internally, so tests
+    /// can drive both branches deterministically instead of depending on ambient env state.
+    pub mock_authored_models: bool,
 }
 
 /// `dispatchDynamicModelEvent`: runs the authored `agent.rs` model resolver for one lifecycle
@@ -98,11 +113,16 @@ pub async fn dispatch_dynamic_model_event(
         return Ok(());
     }
 
-    set_selection_for_event(input.ctx, event_name, None);
+    set_selection_for_event(input.ctx, event_name, None, input.mock_authored_models);
     let outcome = resolve_selection(&input, dynamic_model, event_name).await;
     match outcome {
         Ok(selection) => {
-            set_selection_for_event(input.ctx, event_name, Some(selection));
+            set_selection_for_event(
+                input.ctx,
+                event_name,
+                Some(selection),
+                input.mock_authored_models,
+            );
             Ok(())
         }
         Err(error) => Err(HarnessError::dynamic_model_selection(error)),
@@ -164,22 +184,17 @@ fn is_mock_model(selection: &ResolvedRuntimeModelSelection) -> bool {
         .is_some_and(|instance| instance.provider == MOCK_DEFAULT_PROVIDER)
 }
 
-/// `shouldMockAuthoredRuntimeModels()`.
-fn should_mock_authored_runtime_models() -> bool {
-    EnvCredentials::from_env().mock_authored_models
-}
-
 fn set_selection_for_event(
     ctx: &SharedContext,
     event: DynamicEvent,
     selection: Option<ResolvedRuntimeModelSelection>,
+    mock_authored_models: bool,
 ) {
     if event == DynamicEvent::StepStarted {
         // Replace real providers in mock mode, but keep explicitly scripted responders.
         let stored = selection.map(|selection| {
-            let drop_instance = selection.model.is_some()
-                && !is_mock_model(&selection)
-                && should_mock_authored_runtime_models();
+            let drop_instance =
+                selection.model.is_some() && !is_mock_model(&selection) && mock_authored_models;
             LiveDynamicModelSelection {
                 model: if drop_instance {
                     None
@@ -209,6 +224,7 @@ pub fn create_runtime_dynamic_model_event_dispatcher(
     abort: Option<CancelToken>,
     channel_kind: Option<String>,
 ) -> adam_harness::types::DispatchDynamicModelEventFn {
+    let mock_authored_models = EnvCredentials::from_env().mock_authored_models;
     Arc::new(
         move |input: adam_harness::types::DispatchDynamicModelEventInput| {
             let scope = scope.clone();
@@ -226,6 +242,7 @@ pub fn create_runtime_dynamic_model_event_dispatcher(
                     scope: &scope,
                     catalog: &*catalog,
                     channel_kind,
+                    mock_authored_models,
                 })
                 .await
             })
@@ -302,6 +319,7 @@ mod tests {
         dynamic_model: &RuntimeDynamicModelReference,
         event: &StreamEventBody,
         abort: Option<&CancelToken>,
+        mock_authored_models: bool,
     ) -> HarnessResult<()> {
         dispatch_dynamic_model_event(DispatchDynamicModelEventInput {
             abort,
@@ -312,6 +330,7 @@ mod tests {
             scope,
             catalog: &TestCatalog,
             channel_kind: None,
+            mock_authored_models,
         })
         .await
     }
@@ -322,9 +341,16 @@ mod tests {
         let (scope, dynamic_model) = model_scope(&[DynamicEvent::SessionStarted], |_, _| {
             Ok(id_selection("openai/gpt-5"))
         });
-        dispatch(&ctx, &scope, &dynamic_model, &session_started(), None)
-            .await
-            .unwrap();
+        dispatch(
+            &ctx,
+            &scope,
+            &dynamic_model,
+            &session_started(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         let stored = ctx
             .lock()
             .get(&SESSION_DYNAMIC_MODEL_REFERENCE_KEY)
@@ -343,10 +369,10 @@ mod tests {
             let index = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(id_selection(&format!("openai/gpt-{index}")))
         });
-        dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None)
+        dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None, false)
             .await
             .unwrap();
-        dispatch(&ctx, &scope, &dynamic_model, &turn_started(2), None)
+        dispatch(&ctx, &scope, &dynamic_model, &turn_started(2), None, false)
             .await
             .unwrap();
         let stored = ctx
@@ -382,6 +408,7 @@ mod tests {
             &dynamic_model,
             &step_started("turn_1", 0),
             None,
+            false,
         )
         .await
         .unwrap();
@@ -404,7 +431,7 @@ mod tests {
             *sink.lock() = ctx.model.as_ref().map(|model| model.id.clone());
             Ok(id_selection("openai/turn"))
         });
-        dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None)
+        dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None, false)
             .await
             .unwrap();
         assert_eq!(seen.lock().as_deref(), Some("openai/session"));
@@ -431,9 +458,16 @@ mod tests {
                 model_options: None,
             })
         });
-        dispatch(&ctx, &scope, &dynamic_model, &session_started(), None)
-            .await
-            .expect("a registered mock instance persists at session scope");
+        dispatch(
+            &ctx,
+            &scope,
+            &dynamic_model,
+            &session_started(),
+            None,
+            false,
+        )
+        .await
+        .expect("a registered mock instance persists at session scope");
         let stored = ctx
             .lock()
             .get(&SESSION_DYNAMIC_MODEL_REFERENCE_KEY)
@@ -465,9 +499,16 @@ mod tests {
                 model_options: None,
             })
         });
-        let error = dispatch(&ctx, &scope, &dynamic_model, &session_started(), None)
-            .await
-            .expect_err("a provider object cannot be persisted");
+        let error = dispatch(
+            &ctx,
+            &scope,
+            &dynamic_model,
+            &session_started(),
+            None,
+            false,
+        )
+        .await
+        .expect_err("a provider object cannot be persisted");
         assert!(is_dynamic_model_selection_error(&error));
         assert!(error.to_string().contains("must be serializable"));
         assert!(
@@ -503,6 +544,7 @@ mod tests {
             &dynamic_model,
             &step_started("turn_1", 0),
             None,
+            false,
         )
         .await
         .unwrap();
@@ -512,10 +554,95 @@ mod tests {
             .cloned()
             .flatten()
             .expect("a live step selection");
-        // The instance is preserved unless the process is in authored-model mock mode.
-        assert_eq!(
+        assert!(
             stored.model.is_some(),
-            !should_mock_authored_runtime_models()
+            "outside mock mode the live provider instance is kept"
+        );
+    }
+
+    /// eve: "strips step-scoped live provider instances in mock mode".
+    #[tokio::test]
+    async fn strips_step_scoped_live_provider_instances_in_mock_mode() {
+        let ctx = test_context();
+        let (scope, dynamic_model) = model_scope(&[DynamicEvent::StepStarted], |_, _| {
+            Ok(ModelSelection {
+                model: StaticModel::Instance(ModelInstance {
+                    provider: "openai.responses".into(),
+                    model_id: "gpt-step".into(),
+                    base_url: None,
+                    api_key_env: None,
+                    api: None,
+                    provider_options: None,
+                }),
+                reasoning: None,
+                model_context_window_tokens: Some(64_000),
+                model_options: None,
+            })
+        });
+        dispatch(
+            &ctx,
+            &scope,
+            &dynamic_model,
+            &step_started("turn_0", 0),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let stored = ctx
+            .lock()
+            .get(&LIVE_STEP_DYNAMIC_MODEL_SELECTION_KEY)
+            .cloned()
+            .flatten()
+            .expect("a live step selection");
+        assert!(
+            stored.model.is_none(),
+            "mock mode strips the live provider instance"
+        );
+        assert_eq!(stored.reference.id(), "openai/gpt-step");
+    }
+
+    /// eve: "keeps explicit mock responders in $nodeEnv with override $mockAuthored" (`it.each`
+    /// over `{nodeEnv: "test", mockAuthored: ""}` and `{nodeEnv: "production", mockAuthored:
+    /// "1"}`, 2 cases consolidated: adam's mock gate is a single boolean, so both eve sub-cases
+    /// collapse to `mock_authored_models: true`).
+    #[tokio::test]
+    async fn keeps_explicit_mock_responders_regardless_of_mock_mode() {
+        let ctx = test_context();
+        let (scope, dynamic_model) = model_scope(&[DynamicEvent::StepStarted], |_, _| {
+            Ok(ModelSelection {
+                model: StaticModel::Instance(ModelInstance {
+                    provider: MOCK_DEFAULT_PROVIDER.into(),
+                    model_id: "scripted-dispatcher".into(),
+                    base_url: None,
+                    api_key_env: None,
+                    api: None,
+                    provider_options: None,
+                }),
+                reasoning: None,
+                model_context_window_tokens: Some(64_000),
+                model_options: None,
+            })
+        });
+        dispatch(
+            &ctx,
+            &scope,
+            &dynamic_model,
+            &step_started("turn_0", 0),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let stored = ctx
+            .lock()
+            .get(&LIVE_STEP_DYNAMIC_MODEL_SELECTION_KEY)
+            .cloned()
+            .flatten()
+            .expect("a live step selection");
+        assert!(
+            stored.model.is_some(),
+            "an explicit mock responder is kept even in mock mode"
         );
     }
 
@@ -524,7 +651,7 @@ mod tests {
         let ctx = test_context();
         let (scope, dynamic_model) =
             model_scope(&[DynamicEvent::TurnStarted], |_, _| Err("boom".into()));
-        let error = dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None)
+        let error = dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None, false)
             .await
             .expect_err("resolver failures surface");
         assert!(is_dynamic_model_selection_error(&error));
@@ -548,7 +675,7 @@ mod tests {
                 model_options: None,
             })
         });
-        let error = dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None)
+        let error = dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None, false)
             .await
             .expect_err("an empty model id is rejected");
         assert!(error.to_string().contains("empty model id"));
@@ -566,9 +693,16 @@ mod tests {
             Ok(id_selection("openai/gpt-5"))
         });
         abort.cancel();
-        let error = dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), Some(&abort))
-            .await
-            .expect_err("a cancelled turn never selects a model");
+        let error = dispatch(
+            &ctx,
+            &scope,
+            &dynamic_model,
+            &turn_started(1),
+            Some(&abort),
+            false,
+        )
+        .await
+        .expect_err("a cancelled turn never selects a model");
         assert!(is_dynamic_model_selection_error(&error));
         assert_eq!(
             ctx.lock()
@@ -585,7 +719,7 @@ mod tests {
         let (scope, dynamic_model) = model_scope(&[DynamicEvent::SessionStarted], |_, _| {
             Ok(id_selection("openai/gpt-5"))
         });
-        dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None)
+        dispatch(&ctx, &scope, &dynamic_model, &turn_started(1), None, false)
             .await
             .unwrap();
         assert!(!ctx.lock().has(&TURN_DYNAMIC_MODEL_REFERENCE_KEY));

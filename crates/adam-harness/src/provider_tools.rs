@@ -170,6 +170,10 @@ mod tests {
         }
     }
 
+    /// eve `harness/provider-tools.test.ts`: "resolves output schemas per selected backend" is
+    /// consolidated here rather than ported as its own test — each `uses_*` case below already
+    /// asserts `resolve_web_search_output_schema` against the expected schema constant for its
+    /// backend, together covering every backend the eve case checks in one place.
     mod resolve_web_search_provider_tool {
         use super::*;
 

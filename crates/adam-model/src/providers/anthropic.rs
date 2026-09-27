@@ -69,7 +69,14 @@ impl AnthropicModel {
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
         let mut body = JsonObject::new();
         body.insert("model".into(), json!(self.model_id));
-        let thinking_budget = anthropic_thinking_budget(request.reasoning);
+        // Sonnet 5 rejects manual thinking budgets. Older models keep their existing API shape.
+        let adaptive_thinking =
+            self.model_id == "claude-sonnet-5" || self.model_id.starts_with("claude-sonnet-5-");
+        let thinking_budget = if adaptive_thinking {
+            None
+        } else {
+            anthropic_thinking_budget(request.reasoning)
+        };
         let max_tokens = request
             .max_output_tokens
             .unwrap_or(DEFAULT_MAX_TOKENS + thinking_budget.unwrap_or(0));
@@ -106,7 +113,24 @@ impl AnthropicModel {
         if let Some(temperature) = request.temperature {
             body.insert("temperature".into(), json!(temperature));
         }
-        if let Some(budget) = thinking_budget {
+        if adaptive_thinking {
+            use adam_definitions::agent::Reasoning;
+            let effort = match request.reasoning {
+                None | Some(Reasoning::ProviderDefault) => None,
+                Some(Reasoning::None) => {
+                    body.insert("thinking".into(), json!({ "type": "disabled" }));
+                    None
+                }
+                Some(Reasoning::Minimal | Reasoning::Low) => Some("low"),
+                Some(Reasoning::Medium) => Some("medium"),
+                Some(Reasoning::High) => Some("high"),
+                Some(Reasoning::Xhigh) => Some("xhigh"),
+            };
+            if let Some(effort) = effort {
+                body.insert("thinking".into(), json!({ "type": "adaptive" }));
+                body.insert("output_config".into(), json!({ "effort": effort }));
+            }
+        } else if let Some(budget) = thinking_budget {
             body.insert(
                 "thinking".into(),
                 json!({ "type": "enabled", "budget_tokens": budget }),
@@ -136,10 +160,42 @@ impl AnthropicModel {
                 if key == "cacheControl" {
                     continue;
                 }
-                body.insert(key.clone(), value.clone());
+                let value = if key == "metadata" {
+                    convert_request_metadata(value)?
+                } else {
+                    value.clone()
+                };
+                body.insert(key.clone(), value);
             }
         }
         Ok(body)
+    }
+}
+
+/// The harness uses camelCase options; the Messages API only accepts `metadata.user_id`.
+fn convert_request_metadata(value: &JsonValue) -> ModelResult<JsonValue> {
+    let metadata = value
+        .as_object()
+        .ok_or_else(|| ModelError::config("Anthropic request metadata must be an object."))?;
+    if metadata
+        .keys()
+        .any(|key| key != "userId" && key != "user_id")
+    {
+        return Err(ModelError::config(
+            "Anthropic request metadata only supports userId or user_id.",
+        ));
+    }
+    // A native authored override wins over the harness's default camelCase safety identifier.
+    let user_id = metadata.get("user_id").or_else(|| metadata.get("userId"));
+    match user_id {
+        None => Ok(json!({})),
+        Some(JsonValue::Null) => Ok(json!({ "user_id": null })),
+        Some(JsonValue::String(user_id)) if user_id.chars().count() <= 512 => {
+            Ok(json!({ "user_id": user_id }))
+        }
+        Some(_) => Err(ModelError::config(
+            "Anthropic metadata user identifier must be a string of at most 512 characters or null.",
+        )),
     }
 }
 
@@ -753,8 +809,107 @@ mod tests {
     }
 
     #[test]
-    fn builds_request_body() {
+    fn serializes_anthropic_safety_metadata_with_native_field_names() {
         let model = AnthropicModel::new("claude-sonnet-5", "k");
+        for (metadata, expected) in [
+            (
+                json!({"userId": "opaque-owner"}),
+                json!({"user_id": "opaque-owner"}),
+            ),
+            (
+                json!({"user_id": "native-owner"}),
+                json!({"user_id": "native-owner"}),
+            ),
+            (
+                json!({"userId": "default-owner", "user_id": "authored-owner"}),
+                json!({"user_id": "authored-owner"}),
+            ),
+            (json!({"userId": null}), json!({"user_id": null})),
+            (json!({}), json!({})),
+            (
+                json!({"user_id": "é".repeat(512)}),
+                json!({"user_id": "é".repeat(512)}),
+            ),
+        ] {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+            request.provider_options = json!({"anthropic": {"metadata": metadata}})
+                .as_object()
+                .cloned();
+            let body = model.build_body(&request).unwrap();
+            assert_eq!(body["metadata"], expected);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_anthropic_metadata_without_echoing_values() {
+        let model = AnthropicModel::new("claude-sonnet-5", "k");
+        for metadata in [
+            json!({"email": "private@example.com"}),
+            json!({"userId": 123}),
+            json!({"user_id": false}),
+            json!({"user_id": "secret".repeat(100)}),
+            json!("private@example.com"),
+            json!(null),
+        ] {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+            request.provider_options = json!({"anthropic": {"metadata": metadata}})
+                .as_object()
+                .cloned();
+            let error = model.build_body(&request).unwrap_err();
+            assert!(matches!(error, ModelError::Config(_)));
+            assert!(!error.to_string().contains("private"));
+            assert!(!error.to_string().contains("secret"));
+        }
+    }
+
+    #[test]
+    fn sonnet_five_uses_adaptive_thinking_and_effort() {
+        use adam_definitions::agent::Reasoning;
+        for model_id in ["claude-sonnet-5", "claude-sonnet-5-20260901"] {
+            let model = AnthropicModel::new(model_id, "k");
+            for (reasoning, effort) in [
+                (Reasoning::Minimal, "low"),
+                (Reasoning::Low, "low"),
+                (Reasoning::Medium, "medium"),
+                (Reasoning::High, "high"),
+                (Reasoning::Xhigh, "xhigh"),
+            ] {
+                let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+                request.reasoning = Some(reasoning);
+                request.max_output_tokens = Some(128_000);
+                let body = model.build_body(&request).unwrap();
+                assert_eq!(body["thinking"], json!({"type": "adaptive"}));
+                assert_eq!(body["output_config"], json!({"effort": effort}));
+                assert_eq!(body["max_tokens"], json!(128_000));
+            }
+        }
+    }
+
+    #[test]
+    fn sonnet_five_preserves_provider_default_and_explicitly_disables_thinking() {
+        use adam_definitions::agent::Reasoning;
+        let model = AnthropicModel::new("claude-sonnet-5", "k");
+        for reasoning in [
+            None,
+            Some(Reasoning::ProviderDefault),
+            Some(Reasoning::None),
+        ] {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+            request.reasoning = reasoning;
+            let body = model.build_body(&request).unwrap();
+            if reasoning == Some(Reasoning::None) {
+                assert_eq!(body["thinking"], json!({"type": "disabled"}));
+            } else {
+                assert!(!body.contains_key("thinking"));
+            }
+            assert!(!body.contains_key("output_config"));
+            assert_eq!(body["max_tokens"], json!(8192));
+        }
+    }
+
+    #[test]
+    fn builds_request_body() {
+        let model = AnthropicModel::new("claude-sonnet-4-5", "k");
         let mut request = ModelRequest::new(vec![
             ModelMessage::user_text("hi"),
             ModelMessage::Assistant {

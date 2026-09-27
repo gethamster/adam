@@ -3877,7 +3877,9 @@ impl TraceViewerRenderer for TerminalRenderer {
                     return;
                 }
                 state.alt_screen = true;
-                let _ = state.screen.enter_alt_screen();
+                let _ = state
+                    .screen
+                    .enter_alt_screen(crate::screen::AltScreenOptions::default());
                 (state.theme, state.ambient.clone())
             };
             let paint_state = self.state.clone();

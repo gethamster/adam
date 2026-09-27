@@ -9,7 +9,11 @@ use crate::components::AgentChat;
 
 #[component]
 pub fn App() -> impl IntoView {
-    view! { <AgentChat /> }
+    if document().get_element_by_id("adam-browser-auth").is_some() {
+        view! { <crate::auth_shell::AuthenticatedChat /> }.into_any()
+    } else {
+        view! { <AgentChat /> }.into_any()
+    }
 }
 
 #[wasm_bindgen(start)]

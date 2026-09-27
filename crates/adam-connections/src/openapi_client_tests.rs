@@ -1,4 +1,6 @@
-//! Transliterated from `runtime/connections/openapi-client.test.ts`.
+//! Transliterated from `runtime/connections/openapi-client.test.ts`. Together with the
+//! server-resolution cases in `openapi_spec.rs`, every eve `it()` title in that file has a
+//! matching case here; none are eve-only.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1065,5 +1067,56 @@ async fn places_credentials_from_swagger_2_security_definitions() {
     assert_eq!(
         result.get("body").and_then(|body| body.get("apiKeyHeader")),
         Some(&json!("secret"))
+    );
+}
+
+/// eve: "refuses a spec redirected onto an insecure transport". `load_document` re-runs
+/// `assert_secure_url` against `response.url()` whenever a redirect changes it, so this pins the
+/// exact check that path relies on.
+#[test]
+fn refuses_a_spec_redirected_onto_an_insecure_transport() {
+    let error = assert_secure_url("http://attacker.example.com/spec", "test", "spec").unwrap_err();
+    assert!(
+        error.to_string().contains("must use https for its spec"),
+        "{error}"
+    );
+}
+
+/// eve: "keeps operations whose input schemas cannot be validated locally". A malformed
+/// parameter schema (`enum` that isn't an array) is not itself checked by `validate_input_schema`
+/// (which only inspects the operation's outer `type`/`properties` shape), so it passes through
+/// untouched instead of dropping the operation.
+#[tokio::test]
+async fn keeps_operations_whose_input_schemas_cannot_be_validated_locally() {
+    let document = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "T", "version": "1" },
+        "servers": [{ "url": "https://api.example.com" }],
+        "paths": {
+            "/valid": { "get": {
+                "operationId": "getValid",
+                "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+                "responses": { "200": { "description": "ok" } },
+            } },
+            "/invalid": { "get": {
+                "operationId": "getInvalid",
+                "parameters": [{ "name": "state", "in": "query", "schema": { "enum": "not-an-array" } }],
+                "responses": { "200": { "description": "ok" } },
+            } },
+        },
+    });
+    let metadata = metadata(&client(ConnectionOverrides {
+        spec: Some(OpenApiSpecSource::Inline(document)),
+        ..Default::default()
+    }))
+    .await;
+    assert!(named(&metadata, "getValid").is_some());
+    let invalid = named(&metadata, "getInvalid").expect("getInvalid");
+    assert_eq!(
+        invalid
+            .input_schema
+            .get("properties")
+            .and_then(|p| p.get("state")),
+        Some(&json!({ "enum": "not-an-array" }))
     );
 }

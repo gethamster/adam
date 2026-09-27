@@ -254,6 +254,7 @@ impl Runtime for MockRuntime {
 
 /// One `eve_channel(input)` wired to a [`MockRuntime`] and a recording session creator.
 pub struct Harness {
+    pub ownership_runs: Option<Arc<dyn adam_channel::invocation::InvocationRuns>>,
     pub channel: Channel,
     pub runtime: Arc<MockRuntime>,
     /// Every create-route run input (eve's `createSession` mock).
@@ -269,6 +270,7 @@ impl Harness {
     pub fn new(input: EveChannelInput) -> Self {
         Self {
             channel: eve_channel(input),
+            ownership_runs: None,
             runtime: Arc::new(MockRuntime {
                 stream_stays_open: Mutex::new(true),
                 tail_index: Mutex::new(-1),
@@ -309,6 +311,11 @@ impl Harness {
             turn_policy: self.channel.turn_policy,
         });
         let mut extensions = TypeMap::default();
+        if let Some(runs) = &self.ownership_runs {
+            extensions.insert(adam_channel::route_context::RouteInvocationRuns(
+                runs.clone(),
+            ));
+        }
         let created = self.created.clone();
         let create_error = self.create_error.clone();
         extensions.insert(RouteSessionCreator::new(move |input: RouteSessionInput| {

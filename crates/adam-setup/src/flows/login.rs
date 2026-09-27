@@ -60,6 +60,9 @@ pub struct LoginFlowInput<'a> {
     /// False for a remote/headless caller: reuse an existing credential
     /// without opening a browser (eve `allowLogin: false`).
     pub allow_login: bool,
+    /// Opens the sign-in URL; callers supply the system browser opener or
+    /// an in-memory recorder so tests cannot launch a browser.
+    pub open: std::sync::Arc<dyn Fn(&str) + Send + Sync + 'a>,
     /// The ChatGPT token broker and its adam-owned store (eve
     /// `getDefaultCodexTokenBroker()`), so the sign-in follows the broker's
     /// credential owner; `None` keeps it adam-owned over [`Self::vault`].
@@ -93,6 +96,7 @@ pub async fn run_login_flow(input: LoginFlowInput<'_>) -> SetupResult<LoginFlowR
     let log = input.prompter.log();
     auth_options.log = std::sync::Arc::new(move |line: &str| log.info(line));
     auth_options.broker = input.chatgpt.clone();
+    auth_options.open = input.open;
 
     match ensure_chatgpt_auth(&auth_options).await {
         Ok(()) => {
@@ -154,6 +158,7 @@ mod tests {
             signal: &signal,
             force: false,
             allow_login: true,
+            open: std::sync::Arc::new(|_| panic!("unexpected browser launch")),
             chatgpt: None,
             home: None,
         })
@@ -180,6 +185,7 @@ mod tests {
             signal: &signal,
             force: false,
             allow_login: false,
+            open: std::sync::Arc::new(|_| panic!("unexpected browser launch")),
             chatgpt: None,
             home: None,
         })
@@ -207,6 +213,7 @@ mod tests {
             signal: &signal,
             force: false,
             allow_login: true,
+            open: std::sync::Arc::new(|_| panic!("unexpected browser launch")),
             chatgpt: None,
             home: None,
         })
@@ -282,6 +289,7 @@ mod tests {
             signal: &signal,
             force: true,
             allow_login: true,
+            open: std::sync::Arc::new(|_| panic!("unexpected browser launch")),
             chatgpt: Some(ChatGptBrokerAuth {
                 store: broker.credential_store(),
                 broker,
