@@ -1,7 +1,9 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
-RUN cargo build --locked --release -p branch-agent
+RUN rustup target add wasm32-unknown-unknown && cargo install trunk --version 0.21.14 --locked
+RUN cd crates/adam-web && trunk build --release --locked --public-url /assets/
+RUN test -f crates/adam-web/dist/index.html && cargo build --locked --release -p branch-agent
 RUN ./target/release/branch-agent adam-compile /src/examples/branch-agent
 
 FROM debian:bookworm-slim

@@ -1,0 +1,31 @@
+# Browser chat checks
+
+These tests load the production WASM bundle in headless Chromium against a local HTTP server. Authentication, session grants, Eve messages, and streams are mocked. The browser blocks requests outside that local origin, so the tests never contact Google or an agent provider.
+
+Build the bundle before running tests:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install trunk --version 0.21.14 --locked
+cd crates/adam-web
+NO_COLOR=true trunk build --release --locked --public-url /assets/
+cd tests/browser
+npm ci
+npx playwright install chromium
+npm test
+```
+
+To check the native host mounting as well, build branch-agent after the web bundle, then run the smoke test from the repository root:
+
+```sh
+cargo build --locked -p branch-agent
+node crates/adam-web/tests/browser/native_host_smoke.mjs
+```
+
+The smoke test starts the real host with an in-memory workflow store and a local Runs mock, checks its root and session pages and embedded assets, and boots chat in Chromium. It supplies a fake HTTPS public-origin setting for configuration validation; it never authenticates with Google.
+
+The framework's default HTML opens anonymous chat. The branch-agent host adds the `adam-browser-auth` marker to its embedded shell, which enables login, logout, and session checks. Eve requests and logout remain on the current origin. The browser uses its HttpOnly cookie and fetches the current CSRF token from `/auth/session` before each operation; provider credentials never enter the UI.
+
+The shell checks the session on focus and every 30 seconds. An expired or unavailable session detaches the local stream and removes chat until authentication can be checked again. Durable server work continues unless the person explicitly cancels it. Failed messages are never replayed after login. Existing `/s/<sessionId>` links resume their stream; another person's session remains an access error for a signed-in user.
+
+Production requires a HTTPS public origin and the existing Google browser-login configuration. Tests prove the browser contract against mocks; they do not establish a live Google login or a public deployment.

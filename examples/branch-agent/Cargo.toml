@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 http = "1"
 adam.workspace = true
+adam-web.workspace = true
 adam-runs.workspace = true
 reqwest.workspace = true
 url.workspace = true
