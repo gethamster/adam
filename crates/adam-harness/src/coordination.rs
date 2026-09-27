@@ -493,6 +493,12 @@ fn to_tool_result_output(output: &JsonValue, is_error: bool) -> ToolResultOutput
 
 #[cfg(test)]
 mod tests {
+    //! eve's "does not let the label start callback callback mutate the action input"
+    //! (`harness/coordination.test.ts`) is type-level: `project_tool_start_label`
+    //! (`action_presentation.rs`) passes the callback only `&JsonValue`, an immutable reference to
+    //! an already-cloned input, so the borrow checker forbids the callback from mutating the
+    //! original at compile time; there is no runtime behavior left to test.
+
     use super::*;
     use std::sync::Arc;
 
@@ -777,6 +783,34 @@ mod tests {
             projection.presentation_label.as_deref(),
             Some("Deploy to production")
         );
+    }
+
+    #[test]
+    fn ignores_a_label_start_callback_that_fails() {
+        let mut deploy = definition("deploy", "Deploy.");
+        deploy.label = Some(ToolLabel {
+            start: Some(Arc::new(|_input: &JsonValue| {
+                panic!("presentation failed");
+            })),
+            delta: None,
+            complete: None,
+        });
+        let projection = create_presented_runtime_action_request_from_tool_call(
+            &tool_call("call-deploy", "deploy", json!({})),
+            &tool_map(vec![deploy]),
+        )
+        .expect("projection");
+
+        assert_eq!(
+            serde_json::to_value(&projection.action).unwrap(),
+            json!({
+                "callId": "call-deploy",
+                "input": {},
+                "kind": "tool-call",
+                "toolName": "deploy",
+            })
+        );
+        assert_eq!(projection.presentation_label, None);
     }
 
     #[test]

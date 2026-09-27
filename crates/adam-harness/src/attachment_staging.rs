@@ -551,6 +551,11 @@ pub fn json_file_data(value: &JsonValue) -> Option<FileData> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    //! eve's "accepts ArrayBuffer and Uint8Array payloads transparently"
+    //! (`harness/attachment-staging.test.ts`) has no Rust counterpart: `FileData::Bytes` is
+    //! adam's single inline-byte representation, so there is no ArrayBuffer/Uint8Array/Buffer
+    //! distinction to stage separately from `stages_a_file_part_rewrites_data_to_a_sandbox_ref_and_preserves_media_type`.
+
     use super::*;
     use adam_definitions::sandbox::{
         SandboxCommandResult, SandboxNetworkPolicy, SandboxProcess, SandboxReadTextFileOptions,

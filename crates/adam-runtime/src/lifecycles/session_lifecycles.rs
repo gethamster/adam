@@ -19,6 +19,7 @@ use adam_harness::error::{HarnessError, HarnessResult};
 use adam_harness::types::{ResolveStepDynamicToolsInput, ToolLoopHarnessConfig};
 use adam_memory::{MemoryInstrumentation, ResolvedMemoryDefinition as MemoryResolvedDefinition};
 use adam_model::catalog::RuntimeModelCatalog;
+use adam_model::resolve::EnvCredentials;
 use adam_protocol::{ModelMessage, SessionStartedData, StreamEventBody};
 
 use crate::BoxError;
@@ -220,6 +221,7 @@ impl SessionLifecycles {
                 scope: &self.model_scope(),
                 catalog: &*self.catalog,
                 channel_kind: channel_kind.clone(),
+                mock_authored_models: EnvCredentials::from_env().mock_authored_models,
             })
             .await
             .map_err(|error| Box::new(error) as BoxError)?;

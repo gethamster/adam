@@ -1,4 +1,5 @@
-//! Ports of eve's `source-change/apply-model-selection.test.ts`.
+//! Ports of eve's `source-change/apply-model-selection.test.ts` (13 of the file's 15 cases; the
+//! other 2 are eve-only, see below).
 //!
 //! eve edits `agent.ts` (`defineAgent({ model: … })`); adam edits `agent.rs`
 //! (`adam::agent! { model: … }`). Where eve adds `import { chatgpt } from "eve/models/openai"`,
@@ -6,8 +7,9 @@
 //! chance of shadowing a foreign binding); an existing `use adam::models::…` import is reused and
 //! removed once the helper is no longer referenced.
 //!
-//! Adapted (no Rust equivalent): "preserves single-quote style" (Rust string literals have a single
-//! quote style) and "unwraps satisfies while leaving the annotation" (Rust has no `satisfies`).
+//! eve-only (no Rust equivalent): "preserves single-quote style" (Rust string literals have no
+//! single-quote form to preserve) and "unwraps satisfies while leaving the annotation" (Rust has no
+//! `satisfies` operator).
 
 use adam_source_change::{
     SourceEdit, apply_model_selection_to_source, read_model_selection_from_source,

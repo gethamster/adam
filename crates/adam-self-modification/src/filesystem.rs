@@ -163,6 +163,14 @@ impl SourceFileSandbox for Arc<dyn SandboxSession> {
 mod tests {
     use super::*;
 
+    /// Covers both cases of eve's retired `self-modification/sandbox.integration.test.ts`
+    /// (removed in commit `aceb298c`, "fix(eve): scope local self-modification to dev host
+    /// facilities (#3590)"): "mounts authored source read-write and traces, logs, and eve docs
+    /// read-only" and "mounts empty trace and log directories when nothing has been captured".
+    /// eve asserts read-only enforcement by attempting a write through its in-memory `just-bash`
+    /// filesystem; adam has no such layer to assert against here — the mounts are ordinary
+    /// symlinks and read-only enforcement is delegated to the backend's real filesystem
+    /// permissions (decision 10), so this test only asserts the layout itself.
     #[tokio::test]
     async fn mounts_authored_source_read_write_and_traces_logs_and_docs_read_only() {
         let app_root = tempfile::tempdir().unwrap();
