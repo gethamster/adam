@@ -54,6 +54,42 @@ async fn expired_session_stops_request_without_replaying_it() {
 }
 
 #[tokio::test]
+async fn anonymous_401_shows_sign_in_and_blocks_mutation() {
+    let inner = Arc::new(ScriptedTransport::with_handler(|_| {
+        ScriptedResponse::json(
+            401,
+            serde_json::json!({"error":"browser authentication failed"}),
+        )
+    }));
+    assert_eq!(load_session(inner.as_ref()).await, AuthState::SignedOut);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    let transport = BrowserTransport::new(
+        inner.clone(),
+        Arc::new(move |state| {
+            observed.lock().unwrap().push(state);
+        }),
+        "alice".into(),
+    );
+    assert!(
+        transport
+            .send(TransportRequest::post("/eve/v1/session"))
+            .await
+            .is_err()
+    );
+    assert_eq!(inner.requests.lock().await.len(), 2);
+    assert!(
+        inner
+            .requests
+            .lock()
+            .await
+            .iter()
+            .all(|r| r.url == "/auth/session")
+    );
+    assert_eq!(*seen.lock().unwrap(), vec![AuthState::SignedOut]);
+}
+
+#[tokio::test]
 async fn service_failure_is_not_treated_as_signed_out() {
     let inner =
         ScriptedTransport::with_handler(|_| ScriptedResponse::json(503, serde_json::json!({})));
