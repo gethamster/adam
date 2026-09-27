@@ -160,10 +160,42 @@ impl AnthropicModel {
                 if key == "cacheControl" {
                     continue;
                 }
-                body.insert(key.clone(), value.clone());
+                let value = if key == "metadata" {
+                    convert_request_metadata(value)?
+                } else {
+                    value.clone()
+                };
+                body.insert(key.clone(), value);
             }
         }
         Ok(body)
+    }
+}
+
+/// The harness uses camelCase options; the Messages API only accepts `metadata.user_id`.
+fn convert_request_metadata(value: &JsonValue) -> ModelResult<JsonValue> {
+    let metadata = value
+        .as_object()
+        .ok_or_else(|| ModelError::config("Anthropic request metadata must be an object."))?;
+    if metadata
+        .keys()
+        .any(|key| key != "userId" && key != "user_id")
+    {
+        return Err(ModelError::config(
+            "Anthropic request metadata only supports userId or user_id.",
+        ));
+    }
+    // A native authored override wins over the harness's default camelCase safety identifier.
+    let user_id = metadata.get("user_id").or_else(|| metadata.get("userId"));
+    match user_id {
+        None => Ok(json!({})),
+        Some(JsonValue::Null) => Ok(json!({ "user_id": null })),
+        Some(JsonValue::String(user_id)) if user_id.chars().count() <= 512 => {
+            Ok(json!({ "user_id": user_id }))
+        }
+        Some(_) => Err(ModelError::config(
+            "Anthropic metadata user identifier must be a string of at most 512 characters or null.",
+        )),
     }
 }
 
@@ -774,6 +806,60 @@ mod tests {
         let mut events = parser.feed(raw.as_bytes());
         events.extend(parser.finish());
         events
+    }
+
+    #[test]
+    fn serializes_anthropic_safety_metadata_with_native_field_names() {
+        let model = AnthropicModel::new("claude-sonnet-5", "k");
+        for (metadata, expected) in [
+            (
+                json!({"userId": "opaque-owner"}),
+                json!({"user_id": "opaque-owner"}),
+            ),
+            (
+                json!({"user_id": "native-owner"}),
+                json!({"user_id": "native-owner"}),
+            ),
+            (
+                json!({"userId": "default-owner", "user_id": "authored-owner"}),
+                json!({"user_id": "authored-owner"}),
+            ),
+            (json!({"userId": null}), json!({"user_id": null})),
+            (json!({}), json!({})),
+            (
+                json!({"user_id": "é".repeat(512)}),
+                json!({"user_id": "é".repeat(512)}),
+            ),
+        ] {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+            request.provider_options = json!({"anthropic": {"metadata": metadata}})
+                .as_object()
+                .cloned();
+            let body = model.build_body(&request).unwrap();
+            assert_eq!(body["metadata"], expected);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_anthropic_metadata_without_echoing_values() {
+        let model = AnthropicModel::new("claude-sonnet-5", "k");
+        for metadata in [
+            json!({"email": "private@example.com"}),
+            json!({"userId": 123}),
+            json!({"user_id": false}),
+            json!({"user_id": "secret".repeat(100)}),
+            json!("private@example.com"),
+            json!(null),
+        ] {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+            request.provider_options = json!({"anthropic": {"metadata": metadata}})
+                .as_object()
+                .cloned();
+            let error = model.build_body(&request).unwrap_err();
+            assert!(matches!(error, ModelError::Config(_)));
+            assert!(!error.to_string().contains("private"));
+            assert!(!error.to_string().contains("secret"));
+        }
     }
 
     #[test]
