@@ -13,14 +13,18 @@ Local identity is an explicit trusted-development configuration. Set:
 - `ADAM_LOCAL_TOKEN` to a random installation access token of at least 32 bytes.
 - `ADAM_RUNS_AGENT_TOKEN` to a different random service token of at least 32 bytes.
 - `ADAM_RUNS_GRANTS_JSON` to the existing tenant/project/role grant list.
-- `ADAM_BROWSER_PUBLIC_ORIGIN` to the canonical HTTP loopback origin, such as
-  `http://127.0.0.1:17300` for Foundry or `http://127.0.0.1:17400` for Local.
+- `ADAM_BROWSER_PUBLIC_ORIGIN` to the canonical isolated HTTP origin:
+  `http://foundry.localhost:17300` for Foundry or
+  `http://local.localhost:17400` for Local.
 - `ADAM_RUNS_DATABASE`, `ADAM_RUNS_ACCEPTANCE_HMAC_KEY`, and the approved project
   repositories as in the ordinary Runs installation.
 
 Do not supply OIDC settings in this mode. The operator enters the installation
 access token at `/auth/login`. It is exchanged for an expiring, server-held,
-revocable browser session with an HttpOnly, SameSite=Strict cookie. Mutating
+revocable browser session with a host-only HttpOnly, SameSite=Strict cookie.
+Distinct hostnames keep these credentials away from each other and from preview
+applications on `127.0.0.1`; ports alone do not isolate browser cookies. Plain
+`localhost` and `127.0.0.1` browser origins are rejected. Mutating
 browser requests require the matching origin and CSRF token. Bearer calls use
 that same installation access token and fixed subject; a request cannot choose
 its own human identity. Existing tenant, project, role, and repository grants

@@ -78,7 +78,7 @@ pub fn AuthenticatedChat() -> impl IntoView {
     view! { <div class="authenticated-app">
         {move || match state.get() {
             AuthState::Loading=>view!{<main role="status">"Checking your session…"</main>}.into_any(),
-            AuthState::SignedOut=>view!{<main class="auth-page"><h1>"Adam"</h1><p>"Sign in to continue your work."</p><a href="/auth/login">"Sign in with Google"</a></main>}.into_any(),
+            AuthState::SignedOut=>view!{<main class="auth-page"><h1>"Adam"</h1><p>"Sign in to continue your work."</p><a href="/auth/login">"Sign in"</a></main>}.into_any(),
             AuthState::Unavailable=>view!{<main class="auth-page"><p role="alert">"Adam cannot check your session right now."</p><button on:click=move |_| check(state,generation,logging_out)>"Try again"</button></main>}.into_any(),
             AuthState::SignedIn{subject,..}=>{
                 let bound_subject=subject.clone();

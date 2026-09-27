@@ -68,17 +68,22 @@ async fn local_bearer_preserves_project_and_role_grants() {
     );
 }
 #[test]
-fn development_identity_requires_loopback_origin() {
+fn development_identity_requires_an_isolated_loopback_hostname() {
     for origin in [
         "http://public.example",
         "https://127.0.0.1",
         "http://127.0.0.1/path",
         "http://user@localhost",
         "http://localhost?x=y",
+        "http://127.0.0.1:17300",
+        "http://localhost:17300",
+        "http://preview.localhost:17300",
+        "http://foundry.localhost.evil.example:17300",
     ] {
         assert!(validate_origin(origin).is_err());
     }
-    assert!(validate_origin("http://127.0.0.1:17300").is_ok());
+    assert!(validate_origin("http://foundry.localhost:17300").is_ok());
+    assert!(validate_origin("http://local.localhost:17400").is_ok());
     assert!(LocalAuthorizer::new("local-human".into(), "short".into(), vec![]).is_err());
 }
 fn request(path: &str, body: serde_json::Value, cookie: Option<&str>) -> Request<Body> {
@@ -102,7 +107,7 @@ async fn browser_login_csrf_and_logout_are_scoped_and_revocable() {
     let app = router(
         LocalBrowser::new(
             identity(),
-            "http://127.0.0.1:17300".into(),
+            "http://foundry.localhost:17300".into(),
             "s".repeat(32),
             pool,
         )
@@ -110,7 +115,7 @@ async fn browser_login_csrf_and_logout_are_scoped_and_revocable() {
         .unwrap(),
     );
     for (token, origin) in [
-        ("wrong".to_string(), "http://127.0.0.1:17300"),
+        ("wrong".to_string(), "http://foundry.localhost:17300"),
         ("h".repeat(32), "http://foreign.example"),
     ] {
         assert_eq!(
@@ -130,7 +135,7 @@ async fn browser_login_csrf_and_logout_are_scoped_and_revocable() {
         .clone()
         .oneshot(request(
             "/internal/browser/login",
-            json!({"token":"h".repeat(32),"origin":"http://127.0.0.1:17300"}),
+            json!({"token":"h".repeat(32),"origin":"http://foundry.localhost:17300"}),
             None,
         ))
         .await
@@ -141,6 +146,7 @@ async fn browser_login_csrf_and_logout_are_scoped_and_revocable() {
         .unwrap()
         .to_owned();
     assert!(raw_cookie.contains("HttpOnly; SameSite=Strict"));
+    assert!(!raw_cookie.to_ascii_lowercase().contains("domain="));
     let cookie = raw_cookie.split(';').next().unwrap();
     let body: serde_json::Value =
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
@@ -158,7 +164,8 @@ async fn browser_login_csrf_and_logout_are_scoped_and_revocable() {
             .status(),
         StatusCode::OK
     );
-    let bad = json!({"method":"POST","origin":"http://127.0.0.1:17300","csrf_token":"wrong"});
+    let bad =
+        json!({"method":"POST","origin":"http://foundry.localhost:17300","csrf_token":"wrong"});
     assert_eq!(
         app.clone()
             .oneshot(request("/internal/browser/session", bad, Some(cookie)))
@@ -167,8 +174,16 @@ async fn browser_login_csrf_and_logout_are_scoped_and_revocable() {
             .status(),
         StatusCode::FORBIDDEN
     );
-    let good =
-        json!({"method":"POST","origin":"http://127.0.0.1:17300","csrf_token":body["csrf_token"]});
+    let foreign = json!({"method":"POST","origin":"http://local.localhost:17400","csrf_token":body["csrf_token"]});
+    assert_eq!(
+        app.clone()
+            .oneshot(request("/internal/browser/session", foreign, Some(cookie)))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let good = json!({"method":"POST","origin":"http://foundry.localhost:17300","csrf_token":body["csrf_token"]});
     assert_eq!(
         app.clone()
             .oneshot(request("/internal/browser/logout", good, Some(cookie)))
@@ -220,11 +235,14 @@ fn compose_transport_requires_explicit_opt_in() {
 }
 
 #[tokio::test]
-async fn foundry_and_local_browser_sessions_can_coexist_on_the_same_host() {
+async fn foundry_and_local_browser_sessions_have_distinct_hosts_and_cookies() {
     let mut apps = Vec::new();
     let mut cookies = Vec::new();
-    for port in [17300, 17400] {
-        let origin = format!("http://127.0.0.1:{port}");
+    for origin in [
+        "http://foundry.localhost:17300",
+        "http://local.localhost:17400",
+    ] {
+        let origin = origin.to_string();
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
