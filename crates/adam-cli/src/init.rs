@@ -165,7 +165,7 @@ const ENVIRONMENT_ONLY_ENTRIES: &[&str] = &[
 ];
 
 /// `path.resolve` without touching the filesystem: drops `.` components and folds `..`.
-pub(crate) fn lexically_normalize(path: &Path) -> PathBuf {
+fn lexically_normalize(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
