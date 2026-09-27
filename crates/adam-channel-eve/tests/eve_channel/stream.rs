@@ -108,15 +108,17 @@ async fn cancels_the_durable_stream_when_the_request_aborts() {
     assert!(harness.runtime.stream_cancelled.load(Ordering::SeqCst));
 }
 
-/// "forwards negative tail-relative start indices"
+/// "forwards start index %i to the durable stream"
 #[tokio::test]
-async fn forwards_negative_tail_relative_start_indices() {
-    let harness = Harness::new(none_input());
-    let response = harness.stream("?startIndex=-1").await;
-    assert_eq!(response.status, StatusCode::OK);
-    let calls = harness.runtime.stream_calls.lock().clone();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].start_index, Some(-1));
+async fn forwards_start_index_to_the_durable_stream() {
+    for start_index in [-1_i64, 42] {
+        let harness = Harness::new(none_input());
+        let response = harness.stream(&format!("?startIndex={start_index}")).await;
+        assert_eq!(response.status, StatusCode::OK, "{start_index}");
+        let calls = harness.runtime.stream_calls.lock().clone();
+        assert_eq!(calls.len(), 1, "{start_index}");
+        assert_eq!(calls[0].start_index, Some(start_index), "{start_index}");
+    }
 }
 
 /// "rejects a non-decimal-integer start index %j"

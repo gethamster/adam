@@ -173,7 +173,8 @@ async fn accepts_a_plain_string_message_and_opens_a_new_session() {
     assert_eq!(message_json(&harness), json!("hi"));
 }
 
-/// "accepts task mode for callback-driven session creation"
+/// Extra coverage of the `mode: "task"` request field; eve's current `eve.test.ts` HEAD has no
+/// dedicated case for this (its `mode` field has no test of its own).
 #[tokio::test]
 async fn accepts_task_mode_for_callback_driven_session_creation() {
     let harness = Harness::new(none_input());
@@ -301,7 +302,8 @@ async fn rejects_callback_metadata_with_extra_fields() {
     assert!(error.contains("Unrecognized key"), "{error}");
 }
 
-/// "rejects invalid create-session modes"
+/// Extra coverage of the `mode` request field's validation; eve's current `eve.test.ts` HEAD has
+/// no dedicated case for this (its `mode` field has no test of its own).
 #[tokio::test]
 async fn rejects_invalid_create_session_modes() {
     let (_, status, error) = rejects_create(json!({ "message": "hi", "mode": "background" })).await;
