@@ -21,6 +21,14 @@
 //! `BTreeMap<String, String>`, so `string_attribute` is a lookup and `number_attribute` parses
 //! the stored text as a number — the two reproduce eve's dispatch for every value that survived
 //! the canonicalizing boundary (numbers and booleans stringify to text that reparses cleanly).
+//!
+//! ## eve-only case
+//!
+//! "keeps the band behind the metrics when a styled title clips mid-row" (in
+//! `renderConversationItem`'s describe block) has no adam equivalent: it asserts eve's raw-ANSI
+//! renderer re-opens a background SGR sequence after an embedded reset mid-title, but the private
+//! `card_row` helper's per-[`Span`] [`Style`] (see its doc comment) means a row here never carries
+//! a stray embedded reset for the bug to reopen after.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
