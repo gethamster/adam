@@ -7,6 +7,9 @@ pub fn __adam_default() -> adam::Export {
         get("/auth/login", |request, _| async move {
             Ok(public_route(request, BrowserOperation::Login).await)
         }),
+        post("/auth/login", |request, _| async move {
+            Ok(public_route(request, BrowserOperation::Login).await)
+        }),
         get("/auth/callback", |request, _| async move {
             Ok(public_route(request, BrowserOperation::Callback).await)
         }),

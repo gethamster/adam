@@ -963,7 +963,7 @@ async fn close_if_succeeded(
         return Err(ApiError::Mismatch);
     }
     api.store
-        .close_released(
+        .close_released_with_association(
             scope,
             &ReleaseClosure {
                 tenant_id: run.tenant_id.clone(),
@@ -973,6 +973,9 @@ async fn close_if_succeeded(
                 commit_sha: acceptance.commit_sha.clone(),
                 artifact_digest: acceptance.artifact_digest.clone(),
             },
+            Some(json!({"built_commit_sha": acceptance.commit_sha, "artifact_digest":acceptance.artifact_digest,
+                "validated_tree_sha":response.get("validated_tree_sha"), "expected_main_head":response.get("expected_main_head"),
+                "merge_commit_sha":response.get("merge_commit_sha")})),
         )
         .await?;
     Ok(())

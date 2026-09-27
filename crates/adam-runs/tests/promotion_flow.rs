@@ -115,7 +115,7 @@ fn release_record(state: &Mock, key: &str) -> Value {
     json!({"schema_version":1,"idempotency_key":key,"tenant_id":"team","project_id":"app",
         "thread_id":"thread-1","brief_id":"brief-1","run_id":"run-1","branch_ref":"refs/heads/horde/run-1",
         "validation_id":"validation-1","preview_id":state.preview_id,"actor_id":"alice",
-        "state":"succeeded","commit_sha":SHA,"artifact_digest":IMAGE,"reason":null,"updated_at":"2026-09-24T00:00:00Z"})
+        "state":"succeeded","commit_sha":SHA,"artifact_digest":IMAGE,"validated_tree_sha":"dddddddddddddddddddddddddddddddddddddddd","expected_main_head":MAIN,"merge_commit_sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","reason":null,"updated_at":"2026-09-24T00:00:00Z"})
 }
 
 async fn release_status(
@@ -275,7 +275,20 @@ async fn exercise_promotion(mode: usize) {
     .await;
     assert_eq!(status, StatusCode::OK, "{response}");
     assert_eq!(response["state"], "succeeded");
-    assert_eq!(store.get(&scope).await.unwrap().state, "released");
+    let released = store.get(&scope).await.unwrap();
+    assert_eq!(released.state, "released");
+    let association = released.release_association.unwrap();
+    assert_eq!(association["built_commit_sha"], SHA);
+    assert_eq!(association["artifact_digest"], IMAGE);
+    assert_eq!(association["expected_main_head"], MAIN);
+    assert_eq!(
+        association["merge_commit_sha"],
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    );
+    assert_eq!(
+        association["validated_tree_sha"],
+        "dddddddddddddddddddddddddddddddddddddddd"
+    );
     let (retry_status, retry) =
         post_json(&api, "/adam/v1/runs/run-1/promote", "releaser", request).await;
     assert_eq!(retry_status, StatusCode::OK, "{retry}");

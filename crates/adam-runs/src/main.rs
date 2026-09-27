@@ -16,21 +16,39 @@ use base64::Engine as _;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let database = required("ADAM_RUNS_DATABASE")?;
-    let issuer = required("ADAM_RUNS_OIDC_ISSUER")?;
-    let audience = required("ADAM_RUNS_OIDC_AUDIENCE")?;
-    let jwks_url = required("ADAM_RUNS_OIDC_JWKS_URL")?;
+    let local = env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
+    if env::var("ADAM_LOCAL_MODE").is_ok() && !local {
+        return Err("invalid ADAM_LOCAL_MODE".into());
+    }
     let grants: Vec<Grant> = serde_json::from_str(&required("ADAM_RUNS_GRANTS_JSON")?)?;
     let bind: SocketAddr = env::var("ADAM_RUNS_BIND")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())
         .parse()?;
-    let store = RunStore::open(&database).await?;
-    let authorizer = Arc::new(JwksAuthorizer::new(
-        issuer.clone(),
-        audience.clone(),
-        jwks_url,
-        grants,
-    )?);
-    authorizer.preflight().await?;
+    let store = RunStore::open(&database).await?.with_local_previews(local);
+    let (authorizer, oidc, local_identity): (Arc<dyn adam_runs::Authorizer>, _, _) = if local {
+        if env::var("ADAM_RUNS_OIDC_ISSUER").is_ok() {
+            return Err("local and OIDC identity cannot be combined".into());
+        }
+        let identity = adam_runs::local_auth::LocalAuthorizer::new(
+            required("ADAM_LOCAL_SUBJECT")?,
+            required("ADAM_LOCAL_TOKEN")?,
+            grants,
+        )?;
+        (Arc::new(identity.clone()), None, Some(identity))
+    } else {
+        let identity = Arc::new(JwksAuthorizer::new(
+            required("ADAM_RUNS_OIDC_ISSUER")?,
+            required("ADAM_RUNS_OIDC_AUDIENCE")?,
+            required("ADAM_RUNS_OIDC_JWKS_URL")?,
+            grants,
+        )?);
+        identity.preflight().await?;
+        (
+            identity.clone() as Arc<dyn adam_runs::Authorizer>,
+            Some(identity),
+            None,
+        )
+    };
     let signing_key = base64::engine::general_purpose::STANDARD
         .decode(required("ADAM_RUNS_ACCEPTANCE_HMAC_KEY")?)?;
     if signing_key.len() != 32 {
@@ -66,7 +84,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         env::var("ADAM_RUNS_RELEASES_API_URL").ok(),
         env::var("ADAM_RUNS_RELEASES_API_TOKEN").ok(),
     ) {
-        (Some(base), Some(token)) => Some(Arc::new(ReleasesClient::new(base, token)?)),
+        (Some(base), Some(token)) => Some(Arc::new(ReleasesClient::new_with_local_transport(
+            base, token, local,
+        )?)),
         (None, None) => None,
         _ => return Err("both Releases settings must be configured together".into()),
     };
@@ -79,7 +99,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     ) {
         (Some(base), Some(tokens)) => {
             let tokens: HashMap<String, String> = serde_json::from_str(&tokens)?;
-            let horde = HordeClient::new(&base, tokens)?;
+            let horde = HordeClient::new_with_local_transport(&base, tokens, local)?;
             tokio::spawn(adam_runs::horde::deliver_pending_forever(
                 store.clone(),
                 horde.clone(),
@@ -107,34 +127,57 @@ async fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("both Horde bridge settings must be configured together".into()),
     }
     let mut app = router(api);
-    let browser_settings = [
-        "ADAM_BROWSER_PUBLIC_ORIGIN",
-        "ADAM_BROWSER_GOOGLE_CLIENT_ID",
-        "ADAM_BROWSER_GOOGLE_CLIENT_SECRET",
-    ]
-    .map(|name| env::var(name).ok());
-    match browser_settings {
-        [Some(public_origin), Some(client_id), Some(client_secret)] => {
-            if issuer != "https://accounts.google.com" || audience != client_id {
-                return Err(
-                    "browser login requires the Google issuer and matching client audience".into(),
-                );
-            }
-            let browser = adam_runs::browser_auth::BrowserAuth::new(
-                &database,
-                adam_runs::browser_auth::BrowserConfig {
-                    public_origin,
-                    client_id,
-                    client_secret,
-                },
-                authorizer,
-                required("ADAM_RUNS_AGENT_TOKEN")?,
+    if let Some(identity) = local_identity {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&database)
+                    .create_if_missing(true),
             )
             .await?;
-            app = app.merge(adam_runs::browser_auth::router(browser));
+        let browser = adam_runs::local_auth::LocalBrowser::new(
+            identity,
+            required("ADAM_BROWSER_PUBLIC_ORIGIN")?,
+            required("ADAM_RUNS_AGENT_TOKEN")?,
+            pool,
+        )
+        .await?;
+        app = app.merge(adam_runs::local_auth::router(browser));
+    } else {
+        let browser_settings = [
+            "ADAM_BROWSER_PUBLIC_ORIGIN",
+            "ADAM_BROWSER_GOOGLE_CLIENT_ID",
+            "ADAM_BROWSER_GOOGLE_CLIENT_SECRET",
+        ]
+        .map(|name| env::var(name).ok());
+        match browser_settings {
+            [Some(public_origin), Some(client_id), Some(client_secret)] => {
+                if !oidc
+                    .as_ref()
+                    .is_some_and(|identity| identity.is_google_client(&client_id))
+                {
+                    return Err(
+                        "browser login requires the Google issuer and matching client audience"
+                            .into(),
+                    );
+                }
+                let browser = adam_runs::browser_auth::BrowserAuth::new(
+                    &database,
+                    adam_runs::browser_auth::BrowserConfig {
+                        public_origin,
+                        client_id,
+                        client_secret,
+                    },
+                    oidc.ok_or("OIDC browser identity missing")?,
+                    required("ADAM_RUNS_AGENT_TOKEN")?,
+                )
+                .await?;
+                app = app.merge(adam_runs::browser_auth::router(browser));
+            }
+            [None, None, None] => {}
+            _ => return Err("all browser login settings must be configured together".into()),
         }
-        [None, None, None] => {}
-        _ => return Err("all browser login settings must be configured together".into()),
     }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     axum::serve(listener, app).await?;

@@ -30,9 +30,16 @@ fn verifier() -> Result<Arc<JwksAuthorizer>, ChannelAuthError> {
 
 pub fn __adam_default() -> adam::Export {
     let auth = AuthFn::new(|request| async move {
-        let verifier = verifier()?;
-        let principal = if request.header("authorization").is_some() {
-            verifier.authenticate_invited(&request.headers).await
+        let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
+        let principal = if request.header("authorization").is_some() && local {
+            let identity = adam_runs::local_auth::LocalAuthorizer::new(
+                std::env::var("ADAM_LOCAL_SUBJECT").unwrap_or_default(),
+                std::env::var("ADAM_LOCAL_TOKEN").unwrap_or_default(),
+                serde_json::from_str(&std::env::var("ADAM_RUNS_GRANTS_JSON").unwrap_or_default()).unwrap_or_default(),
+            ).map_err(|_| ChannelAuthError::Other("Local identity unavailable".into()))?;
+            identity.authenticate(&request.headers)
+        } else if request.header("authorization").is_some() {
+            verifier()?.authenticate_invited(&request.headers).await
         } else {
             branch_agent::browser::session_subject(&request)
                 .await
@@ -41,7 +48,7 @@ pub fn __adam_default() -> adam::Export {
         match principal {
             Ok(principal) => Ok(Some(SessionAuthContext {
                 attributes: BTreeMap::new(),
-                authenticator: "oidc".into(),
+                authenticator: if local { "local-compose" } else { "oidc" }.into(),
                 issuer: std::env::var("ADAM_RUNS_OIDC_ISSUER").ok(),
                 principal_id: principal.actor_id.clone(),
                 principal_type: "user".into(),

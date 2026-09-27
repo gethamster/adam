@@ -55,6 +55,7 @@ impl ReconcileError {
 
 #[derive(Clone)]
 pub struct ReleasesClient {
+    local_transport: bool,
     base: url::Url,
     token: String,
     client: reqwest::Client,
@@ -78,11 +79,20 @@ pub struct PreviewResponse {
 
 impl ReleasesClient {
     pub fn new(base_url: String, token: String) -> Result<Self, ReconcileError> {
+        Self::new_with_local_transport(base_url, token, false)
+    }
+
+    pub fn new_with_local_transport(
+        base_url: String,
+        token: String,
+        local: bool,
+    ) -> Result<Self, ReconcileError> {
         let base = url::Url::parse(&base_url).map_err(|_| ReconcileError::InvalidReleasesConfig)?;
         let private_http = base.scheme() == "http"
             && base.host_str().is_some_and(|host| {
                 matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
                     || cluster_service_host(host)
+                    || (local && host == "release")
             });
         if (base.scheme() != "https" && !private_http)
             || base.host_str().is_none()
@@ -102,6 +112,7 @@ impl ReleasesClient {
             .build()
             .map_err(|_| ReconcileError::InvalidReleasesConfig)?;
         Ok(Self {
+            local_transport: local,
             base,
             token,
             client,
@@ -352,7 +363,16 @@ impl PreviewReconciler {
                 .await?;
             return Err(ReconcileError::ReleasesInvalidResponse);
         };
-        if !valid_digest(&digest) || !valid_https_url(&url) {
+        if !valid_digest(&digest)
+            || !(valid_https_url(&url)
+                || (self.releases.local_transport
+                    && url::Url::parse(&url).is_ok_and(|u| {
+                        u.scheme() == "http"
+                            && matches!(u.host_str(), Some("127.0.0.1" | "localhost"))
+                            && u.username().is_empty()
+                            && u.password().is_none()
+                    })))
+        {
             self.record_failure(&scope, &checkpoint, "preview response invalid")
                 .await?;
             return Err(ReconcileError::ReleasesInvalidResponse);

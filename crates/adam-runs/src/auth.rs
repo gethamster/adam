@@ -330,7 +330,7 @@ impl Authorizer for JwksAuthorizer {
     }
 }
 
-fn grant_allows(
+pub(crate) fn grant_allows(
     grants: &[Grant],
     subject: &str,
     tenant: &str,
