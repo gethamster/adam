@@ -35,12 +35,13 @@ use crate::model_picker::{
 };
 use crate::prompt_commands::PromptCommandExtensionName;
 use crate::registry_result_message::{
-    RegistryCatalogItem, RegistrySessionResult, ResultTone as RegistryTone,
-    format_registry_session_result, registry_result_tone,
+    RegistryCatalogItem, RegistryCommandOutcome, RegistrySessionResult, registry_command_outcome,
 };
 use crate::setup_bridge::{SetupBridge, SetupOutcome};
 use crate::setup_flow::{
-    SetupFlowIndicator, SetupFlowInterrupt, SetupFlowRenderer, SetupFlowStatus, SetupSelectRequest,
+    ChannelSetupChoiceOptions, FlowFuture, LineTone, PlannerNavigation, SelectNotice,
+    SetupEditableField, SetupEditableSelectResult, SetupFlowContent, SetupFlowIndicator,
+    SetupFlowInterrupt, SetupFlowRenderer, SetupFlowStatus, SetupSelectRequest,
     SetupSelectRequestBase, SetupSelectResult, SingleSelectLayout,
 };
 use crate::setup_panel::SetupPanelOption;
@@ -133,14 +134,12 @@ pub struct OnboardingScreenEvent {
 /// eve's `input.onOnboardingScreen`.
 pub type OnOnboardingScreen = Arc<dyn Fn(OnboardingScreenEvent) + Send + Sync>;
 
-/// eve's `input.withExclusiveTerminal`, specialized to the one result type this port ever wraps
-/// with it (`/model`'s own execution) — Rust has no ad hoc `<T>` generic closure type to mirror
-/// eve's `<T>(task: () => Promise<T>) => Promise<T>` field exactly.
-pub type WithExclusiveTerminal = Arc<
-    dyn for<'f> Fn(SetupFuture<'f, TuiSetupCommandResult>) -> SetupFuture<'f, TuiSetupCommandResult>
-        + Send
-        + Sync,
->;
+/// eve's `input.withExclusiveTerminal`, narrowed to a unit-returning task — Rust has no ad hoc
+/// `<T>` generic closure type to mirror eve's `<T>(task: () => Promise<T>) => Promise<T>` field
+/// exactly, and every current caller (the registry flow's dependency install) only needs the
+/// suspend/resume bracket around a task, not a value.
+pub type WithExclusiveTerminal =
+    Arc<dyn for<'f> Fn(SetupFuture<'f, ()>) -> SetupFuture<'f, ()> + Send + Sync>;
 
 /// Cooperative cancellation (eve's `AbortSignal`): flows poll it or await it.
 #[derive(Clone, Default)]
@@ -283,8 +282,10 @@ pub struct ModelAccessModel {
 /// `TuiSetupCommandResult`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TuiSetupCommandResult {
-    /// Outcome line rendered under the echoed command.
+    /// Detail hung under the summary; empty when the summary says it all (eve's `message`).
     pub message: String,
+    /// Replaces the echoed invocation once the command settles (eve's `summary`).
+    pub summary: Option<String>,
     /// The user dismissed this setup step without completing it.
     pub cancelled: bool,
     /// Keep settled batch results instead of replacing them with an interrupt notice.
@@ -311,6 +312,8 @@ pub struct TuiSetupCommandInput<'a> {
     pub bridge: &'a dyn SetupBridge,
     /// Initial model-flow step authorized by the runner's boot evidence.
     pub initial_model_step: bool,
+    /// Connection selected through `/login <connection>`.
+    pub initial_login_connection: Option<crate::model_login_options::LoginConnection>,
     /// Registry address supplied by `/add <item>`, confirmed and installed directly.
     pub initial_registry_address: Option<String>,
     /// Presentation and navigation supplied by an enclosing setup journey.
@@ -332,6 +335,7 @@ pub struct TuiSetupCommandInput<'a> {
 fn cancelled_setup_result() -> TuiSetupCommandResult {
     TuiSetupCommandResult {
         message: String::new(),
+        summary: None,
         cancelled: true,
         partial: false,
         tone: None,
@@ -358,7 +362,9 @@ pub async fn run_tui_setup_command(input: TuiSetupCommandInput<'_>) -> TuiSetupC
     futures::pin_mut!(execution);
     let settled = loop {
         match futures::future::select(execution.as_mut(), interrupt).await {
-            futures::future::Either::Left((outcome, _)) => break outcome,
+            futures::future::Either::Left((outcome, _)) => {
+                break with_command_summary(&input, outcome);
+            }
             futures::future::Either::Right((kind, _)) => {
                 if input.command == TuiSetupCommand::Add
                     && kind == SetupFlowInterrupt::Escape
@@ -369,7 +375,7 @@ pub async fn run_tui_setup_command(input: TuiSetupCommandInput<'_>) -> TuiSetupC
                 }
                 signal.cancel();
                 let outcome = execution.as_mut().await;
-                break if outcome.partial {
+                let outcome = if outcome.partial {
                     outcome
                 } else {
                     TuiSetupCommandResult {
@@ -377,12 +383,63 @@ pub async fn run_tui_setup_command(input: TuiSetupCommandInput<'_>) -> TuiSetupC
                         ..cancelled_setup_result()
                     }
                 };
+                break with_command_summary(&input, outcome);
             }
         }
     };
     // A flow that failed or was abandoned mid-wait must not leave the footer spinning.
     input.renderer.set_status(None);
     settled
+}
+
+/// eve's `fallbackSummaries`: the per-command summary a failed or cancelled outcome falls back
+/// to when it didn't set its own — `(error, cancelled)`.
+fn fallback_summaries(input: &TuiSetupCommandInput<'_>) -> Option<(String, String)> {
+    match input.command {
+        TuiSetupCommand::Add => {
+            let address = input.initial_registry_address.as_ref()?;
+            Some((
+                format!("Couldn't add {address}"),
+                format!("{address} not added"),
+            ))
+        }
+        TuiSetupCommand::Login => Some((
+            "Couldn't connect a model".to_string(),
+            "Login cancelled".to_string(),
+        )),
+        TuiSetupCommand::Deploy => Some((
+            "Couldn't deploy".to_string(),
+            "Deploy cancelled".to_string(),
+        )),
+        TuiSetupCommand::Model => None,
+    }
+}
+
+/// eve's `withCommandSummary`: failed and cancelled outcomes leave a summary in place of their
+/// invocation too.
+fn with_command_summary(
+    input: &TuiSetupCommandInput<'_>,
+    outcome: TuiSetupCommandResult,
+) -> TuiSetupCommandResult {
+    if outcome.summary.is_some() {
+        return outcome;
+    }
+    let Some((error, cancelled)) = fallback_summaries(input) else {
+        return outcome;
+    };
+    if outcome.tone == Some(SetupResultTone::Error) {
+        return TuiSetupCommandResult {
+            summary: Some(error),
+            ..outcome
+        };
+    }
+    if outcome.cancelled {
+        return TuiSetupCommandResult {
+            summary: Some(cancelled),
+            ..outcome
+        };
+    }
+    outcome
 }
 
 /// eve's `HumanActionRequiredError`: a step that needs the user to do something outside setup.
@@ -416,10 +473,16 @@ pub enum SetupFlowError {
 }
 
 impl SetupFlowError {
+    /// eve's `HumanActionRequiredError`'s own `Error.message`
+    /// (`` `Human action required: \`${action.command}\` — ${action.reason}` ``), used verbatim
+    /// by the generic catch-all when no routed fix applies.
     fn message(&self) -> String {
         match self {
             Self::Cancelled => "Setup cancelled.".to_string(),
-            Self::HumanAction(action) => action.reason.clone(),
+            Self::HumanAction(action) => format!(
+                "Human action required: `{}` — {}",
+                action.command, action.reason
+            ),
             Self::RegistryFailed { cause, .. } => cause.message(),
             Self::Failed(message) => message.clone(),
         }
@@ -522,6 +585,9 @@ pub struct RegistryFlowInput<'a> {
     pub on_item_start: OnItemStart<'a>,
     /// Scopes one item's installation.
     pub run_item: RunItem,
+    /// Suspends the runtime for a dependency install; runs the task in place when `None` (eve's
+    /// `withExclusiveTerminal?.(task) ?? task()`).
+    pub with_exclusive_terminal: Option<WithExclusiveTerminal>,
 }
 
 /// eve's `runDeployFlow` result.
@@ -616,6 +682,90 @@ pub struct TuiSetupFlows {
 }
 
 /// eve's `registryItemProgress(renderer)`.
+/// eve's `muteableRenderer`'s warning collection: `/add`'s registry flow reports a per-item
+/// warning through `renderer.renderLine(text, "warning")`; the command adapter collects those
+/// lines so they can be appended as "⚠ {note}" rows on the settled outcome, while every call
+/// still reaches the real renderer unchanged.
+struct WarningCollectingRenderer<'a> {
+    inner: &'a dyn SetupFlowRenderer,
+    warnings: Arc<parking_lot::Mutex<Vec<String>>>,
+}
+
+impl SetupFlowRenderer for WarningCollectingRenderer<'_> {
+    fn begin(&self, title: &str, indicator: SetupFlowIndicator) {
+        self.inner.begin(title, indicator);
+    }
+    fn set_navigation(&self, navigation: Option<PlannerNavigation>) {
+        self.inner.set_navigation(navigation);
+    }
+    fn end(&self, preserve_diagnostics: bool) {
+        self.inner.end(preserve_diagnostics);
+    }
+    fn read_select<'a>(&'a self, request: SetupSelectRequest) -> FlowFuture<'a, SetupSelectResult> {
+        self.inner.read_select(request)
+    }
+    fn read_editable_select<'a>(
+        &'a self,
+        message: String,
+        options: Vec<SetupPanelOption>,
+        initial_value: Option<String>,
+        editable: SetupEditableField,
+    ) -> FlowFuture<'a, Option<SetupEditableSelectResult>> {
+        self.inner
+            .read_editable_select(message, options, initial_value, editable)
+    }
+    fn read_provider_picker<'a>(
+        &'a self,
+        request: crate::provider_picker::ProviderPickerRequest,
+    ) -> FlowFuture<'a, Option<crate::provider_picker::ProviderPickerChoice>> {
+        self.inner.read_provider_picker(request)
+    }
+    fn read_model_picker<'a>(
+        &'a self,
+        request: crate::model_picker::ModelSettingsRequest,
+    ) -> FlowFuture<'a, Option<crate::model_picker::ModelSettingsResult>> {
+        self.inner.read_model_picker(request)
+    }
+    fn read_text<'a>(
+        &'a self,
+        message: String,
+        placeholder: Option<String>,
+        default_value: Option<String>,
+        mask: bool,
+        notices: Vec<SelectNotice>,
+    ) -> FlowFuture<'a, Option<String>> {
+        self.inner
+            .read_text(message, placeholder, default_value, mask, notices)
+    }
+    fn read_acknowledge<'a>(&'a self, message: String, lines: Vec<String>) -> FlowFuture<'a, ()> {
+        self.inner.read_acknowledge(message, lines)
+    }
+    fn read_choice<'a>(
+        &'a self,
+        options: ChannelSetupChoiceOptions,
+    ) -> FlowFuture<'a, Option<String>> {
+        self.inner.read_choice(options)
+    }
+    fn set_status(&self, status: Option<SetupFlowStatus>) {
+        self.inner.set_status(status);
+    }
+    fn render_line(&self, text: &str, tone: LineTone) {
+        if tone == LineTone::Warning {
+            self.warnings.lock().push(text.to_string());
+        }
+        self.inner.render_line(text, tone);
+    }
+    fn replace_content(&self, content: Option<SetupFlowContent>) {
+        self.inner.replace_content(content);
+    }
+    fn render_output(&self, text: &str) {
+        self.inner.render_output(text);
+    }
+    fn wait_for_interrupt(&self, interruptible: bool) -> FlowFuture<'_, SetupFlowInterrupt> {
+        self.inner.wait_for_interrupt(interruptible)
+    }
+}
+
 fn registry_item_progress_for(
     renderer: &dyn SetupFlowRenderer,
 ) -> impl Fn(&RegistryCatalogItem, usize, usize) + Send + Sync + '_ {
@@ -637,6 +787,7 @@ fn outcome(
 ) -> TuiSetupCommandResult {
     TuiSetupCommandResult {
         message,
+        summary: None,
         cancelled: false,
         partial: false,
         tone,
@@ -645,8 +796,9 @@ fn outcome(
     }
 }
 
-/// eve's `case "add"` over a structured registry result.
-fn registry_outcome(result: RegistryFlowResult) -> TuiSetupCommandResult {
+/// eve's `case "add"`'s `registryResult`: the structured registry result folded into a command
+/// outcome. `notes` are the flow warnings collected by [`WarningCollectingRenderer`].
+fn registry_outcome(result: RegistryFlowResult, notes: &[String]) -> TuiSetupCommandResult {
     let RegistryFlowResult::Done {
         result,
         deployed_production,
@@ -654,35 +806,39 @@ fn registry_outcome(result: RegistryFlowResult) -> TuiSetupCommandResult {
     else {
         return cancelled_setup_result();
     };
-    let tone = registry_result_tone(&result);
-    let report =
-        if !result.items.is_empty() || !result.failures.is_empty() || result.outcomes.is_some() {
-            format_registry_session_result(&result)
-        } else {
-            "No integrations selected.".to_string()
-        };
-    let mut settled = outcome(
-        if tone == Some(RegistryTone::Error) {
-            format!("/add failed — {report}")
-        } else {
-            report
-        },
-        None,
-        true,
-    );
-    if result.cancelled == Some(true) {
-        settled.partial = true;
-        settled.tone = Some(SetupResultTone::Error);
-    } else {
-        settled.tone = tone.map(|tone| match tone {
-            RegistryTone::Success => SetupResultTone::Success,
-            RegistryTone::Error => SetupResultTone::Error,
+    if result.outcomes.is_empty() {
+        return cancelled_setup_result();
+    }
+    let stopped_early = result.cancelled == Some(true);
+    let RegistryCommandOutcome {
+        failed,
+        summary,
+        message,
+    } = registry_command_outcome(&result, notes);
+    let cancelled = stopped_early
+        || result.outcomes.iter().any(|item| {
+            matches!(
+                item,
+                crate::registry_result_message::RegistryOutcome::Cancelled { .. }
+            )
         });
+    TuiSetupCommandResult {
+        message,
+        summary: Some(summary),
+        cancelled: !failed && cancelled,
+        partial: stopped_early,
+        tone: if failed {
+            Some(SetupResultTone::Error)
+        } else {
+            None
+        },
+        preserve_flow_diagnostics: false,
+        effect: if deployed_production {
+            Some(SetupCommandEffect::Deployed)
+        } else {
+            None
+        },
     }
-    if deployed_production {
-        settled.effect = Some(SetupCommandEffect::Deployed);
-    }
-    settled
 }
 
 /// eve's `case "deploy"` over a structured deploy result.
@@ -692,21 +848,21 @@ fn deploy_outcome(result: DeployFlowResult) -> TuiSetupCommandResult {
         DeployFlowResult::NeedsLink => outcome(
             "Not linked to a Vercel project. Run eve deploy in an interactive terminal to link it."
                 .to_string(),
-            None,
+            Some(SetupResultTone::Error),
             true,
         ),
         DeployFlowResult::LocalModel => outcome(
             "ChatGPT subscription models are local-only. Switch to an AI Gateway or server-authenticated model before deploying.".to_string(),
-            None,
+            Some(SetupResultTone::Error),
             true,
         ),
         DeployFlowResult::Deployed { production_url } => TuiSetupCommandResult {
+            summary: Some(production_url.map_or_else(
+                || "Deployed".to_string(),
+                |url| format!("Deployed to {url}"),
+            )),
             effect: Some(SetupCommandEffect::Deployed),
-            ..outcome(
-                production_url.map_or_else(|| "Deployed.".to_string(), |url| format!("Deployed: {url}")),
-                None,
-                true,
-            )
+            ..outcome(String::new(), None, true)
         },
     }
 }
@@ -719,15 +875,22 @@ fn with_registry_results(
     let SetupFlowError::RegistryFailed { completed, .. } = error else {
         return settled;
     };
+    let RegistryCommandOutcome {
+        summary: completed_summary,
+        message: completed_message,
+        ..
+    } = registry_command_outcome(completed, &[]);
+    let message = [completed_message.as_str(), settled.message.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     TuiSetupCommandResult {
-        message: format!(
-            "{}\n\n{}",
-            format_registry_session_result(completed),
-            settled.message
-        ),
+        message,
+        summary: Some(completed_summary),
         partial: true,
         tone: Some(SetupResultTone::Error),
-        preserve_flow_diagnostics: true,
+        preserve_flow_diagnostics: false,
         ..settled
     }
 }
@@ -881,24 +1044,16 @@ async fn setup_error_outcome(
             );
         }
     }
-    if let SetupFlowError::RegistryFailed { completed, .. } = &error {
-        return TuiSetupCommandResult {
-            partial: true,
-            ..outcome(
-                format!(
-                    "{}\n\n{}",
-                    format_registry_session_result(completed),
-                    error.message()
-                ),
-                Some(SetupResultTone::Error),
-                true,
-            )
-        };
+    if matches!(error, SetupFlowError::RegistryFailed { .. }) {
+        return with_registry_results(
+            outcome(error.message(), Some(SetupResultTone::Error), false),
+            &error,
+        );
     }
     outcome(
-        format!("/{command} failed: {}", error.message()),
+        error.message(),
         Some(SetupResultTone::Error),
-        true,
+        command != "add",
     )
 }
 
@@ -909,25 +1064,36 @@ async fn execute_setup_command(
     run_item: RunItem,
 ) -> TuiSetupCommandResult {
     let flow_result: Result<TuiSetupCommandResult, SetupFlowError> = match input.command {
-        TuiSetupCommand::Login => Ok(from_login_outcome(input.bridge.login(input.renderer).await)),
+        TuiSetupCommand::Login => Ok(from_login_outcome(
+            input.bridge.login(input.renderer).await,
+            input.initial_login_connection,
+            input.initial_model_step,
+        )),
         TuiSetupCommand::Model => match run_model_flow(input, signal.clone()).await {
             ModelFlowResult::Failed(error) => Err(error),
             result => Ok(model_flow_result_to_setup_result(result)),
         },
         TuiSetupCommand::Add => match &input.flows.run_registry_flow {
             Some(run) => {
-                let progress = registry_item_progress_for(input.renderer);
-                run(RegistryFlowInput {
+                let warnings: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+                let tapped_renderer = WarningCollectingRenderer {
+                    inner: input.renderer,
+                    warnings: warnings.clone(),
+                };
+                let progress = registry_item_progress_for(&tapped_renderer);
+                let flow_result = run(RegistryFlowInput {
                     app_root: input.app_root.clone(),
                     install_root: input.agent_root.clone(),
-                    renderer: input.renderer,
+                    renderer: &tapped_renderer,
                     signal: signal.clone(),
                     initial_address: input.initial_registry_address.clone(),
                     on_item_start: &progress,
                     run_item,
+                    with_exclusive_terminal: input.with_exclusive_terminal.clone(),
                 })
-                .await
-                .map(registry_outcome)
+                .await;
+                let notes = warnings.lock().clone();
+                flow_result.map(|result| registry_outcome(result, &notes))
             }
             None => {
                 let query = input.initial_registry_address.clone().unwrap_or_default();
@@ -956,11 +1122,40 @@ async fn execute_setup_command(
     }
 }
 
-/// eve's `case "login"` branch of `executeSetupCommand`.
-fn from_login_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
+/// eve's `connection === undefined ? "Connected" : \`Connected with ${connection.label}\``.
+///
+/// The connection selected through `/login <connection>` decides the summary text; the bridge's
+/// own summary (whatever `SetupOutcome::Completed` carries) is discarded, matching eve's current
+/// `setup-commands.ts`, which never reads the flow's own message for a successful login.
+#[must_use]
+fn login_connection_summary(
+    connection: Option<crate::model_login_options::LoginConnection>,
+) -> String {
+    match connection {
+        None => "Connected".to_string(),
+        Some(connection) => format!(
+            "Connected with {}",
+            crate::model_login_options::login_connection_label(connection)
+        ),
+    }
+}
+
+/// eve's `case "login"` branch of `executeSetupCommand`. `onboarding` is eve's
+/// `input.initialModelStep === "provider"`: onboarding has no echoed `/login` to summarize, so a
+/// cancelled pick keeps the "connect when ready" hint instead of the bare fallback summary.
+fn from_login_outcome(
+    outcome: SetupOutcome,
+    connection: Option<crate::model_login_options::LoginConnection>,
+    onboarding: bool,
+) -> TuiSetupCommandResult {
     match outcome {
         SetupOutcome::Cancelled => TuiSetupCommandResult {
-            message: "Connect a model with /login when you're ready.".to_string(),
+            message: if onboarding {
+                "Connect a model with /login when you're ready.".to_string()
+            } else {
+                String::new()
+            },
+            summary: None,
             cancelled: true,
             partial: false,
             tone: None,
@@ -968,10 +1163,11 @@ fn from_login_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
             effect: None,
         },
         SetupOutcome::Completed {
-            summary,
+            summary: _,
             requires_restart,
         } => TuiSetupCommandResult {
-            message: summary,
+            message: String::new(),
+            summary: Some(login_connection_summary(connection)),
             cancelled: false,
             partial: false,
             tone: None,
@@ -983,6 +1179,7 @@ fn from_login_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
         },
         SetupOutcome::NoChange { summary } => TuiSetupCommandResult {
             message: summary,
+            summary: None,
             cancelled: false,
             partial: false,
             tone: None,
@@ -991,6 +1188,7 @@ fn from_login_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
         },
         SetupOutcome::Failed { message } => TuiSetupCommandResult {
             message,
+            summary: None,
             cancelled: false,
             partial: false,
             tone: Some(SetupResultTone::Error),
@@ -1009,6 +1207,7 @@ fn from_add_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
         SetupOutcome::Cancelled => cancelled_setup_result(),
         SetupOutcome::Completed { summary, .. } => TuiSetupCommandResult {
             message: summary,
+            summary: None,
             cancelled: false,
             partial: false,
             tone: Some(SetupResultTone::Success),
@@ -1017,6 +1216,7 @@ fn from_add_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
         },
         SetupOutcome::NoChange { summary } => TuiSetupCommandResult {
             message: summary,
+            summary: None,
             cancelled: false,
             partial: false,
             tone: None,
@@ -1025,6 +1225,7 @@ fn from_add_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
         },
         SetupOutcome::Failed { message } => TuiSetupCommandResult {
             message,
+            summary: None,
             cancelled: false,
             partial: false,
             tone: Some(SetupResultTone::Error),
@@ -1042,6 +1243,7 @@ fn from_deploy_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
         SetupOutcome::Cancelled => cancelled_setup_result(),
         SetupOutcome::Completed { summary, .. } => TuiSetupCommandResult {
             message: summary,
+            summary: None,
             cancelled: false,
             partial: false,
             tone: None,
@@ -1050,6 +1252,7 @@ fn from_deploy_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
         },
         SetupOutcome::NoChange { summary } => TuiSetupCommandResult {
             message: summary,
+            summary: None,
             cancelled: false,
             partial: false,
             tone: None,
@@ -1058,6 +1261,7 @@ fn from_deploy_outcome(outcome: SetupOutcome) -> TuiSetupCommandResult {
         },
         SetupOutcome::Failed { message } => TuiSetupCommandResult {
             message,
+            summary: None,
             cancelled: false,
             partial: false,
             tone: Some(SetupResultTone::Error),
@@ -1116,6 +1320,7 @@ fn model_flow_result_to_setup_result(result: ModelFlowResult) -> TuiSetupCommand
             }
             TuiSetupCommandResult {
                 message: lines.join("\n"),
+                summary: None,
                 cancelled: false,
                 partial: false,
                 tone: None,
@@ -1512,6 +1717,7 @@ mod tests {
             renderer,
             bridge,
             initial_model_step: false,
+            initial_login_connection: None,
             initial_registry_address: None,
             on_onboarding_screen: None,
             chatgpt_account_label: None,
@@ -1535,8 +1741,12 @@ mod tests {
         assert_eq!(indicators["deploy"], SetupFlowIndicator::Spinner);
     }
 
+    /// eve's `setup-commands.ts` now discards the bridge's own summary for a successful login,
+    /// always rendering "Connected" (or "Connected with <label>") from the selected connection
+    /// instead; this test previously asserted the bridge's summary passed through verbatim, which
+    /// eve's current behavior proves stale — updated together with `from_login_outcome`.
     #[tokio::test]
-    async fn login_reports_the_bridges_summary_and_effect() {
+    async fn login_synthesizes_a_connected_summary_and_forwards_the_bridges_effect() {
         let bridge = FakeBridge {
             login: || SetupOutcome::Completed {
                 summary: "AI Gateway via API key selected.".to_string(),
@@ -1547,7 +1757,8 @@ mod tests {
         let renderer = FakeRenderer::new();
         let result =
             run_tui_setup_command(base_input(TuiSetupCommand::Login, &renderer, &bridge)).await;
-        assert_eq!(result.message, "AI Gateway via API key selected.");
+        assert_eq!(result.message, "");
+        assert_eq!(result.summary.as_deref(), Some("Connected"));
         assert_eq!(
             result.effect,
             Some(SetupCommandEffect::ModelAccessChanged {
@@ -1559,18 +1770,63 @@ mod tests {
         assert!(!result.cancelled);
     }
 
+    /// eve's `setup-commands.test.ts` > "summarizes a login with its connection"
+    /// (`connection === undefined ? "Connected" : \`Connected with ${connection.label}\``).
+    #[tokio::test]
+    async fn login_summarizes_with_the_selected_connections_label() {
+        let bridge = FakeBridge {
+            login: || SetupOutcome::Completed {
+                summary: String::new(),
+                requires_restart: false,
+            },
+            ..FakeBridge::default()
+        };
+        let renderer = FakeRenderer::new();
+        let mut input = base_input(TuiSetupCommand::Login, &renderer, &bridge);
+        input.initial_login_connection = Some(crate::model_login_options::LoginConnection::Vercel);
+        let result = run_tui_setup_command(input).await;
+        assert_eq!(result.message, "");
+        assert_eq!(
+            result.summary.as_deref(),
+            Some("Connected with Vercel Account")
+        );
+    }
+
     #[tokio::test]
     async fn login_reports_a_cancelled_pick() {
         let bridge = FakeBridge::default();
         let renderer = FakeRenderer::new();
         let result =
             run_tui_setup_command(base_input(TuiSetupCommand::Login, &renderer, &bridge)).await;
-        assert_eq!(
-            result.message,
-            "Connect a model with /login when you're ready."
-        );
+        assert_eq!(result.message, "");
+        assert_eq!(result.summary.as_deref(), Some("Login cancelled"));
         assert!(result.cancelled);
         assert!(!result.preserve_flow_diagnostics);
+    }
+
+    /// eve's `setup-commands.test.ts` > "summarizes a cancelled login without the onboarding
+    /// hint": eve's cancelled-login message keeps the "connect when ready" hint only during
+    /// onboarding (`initialModelStep === "provider"`); off onboarding it's empty, and
+    /// `withCommandSummary`'s login fallback ("Login cancelled") fills the summary either way.
+    #[tokio::test]
+    async fn summarizes_a_cancelled_login_without_the_onboarding_hint() {
+        let bridge = FakeBridge::default();
+        let renderer = FakeRenderer::new();
+        let mut input = base_input(TuiSetupCommand::Login, &renderer, &bridge);
+        input.initial_model_step = false;
+        let result = run_tui_setup_command(input).await;
+        assert_eq!(
+            result,
+            TuiSetupCommandResult {
+                message: String::new(),
+                summary: Some("Login cancelled".to_string()),
+                cancelled: true,
+                partial: false,
+                tone: None,
+                preserve_flow_diagnostics: false,
+                effect: None,
+            }
+        );
     }
 
     #[tokio::test]

@@ -59,9 +59,7 @@ use adam_setup::prompter::{
     SetupSpinnerIntent, SingleSelectOptions, TextOptions,
 };
 use adam_setup::{SetupError, SetupResult, Signal, SystemClock};
-use adam_tui::registry_result_message::{
-    RegistryFact, RegistryInstalledItem, RegistrySessionResult,
-};
+use adam_tui::registry_result_message::{RegistryFact, RegistryOutcome, RegistrySessionResult};
 use adam_tui::setup_bridge::{BridgeFuture, RegistryEntry, SetupBridge, SetupOutcome};
 use adam_tui::setup_commands::{
     DeployFlowInput, DeployFlowOverride, DeployFlowResult, RegistryFlowInput, RegistryFlowOverride,
@@ -1011,7 +1009,7 @@ impl AdamSetupTuiBridge {
             Ok(adam_setup::integrations::IntegrationSetupResult::Done(completion)) => {
                 Ok(RegistryFlowResult::Done {
                     result: RegistrySessionResult {
-                        items: vec![RegistryInstalledItem {
+                        outcomes: vec![RegistryOutcome::Installed {
                             title,
                             facts: completion
                                 .facts
@@ -1023,7 +1021,7 @@ impl AdamSetupTuiBridge {
                                 .collect(),
                             output: Vec::new(),
                         }],
-                        ..RegistrySessionResult::default()
+                        cancelled: None,
                     },
                     deployed_production: false,
                 })
