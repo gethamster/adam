@@ -1,9 +1,4 @@
-//! One pending (or already-answered) HITL input-request card: approval, select, text, or
-//! freeform, per `shared/input.ts`'s `InputRequestKind`/`InputDisplay` (`ai-elements/question.tsx`
-//! and `agent-message.tsx`'s `InputRequestActions`, consolidated into one component here — eve
-//! renders the "question" kind and the inline tool-approval kind with two different layouts;
-//! this crate uses one card for both, since both are the same `{prompt, options?, allowFreeform?}`
-//! shape answered the same way).
+//! A reactive input request keeps its local draft while the surrounding stream changes.
 
 use adam_client::message_reducer_types::EveMessageInputRequest;
 use adam_protocol::input::InputResponse;
@@ -12,115 +7,83 @@ use leptos::prelude::*;
 
 #[component]
 pub fn InputRequestCard(
-    request: EveMessageInputRequest,
-    /// The already-submitted response, if this request has been answered.
-    response: Option<InputResponse>,
-    can_respond: bool,
+    request: Signal<EveMessageInputRequest>,
+    response: Signal<Option<InputResponse>>,
+    can_respond: Signal<bool>,
     on_respond: Callback<Vec<InputResponse>>,
 ) -> impl IntoView {
-    let has_options = request
-        .options
-        .as_ref()
-        .is_some_and(|options| !options.is_empty());
-    let accepts_freeform = request.allow_freeform == Some(true) || !has_options;
-    let already_answered = response.is_some();
-    let request_id = request.request_id.clone();
+    let accepts_freeform = Memo::new(move |_| {
+        let request = request.get();
+        request.allow_freeform == Some(true) || request.options.as_ref().is_none_or(Vec::is_empty)
+    });
     let (text, set_text) = signal(
         response
-            .as_ref()
-            .and_then(|r| r.text.clone())
+            .get_untracked()
+            .and_then(|response| response.text)
             .unwrap_or_default(),
     );
-
-    let answered_label = response.as_ref().map(|response| {
-        request
-            .options
-            .as_ref()
-            .and_then(|options| {
-                options
-                    .iter()
-                    .find(|o| Some(&o.id) == response.option_id.as_ref())
-            })
-            .map(|option| option.label.clone())
-            .or_else(|| response.text.clone())
-            .or_else(|| response.option_id.clone())
-            .unwrap_or_default()
+    let answered_label = Memo::new(move |_| {
+        response.get().map(|response| {
+            request
+                .get()
+                .options
+                .as_ref()
+                .and_then(|options| {
+                    options
+                        .iter()
+                        .find(|option| Some(&option.id) == response.option_id.as_ref())
+                })
+                .map(|option| option.label.clone())
+                .or(response.text)
+                .or(response.option_id)
+                .unwrap_or_default()
+        })
     });
-
-    let options = request.options.clone().unwrap_or_default();
-    let submit_request_id = request_id.clone();
-    let submit_freeform = move |ev: SubmitEvent| {
-        ev.prevent_default();
+    let submit_freeform = move |event: SubmitEvent| {
+        event.prevent_default();
         let text = text.get();
-        if text.trim().is_empty() {
+        if !can_respond.get() || response.get().is_some() || text.trim().is_empty() {
             return;
         }
         on_respond.run(vec![InputResponse {
             option_id: None,
-            request_id: submit_request_id.clone(),
+            request_id: request.get().request_id,
             text: Some(text),
         }]);
     };
-
     view! {
-        <div class="input-request-card" class:answered=already_answered>
-            <p class="input-request-prompt">{request.prompt.clone()}</p>
-            {answered_label
-                .map(|label| view! { <p class="input-request-answered">"Responded: " {label}</p> }.into_any())}
-            {(!already_answered)
-                .then(|| {
-                    let option_buttons = options
-                        .into_iter()
-                        .map(|option| {
-                            let option_id = option.id.clone();
-                            let request_id = request_id.clone();
-                            let danger = option.style.as_deref() == Some("danger");
-                            view! {
-                                <button
-                                    type="button"
-                                    class="input-request-option"
-                                    class:danger=danger
-                                    disabled=!can_respond
+        <div class="input-request-card" class:answered=move || response.get().is_some()>
+            <p class="input-request-prompt">{move || request.get().prompt}</p>
+            {move || answered_label.get().map(|label| view! { <p class="input-request-answered">"Responded: "{label}</p> })}
+            <Show when=move || response.get().is_none()>
+                <div class="input-request-body">
+                    <div class="input-request-options">
+                        <For each=move || request.get().options.unwrap_or_default() key=|option| (option.id.clone(), option.label.clone(), option.style.clone()) let(option)>
+                            {let option_id = option.id.clone();
+                             view! {
+                                <button type="button" class="input-request-option" class:danger=option.style.as_deref() == Some("danger")
+                                    disabled=move || !can_respond.get()
                                     on:click=move |_| {
-                                        on_respond
-                                            .run(
-                                                vec![InputResponse {
-                                                    option_id: Some(option_id.clone()),
-                                                    request_id: request_id.clone(),
-                                                    text: None,
-                                                }],
-                                            )
-                                    }
-                                >
-                                    {option.label.clone()}
+                                        if can_respond.get() && response.get().is_none() {
+                                            on_respond.run(vec![InputResponse { option_id: Some(option_id.clone()), request_id: request.get().request_id, text: None }]);
+                                        }
+                                    }>
+                                    {option.label}
                                 </button>
-                            }
-                        })
-                        .collect_view();
-                    view! {
-                        <div class="input-request-body">
-                            <div class="input-request-options">{option_buttons}</div>
-                            {accepts_freeform
-                                .then(|| {
-                                    view! {
-                                        <form class="input-request-freeform" on:submit=submit_freeform>
-                                            <input
-                                                type="text"
-                                                placeholder="Type your answer…"
-                                                disabled=!can_respond
-                                                prop:value=move || text.get()
-                                                on:input=move |ev| set_text.set(event_target_value(&ev))
-                                            />
-                                            <button type="submit" disabled=!can_respond>
-                                                "Send"
-                                            </button>
-                                        </form>
-                                    }
-                                })}
-                        </div>
-                    }
-                        .into_any()
-                })}
+                             }}
+                        </For>
+                    </div>
+                    <Show when=move || accepts_freeform.get()>
+                        <form class="input-request-freeform" on:submit=submit_freeform>
+                            <input type="text" placeholder="Type your answer…"
+                                disabled=move || !can_respond.get()
+                                prop:value=move || text.get()
+                                on:input=move |event| set_text.set(event_target_value(&event)) />
+                            <button type="submit" disabled=move || !can_respond.get()>"Send"</button>
+                        </form>
+                    </Show>
+                </div>
+            </Show>
         </div>
     }
 }
