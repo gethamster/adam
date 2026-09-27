@@ -18,11 +18,17 @@
 //!   that `@workflow/local`'s data directory has migrated from the legacy `.workflow-data` name to
 //!   `.eve`. adam's durable store is a single `.adam/adam.db` file (or an in-memory store), with no
 //!   directory-name migration to observe.
-//! - "surfaces discovery diagnostics in build failures": missing, no adam equivalent. The eve
-//!   fixture omits every authored-instructions path and expects discovery to fail with
-//!   `DISCOVER_REQUIRED_INSTRUCTIONS_MISSING`. adam does not require an authored instructions file
-//!   at all (`adam-cli/src/info.rs` prints "No instructions prompt discovered." for an agent with
-//!   none, not an error), so this specific failure trigger has no adam counterpart.
+//!
+//! "surfaces discovery diagnostics in build failures" is ported below as
+//! `surfaces_discovery_diagnostics_in_build_failures`. adam's discovery has the same
+//! `DISCOVER_REQUIRED_INSTRUCTIONS_MISSING` check eve's message names
+//! (`adam-discover/src/grammar.rs`'s `required_instructions_missing_message`, run from the agent
+//! crate's build script via `adam_build::agent`). `adam-cli/src/info.rs` tolerates a missing
+//! instructions file only for `adam info`'s own report (`required: false`); a real `adam build`
+//! runs the strict build-script discovery, which panics with eve's exact report text, which cargo
+//! renders on stderr and `adam build` passes through — the same report
+//! `adam-build/tests/build_failure_diagnostics.rs` checks at the build-script boundary, checked
+//! here at the real CLI boundary instead.
 #![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
@@ -108,4 +114,69 @@ fn prints_compiled_discovery_metadata_when_run_inside_an_adam_app() {
     assert!(printed.contains("instructions.md"), "{printed}");
     assert!(printed.contains("ready"), "{printed}");
     assert!(printed.contains("0 errors, 0 warnings"), "{printed}");
+}
+
+/// "surfaces discovery diagnostics in build failures"
+///
+/// eve's fixture omits every authored-instructions path and expects `runCli(["build"])` to throw
+/// with eve's `DISCOVER_REQUIRED_INSTRUCTIONS_MISSING` report. The adam port deletes the scaffolded
+/// `agent/instructions.md` from a real `adam init` project and runs the real `adam build`: the
+/// build script's discovery panics with adam's equivalent report (same shape, same "Discovery
+/// failed", "Discovery diagnostics:" and "source:" lines eve's message has; the candidate file list
+/// itself names adam's `.rs` module extension instead of eve's `.ts`/`.js` family), which cargo
+/// renders on stderr and `adam build` passes through with a failing exit code, exactly as eve's
+/// `runCli` rejects.
+#[test]
+#[ignore = "compiles the full adam crate graph"]
+fn surfaces_discovery_diagnostics_in_build_failures() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = dir.path().join("weather-agent");
+    run(
+        Command::new(env!("CARGO_BIN_EXE_adam"))
+            .arg("init")
+            .arg(&project)
+            .arg("--non-interactive")
+            .env("ADAM_LOCAL_PATH", CHECKOUT)
+            .env("NO_COLOR", "1")
+            .env("ADAM_TELEMETRY_DISABLED", "1"),
+        "adam init",
+    );
+    let resolved_project = project.canonicalize().expect("canonicalize project root");
+    std::fs::remove_file(resolved_project.join("agent/instructions.md"))
+        .expect("remove instructions.md");
+
+    let output = adam(&project, &["build"]).output().expect("run adam build");
+    assert!(
+        !output.status.success(),
+        "expected adam build to fail:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Discovery failed with 1 error(s) and 0 warning(s)."),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Diagnostics artifact:"), "{stderr}");
+    assert!(
+        !stderr.contains(&format!(
+            "{}/",
+            resolved_project.join(".adam/builds").display()
+        )),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Discovery diagnostics:"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "Expected authored instructions at \"instructions.md\", \"instructions.rs\", or \"instructions/\" directory."
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "source: {}",
+            resolved_project.join("agent").display()
+        )),
+        "{stderr}"
+    );
 }

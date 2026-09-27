@@ -27,6 +27,7 @@ pub mod clock;
 pub mod coordinator;
 pub mod debounce;
 pub mod diagnostics;
+pub mod extension_watch;
 pub mod model_auth;
 pub mod output;
 pub mod proxy;
@@ -249,10 +250,17 @@ pub async fn run(
     let name = package_name(&app_root)?;
     let public_bind = resolve_bind(&options)?;
 
+    let package_root = package_root(&app_root);
+    let mounted_extensions = extension_watch::discover_mounted_extensions(&package_root);
+
     let builder_root = app_root.clone();
     let builder_name = name.clone();
-    let builder: Box<dyn CandidateBuilder> =
-        Box::new(move || cargo_build_package(&builder_root, &builder_name, "adam-dev", true));
+    let builder_extensions = mounted_extensions.clone();
+    let builder: Box<dyn CandidateBuilder> = Box::new(move || {
+        extension_watch::rebuild_with_extension_dist_refresh(&builder_extensions, || {
+            cargo_build_package(&builder_root, &builder_name, "adam-dev", true)
+        })
+    });
 
     // eve's dev host owns model credentials and serves them to its workers; the broker lives as
     // long as this supervisor.
@@ -302,11 +310,15 @@ pub async fn run(
     });
     let mut suspension = SourceSuspension::default();
 
-    let package_root = package_root(&app_root);
+    let extension_sources: Vec<PathBuf> = mounted_extensions
+        .iter()
+        .map(|extension| extension.source_dir.clone())
+        .collect();
     let watch_set = watcher::resolve_watch_set(
         &app_root,
         &package_root,
         cargo_workspace_root(&package_root).as_deref(),
+        &extension_sources,
     );
     let (mut batches, _watch_handle) = watcher::watch(watch_set)?;
     let server_url = format!("http://{}", supervisor.public_addr());

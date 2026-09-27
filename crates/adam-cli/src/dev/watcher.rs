@@ -112,10 +112,16 @@ impl WatchSet {
 /// - `Cargo.lock` in the app root and each ancestor up to the first `.git` (eve:
 ///   `resolveLockfileSearchDirectories` over its lockfile names), plus the cargo workspace
 ///   root's `Cargo.toml` and `Cargo.lock`, which hold the profiles and resolved dependencies.
+/// - `extension_sources`: the authored source root of every extension crate the agent mounts
+///   through a path dependency ([`super::extension_watch::discover_mounted_extensions`]), so an
+///   edit there is seen at all (eve's own workspace-extension watcher covers the same trees; see
+///   `test/scenarios/dev-server-apps.scenario.test.ts`'s "rebuilds mounted workspace extensions
+///   from source and preserves the active dist on failure").
 pub fn resolve_watch_set(
     app_root: &Path,
     package_root: &Path,
     cargo_workspace_root: Option<&Path>,
+    extension_sources: &[PathBuf],
 ) -> WatchSet {
     let mut set = WatchSet::default();
     set.add_recursive(app_root.to_path_buf());
@@ -134,6 +140,9 @@ pub fn resolve_watch_set(
     if let Some(root) = cargo_workspace_root {
         set.add_file(root.join("Cargo.toml"));
         set.add_file(root.join("Cargo.lock"));
+    }
+    for source in extension_sources {
+        set.add_recursive(source.clone());
     }
     set
 }
@@ -238,7 +247,7 @@ mod tests {
         let app = repo.join("apps/hello");
         touch(&app.join("Cargo.toml"));
         touch(&app.join("src/main.rs"));
-        let set = resolve_watch_set(&app, &app, None);
+        let set = resolve_watch_set(&app, &app, None, &[]);
         assert_eq!(set.recursive, vec![app.clone()]);
         assert_eq!(
             set.files,
@@ -259,7 +268,7 @@ mod tests {
         touch(&workspace.join("src/main.rs"));
         let member = workspace.join("agents/a");
         std::fs::create_dir_all(member.join("agent")).unwrap();
-        let set = resolve_watch_set(&member, &workspace, Some(&workspace));
+        let set = resolve_watch_set(&member, &workspace, Some(&workspace), &[]);
         assert_eq!(set.recursive, vec![member.clone(), workspace.join("src")]);
         for covered in [
             member.join("agent/instructions.md"),
