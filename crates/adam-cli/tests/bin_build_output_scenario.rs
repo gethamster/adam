@@ -8,12 +8,17 @@
 //! for the agent binary's `adam-compile`. What is under test is adam's routing: progress on stdout,
 //! every failure on stderr with an empty stdout and exit code 1.
 //!
-//! eve's bundler errors map onto rustc errors: "prints bundled missing-import errors to stderr
-//! when build fails" is an unresolved `use`, and "prints bundled syntax errors to stderr when build
-//! fails" an unclosed delimiter, both rendered by cargo on stderr. "prints authored-definition
-//! shape errors to stderr when build fails" is the `adam-compile` step rejecting an export. The
+//! eve's bundler errors map onto rustc errors: "prints bundled syntax errors to stderr when build
+//! fails" is an unclosed delimiter, rendered by cargo on stderr. "prints authored-definition shape
+//! errors to stderr when build fails" is the `adam-compile` step rejecting an export. The
 //! discovery-failure case lives with the build script that reports it
 //! (`adam-build/tests/build_failure_diagnostics.rs`).
+//!
+//! `prints_bundled_missing_import_errors_to_stderr_when_build_fails` below no longer ports a case
+//! in this file: vercel/eve#3846 removed "prints bundled missing-import errors to stderr when
+//! build fails" here as a duplicate of the equivalent case in
+//! `production-build-isolation.scenario.test.ts` (a different row); it is kept as adam's own
+//! regression coverage of the same rustc unresolved-import mapping.
 //!
 //! Adapted (no adam equivalent): "bundles authored workflow tools into the server and driver
 //! output" inspects eve's generated JavaScript server bundle and its base64-embedded workflow
