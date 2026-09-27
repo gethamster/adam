@@ -264,6 +264,28 @@ pub async fn run_session_step(
         state.insert(key.clone(), value.clone());
         initial_session = initial_session.with_state(Some(state));
     }
+    // Prepare only the session trace boundary here, before the delivery is instrumented; turn
+    // trace state stays owned by the tool loop (eve: preparing it this early would persist stale
+    // principals and a stale start time for deliveries that never start a turn, the park path).
+    if let (Some(delivery), Some(harness)) = (&raw_delivery, &instrumentation.harness) {
+        // eve omits `turnId` from this call (unlike the tool loop's own `preparePreambleTrace`),
+        // so only the session boundary is prepared here; an empty turn id is adam's "no turn"
+        // sentinel for `prepare_preamble`, matching `active_turn_id`'s treatment elsewhere.
+        harness
+            .prepare_preamble(adam_harness::types::PreparePreambleInput {
+                sequence: initial_emission_state.sequence,
+                session_started: initial_emission_state.session_started,
+                turn_id: String::new(),
+            })
+            .await?;
+        harness
+            .start_channel_deliveries(adam_harness::types::StartChannelDeliveriesInput {
+                sequence: initial_emission_state.sequence,
+                turn_id: active_turn_id(&initial_emission_state),
+                delivery: delivery.clone(),
+            })
+            .await?;
+    }
     // The per-session connection registry: built once from the resolved agent's authored
     // connections and cached for the session's process lifetime (see `connection_provider`), so
     // its lazily-initialized MCP/OpenAPI clients survive across turn steps.

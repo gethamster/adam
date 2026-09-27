@@ -12,11 +12,13 @@ use adam_harness::error::HarnessResult;
 use adam_harness::input_request_resolution::ResolvedInputBatch;
 use adam_harness::types::{
     AttemptScope, HarnessInstrumentation, PrepareAttemptInput, PreparePreambleInput,
-    RuntimeContextInput,
+    RuntimeContextInput, StartChannelDeliveriesInput,
 };
-use adam_instrumentation::lifecycle::InstrumentationAttemptScope;
+use adam_instrumentation::channel_delivery::{ChannelDeliveryMetadata, ChannelDeliveryPayload};
+use adam_instrumentation::lifecycle::{InstrumentationAttemptScope, InstrumentationInputResponse};
 use adam_protocol::JsonObject;
 use adam_protocol::message::RuntimeTraceContext;
+use adam_protocol::session::{ChannelDeliveryMetadataEntry, DeliverPayload};
 
 use crate::runtime::{ActiveAttempt, InstrumentationStepScope};
 
@@ -60,6 +62,22 @@ impl HarnessInstrumentation for HarnessStepInstrumentation {
                 )
                 .await;
             Ok(prepared)
+        })
+    }
+
+    fn start_channel_deliveries(
+        &self,
+        input: StartChannelDeliveriesInput,
+    ) -> BoxFuture<'_, HarnessResult<()>> {
+        Box::pin(async move {
+            let deliveries = channel_delivery_metadata_for(&input.delivery);
+            if !deliveries.is_empty() {
+                self.scope
+                    .execution
+                    .start_channel_deliveries(&input.turn_id, input.sequence, &deliveries)
+                    .await;
+            }
+            Ok(())
         })
     }
 
@@ -142,5 +160,57 @@ impl AttemptScope for PreparedAttempt {
 
     fn telemetry(&self) -> Option<JsonObject> {
         self.telemetry.clone()
+    }
+}
+
+/// Projects a raw delivery's `deliveryMetadata` onto the channel-agnostic shape
+/// [`ExecutionInstrumentation::start_channel_deliveries`] takes (`instrumentChannelDelivery`'s own
+/// per-metadata-item mapping, moved to this bridge since `adam-instrumentation` must not depend on
+/// the channel tier's `DeliverHookPayload`/`DeliverPayload`).
+fn channel_delivery_metadata_for(
+    delivery: &adam_protocol::session::DeliverHookPayload,
+) -> Vec<ChannelDeliveryMetadata> {
+    let Some(entries) = &delivery.delivery_metadata else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .map(
+            |entry: &ChannelDeliveryMetadataEntry| ChannelDeliveryMetadata {
+                delivery_id: entry.metadata.delivery_id.clone(),
+                channel_kind: entry.metadata.channel_kind.clone(),
+                channel_name: entry.metadata.channel_name.clone(),
+                request_id: entry.metadata.request_id.clone(),
+                request_trace_context: entry
+                    .metadata
+                    .request_trace_context
+                    .as_ref()
+                    .map(crate::runtime::session_trace_to_instrumentation),
+                payload: delivery
+                    .payloads
+                    .get(entry.payload_index as usize)
+                    .map(channel_delivery_payload_of),
+            },
+        )
+        .collect()
+}
+
+fn channel_delivery_payload_of(payload: &DeliverPayload) -> ChannelDeliveryPayload {
+    ChannelDeliveryPayload {
+        context: payload.context.clone(),
+        message: payload
+            .message
+            .as_ref()
+            .map(|message| serde_json::to_value(message).expect("UserContent serializes")),
+        output_schema: payload.output_schema.clone().map(serde_json::Value::Object),
+        input_responses: payload.input_responses.as_ref().map(|responses| {
+            responses
+                .iter()
+                .map(|response| InstrumentationInputResponse {
+                    option_id: response.option_id.clone(),
+                    text: response.text.clone(),
+                })
+                .collect()
+        }),
     }
 }

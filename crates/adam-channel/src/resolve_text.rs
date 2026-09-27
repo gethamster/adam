@@ -7,29 +7,44 @@ use adam_protocol::{InputOption, InputRequest, InputResponse};
 /// Resolution order: exact option id (case-insensitive), exact option label (case-insensitive),
 /// 1-based numeric index into the options, then freeform text unless `allowFreeform` is false.
 pub fn resolve_text_to_response(text: &str, request: &InputRequest) -> Option<InputResponse> {
+    resolve_text_to_response_for(
+        text,
+        &request.request_id,
+        request.allow_freeform,
+        request.options.as_deref(),
+    )
+}
+
+/// Like [`resolve_text_to_response`], against the minimal subset of an `InputRequest` a proxied
+/// `ctx.ask()` question carries (`subagents/hitl-proxy.ts`'s `resolveTextToResponse(text, only)`,
+/// where `only` is a bare `{ requestId, allowFreeform, dismissible, options }`, not a full
+/// `InputRequest`).
+pub fn resolve_text_to_response_for(
+    text: &str,
+    request_id: &str,
+    allow_freeform: Option<bool>,
+    options: Option<&[InputOption]>,
+) -> Option<InputResponse> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
     }
     let normalized = trimmed.to_lowercase();
-    if let Some(options) = &request.options
+    if let Some(options) = options
         && !options.is_empty()
         && let Some(matched) = match_option(&normalized, options)
     {
         return Some(InputResponse {
-            request_id: request.request_id.clone(),
+            request_id: request_id.to_string(),
             option_id: Some(matched.id.clone()),
             text: None,
         });
     }
-    let accepts_freeform = request.allow_freeform == Some(true)
-        || request
-            .options
-            .as_ref()
-            .is_none_or(|options| options.is_empty());
+    let accepts_freeform =
+        allow_freeform == Some(true) || options.is_none_or(|options| options.is_empty());
     if accepts_freeform {
         return Some(InputResponse {
-            request_id: request.request_id.clone(),
+            request_id: request_id.to_string(),
             option_id: None,
             text: Some(trimmed.to_string()),
         });

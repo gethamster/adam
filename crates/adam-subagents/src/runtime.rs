@@ -303,12 +303,13 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
 impl ChildSessionRuntime for SubagentChildRuntime {
     fn route_deliver_to_children<'a>(
         &'a self,
-        _serialized_context: &'a JsonObject,
+        serialized_context: &'a JsonObject,
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         Box::pin(crate::proxied_deliver::route_proxied_deliver(
             self,
+            serialized_context,
             session_state,
             delivery,
         ))

@@ -1081,6 +1081,7 @@ mod tests {
                     child_request_id: None,
                     child_response_url: None,
                     kind: InputRequestKind::Question,
+                    question: None,
                     task_id: None,
                 },
             )],
@@ -1164,6 +1165,7 @@ mod tests {
                 ProxyInputRequest {
                     answer_hook: Some(crate::proxy_input_requests::AnswerHookRoute {
                         run_id: "run-1".into(),
+                        question: None,
                     }),
                     batch: None,
                     child_continuation_token: answer_token.into(),
@@ -1171,6 +1173,7 @@ mod tests {
                     child_request_id: None,
                     child_response_url: None,
                     kind: InputRequestKind::Question,
+                    question: None,
                     task_id: None,
                 },
             )],
@@ -1188,6 +1191,7 @@ mod tests {
                     child_request_id: None,
                     child_response_url: None,
                     kind: InputRequestKind::Question,
+                    question: None,
                     task_id: None,
                 },
             )],
