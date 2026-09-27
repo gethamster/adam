@@ -1,5 +1,6 @@
 //! Port of eve's `test/scenarios/dev-server-rebuild.scenario.test.ts` ("eve dev server rebuild
-//! transactions"), for the cases that are the dev supervisor's transaction semantics.
+//! transactions"), covering all 5 of its current cases (upstream has since merged two of the six
+//! this file originally mapped).
 //!
 //! eve edits a scenario app under `eve dev` and watches its development revision and worker id.
 //! Here the dev supervisor runs over the fake worker fixture (`tests/fixtures/fake_worker.rs`,
@@ -7,31 +8,42 @@
 //! to `handle_batch` (the classifier decides whether the worker is replaced), and a broken edit is
 //! a candidate build that fails.
 //!
-//! "switches Gateway credentials through the host without rebuilding or replacing the worker" is
-//! ported for its host half: a provider switch (`.adam/provider.json`) rebuilds nothing and keeps
-//! the worker, and the host's model-credential route refuses an untrusted caller without leaking
-//! the credential. Workers reading the switched credential per request is
-//! `dev::model_auth`'s `workers_read_credentials_through_the_supervisor_control_plane`.
+//! Ported (3):
+//! - "switches Gateway credentials through the host without rebuilding or replacing the worker":
+//!   a provider switch (`.adam/provider.json`) rebuilds nothing and keeps the worker, and the
+//!   host's model-credential route refuses an untrusted caller without leaking the credential.
+//!   Workers reading the switched credential per request is `dev::model_auth`'s
+//!   `workers_read_credentials_through_the_supervisor_control_plane`.
+//! - "scopes a local-dev capability through the host and releases its watcher lease": the fake
+//!   worker's own `/local-dev-capability` route suspends and resumes the watcher lease over real
+//!   HTTP against the same control plane `dev::model_auth::DevModelAuthBroker` answers
+//!   (`dev::runtime_artifacts`), exactly as a real agent worker resolving
+//!   `runtime/local-dev-capability.ts` would.
+//! - "keeps the complete prior generation active when a structural candidate fails".
 //!
-//! Adapted: "publishes authored tool removals without replacing the active host" relies on eve
-//! re-importing authored JavaScript modules into a running worker; adam links tools into the
-//! agent binary, so a removed tool file is a structural rebuild (a new worker), as
-//! `dev::classify` decides.
-//!
-//! Not ported: "scopes a local-dev capability through the host and releases its watcher lease"
-//! and "rebuilds after its startup runtime generation is force-pruned and completes a streamed
-//! turn" need a real agent worker (a capability-holding route, runtime snapshot directories).
+//! Eve-only (2):
+//! - "publishes authored tool removals without replacing the active host": eve re-imports
+//!   authored JavaScript modules into a running worker; adam links tools into the agent binary
+//!   (`dev::classify`: "Structural always wins"), so a removed tool file is necessarily a
+//!   structural rebuild (a new worker, a new binary) — there is no adam counterpart to a
+//!   same-process module drop.
+//! - "rebuilds after its startup runtime generation is force-pruned and completes a streamed
+//!   turn": exercises Nitro bundler internals (`internal/nitro/dev-runtime-artifacts.ts`'s on-disk
+//!   snapshot directory and pointer file a live worker depends on); adam's dev workers are
+//!   self-contained compiled binaries with no on-disk build-output snapshot a running process
+//!   depends on.
 
 // A test binary, not a workflow body; see `fake_worker.rs`'s copy of this note.
 #![allow(clippy::disallowed_methods)]
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use adam_cli::dev::classify::RebuildOutcome;
 use adam_cli::dev::coordinator::{CandidateBuilder, DevSupervisor, WorkerLaunch};
 use adam_cli::dev::model_auth::DevModelAuthBroker;
+use adam_cli::dev::runtime_artifacts::{ControlCommand, RuntimeArtifactsControl, SourceSuspension};
 use adam_definitions::BoxFuture;
 use adam_model::model_auth::broker_server::DevelopmentCredentialSources;
 use adam_model::model_auth::chatgpt::{ChatGptToken, TokenReason};
@@ -78,11 +90,14 @@ async fn start_supervisor(app_root: &std::path::Path) -> DevSupervisor {
     .expect("supervisor starts generation 0")
 }
 
-async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
+async fn get_with_headers(addr: SocketAddr, path: &str, extra_headers: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream
         .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{extra_headers}Connection: close\r\n\r\n"
+            )
+            .as_bytes(),
         )
         .await
         .unwrap();
@@ -98,6 +113,10 @@ async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
         .map(|(_, body)| body.to_string())
         .unwrap_or_default();
     (status, body)
+}
+
+async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
+    get_with_headers(addr, path, "").await
 }
 
 async fn worker(supervisor: &DevSupervisor) -> String {
@@ -181,6 +200,100 @@ async fn switches_gateway_credentials_through_the_host_without_rebuilding_or_rep
     assert_eq!(status, 401);
     assert!(!body.contains(GATEWAY_KEY), "{body}");
     supervisor.shutdown().await;
+}
+
+/// "scopes a local-dev capability through the host and releases its watcher lease": the fake
+/// worker's `/local-dev-capability` route (`tests/fixtures/fake_worker.rs`) suspends and resumes
+/// the watcher lease over real HTTP against `DevModelAuthBroker`'s control plane, exactly as a
+/// real agent worker resolving `runtime/local-dev-capability.ts` would from its own process
+/// environment (`EVE_DEV_CONTROL_URL`, `ADAM_APP_ROOT`).
+#[tokio::test]
+async fn scopes_a_local_dev_capability_through_the_host_and_releases_its_watcher_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_root = dir.path();
+
+    let (control, mut commands) = RuntimeArtifactsControl::channel();
+    let broker = DevModelAuthBroker::serve_with_control(
+        Arc::new(GatewayKey),
+        "transport-secret".into(),
+        Some(control),
+    )
+    .await
+    .unwrap();
+    // What the lease's release handed back to the coordinator: `Some(vec![])` proves the release
+    // completed with nothing deferred behind it, rather than leaving the watcher stuck suspended.
+    let released: Arc<Mutex<Option<Vec<PathBuf>>>> = Arc::default();
+    let recorder = released.clone();
+    let control_task = tokio::spawn(async move {
+        let mut suspension = SourceSuspension::default();
+        while let Some(command) = commands.recv().await {
+            match command {
+                ControlCommand::Suspend { lease, reply } => {
+                    suspension.suspend(lease);
+                    let _ = reply.send(());
+                }
+                ControlCommand::Resume { lease, reply } => {
+                    *recorder.lock().unwrap() = Some(suspension.resume(&lease).unwrap_or_default());
+                    let _ = reply.send("released".to_string());
+                }
+            }
+        }
+    });
+
+    let worker_env = broker.worker_env();
+    let mut supervisor = DevSupervisor::start(
+        app_root.to_path_buf(),
+        "fake-worker".to_string(),
+        "127.0.0.1:0".parse().unwrap(),
+        working_builder(),
+        WorkerLaunch {
+            args: Vec::new(),
+            extra_env_fn: Box::new(move |addr: SocketAddr| {
+                let mut env = worker_env.clone();
+                env.push(("FAKE_WORKER_BIND".to_string(), addr.to_string()));
+                env
+            }),
+        },
+    )
+    .await
+    .expect("supervisor starts generation 0");
+    let initial_worker = worker(&supervisor).await;
+
+    let (status, body) = get_with_headers(
+        supervisor.public_addr(),
+        "/local-dev-capability",
+        "x-eve-dev-interactive-client: 1\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let capability: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        capability,
+        serde_json::json!({
+            "appRoot": app_root.to_str().unwrap(),
+            "available": true,
+            "interactiveClient": true,
+        })
+    );
+    assert!(app_root.join("local-dev-capability.marker").exists());
+    assert_eq!(
+        released.lock().unwrap().take(),
+        Some(Vec::new()),
+        "the lease was released with nothing deferred behind it"
+    );
+
+    // The release did not leave the coordinator stuck: a batch handled right after goes through
+    // normally, reaching a new generation exactly like
+    // `replaces_the_worker_for_instrumentation_changes_and_preserves_compiled_routes` below.
+    let outcome = supervisor
+        .handle_batch(&[app_root.join("agent/instrumentation/reload.rs")])
+        .await;
+    assert_eq!(outcome, RebuildOutcome::Structural);
+    assert_ne!(worker(&supervisor).await, initial_worker);
+
+    supervisor.shutdown().await;
+    drop(broker);
+    control_task.await.unwrap();
 }
 
 #[tokio::test]
