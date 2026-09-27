@@ -733,9 +733,10 @@ impl SetupFlowRenderer for WarningCollectingRenderer<'_> {
         default_value: Option<String>,
         mask: bool,
         notices: Vec<SelectNotice>,
+        validate: Option<crate::setup_flow::TextValidate>,
     ) -> FlowFuture<'a, Option<String>> {
         self.inner
-            .read_text(message, placeholder, default_value, mask, notices)
+            .read_text(message, placeholder, default_value, mask, notices, validate)
     }
     fn read_acknowledge<'a>(&'a self, message: String, lines: Vec<String>) -> FlowFuture<'a, ()> {
         self.inner.read_acknowledge(message, lines)
