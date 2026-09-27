@@ -263,7 +263,9 @@ impl SessionExecution {
                     }
                     .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
                     // eve's turn step tags the run with the title it derived for a top-level
-                    // session's first message (`setEveAttributes({ "$eve.title": title })`).
+                    // session's first message (`setEveAttributes({ "$eve.title": title })`), which
+                    // swallows a tag-write failure and only warns once per process rather than
+                    // failing the turn.
                     if prior_title.is_none()
                         && let Some(title) = result
                             .fields
@@ -271,17 +273,24 @@ impl SessionExecution {
                             .get(SESSION_TITLE_CONTEXT_KEY)
                             .and_then(JsonValue::as_str)
                     {
-                        step.engine()
+                        let title_attribute = crate::eve_workflow_attributes::TITLE_ATTRIBUTE;
+                        if let Err(error) = step
+                            .engine()
                             .set_attributes(
                                 &step.run_id,
                                 vec![adam_workflow::AttributeChange {
-                                    key: crate::eve_workflow_attributes::TITLE_ATTRIBUTE.into(),
+                                    key: title_attribute.into(),
                                     value: Some(title.to_string()),
                                 }],
                                 true,
                             )
                             .await
-                            .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                        {
+                            adam_runtime::attributes::warn_attribute_failure_once(
+                                &[title_attribute.to_string()],
+                                &error.to_string(),
+                            );
+                        }
                     }
                     serde_json::to_value(result)
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))

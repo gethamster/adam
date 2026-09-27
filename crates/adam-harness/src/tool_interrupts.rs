@@ -1,5 +1,13 @@
 //! Per-step holding pen for the full interrupt signal a tool returns from `execute`
 //! (`harness/tool-interrupts.ts`). Virtual context: never serialized, wiped each step.
+//!
+//! eve `harness/tool-interrupts.test.ts`: "applies execute serialization checks to every yielded
+//! result" is eve-only. That case yields a circular-reference plain object from a generator and
+//! expects `ToolOutputSerializationError` before the value reaches the model. Every per-item
+//! result adam's `wrap_tool_execute` normalizes is already a [`adam_protocol::JsonValue`]
+//! (see [`crate::tool_model_output::normalize_tool_json_output`]), a tree with no possible
+//! reference cycles or other non-serializable JS shapes, so the runtime check this case
+//! exercises is structurally guaranteed away by the type system rather than a case to test.
 
 use adam_context::{ContextContainer, ContextReaderExt};
 use indexmap::IndexMap;

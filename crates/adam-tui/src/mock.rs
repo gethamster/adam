@@ -133,6 +133,9 @@ impl MockScreen {
 
     /// The whole scenario as one snapshot value: each checkpoint's label and screen, then the
     /// final screen. This is what the scripted-scenario tests hand to `insta`.
+    ///
+    /// The startup card's crate version (`☰eve  v0.1.1`) is replaced with `v<version>`, so a
+    /// workspace version bump does not invalidate every scenario snapshot that shows the card.
     #[must_use]
     pub fn transcript_snapshot(&self) -> String {
         let mut out = String::new();
@@ -140,7 +143,7 @@ impl MockScreen {
             out.push_str(&format!("=== {label} ===\n{}\n\n", grid.to_text()));
         }
         out.push_str(&format!("=== final ===\n{}", self.text()));
-        out
+        out.replace(concat!(" v", env!("CARGO_PKG_VERSION")), " v<version>")
     }
 
     /// Every frame captured so far (one per `set_live_region` call).
@@ -295,7 +298,11 @@ impl Screen for MockScreen {
         self.inner.lock().tty
     }
 
-    fn enter_alt_screen(&mut self) -> std::io::Result<()> {
+    fn enter_alt_screen(
+        &mut self,
+        options: crate::screen::AltScreenOptions,
+    ) -> std::io::Result<()> {
+        let _ = options;
         let mut state = self.inner.lock();
         let width = state.size.0;
         let scrollback = std::mem::replace(&mut state.scrollback, ScreenGrid::new(width));
@@ -644,5 +651,63 @@ mod tests {
     fn unknown_angle_tokens_stay_literal() {
         let input = MockUserInput::script("<b>");
         assert_eq!(input.len(), 3);
+    }
+
+    /// eve `cli/ui/live-region.test.ts`: "repaints the live region in place".
+    #[test]
+    fn repaints_the_live_region_in_place() {
+        let mut screen = MockScreen::new(40, 10);
+        screen
+            .set_live_region(&[Line::from("one"), Line::from("two")])
+            .expect("live");
+        screen
+            .set_live_region(&[Line::from("uno"), Line::from("dos")])
+            .expect("live");
+        assert_eq!(screen.snapshot(), "uno\ndos");
+    }
+
+    /// eve `cli/ui/live-region.test.ts`: "commits rows above the live region and keeps them on
+    /// repaint". eve's `LiveRegion#flush` commits and repaints in one call; adam's `Screen` seam
+    /// splits that into `append` (which clears the live region, eve's own invariant per
+    /// `appending_clears_the_live_region_first`) followed by `set_live_region` restoring it.
+    #[test]
+    fn commits_rows_above_the_live_region_and_keeps_them_on_repaint() {
+        let mut screen = MockScreen::new(40, 10);
+        screen
+            .set_live_region(&[Line::from("footer")])
+            .expect("live");
+        screen
+            .append(&[Line::from("committed line")])
+            .expect("append");
+        screen
+            .set_live_region(&[Line::from("footer")])
+            .expect("live");
+        screen
+            .set_live_region(&[Line::from("footer 2")])
+            .expect("live");
+        assert_eq!(screen.snapshot(), "committed line\nfooter 2");
+    }
+
+    /// eve `cli/ui/live-region.test.ts`: "grows and shrinks the live region without leaving
+    /// artifacts".
+    #[test]
+    fn grows_and_shrinks_the_live_region_without_leaving_artifacts() {
+        let mut screen = MockScreen::new(40, 10);
+        screen
+            .set_live_region(&[Line::from("a"), Line::from("b"), Line::from("c")])
+            .expect("live");
+        screen.set_live_region(&[Line::from("a")]).expect("live");
+        assert_eq!(screen.snapshot(), "a");
+    }
+
+    /// eve `cli/ui/live-region.test.ts`: "clears the live region entirely".
+    #[test]
+    fn clears_the_live_region_entirely() {
+        let mut screen = MockScreen::new(40, 10);
+        screen
+            .set_live_region(&[Line::from("x"), Line::from("y")])
+            .expect("live");
+        screen.set_live_region(&[]).expect("live");
+        assert_eq!(screen.snapshot(), "");
     }
 }

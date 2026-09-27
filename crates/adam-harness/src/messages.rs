@@ -717,6 +717,8 @@ mod tests {
             );
         }
 
+        /// eve `harness/messages.test.ts`: "returns b when a.message is undefined (UserContent
+        /// array preserved)".
         #[test]
         fn returns_b_when_a_message_is_absent() {
             let attachment = text_file_part("notes.txt", "hi");

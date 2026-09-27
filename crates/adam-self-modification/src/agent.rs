@@ -82,6 +82,8 @@ mod tests {
         }
     }
 
+    /// Covers eve's `it.each(["session.started", "turn.started"])("resolves to null on %s
+    /// regardless of options", ...)`, both expanded cases.
     #[tokio::test]
     async fn resolves_to_nothing_on_both_events_regardless_of_options() {
         let agent = define_self_modification_agent(
@@ -99,8 +101,9 @@ mod tests {
         }
     }
 
-    /// The warning flag is process-global, so both of eve's cases share one test rather than
-    /// racing each other's reset.
+    /// Covers eve's "warns once in development across both lifecycle events" and "does not warn
+    /// in production". The warning flag is process-global, so both of eve's cases share one test
+    /// rather than racing each other's reset.
     #[test]
     fn warns_once_in_development_and_never_in_production() {
         reset_retired_scaffold_warning();

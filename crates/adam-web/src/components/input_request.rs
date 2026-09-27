@@ -1,6 +1,6 @@
 //! One pending (or already-answered) HITL input-request card: approval, select, text, or
 //! freeform, per `shared/input.ts`'s `InputRequestKind`/`InputDisplay` (`ai-elements/question.tsx`
-//! + `agent-message.tsx`'s `InputRequestActions`, consolidated into one component here — eve
+//! and `agent-message.tsx`'s `InputRequestActions`, consolidated into one component here — eve
 //! renders the "question" kind and the inline tool-approval kind with two different layouts;
 //! this crate uses one card for both, since both are the same `{prompt, options?, allowFreeform?}`
 //! shape answered the same way).

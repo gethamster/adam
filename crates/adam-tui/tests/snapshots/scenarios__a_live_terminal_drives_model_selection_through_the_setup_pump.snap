@@ -1,0 +1,32 @@
+---
+source: crates/adam-tui/tests/scenarios.rs
+expression: screen.transcript_snapshot()
+---
+=== model picker waiting for a key ===
+
+│ /model
+
+   Select model
+
+    type to filter
+    › openai/gpt-5       Current model ↵
+      GPT-5.6 Luna Fast  OpenAI
+      Claude Opus 4.8    Anthropic
+      GPT-5.5            OpenAI
+      Gemini 3.5         Google
+
+   ↑/↓ move · Enter apply · Esc cancel
+
+=== model selected ===
+
+│ /model
+   ⎿  Model settings are already up to date.
+
+❯ Send a message…
+
+
+=== final ===
+
+│ /model
+   ⎿  Model settings are already up to date.
+☰eve  v<version>

@@ -57,8 +57,8 @@ use crate::compaction::{
 };
 use crate::coordination::{
     CoordinationOutcome, CoordinationRequest, PendingCoordinationEventMetadata,
-    create_coordination_request_from_tool_call, resolve_pending_coordination,
-    set_pending_coordination_batch,
+    create_coordination_request_from_tool_call, get_pending_coordination_batch,
+    resolve_pending_coordination, set_pending_coordination_batch,
 };
 use crate::current_messages::CurrentMessages;
 use crate::dynamic_tools::{build_dynamic_tools, build_response_authorization_tools};
@@ -68,7 +68,8 @@ use crate::emission::{
     session_waiting_event,
 };
 use crate::emission_state::{
-    HarnessEmissionState, get_harness_emission_state, set_harness_emission_state,
+    HarnessEmissionState, get_harness_emission_state, is_harness_between_turns,
+    set_harness_emission_state,
 };
 use crate::error::{HarnessError, HarnessResult, create_error_id};
 use crate::execute_tool::HarnessToolDefinition;
@@ -656,6 +657,7 @@ impl<'a> StepExecution<'a> {
             consume_deferred_step_input(&session, input.clone(), prefer_current);
         session = next_session;
 
+        let pending_coordination = get_pending_coordination_batch(session.state.as_ref());
         let resolved_coordination = resolve_pending_coordination(
             emit.as_ref(),
             &session,
@@ -882,10 +884,15 @@ impl<'a> StepExecution<'a> {
         }
 
         let resolve_key = resolve_approval_key_from_tools(&response_authorization_tools);
+        let active_turn_id_for_input = pending_coordination
+            .map(|batch| batch.event.turn_id)
+            .unwrap_or_else(|| active_turn_id(&emission_state));
         let pending = resolve_pending_input(
             config.mode != RunMode::Conversation,
             Some(&coordination_messages),
             Some(&resolve_key),
+            Some(active_turn_id_for_input.as_str()),
+            !is_harness_between_turns(&session),
             &session,
             coordinated.step_input.as_ref(),
         )?;

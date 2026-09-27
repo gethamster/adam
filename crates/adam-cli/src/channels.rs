@@ -81,6 +81,8 @@ pub fn run(root: &str, json: bool) -> anyhow::Result<i32> {
 mod tests {
     use super::*;
 
+    /// eve: "recognizes flat channel modules and folder connection modules"
+    /// (setup/scaffold/index.integration.test.ts).
     #[test]
     fn recognizes_flat_channel_modules_and_folder_connection_modules() {
         let dir = tempfile::tempdir().unwrap();

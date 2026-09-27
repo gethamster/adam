@@ -164,8 +164,17 @@ pub fn resolve_durable_compiled_artifacts_source(
 mod tests {
     use super::*;
 
+    /// Serializes access to the process-global [`DEVELOPMENT_GENERATION_RESOLVER`] across the
+    /// tests below: they run on separate threads by default, and without this guard one test's
+    /// `install`/`clear` window can be observed by another test's assertion.
+    static RESOLVER_TEST_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn cache_keys_and_durable_serialization() {
+        let _guard = RESOLVER_TEST_GUARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_development_generation_resolver();
         assert_eq!(
             RuntimeCompiledArtifactsSource::Bundled.cache_key(),
             "bundled"
@@ -229,11 +238,13 @@ mod tests {
     /// eve `runtime/durable-compiled-artifacts-source.test.ts`: "persists a logical selector and
     /// resolves it from the admitted child generation"
     ///
-    /// The development-generation resolver is process-global static state with only this one
-    /// caller today; running this test concurrently with a future second user of the resolver
-    /// (without a lock) would race.
+    /// The development-generation resolver is process-global static state; `RESOLVER_TEST_GUARD`
+    /// serializes this test against the others below that install or clear it.
     #[test]
     fn persists_a_logical_selector_and_resolves_it_from_the_admitted_child_generation() {
+        let _guard = RESOLVER_TEST_GUARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let original = RuntimeCompiledArtifactsSource::Disk {
             app_root: "/app/.eve/dev-runtime/snapshots/generation-a/source/app".into(),
             module_map_loader_path: None,
@@ -285,6 +296,9 @@ mod tests {
     /// selector outside a generation-bound delivery"
     #[test]
     fn rejects_resolving_a_logical_selector_outside_a_generation_bound_delivery() {
+        let _guard = RESOLVER_TEST_GUARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let durable =
             serialize_durable_compiled_artifacts_source(&RuntimeCompiledArtifactsSource::Disk {
                 app_root: "/app/.eve/dev-runtime/snapshots/g/source/app".into(),

@@ -136,6 +136,8 @@ mod tests {
         assert!(error.contains("https"), "{error}");
     }
 
+    /// Consolidates eve's `cli/dev/url.test.ts` "rejects non-http(s) protocols" and "rejects
+    /// malformed input": both assert `InvalidArgumentError`, which adam represents as `Err`.
     #[test]
     fn rejects_non_http_protocols_and_malformed_input() {
         assert!(parse_development_server_url("ftp://example.com").is_err());

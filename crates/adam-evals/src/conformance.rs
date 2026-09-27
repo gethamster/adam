@@ -60,6 +60,10 @@ impl Default for ConformanceOptions {
                 "deliveryIds",
                 // Embeds the child run's id in a URL path, so it is erased rather than renamed.
                 "childStreamPath",
+                // `session.started`'s runtime framework version: a property of the build that
+                // recorded the golden, not of the stream's behavior, so a version bump must not
+                // invalidate every golden that opens a session.
+                "eveVersion",
             ]
             .into_iter()
             .map(String::from)
@@ -674,6 +678,22 @@ mod tests {
             }
         }
         let report = compare_to_golden(&observed, &golden, &ConformanceOptions::default()).unwrap();
+        assert!(report.conforms(), "{}", report.render());
+    }
+
+    #[test]
+    fn the_recording_builds_framework_version_does_not_count_as_a_difference() {
+        let started = |version: &str| {
+            serde_json::json!({
+                "type": "session.started",
+                "data": { "runtime": { "agentName": "a", "eveVersion": version } }
+            })
+        };
+        let report = compare_values(
+            &[started("0.1.0")],
+            &[started("0.1.1")],
+            &ConformanceOptions::default(),
+        );
         assert!(report.conforms(), "{}", report.render());
     }
 

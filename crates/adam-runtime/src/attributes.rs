@@ -110,6 +110,9 @@ pub fn warn_attribute_failure_once(keys: &[String], error: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -134,7 +137,9 @@ mod tests {
     // ---- eve `runtime/attributes/emit.test.ts` ----
     // `setEveAttributes` forwards `normalizeEveAttributes(attrs)` to the workflow runtime with
     // `allowReservedAttributes`; the normalization is what these ports pin. The once-per-process
-    // warning goes through `tracing` and is not captured here.
+    // warning ("swallows runtime errors and only warns once per process") is ported below as
+    // `warns_at_most_once_per_process_for_repeated_attribute_failures`, against a `tracing`
+    // subscriber standing in for eve's `console.warn` spy.
 
     fn attrs(entries: &[(&str, EveAttributeValue)]) -> BTreeMap<String, EveAttributeValue> {
         entries
@@ -250,5 +255,35 @@ mod tests {
             normalized["$eve.title"].len(),
             EVE_ATTRIBUTE_VALUE_MAX_BYTES
         );
+    }
+
+    struct WarnCounter(std::sync::Arc<AtomicUsize>);
+
+    impl tracing::Subscriber for WarnCounter {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, _event: &tracing::Event<'_>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    /// eve: "swallows runtime errors and only warns once per process".
+    #[test]
+    fn warns_at_most_once_per_process_for_repeated_attribute_failures() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let subscriber = WarnCounter(count.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            warn_attribute_failure_once(&["$eve.parent".to_string()], "world adapter unhappy");
+            warn_attribute_failure_once(&["$eve.parent".to_string()], "world adapter unhappy");
+        });
+        assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 }
