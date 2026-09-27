@@ -2,6 +2,8 @@
 # Both deployment images share the toolchain and native compilation. Build the
 # `adam-runs` and `branch-agent` targets with one persistent BuildKit builder.
 FROM rust:1.98-bookworm AS tools
+# The repository selects stable; keep builds on the installed pinned toolchain.
+ENV RUSTUP_TOOLCHAIN=1.98.1
 RUN rustup target add wasm32-unknown-unknown \
     && cargo install trunk --version 0.21.14 --locked
 
@@ -13,11 +15,11 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,id=adam-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=adam-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=adam-target-1.98-${TARGETARCH},target=/src/target,sharing=locked \
+    --mount=type=cache,id=adam-target-1.98.1-${TARGETARCH},target=/src/target,sharing=locked \
     cd crates/adam-web && trunk build --release --locked --public-url /assets/
 RUN --mount=type=cache,id=adam-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=adam-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=adam-target-1.98-${TARGETARCH},target=/src/target,sharing=locked \
+    --mount=type=cache,id=adam-target-1.98.1-${TARGETARCH},target=/src/target,sharing=locked \
     test -f crates/adam-web/dist/index.html \
     && cargo build --locked --release -p branch-agent -p adam-runs --bins \
     && ./target/release/branch-agent adam-compile /src/examples/branch-agent \
