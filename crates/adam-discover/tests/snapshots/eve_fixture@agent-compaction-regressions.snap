@@ -17,6 +17,7 @@ expression: text
     "extensions": [],
     "resolvedExtensions": [],
     "hooks": [],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {
@@ -45,11 +46,6 @@ expression: text
         "sourceKind": "module",
         "logicalPath": "tools/inspect-repository.ts",
         "sourceId": "tools/inspect-repository.ts"
-      },
-      {
-        "sourceKind": "module",
-        "logicalPath": "tools/perform-source-analysis.ts",
-        "sourceId": "tools/perform-source-analysis.ts"
       },
       {
         "sourceKind": "module",

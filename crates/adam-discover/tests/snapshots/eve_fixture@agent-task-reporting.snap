@@ -17,6 +17,7 @@ expression: text
     "extensions": [],
     "resolvedExtensions": [],
     "hooks": [],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {
@@ -69,6 +70,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [],
           "lib": [],

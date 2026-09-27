@@ -3,7 +3,14 @@ source: crates/adam-discover/tests/eve_fixtures.rs
 expression: text
 ---
 {
-  "diagnostics": [],
+  "diagnostics": [
+    {
+      "code": "discover/tool-name-invalid",
+      "message": "Tool filename \"dynamic-schema-validation.test\" is not a legal tool name. Expected ASCII letters, digits, underscores, and dashes only, starting with a letter, up to 64 characters.",
+      "severity": "error",
+      "sourcePath": "<eve>/e2e/fixtures/agent-tools/agent/tools/dynamic-schema-validation.test.ts"
+    }
+  ],
   "manifest": {
     "agentId": "agent-tools",
     "agentRoot": "<eve>/e2e/fixtures/agent-tools/agent",
@@ -27,7 +34,7 @@ expression: text
     ],
     "connections": [],
     "diagnosticsSummary": {
-      "errors": 0,
+      "errors": 1,
       "warnings": 0
     },
     "extensions": [],
@@ -39,6 +46,7 @@ expression: text
         "sourceId": "hooks/tool-result-narrowing.ts"
       }
     ],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {

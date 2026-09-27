@@ -143,23 +143,6 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "runtimeEntry": true
       }
     },
-    "eve:defaults:tools/ask_question.ts": {
-      "backing": {
-        "kind": "programmatic",
-        "moduleId": "tools/ask_question.ts",
-        "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
-      },
-      "logicalPath": "tools/ask_question.ts",
-      "owner": {
-        "feature": "eve:defaults",
-        "kind": "framework"
-      },
-      "usage": {
-        "compile": true,
-        "runtimeEntry": false
-      }
-    },
     "eve:defaults:tools/task_cancel.ts": {
       "backing": {
         "kind": "programmatic",
@@ -626,32 +609,6 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
       "name": "load_skill",
       "requiresApproval": false,
       "sourceId": "eve:defaults:tools/load_skill.ts",
-      "sourceKind": "module"
-    },
-    {
-      "behavior": {
-        "availability": [
-          "requires-request-input"
-        ],
-        "handling": {
-          "kind": "request-input",
-          "request": "question"
-        },
-        "shape": {
-          "lifetime": "step",
-          "suspend": "none"
-        }
-      },
-      "description": "Ask the user a question.",
-      "hasExecute": false,
-      "hasModelOutputProjection": false,
-      "inputSchema": {
-        "type": "object"
-      },
-      "logicalPath": "tools/ask_question.ts",
-      "name": "ask_question",
-      "requiresApproval": false,
-      "sourceId": "eve:defaults:tools/ask_question.ts",
       "sourceKind": "module"
     },
     {

@@ -48,7 +48,6 @@ fn compiles_real_framework_tools() {
         names,
         vec![
             "agent",
-            "ask_question",
             "bash",
             "load_skill",
             "read_file",

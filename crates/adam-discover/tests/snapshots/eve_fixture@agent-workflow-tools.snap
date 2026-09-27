@@ -23,6 +23,11 @@ expression: text
         "sourceKind": "module",
         "logicalPath": "channels/fake-service.ts",
         "sourceId": "channels/fake-service.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "channels/skill-context.ts",
+        "sourceId": "channels/skill-context.ts"
       }
     ],
     "connections": [
@@ -39,7 +44,14 @@ expression: text
     },
     "extensions": [],
     "resolvedExtensions": [],
-    "hooks": [],
+    "hooks": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "hooks/subagent-audit.ts",
+        "sourceId": "hooks/subagent-audit.ts"
+      }
+    ],
+    "instrumentation": [],
     "memories": [],
     "instructions": [
       {
@@ -93,7 +105,18 @@ expression: text
     "sandbox": null,
     "sandboxWorkspaces": [],
     "schedules": [],
-    "skills": [],
+    "skills": [
+      {
+        "sourceKind": "module",
+        "logicalPath": "skills/context-contract.ts",
+        "sourceId": "skills/context-contract.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "skills/delegation-policy.ts",
+        "sourceId": "skills/delegation-policy.ts"
+      }
+    ],
     "tools": [
       {
         "sourceKind": "module",
@@ -147,6 +170,16 @@ expression: text
       },
       {
         "sourceKind": "module",
+        "logicalPath": "tools/read_dynamic_skill_context.ts",
+        "sourceId": "tools/read_dynamic_skill_context.ts"
+      },
+      {
+        "sourceKind": "module",
+        "logicalPath": "tools/read_subagent_hooks.ts",
+        "sourceId": "tools/read_subagent_hooks.ts"
+      },
+      {
+        "sourceKind": "module",
         "logicalPath": "tools/report_deploy.ts",
         "sourceId": "tools/report_deploy.ts"
       },
@@ -174,6 +207,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [],
           "lib": [],
@@ -217,6 +251,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [],
           "lib": [],
@@ -260,6 +295,7 @@ expression: text
           "extensions": [],
           "resolvedExtensions": [],
           "hooks": [],
+          "instrumentation": [],
           "memories": [],
           "instructions": [],
           "lib": [],

@@ -27,7 +27,6 @@ pub const LOCAL_DEFAULT_SLOTS: &[&str] = &[
     "tools/web_fetch",
     "tools/load_skill",
     "tools/connection_search",
-    "tools/ask_question",
     "tools/task_cancel",
     "tools/web_search",
 ];
