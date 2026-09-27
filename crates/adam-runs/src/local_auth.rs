@@ -96,10 +96,13 @@ impl Authorizer for LocalAuthorizer {
 pub fn validate_origin(value: &str) -> Result<(), &'static str> {
     let url = url::Url::parse(value).map_err(|_| "invalid local origin")?;
     if url.scheme() != "http"
-        || !matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        || !matches!(
+            url.host_str(),
+            Some("foundry.localhost" | "local.localhost")
+        )
         || url.origin().ascii_serialization() != value
     {
-        return Err("local identity requires a canonical loopback HTTP origin");
+        return Err("local identity requires an isolated Foundry or Local HTTP origin");
     }
     Ok(())
 }
