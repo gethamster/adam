@@ -15,6 +15,8 @@ pub enum HordeError {
     MissingGrant,
     #[error("Horde bridge unavailable")]
     Unavailable,
+    #[error("Horde operation outcome is unknown; reconcile with the same request ID")]
+    OutcomeUnknown,
     #[error("Horde rejected the operation")]
     Rejected,
 }
@@ -81,11 +83,27 @@ impl HordeClient {
             .json(&args)
             .send()
             .await
-            .map_err(|_| HordeError::Unavailable)?;
+            .map_err(|_| {
+                if method == "submit_task" {
+                    HordeError::OutcomeUnknown
+                } else {
+                    HordeError::Unavailable
+                }
+            })?;
         if !response.status().is_success() {
+            let body: Value = response.json().await.unwrap_or(Value::Null);
+            if body.pointer("/error/code").and_then(Value::as_str) == Some("outcome_unknown") {
+                return Err(HordeError::OutcomeUnknown);
+            }
             return Err(HordeError::Rejected);
         }
-        response.json().await.map_err(|_| HordeError::Unavailable)
+        response.json().await.map_err(|_| {
+            if method == "submit_task" {
+                HordeError::OutcomeUnknown
+            } else {
+                HordeError::Unavailable
+            }
+        })
     }
 
     pub async fn submit(

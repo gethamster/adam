@@ -134,3 +134,53 @@ API still uses bearer grants, and arbitrary previews still need their own
 authenticated gateway. Test with a mock provider before deployment, then prove
 invited access, uninvited denial, cross-project denial, logout, and expiry against
 the configured public hostname. Passing unit tests is not a live login canary.
+
+## User-authorized Run submission
+
+Discovery's branch agent offers `submit_run` when an invited person asks to start
+work. The tool takes tenant, project, Thread, Brief, objective, and idempotency
+key. It resolves the actor from the authenticated conversation, checks the
+contributor/operator project grant, and calls the local Runs sidecar. The sidecar
+checks the grant again. Signals credentials grant no authority on this route.
+
+Configure `ADAM_RUNS_PROJECT_REPOSITORIES_JSON` in Runs, for example:
+
+```json
+[{"tenant_id":"team","project_id":"app","repo":"/approved/project/checkout"}]
+```
+
+Paths identify approved repositories in Delivery's filesystem. Configuration
+rejects relative paths, parent traversal, and duplicate tenant/project entries.
+Clients cannot supply a repository, executor, policy, or branch. Omitted
+configuration disables user submission while existing lookup still works.
+The Delivery bridge must independently enforce the configured project binding.
+
+Bearer API callers use `POST /adam/v1/run-submissions/{idempotency_key}`:
+
+```json
+{"tenant_id":"team","project_id":"app","thread_id":"thread-1","brief_id":"brief-1","objective":"Implement the accepted Brief"}
+```
+
+The private `POST /internal/v1/run-submit` additionally requires `subject` and
+`idempotency_key`, and the existing local `ADAM_RUNS_AGENT_TOKEN`. Keep this
+endpoint private; only the trusted conversation host may assert a subject.
+Browser cookies do not grant direct product API access. Browser interaction
+reaches this operation through the authenticated conversation tool.
+
+Requests are durably recorded before submission; identical replays return the
+same Run. Changed payload, actor, or configured repository under the same key
+returns 409. User request IDs have a separate namespace from Signals intents.
+A lost response is reconciled by repeating exactly the original request and key,
+using Delivery's durable request ID; never replace the key to escape an error.
+Submission and summary each have a 15-second HTTP deadline. The conversation
+tool permits 35 seconds for both requests and database bookkeeping. An uncertain
+submission returns 504 with `error.code=outcome_unknown`, `retryable=false`;
+reconciliation with the same key remains safe. Releases errors also mark
+`retryable=false`: policy holds and uncertain promotion responses require
+inspection and reconciliation with the existing release key. Error responses include
+`schema_version:1` and `error:{code,message,retryable}`.
+
+This slice provides submission and the agent tool, with mock bridge tests. It
+has not yet been deployed or tested through a signed-in conversation against a
+live worker. Thread and Brief identifiers are carried into Delivery; this API
+does not create or validate independent Thread/Brief records.

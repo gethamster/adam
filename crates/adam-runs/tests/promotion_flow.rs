@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use adam_runs::auth::{Action, AuthError, Authorizer, Principal};
@@ -58,6 +58,8 @@ impl Authorizer for Invited {
 #[derive(Clone)]
 struct Mock {
     released: Arc<AtomicBool>,
+    mode: Arc<AtomicUsize>,
+    promotions: Arc<AtomicUsize>,
     preview_id: String,
     checkpoint_b64: String,
 }
@@ -130,7 +132,15 @@ async fn release_status(
     }
 }
 
-async fn promote_release(State(state): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+async fn promote_release(
+    State(state): State<Mock>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    state.promotions.fetch_add(1, Ordering::SeqCst);
+    if state.mode.load(Ordering::SeqCst) == 2 {
+        state.mode.store(1, Ordering::SeqCst);
+        return (StatusCode::CONFLICT, Json(json!({"error":"policy hold"})));
+    }
     assert_eq!(body["expected_main_head"], MAIN);
     assert_eq!(body["artifact_digest"], IMAGE);
     assert_eq!(body["preview_id"], state.preview_id);
@@ -142,10 +152,17 @@ async fn promote_release(State(state): State<Mock>, Json(body): Json<Value>) -> 
     assert_eq!(accepted["artifact_digest"], IMAGE);
     assert_eq!(accepted["actor_id"], "alice");
     state.released.store(true, Ordering::SeqCst);
-    Json(release_record(
-        &state,
-        body["idempotency_key"].as_str().unwrap(),
-    ))
+    if state.mode.load(Ordering::SeqCst) == 1 {
+        // Promotion committed, but the caller did not receive a valid result.
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null));
+    }
+    (
+        StatusCode::OK,
+        Json(release_record(
+            &state,
+            body["idempotency_key"].as_str().unwrap(),
+        )),
+    )
 }
 
 async fn post_json(app: &Router, path: &str, actor: &str, body: Value) -> (StatusCode, Value) {
@@ -162,11 +179,12 @@ async fn post_json(app: &Router, path: &str, actor: &str, body: Value) -> (Statu
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
-#[tokio::test]
-async fn checkpoint_preview_acceptance_and_promotion_close_exact_reviewed_image() {
+async fn exercise_promotion(mode: usize) {
     let (checkpoint_b64, preview_id) = checkpoint();
     let state = Mock {
         released: Arc::new(AtomicBool::new(false)),
+        mode: Arc::new(AtomicUsize::new(mode)),
+        promotions: Arc::new(AtomicUsize::new(0)),
         preview_id: preview_id.clone(),
         checkpoint_b64,
     };
@@ -231,6 +249,23 @@ async fn checkpoint_preview_acceptance_and_promotion_close_exact_reviewed_image(
     assert_eq!(proof["algorithm"], "hmac-sha256");
     let request = json!({"tenant_id":"team","project_id":"app","acceptance_idempotency_key":"accept-1",
         "idempotency_key":"promote-1","expected_main_head":MAIN});
+    if mode == 2 {
+        for _ in 0..2 {
+            let (status, error) = post_json(
+                &api,
+                "/adam/v1/runs/run-1/promote",
+                "releaser",
+                request.clone(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert_eq!(error["schema_version"], 1);
+            assert_eq!(error["error"]["code"], "upstream_failure");
+            assert_eq!(error["error"]["retryable"], false);
+            assert_ne!(store.get(&scope).await.unwrap().state, "released");
+        }
+        assert!(state.released.load(Ordering::SeqCst));
+    }
     let (status, response) = post_json(
         &api,
         "/adam/v1/runs/run-1/promote",
@@ -245,5 +280,19 @@ async fn checkpoint_preview_acceptance_and_promotion_close_exact_reviewed_image(
         post_json(&api, "/adam/v1/runs/run-1/promote", "releaser", request).await;
     assert_eq!(retry_status, StatusCode::OK, "{retry}");
     assert_eq!(retry, response);
+    assert_eq!(
+        state.promotions.load(Ordering::SeqCst),
+        if mode == 2 { 2 } else { 1 }
+    );
     server.abort();
+}
+
+#[tokio::test]
+async fn checkpoint_preview_acceptance_and_promotion_close_exact_reviewed_image() {
+    exercise_promotion(0).await;
+}
+
+#[tokio::test]
+async fn held_and_lost_promotion_responses_require_same_key_reconciliation() {
+    exercise_promotion(2).await;
 }
