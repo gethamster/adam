@@ -140,4 +140,4 @@ expression: without_wall_clock(&screen.transcript_snapshot())
 │ /traces
 
 │ /exit
-☰eve  v0.1.2
+☰eve  v0.1.3
