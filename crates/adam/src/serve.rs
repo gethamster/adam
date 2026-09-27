@@ -282,6 +282,26 @@ fn binary_identity() -> String {
     identity
 }
 
+/// The run-level lease [`EngineConfig::lease_ms`] a worker claims a due run under. adam has no
+/// separate cross-process backstop message the way eve's ownership lease
+/// (`getInlineOwnershipLeaseSeconds`) does; this one lease is both the claim's expiry and the
+/// window `Worker`'s in-process guard (`adam_workflow::Worker::spawn`) races against, so
+/// `WORKFLOW_INLINE_OWNERSHIP_LEASE_SECONDS` overrides it the same way, clamped to `[1, 900]`
+/// seconds, but an unset (or invalid) env var keeps [`EngineConfig::default`]'s tuned 30s rather
+/// than jumping to eve's much longer 860s default, which would slow ordinary crash recovery.
+fn inline_ownership_lease_ms() -> i64 {
+    const ENV: &str = "WORKFLOW_INLINE_OWNERSHIP_LEASE_SECONDS";
+    const MAX_SECONDS: i64 = 900;
+    match std::env::var(ENV)
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|seconds| *seconds >= 1)
+    {
+        Some(seconds) => seconds.min(MAX_SECONDS) * 1000,
+        None => EngineConfig::default().lease_ms,
+    }
+}
+
 /// Opens the durable store: `<app_root>/.adam/adam.db` by default, an in-memory engine under
 /// `ADAM_STORE=memory`, or [`adam_workflow::PostgresStore`] (migrated on connect) when `ADAM_STORE`
 /// itself is a `postgres://`/`postgresql://` URL or [`POSTGRES_URL_ENV`] is set.
@@ -547,6 +567,7 @@ pub async fn build_deployment(
             // A development binary is rebuilt constantly; adopting the previous generation's runs
             // is the whole point of `dev:<generation>` (decision 5).
             claim_any_deployment: options.development,
+            lease_ms: inline_ownership_lease_ms(),
             ..EngineConfig::for_deployment(deployment_id.clone())
         },
     );

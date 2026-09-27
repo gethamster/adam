@@ -1080,6 +1080,11 @@ pub struct SlackChannelConfig {
     /// HTTP transport for every outbound Slack Web API call. adam threads this explicitly where
     /// eve reaches for the ambient `fetch`, so tests can point the channel at a mock server.
     pub transport: SlackTransport,
+    /// Configured file base a download URL is also authorized against, alongside Slack's own
+    /// hosts (`SlackTransportOptions.fileBaseUrl`, falling back to `apiBaseUrl`; the caller
+    /// resolves that fallback before setting this field). `None` — the default — means only
+    /// [`crate::attachments::is_slack_file_url`] authorizes a download.
+    pub file_base_url: Option<String>,
     /// Clock seam used for inbound signature skew and the typing-indicator throttle, replacing
     /// eve's ambient `Date.now()`.
     pub clock: SharedClock,
@@ -1106,6 +1111,7 @@ impl Default for SlackChannelConfig {
             on_input_response: None,
             events: SlackChannelEvents::default(),
             transport: SlackTransport::default(),
+            file_base_url: None,
             clock: crate::clock::system_clock(),
         }
     }
@@ -1405,6 +1411,7 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
         config.transport.client.clone(),
         config.transport.env.clone(),
         None,
+        config.file_base_url.clone(),
     );
 
     let definition =

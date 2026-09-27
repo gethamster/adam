@@ -136,6 +136,12 @@ fn normalize_slack_webhook_error(error: BoxError) -> BoxError {
 /// Re-exported for tests and callers that want to match on the primitive's failure kinds.
 pub type SlackVerifyError = SlackWebhookError;
 
+// eve-only: "accepts arbitrary truthy values (non-string) and returns the original body"
+// (`public/channels/slack/verify.test.ts`) passes an arbitrary truthy object as the verifier's
+// resolved value. `SlackWebhookVerifierOutcome` is a closed 3-variant enum (`Reject`, `Accept`,
+// `AcceptWithBody(String)`); a Rust caller must pick one explicitly, so there is no duck-typed
+// "truthy non-string" value distinct from `Accept` — already exercised by
+// `delegates_to_the_webhook_verifier_and_skips_the_hmac_check`.
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

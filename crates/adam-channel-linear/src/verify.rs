@@ -1,4 +1,8 @@
 //! Ports eve's `public/channels/linear/verify.ts`.
+//!
+//! eve-only: "rejects invalid maxSkewMs values (%s)" (`it.each([NaN, Infinity, -1])`) — already
+//! unrepresentable, since `LinearVerifyOptions::max_skew_ms` is `Option<u64>` and rejects
+//! NaN/Infinity/-1 at the type level.
 
 use std::sync::Arc;
 

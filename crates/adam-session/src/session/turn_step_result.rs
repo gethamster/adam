@@ -97,6 +97,7 @@ pub fn resolve_session_step_result(
                                 output: settled.output.clone(),
                                 is_error: settled.is_error,
                                 usage: Some(delta),
+                                notify_caller: Some(true),
                             }),
                         },
                         fields: DurableStepResultFields {
@@ -193,6 +194,7 @@ mod tests {
                 output: serde_json::json!("answer"),
                 is_error: None,
                 usage: None,
+                notify_caller: None,
             });
         let durable = resolve_session_step_result(
             &result,

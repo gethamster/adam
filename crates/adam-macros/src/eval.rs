@@ -23,7 +23,14 @@ const EVAL_KEYS: &[&str] = &[
 ];
 
 /// The keys `adam::eval_config!` accepts, mirroring eve's `EveEvalConfigInput`.
-const EVAL_CONFIG_KEYS: &[&str] = &["judge", "reporters", "max_concurrency", "timeout_ms"];
+const EVAL_CONFIG_KEYS: &[&str] = &[
+    "judge",
+    "reporters",
+    "max_concurrency",
+    "timeout_ms",
+    "setup",
+    "teardown",
+];
 
 /// The keys a `judge = { .. }` block accepts.
 const JUDGE_KEYS: &[&str] = &["model", "model_options"];
@@ -201,6 +208,20 @@ pub fn expand_eval_config(input: TokenStream) -> syn::Result<TokenStream> {
             quote!(::std::option::Option::Some(#expr))
         }
     };
+    let setup = match config.get("setup") {
+        None => quote!(::std::option::Option::None),
+        Some(value) => {
+            let expr = value.expr()?;
+            quote!(::std::option::Option::Some(::adam_evals::eval_setup(#expr)))
+        }
+    };
+    let teardown = match config.get("teardown") {
+        None => quote!(::std::option::Option::None),
+        Some(value) => {
+            let expr = value.expr()?;
+            quote!(::std::option::Option::Some(::adam_evals::eval_teardown(#expr)))
+        }
+    };
 
     Ok(quote! {
         /// The run-wide eval configuration, linked by `adam_build::evals()`.
@@ -210,6 +231,8 @@ pub fn expand_eval_config(input: TokenStream) -> syn::Result<TokenStream> {
                 reporters: #reporters,
                 max_concurrency: #max_concurrency,
                 timeout_ms: #timeout_ms,
+                setup: #setup,
+                teardown: #teardown,
             };
             ::adam_evals::define_eval_config(input)
                 .unwrap_or_else(|error| ::std::panic!("{}", error))
@@ -403,5 +426,30 @@ mod tests {
     fn tags_must_be_an_array_literal() {
         let error = expand_eval(quote!(tags: "smoke"), eval_fn()).unwrap_err();
         assert!(error.to_string().contains("expected an array literal"));
+    }
+
+    #[test]
+    fn the_config_macro_wraps_a_setup_callback() {
+        let expanded = expand_eval_config(quote!(setup: make_database))
+            .unwrap()
+            .to_string();
+        assert!(expanded.contains("eval_setup"));
+        assert!(expanded.contains("make_database"));
+    }
+
+    #[test]
+    fn the_config_macro_wraps_a_teardown_callback() {
+        let expanded = expand_eval_config(quote!(teardown: close_database))
+            .unwrap()
+            .to_string();
+        assert!(expanded.contains("eval_teardown"));
+        assert!(expanded.contains("close_database"));
+    }
+
+    #[test]
+    fn setup_and_teardown_default_to_none() {
+        let expanded = expand_eval_config(quote!()).unwrap().to_string();
+        assert!(expanded.contains("setup : :: std :: option :: Option :: None"));
+        assert!(expanded.contains("teardown : :: std :: option :: Option :: None"));
     }
 }

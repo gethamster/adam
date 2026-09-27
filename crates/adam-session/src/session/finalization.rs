@@ -143,6 +143,7 @@ pub async fn finalize_session(
                     output: settled.output.clone(),
                     is_error: settled.is_error.then_some(true),
                     usage: settled.turn_usage.clone(),
+                    notify_caller: None,
                 },
             })
             .await?;

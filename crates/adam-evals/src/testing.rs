@@ -152,5 +152,6 @@ pub fn eval_context_over(transport: Arc<dyn HttpTransport>) -> EvalContext {
         signal: EvalSignal::never(),
         judge: None,
         log: Arc::new(|_| {}),
+        shared_context: None,
     })
 }

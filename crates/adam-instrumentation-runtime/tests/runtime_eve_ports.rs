@@ -10,16 +10,20 @@
 //! - "fails a malformed durable trace decision closed" and "fails a malformed durable forwarded
 //!   assertion closed": `SESSION_TRACE_SEED_KEY` is typed, so a malformed durable decision fails
 //!   context deserialization instead of reaching the step.
-//! - "retains content after a local subagent adapter refresh": `setChannelContext` lives in the
-//!   channel runtime, which this crate does not depend on.
 //! - The AI SDK half of "uses one framework-owned span tree when the runtime owns agent spans"
 //!   (`AI_SDK_TELEMETRY_INTEGRATIONS`); the session-state half is ported.
 //! - The attempt-scope audience read in "keeps the step-entry audience for the rest of the step"
 //!   (the attempt scope is private); the attempt's telemetry is asserted instead.
+//!
+//! eve-only: "installs the AI SDK warning logger through the bound facade" — eve's
+//! `installAiSdkWarningLogger` wraps the npm `ai` package's global warning hook
+//! (`globalThis.AI_SDK_LOG_WARNINGS`); adam has no `ai` SDK dependency or global warning
+//! registry, so there is nothing to install.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use adam_channel::adapter::ChannelAdapter;
 use adam_context::ContextReaderExt;
 use adam_context::container::{ContextContainer, SharedContext, scoped, share};
 use adam_context::emission_state::HarnessEmissionState;
@@ -1232,6 +1236,27 @@ async fn applies_the_live_audience_ceiling_to_a_seeded_decision() {
         .set(&SESSION_TRACE_SEED_KEY, seed(Some(record(true, true)), 1));
     let instrumentation = bind(&ctx, Some(Runtime::default().build()));
     assert_eq!(read_telemetry(instrumentation).await, (false, false));
+}
+
+#[tokio::test]
+async fn retains_content_after_a_local_subagent_adapter_refresh() {
+    let ctx = create_context(ChannelAudience::Public);
+    ctx.lock()
+        .set(&SESSION_TRACE_SEED_KEY, seed(Some(record(true, true)), 1));
+    adam_session::channel_context::set_channel_context(
+        &mut ctx.lock(),
+        ChannelAdapter::bare("subagent")
+            .with_state(json!({"persisted": true}).as_object().cloned().unwrap()),
+    );
+
+    assert_eq!(
+        ctx.lock()
+            .get(&CONVERSATION_CONTEXT_KEY)
+            .map(|context| context.audience),
+        Some(ChannelAudience::Public)
+    );
+    let instrumentation = bind(&ctx, Some(Runtime::default().build()));
+    assert_eq!(read_telemetry(instrumentation).await, (true, true));
 }
 
 #[tokio::test]

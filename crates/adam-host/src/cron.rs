@@ -21,16 +21,11 @@
 //! not in use".
 //!
 //! `internal/nitro/host/schedule-task-routes.test.ts` exercises eve's Nitro virtual-task-module
-//! bookkeeping (`registerScheduleTaskHandlers`/`removeScheduleTaskHandlers`/
-//! `syncScheduleTaskHandlers`): one virtual module + `scheduledTasks[cron]` entry per compiled
-//! schedule, added at build time and torn down/re-added on each dev-mode recompile. adam has no
-//! build-time module registry to bookkeep — [`CronScheduler::start`] reads the compiled manifest
-//! once per process and ticks every schedule directly — so two of its four cases port with adam's
-//! semantics (below, `tests` module) and two are **adapted** (Nitro incremental-registry
-//! bookkeeping with no adam equivalent, since `adam dev` restarts the whole worker on a recompile
-//! rather than diffing a live virtual-module map): "removes only eve-owned task entries, virtual
-//! modules, and cron mappings" and "syncs registrations and reports whether the registration set
-//! changed".
+//! registration (`registerScheduleTaskHandlers`): one virtual module + `scheduledTasks[cron]`
+//! entry per compiled schedule. eve's file has 2 cases, both ported below with adam's semantics
+//! (`tests` module): "registers virtual task handlers and cron entries for compiled schedules" as
+//! `load_registrations_returns_one_entry_per_compiled_schedule` and "does nothing when there are
+//! no registrations" as `load_registrations_is_empty_for_a_manifest_with_no_schedules`.
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -5,8 +5,8 @@ use crate::context::DiscoverContext;
 use crate::diagnostics::{DiscoverDiagnostic, create_discover_error_diagnostic};
 use crate::error::DiscoverResult;
 use crate::filesystem::{
-    get_directory_entry_type, get_supported_module_base_name, is_typescript_declaration_file_name,
-    normalize_logical_path,
+    get_directory_entry_type, get_supported_module_base_name, is_authored_test_module_file_name,
+    is_typescript_declaration_file_name, normalize_logical_path,
 };
 use crate::grammar::{create_module_slot_collision_diagnostic, create_slot_collision_diagnostic};
 use crate::manifest::{MarkdownOrModuleSourceRef, create_module_source_ref};
@@ -46,9 +46,6 @@ pub struct DiscoverNamedSourceDirectoryInput<'a, T> {
     pub markdown_lowerer: Option<MarkdownLowerer<'a, T>>,
     /// Validates each path segment encountered during the walk.
     pub validate_segment: Option<SegmentValidator<'a>>,
-    /// Silently skips a leaf file by name before slot collection — no diagnostic, unlike
-    /// `validate_segment`. Used by instrumentation discovery to ignore authored test files.
-    pub skip_leaf_file_name: Option<&'a dyn Fn(&str) -> bool>,
     /// When set, emit this diagnostic for any leaf file that is neither a supported authored module
     /// nor (when allowed) a markdown file.
     pub unsupported_file_code: Option<&'a str>,
@@ -78,7 +75,6 @@ impl<'a, T> DiscoverNamedSourceDirectoryInput<'a, T> {
             recursive,
             markdown_lowerer: None,
             validate_segment: None,
-            skip_leaf_file_name: None,
             unsupported_file_code: None,
             unsupported_file_message: None,
             unsupported_entry_code: None,
@@ -160,6 +156,16 @@ impl<T> Walk<'_, '_, T> {
             path::join2(&self.root_directory_path, subdirectory_relative)
         };
         let directory_entries = read_sorted_directory_entries(self.cx.source, &absolute_directory)?;
+        // eve's `readSortedDirectoryEntries` excludes colocated test files (`isAuthoredTestPath`)
+        // for every named-source-directory walk; there is no `includeTests` opt-out here (that
+        // only exists for eve's separate sandbox workspace read).
+        let directory_entries: Vec<ProjectSourceEntry> = directory_entries
+            .into_iter()
+            .filter(|entry| {
+                !(entry.is_file()
+                    && is_authored_test_module_file_name(self.cx.grammar, &entry.name))
+            })
+            .collect();
 
         // Recurse into subdirectories first so deeply-nested files appear in a stable, depth-first
         // order. Skipped entirely when `recursive` is false.
@@ -270,18 +276,6 @@ impl<T> Walk<'_, '_, T> {
         absolute_directory: &str,
     ) -> DiscoverResult<()> {
         let relative_directory = self.input.directory_name;
-        let filtered_entries: Vec<ProjectSourceEntry>;
-        let directory_entries: &[ProjectSourceEntry] = match self.input.skip_leaf_file_name {
-            Some(skip) => {
-                filtered_entries = directory_entries
-                    .iter()
-                    .filter(|entry| !(entry.is_file() && skip(&entry.name)))
-                    .cloned()
-                    .collect();
-                &filtered_entries
-            }
-            None => directory_entries,
-        };
         for candidates in crate::slots::collect_named_slot_candidates(
             self.cx.grammar,
             directory_entries,

@@ -172,14 +172,13 @@ impl ConnectionRegistryAccess for RegistryAccess {
     fn complete_pending_authorization(
         &self,
         connection_name: &str,
-    ) -> BoxFuture<'_, Result<(), ConnectionAuthError>> {
+    ) -> BoxFuture<'_, Result<bool, ConnectionAuthError>> {
         let connection_name = connection_name.to_string();
         Box::pin(async move {
             let Some(scoped) = self.scoped(&connection_name).await? else {
-                return Ok(());
+                return Ok(false);
             };
-            complete_scoped_authorization(&scoped).await?;
-            Ok(())
+            complete_scoped_authorization(&scoped).await
         })
     }
 }

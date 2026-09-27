@@ -1663,6 +1663,7 @@ impl<'a> StepExecution<'a> {
                     output: JsonValue::String(message),
                     is_error: Some(true),
                     usage: None,
+                    notify_caller: None,
                 }),
         )
     }
@@ -2702,6 +2703,7 @@ impl<'a> ModelCallState<'a> {
                     output: JsonValue::String(task_failure_output),
                     is_error: Some(true),
                     usage: None,
+                    notify_caller: None,
                 }),
         )
     }
@@ -3260,6 +3262,7 @@ async fn defer_task_turn(
         output: structured.unwrap_or_else(|| JsonValue::String(step_output.unwrap_or_default())),
         is_error: None,
         usage: None,
+        notify_caller: None,
     }))
 }
 
@@ -3372,6 +3375,7 @@ async fn finish_conversation_turn(
             output: JsonValue::String(step_output.unwrap_or_default()),
             is_error: None,
             usage: None,
+            notify_caller: None,
         }));
     };
     let Some(structured) = extract_final_output(result) else {
@@ -3392,6 +3396,7 @@ async fn finish_conversation_turn(
             output: JsonValue::String(OUTPUT_SCHEMA_NOT_FULFILLED_MESSAGE.into()),
             is_error: Some(true),
             usage: None,
+            notify_caller: None,
         }));
     };
     session = persist_structured_assistant_turn(&session, history, &structured);
@@ -3410,6 +3415,7 @@ async fn finish_conversation_turn(
         output: structured,
         is_error: None,
         usage: None,
+        notify_caller: None,
     }))
 }
 

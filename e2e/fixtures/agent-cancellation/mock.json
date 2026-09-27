@@ -63,7 +63,15 @@
     { "whenUserMessageIncludes": "Return the child result.",
       "toolCalls": [{ "id": "hitl-sleeper", "name": "workflow",
         "input": { "js": "return await ctx.agent(\"sleeper\", { message: \"GENERATED-PROGRAM-CHILD-HITL\" });" } }] },
-    { "whenUserMessageIncludes": "Return the child result.", "text": "{{toolResult:hitl-sleeper}}" }
+    { "whenUserMessageIncludes": "Return the child result.", "text": "{{toolResult:hitl-sleeper}}" },
+
+    { "whenUserMessageIncludes": "Return the race result.",
+      "toolCalls": [{ "id": "race-sleepers", "name": "workflow",
+        "input": { "js": "return await Promise.all([ctx.agent(\"sleeper\", { message: \"Call the wait-for-cancellation tool exactly once and wait until this delegated turn is cancelled.\" }), ctx.agent(\"remote-sleeper\", { message: \"Call the wait-for-cancellation tool exactly once and wait until this delegated turn is cancelled.\" })]);" } }] },
+    { "whenUserMessageIncludes": "Return the race result.", "text": "CANCELLATION-RACE-FOLLOW-UP-OK" },
+
+    { "whenUserMessageIncludes": "wait until this delegated turn is cancelled",
+      "toolCalls": [{ "name": "wait-for-cancellation", "input": {} }] }
   ]
   ,
   "sleeper": [

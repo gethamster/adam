@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use adam_context::key_names::{CHANNEL_CONTEXT_KEY_NAME, SESSION_CALLBACK_CONTEXT_KEY_NAME};
 use adam_definitions::context::CancelToken;
 use adam_harness::active_turn_id::active_turn_id;
 use adam_harness::messages::coalesce_deliveries;
@@ -39,8 +40,9 @@ use crate::session_inbox::inbox::{InboxSubscription, SessionInboxPayload, payloa
 use crate::session_workflow_tool_run::handle_workflow_tool_run_message;
 use crate::tools::workflow::messages::WorkflowToolRunMessage;
 
-const TASK_MODE_WAIT_ERROR_MESSAGE: &str =
-    "Task mode cannot wait for follow-up input (`next: null`).";
+/// eve's `NO_INPUT_CAPABILITY_ERROR_MESSAGE`.
+const NO_INPUT_CAPABILITY_ERROR_MESSAGE: &str = "This session cannot request human input, so it cannot wait for a tool approval or question. \
+     Sessions started without `capabilities.requestInput`, such as schedules, must not use approval-gated tools.";
 
 /// The serialized-context slot of the session title (`SessionTitleKey`).
 const SESSION_TITLE_CONTEXT_KEY: &str = "eve.sessionTitle";
@@ -193,15 +195,18 @@ impl SessionExecution {
                         });
                         continue;
                     }
-                    let can_park = pending.has_pending_authorization
-                        || (pending.has_pending_input_batch
-                            && self
-                                .capabilities
-                                .as_ref()
-                                .is_some_and(SessionCapabilities::can_request_input))
-                        || self.mode == adam_protocol::RunMode::Conversation;
-                    if !can_park {
-                        return Err(SessionError::message(TASK_MODE_WAIT_ERROR_MESSAGE));
+                    // eve only refuses a pending input batch: pending authorization always
+                    // parks, and a delegated caller (a session callback context, or a subagent
+                    // channel) can answer on this session's behalf even without its own
+                    // `capabilities.requestInput`.
+                    if pending.has_pending_input_batch
+                        && !self
+                            .capabilities
+                            .as_ref()
+                            .is_some_and(SessionCapabilities::can_request_input)
+                        && !has_delegated_caller_context(cursor.serialized_context())
+                    {
+                        return Err(SessionError::message(NO_INPUT_CAPABILITY_ERROR_MESSAGE));
                     }
                     return Ok(TurnOutcome::Park {
                         authorization_attempt_ids: pending.authorization_attempt_ids.clone(),
@@ -726,6 +731,20 @@ fn cancels_turn_payload(payload: &SessionInboxPayload, expected_turn_id: &str) -
         "reset" | "session-timeout" => true,
         _ => cancels_turn(payload, expected_turn_id),
     }
+}
+
+/// True when a delegating parent (local or remote) receives this session's input requests
+/// (eve's `hasDelegatedCallerContext`).
+fn has_delegated_caller_context(serialized_context: &adam_protocol::JsonObject) -> bool {
+    if serialized_context.contains_key(SESSION_CALLBACK_CONTEXT_KEY_NAME) {
+        return true;
+    }
+    serialized_context
+        .get(CHANNEL_CONTEXT_KEY_NAME)
+        .and_then(JsonValue::as_object)
+        .and_then(|channel| channel.get("kind"))
+        .and_then(JsonValue::as_str)
+        == Some("subagent")
 }
 
 #[cfg(test)]

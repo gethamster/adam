@@ -1342,6 +1342,35 @@ mod tests {
     // ---- activity.test.ts ----
 
     #[test]
+    fn installs_renderer_configuration_with_a_narrow_destination() {
+        use crate::slack_channel::{SlackChannelConfig, slack_channel};
+        use adam_channel::activity_renderer::get_channel_activity_presentation;
+
+        let channel = slack_channel(SlackChannelConfig {
+            activity: vec![experimental_slack_activity_status()],
+            ..Default::default()
+        });
+        let presentation = get_channel_activity_presentation(&channel.adapter).expect(
+            "slack_channel installs an activity presentation when renderers are configured",
+        );
+        assert_eq!(presentation.renderers.len(), 1);
+
+        let mut state = JsonObject::new();
+        state.insert("channelId".to_string(), json!("C1"));
+        state.insert("secret".to_string(), json!("hidden"));
+        state.insert("threadTs".to_string(), json!("T1"));
+
+        let mut expected = JsonObject::new();
+        expected.insert("channelId".to_string(), json!("C1"));
+        expected.insert("installationTeamId".to_string(), JsonValue::Null);
+        expected.insert("teamId".to_string(), JsonValue::Null);
+        expected.insert("threadTs".to_string(), json!("T1"));
+        expected.insert("triggeringUserId".to_string(), JsonValue::Null);
+
+        assert_eq!((presentation.destination)(Some(&state)), expected);
+    }
+
+    #[test]
     fn installs_an_experimental_custom_renderer() {
         struct CounterRenderer {
             render_calls: Mutex<

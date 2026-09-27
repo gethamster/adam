@@ -12,8 +12,8 @@ use crate::extensions::{
     DISCOVER_EXTENSION_SANDBOX_UNSUPPORTED, locate_extension_mount, mount_namespace,
 };
 use crate::filesystem::{
-    AgentRootEntryKind, classify_agent_root_entry, is_authored_test_module_file_name,
-    matches_supported_module_base_name, normalize_logical_path,
+    AgentRootEntryKind, classify_agent_root_entry, matches_supported_module_base_name,
+    normalize_logical_path,
 };
 use crate::grammar::{
     DISCOVER_CHANNELS_DIRECTORY_INVALID, DISCOVER_EXTENSIONS_DIRECTORY_INVALID,
@@ -262,14 +262,13 @@ pub fn discover_agent_with(
     }
 
     // `instrumentation/<n>.*`: flat, one provider per file (`internal/instrumentation-layout.ts`'s
-    // `collectInstrumentationProviderModules`, which does not descend into subdirectories and
-    // silently skips authored test files via `isAuthoredTestPath`).
+    // `collectInstrumentationProviderModules`, which does not descend into subdirectories; authored
+    // test files are skipped by every named-source-directory walk, see `named_source_directory.rs`).
     // Extensions reject the whole directory above; still walk it here so a malformed provider
     // filename is diagnosed the same way it would be for the agent role.
     let validate_instrumentation = |segment: &str, source_path: &str| {
         create_instrumentation_name_diagnostic(segment, source_path)
     };
-    let skip_authored_test_file = |name: &str| is_authored_test_module_file_name(cx.grammar, name);
     let mut instrumentation_input = DiscoverNamedSourceDirectoryInput::<()>::modules(
         "instrumentation",
         DISCOVER_INSTRUMENTATION_DIRECTORY_INVALID,
@@ -282,7 +281,6 @@ pub fn discover_agent_with(
         &agent_root,
     );
     instrumentation_input.validate_segment = Some(&validate_instrumentation);
-    instrumentation_input.skip_leaf_file_name = Some(&skip_authored_test_file);
     let instrumentation_result = discover_named_source_directory(cx, instrumentation_input)?;
     diagnostics.extend(instrumentation_result.diagnostics);
 

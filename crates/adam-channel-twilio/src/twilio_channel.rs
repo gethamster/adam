@@ -911,12 +911,15 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use adam_channel::{
-        ChannelAdapter, ChannelAddressInput, GetEventStreamOptions, ResolvedContinuation,
-        RunHandle, RunInput, Runtime, SessionCommand, SessionCommandResult, SessionHandleMetadata,
-        SessionSendCommandResult, WaitUntilFn, create_attach_session_fn, create_channel_operations,
-        create_cross_channel_to_fn,
+        AudienceContext, ChannelAdapter, ChannelAddressInput, GetEventStreamOptions,
+        ResolvedContinuation, RunHandle, RunInput, Runtime, SessionCommand, SessionCommandResult,
+        SessionHandleMetadata, SessionSendCommandResult, WaitUntilFn, create_attach_session_fn,
+        create_channel_operations, create_cross_channel_to_fn,
     };
-    use adam_protocol::StreamEvent;
+    use adam_protocol::{
+        AudienceCaller, ConversationChannel, ConversationEnvironment, InstrumentationChannelKind,
+        RunMode, StreamEvent,
+    };
     use async_trait::async_trait;
     use futures::StreamExt;
     use http::Method;
@@ -1075,6 +1078,25 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("expected {method:?} {path}"))
+    }
+
+    #[test]
+    fn classifies_phone_conversations_as_direct() {
+        let channel = twilio_channel(base_config("*"));
+        let instrumentation = channel.adapter.instrumentation();
+        let audience = instrumentation.audience.unwrap();
+        let context = AudienceContext {
+            state: channel.adapter.state.clone(),
+            auth: None,
+            caller: AudienceCaller::Anonymous,
+            channel: ConversationChannel {
+                kind: InstrumentationChannelKind::normalize(Some("channel:twilio")),
+                name: None,
+            },
+            mode: RunMode::Conversation,
+            environment: ConversationEnvironment::Production,
+        };
+        assert_eq!(audience(&context).unwrap(), ChannelAudience::Private);
     }
 
     #[test]
@@ -1483,6 +1505,41 @@ mod tests {
         );
         let response = (route.handler)(request, args).await.unwrap();
         assert_eq!(response.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn accepts_an_inbound_call_with_a_dynamic_single_number_allow_from_resolver() {
+        let call_count = Arc::new(Mutex::new(0u32));
+        let counter = call_count.clone();
+        let config = TwilioChannelConfig {
+            allow_from: Some(TwilioAllowFrom::Resolver(Arc::new(move || {
+                *counter.lock() += 1;
+                Box::pin(async { Ok(TwilioAllowFromValue::One("+15551234567".to_string())) })
+            }))),
+            public_base_url: Some("https://public.example.com".into()),
+            ..base_config("*")
+        };
+        let channel = twilio_channel(config);
+        let route = find_route(&channel, ChannelMethod::Post, "/eve/v1/twilio/voice");
+        let runtime = Arc::new(FakeRuntime::default());
+        let collector = WaitUntilCollector::default();
+        let args = test_args(runtime.clone(), &collector);
+
+        let request = signed_post(
+            "https://example.com/eve/v1/twilio/voice",
+            &[
+                ("CallSid", "CA123"),
+                ("From", "+15551234567"),
+                ("To", "+15557654321"),
+            ],
+        );
+        let response = (route.handler)(request, args).await.unwrap();
+        let body = String::from_utf8(response.body_bytes().to_vec()).unwrap();
+        assert_eq!(response.status, StatusCode::OK);
+        assert!(body.contains("<Gather"));
+        assert_eq!(*call_count.lock(), 1);
+        collector.drain().await;
+        assert!(runtime.create_calls.lock().is_empty());
     }
 
     #[tokio::test]

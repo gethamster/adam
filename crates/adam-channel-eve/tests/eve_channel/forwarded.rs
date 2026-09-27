@@ -116,6 +116,33 @@ fn trusting_router_for_slack_only(input: EveChannelInput) -> EveChannelInput {
     ))
 }
 
+/// eve's `PASSPORT_USER`.
+fn passport_user() -> JsonValue {
+    json!({
+        "attributes": {},
+        "authenticator": "vercel-passport",
+        "issuer": "router",
+        "principalId": "user-1",
+        "principalType": "user",
+    })
+}
+
+/// Restricts the router to asserting only its own Passport users, as eve's `routerMayAssert` does.
+fn trusting_router_may_assert(input: EveChannelInput) -> EveChannelInput {
+    input.trusted_forwarders(trusted_forwarders(
+        |forwarder: SessionAuthContext, assertion: ForwardedAssertion| async move {
+            if forwarder.principal_id != router_caller().principal_id {
+                return Ok(false);
+            }
+            let Some(principal) = assertion.principal else {
+                return Ok(false);
+            };
+            Ok(principal.current.authenticator == "vercel-passport"
+                && principal.initiator.authenticator == "vercel-passport")
+        },
+    ))
+}
+
 async fn forwarded_create(harness: &Harness, forwarded_principal: JsonValue) -> http::StatusCode {
     harness
         .create(
@@ -170,6 +197,35 @@ async fn rejects_a_caller_the_predicate_refuses() {
         &body_json(&response),
         &json!({ "error": "Caller is not authorized to assert a forwarded principal.", "ok": false }),
     );
+}
+
+/// "rejects a trusted forwarder asserting $name it may not assert" (it.each, both cases looped)
+#[tokio::test]
+async fn rejects_a_trusted_forwarder_asserting_a_principal_it_may_not_assert() {
+    for forwarded in [
+        json!({ "current": forwarded_current() }),
+        json!({ "current": passport_user(), "initiator": forwarded_initiator() }),
+    ] {
+        let harness = Harness::new(trusting_router_may_assert(router_input()));
+        let response = harness
+            .create(json!({ "forwardedPrincipal": forwarded, "message": "hi" }))
+            .await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN, "{forwarded}");
+        assert!(harness.created().is_empty(), "{forwarded}");
+    }
+}
+
+/// "accepts a trusted forwarder asserting a principal it may assert"
+#[tokio::test]
+async fn accepts_a_trusted_forwarder_asserting_a_principal_it_may_assert() {
+    let harness = Harness::new(trusting_router_may_assert(router_input()));
+    let response = harness
+        .create(json!({ "forwardedPrincipal": { "current": passport_user() }, "message": "hi" }))
+        .await;
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    let run = &harness.created()[0];
+    assert_eq!(run.auth, Some(stamped(passport_user())));
+    assert_eq!(run.initiator_auth, Some(Some(stamped(passport_user()))));
 }
 
 /// "rejects a malformed forwarded payload with 400"
@@ -397,6 +453,20 @@ async fn replaces_only_the_current_principal_on_a_trusted_continuation() {
     let send_json = serde_json::to_value(&sends[0]).unwrap();
     assert!(send_json.get("initiatorAuth").is_none());
     assert_eq!(*callers.lock(), vec!["slack:U123".to_string()]);
+}
+
+/// "rejects a continuation asserting a principal the forwarder may not assert"
+#[tokio::test]
+async fn rejects_a_continuation_asserting_a_principal_the_forwarder_may_not_assert() {
+    let harness = Harness::new(trusting_router_may_assert(router_input()));
+    let response = harness
+        .continue_session(json!({
+            "forwardedPrincipal": { "current": forwarded_current() },
+            "message": "hi",
+        }))
+        .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    assert!(harness.runtime.commands().is_empty());
 }
 
 /// "rejects a forwarded continuation when the channel has no trustedForwarders"

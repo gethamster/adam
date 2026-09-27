@@ -16,8 +16,8 @@ use crate::session::EvalSessionStartedEvent;
 use crate::session_manager::{EvalSessionManager, EvalSessionManagerInput};
 use crate::target::EvalTargetHandle;
 use crate::types::{
-    AssertionResult, DerivedFacts, Eval, EvalAbort, EvalOutcome, EvalSessionResult, EvalTaskResult,
-    EvalTraceContext,
+    AssertionResult, DerivedFacts, Eval, EvalAbort, EvalOutcome, EvalSessionResult,
+    EvalSharedContext, EvalTaskResult, EvalTraceContext,
 };
 
 const EVAL_TIMEOUT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -35,6 +35,8 @@ pub struct ExecuteTaskOptions {
     pub on_session_start: Option<SessionStartSink>,
     pub target: EvalTargetHandle,
     pub timeout_ms: Option<u64>,
+    /// The run-wide config's `setup` return value, exposed to the eval body's `t.context::<T>()`.
+    pub shared_context: Option<EvalSharedContext>,
 }
 
 /// Task result plus the assertions the eval's `test(t)` recorded.
@@ -56,6 +58,7 @@ pub async fn execute_task(options: ExecuteTaskOptions) -> ExecuteTaskResult {
         evaluation,
         target,
         timeout_ms,
+        shared_context,
         ..
     } = options;
     let signal = match timeout_ms {
@@ -80,6 +83,7 @@ pub async fn execute_task(options: ExecuteTaskOptions) -> ExecuteTaskResult {
         target: target_for_run,
         signal: signal.clone(),
         judge: evaluation.judge.clone(),
+        shared_context,
         log: Arc::new(move |message: String| {
             log_sink
                 .lock()
@@ -301,6 +305,7 @@ mod tests {
             on_session_start: None,
             target: target(client),
             timeout_ms: None,
+            shared_context: None,
         })
         .await
     }
@@ -419,6 +424,7 @@ mod tests {
             on_session_start: None,
             target: target(client),
             timeout_ms: None,
+            shared_context: None,
         })
         .await;
         assert_eq!(outcome.result.logs, ["first", "second"]);
@@ -480,6 +486,7 @@ mod tests {
             on_session_start: None,
             target: target(client),
             timeout_ms: Some(20),
+            shared_context: None,
         })
         .await;
         assert!(
@@ -548,6 +555,7 @@ mod tests {
             on_session_start: None,
             target: target(client),
             timeout_ms: Some(50),
+            shared_context: None,
         });
         let outcome = tokio::time::timeout(Duration::from_secs(60), run)
             .await

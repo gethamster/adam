@@ -500,4 +500,23 @@ mod tests {
         );
         assert!(failed.message.contains("credentials shared by the agent"));
     }
+
+    /// eve: "resolves from a durable-step-style ctx with AuthKey but no derived SessionKey" —
+    /// guards that resolution never depends on the virtual SessionKey a durable step has not
+    /// yet reconstructed (adam_context::keys::SESSION_KEY is populated only inside runStep).
+    #[test]
+    fn resolves_from_a_durable_step_style_ctx_with_authkey_but_no_derived_session_key() {
+        let container = ctx_with_auth(Some(SessionAuthContext {
+            issuer: Some("idp".into()),
+            principal_id: "durable-user".into(),
+            ..user_auth()
+        }));
+        let principal =
+            resolve_connection_principal_in("linear", user_auth_def().as_ref(), Some(&container))
+                .expect("user principal");
+        assert_eq!(
+            principal,
+            user_principal("durable-user", Some("idp"), BTreeMap::new())
+        );
+    }
 }

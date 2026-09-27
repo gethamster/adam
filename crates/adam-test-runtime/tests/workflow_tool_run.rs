@@ -1391,7 +1391,7 @@ async fn closes_authorization_on_cancel_background_true() {
 // ([`WorkflowToolContext::step`]) receives only its journaled JSON input, so these cases run a
 // body that resolves credentials and calls steps on the full runtime.
 //
-// Adapted (no equivalent): "preserves the SDK step reference and bind metadata through
+// eve-only (no equivalent): "preserves the SDK step reference and bind metadata through
 // serialization" (a Rust step is a closure; there is no SDK step reference to serialize) and
 // "fails $capability misuse without retrying the step" (a step never receives the context, so
 // `ctx.agents` / `ctx.agent()` / `ctx.ask()` cannot be reached from inside one).

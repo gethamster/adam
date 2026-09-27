@@ -236,8 +236,8 @@ impl ConnectionRegistryAccess for LinearOnly {
     fn complete_pending_authorization(
         &self,
         _connection_name: &str,
-    ) -> BoxFuture<'_, Result<(), ConnectionAuthError>> {
-        Box::pin(async { Ok(()) })
+    ) -> BoxFuture<'_, Result<bool, ConnectionAuthError>> {
+        Box::pin(async { Ok(false) })
     }
 }
 

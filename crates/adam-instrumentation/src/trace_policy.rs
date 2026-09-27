@@ -90,7 +90,9 @@ pub fn resolve_trace_policy(
     match decision {
         Ok(decision) => resolve_trace_policy_decision(decision, trace),
         Err(error) => {
-            on_error(&error);
+            // eve's `try { onError?.(error) } catch {}`: a panicking reporter must not stop this
+            // trace from failing closed.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_error(&error)));
             DROP_INSTRUMENTATION
         }
     }
@@ -223,9 +225,7 @@ mod tests {
     }
 }
 
-/// Ports of eve `tracing/sampled-trace.test.ts` ("resolveTracePolicyDecision"). eve's "fails
-/// closed when policy error reporting also throws" has no Rust analogue: the reporter is an
-/// infallible `FnOnce(&str)`.
+/// Ports of eve `tracing/sampled-trace.test.ts` ("resolveTracePolicyDecision").
 #[cfg(test)]
 mod eve_ports {
     use super::*;
@@ -349,6 +349,19 @@ mod eve_ports {
             ),
             DROP_INSTRUMENTATION
         );
+    }
+
+    /// "fails closed when policy error reporting also throws": a panicking `on_error` must not
+    /// stop this trace from failing closed, matching eve's `try { onError?.(error) } catch {}`.
+    #[test]
+    fn fails_closed_when_policy_error_reporting_also_throws() {
+        let policy: TraceCapturePolicy = Arc::new(|_| Err("policy failed".to_string()));
+        let decision = resolve_trace_policy(
+            Some(&policy),
+            &content_context(ChannelAudience::Public, ConversationEnvironment::Production),
+            |_| panic!("reporting failed"),
+        );
+        assert_eq!(decision, DROP_INSTRUMENTATION);
     }
 
     #[test]

@@ -10,11 +10,14 @@
 //!   options by the string form of a typed value (so a numeric `1` and a string `"1"` need
 //!   distinct `option-N` keys to stay apart); adam's option value already is that string, so two
 //!   options with the same string value are the same option — there is nothing left to collide.
-//! - "encodes replacement rows for an in-place search action" — exercises
-//!   `searchAction.load`, an in-place result-replacement hook
-//!   [`adam_setup::prompter::SearchAction`] does not have. Adding it would be a real feature
-//!   addition to a struct shared across the setup wizard, out of scope for this port; left as a
-//!   genuine gap rather than ported or adapted.
+//! - "encodes replacement rows for an in-place search action" — exercises `searchAction.load`,
+//!   eve's live-search-replaces-results hook. Its only caller anywhere in eve is
+//!   `setup/vercel-project.ts`'s Vercel-project picker, whose whole `pickProject`
+//!   search/spinner/selection cluster `docs/TEST-PARITY.md`'s `setup/vercel-project.test.ts` row
+//!   already determined is Vercel-specific and adapted (adam is self-hosted, with no Vercel
+//!   project-search backend to build a `load` hook against). This is the same by-design gap, not
+//!   a separate one: [`adam_setup::prompter::SearchAction`] has no other consumer that would need
+//!   `load`, so adding it here would be a feature with no real caller.
 
 use std::sync::Mutex;
 

@@ -7,7 +7,7 @@
 //! and the owning session's inbox is a real hook held by a collector run that records every
 //! message the body sends (eve's `resumeHook` calls on `"owner-inbox"`).
 //!
-//! Adapted (no Rust equivalent), by eve title:
+//! eve-only (no Rust equivalent), by eve title:
 //! - "rejects %s before creating hooks or dispatching work": `ctx.agent()` / `ctx.ask()` exist only
 //!   on `WorkflowToolContext`; an ordinary tool, channel or schedule context has no such method,
 //!   and a missing/null context is unrepresentable.

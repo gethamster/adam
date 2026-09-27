@@ -11,7 +11,18 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adam_channel::testing::{RecordingRuntime, fire_route};
-use adam_context::keys::{AUTH_KEY, SESSION_ID_KEY, SESSION_KEY, Session as ContextSession};
+use adam_context::keys::{
+    AUTH_KEY, SANDBOX_KEY, SESSION_ID_KEY, SESSION_KEY, Session as ContextSession,
+};
+use adam_context::sandbox_access::SandboxAccess;
+use adam_definitions::BoxStream;
+use adam_definitions::sandbox::{
+    SandboxBackendSessionState, SandboxCommandResult, SandboxDeleteOptions, SandboxNetworkPolicy,
+    SandboxProcess, SandboxReadTextFileOptions, SandboxRemovePathOptions, SandboxRunOptions,
+    SandboxSession,
+};
+use adam_definitions::skill::SkillHandle;
+use bytes::Bytes;
 use http::Method;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -801,6 +812,17 @@ struct EventHarness {
 }
 
 fn event_harness(config: GitHubChannelConfig, state: Value) -> EventHarness {
+    event_harness_with_sandbox(config, state, None)
+}
+
+/// As [`event_harness`], additionally binding `sandbox` under [`SANDBOX_KEY`] so
+/// `SessionContext::get_sandbox()` (called from `defaults::checkout_repository_for_turn`)
+/// resolves it.
+fn event_harness_with_sandbox(
+    config: GitHubChannelConfig,
+    state: Value,
+    sandbox: Option<Arc<dyn SandboxAccess>>,
+) -> EventHarness {
     let mut merged = serde_json::to_value(initial_github_state()).unwrap();
     for (key, value) in state.as_object().unwrap() {
         merged
@@ -826,6 +848,9 @@ fn event_harness(config: GitHubChannelConfig, state: Value) -> EventHarness {
             },
         },
     );
+    if let Some(sandbox) = sandbox {
+        container.set(&SANDBOX_KEY, sandbox);
+    }
     let ctx = adam_context::share(container);
     let session = adam_channel::session::build_session_handle(ctx.clone());
     let session_context = Arc::new(
@@ -1051,4 +1076,207 @@ async fn turn_started_adds_an_eyes_reaction_to_the_triggering_comment() {
         paths,
         vec!["/repos/vercel/eve/issues/comments/10/reactions"]
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// turn.started sandbox checkout
+// ---------------------------------------------------------------------------------------------
+
+/// Mirrors `checkout.rs`'s test-only mock: records every shell command and answers it through an
+/// authored handler, so a `turn.started` handler driven through the full route/event harness
+/// (rather than `checkout_github_repository` directly) can assert the exact command sequence.
+struct MockSandbox {
+    run_handler: Box<dyn Fn(&SandboxRunOptions) -> SandboxCommandResult + Send + Sync>,
+    command_log: Mutex<Vec<String>>,
+}
+
+impl SandboxSession for MockSandbox {
+    fn id(&self) -> &str {
+        "mock"
+    }
+    fn resolve_path(&self, path: &str) -> String {
+        path.to_string()
+    }
+    fn run(
+        &self,
+        options: SandboxRunOptions,
+    ) -> adam_channel::BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
+        Box::pin(async move {
+            let command = options.shell_command().unwrap_or_default().to_string();
+            self.command_log.lock().push(command);
+            Ok((self.run_handler)(&options))
+        })
+    }
+    fn spawn(
+        &self,
+        _options: adam_definitions::sandbox::SandboxSpawnOptions,
+    ) -> adam_channel::BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
+        Box::pin(async { Err("not supported".into()) })
+    }
+    fn read_file(
+        &self,
+        _path: &str,
+    ) -> adam_channel::BoxFuture<
+        '_,
+        Result<Option<BoxStream<'static, Result<Bytes, BoxError>>>, BoxError>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+    fn read_binary_file(
+        &self,
+        _path: &str,
+    ) -> adam_channel::BoxFuture<'_, Result<Option<Bytes>, BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn read_text_file(
+        &self,
+        _options: SandboxReadTextFileOptions,
+    ) -> adam_channel::BoxFuture<'_, Result<Option<String>, BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn write_file(
+        &self,
+        _path: &str,
+        _data: BoxStream<'static, Result<Bytes, BoxError>>,
+    ) -> adam_channel::BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn write_binary_file(
+        &self,
+        _path: &str,
+        _data: Bytes,
+    ) -> adam_channel::BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn write_text_file(
+        &self,
+        _path: &str,
+        _text: String,
+    ) -> adam_channel::BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn remove_path(
+        &self,
+        _options: SandboxRemovePathOptions,
+    ) -> adam_channel::BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn set_network_policy(
+        &self,
+        _policy: SandboxNetworkPolicy,
+    ) -> adam_channel::BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn mock_sandbox(
+    run_handler: impl Fn(&SandboxRunOptions) -> SandboxCommandResult + Send + Sync + 'static,
+) -> Arc<MockSandbox> {
+    Arc::new(MockSandbox {
+        run_handler: Box::new(run_handler),
+        command_log: Mutex::new(Vec::new()),
+    })
+}
+
+/// Minimal [`SandboxAccess`], mirroring `adam-tools/tests/common/mod.rs::FakeSandboxAccess`:
+/// always resolves to the same sandbox, with no-op lifecycle operations this test never drives.
+struct MockSandboxAccess(Arc<MockSandbox>);
+
+impl SandboxAccess for MockSandboxAccess {
+    fn capture_state(
+        &self,
+    ) -> adam_channel::BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>> {
+        Box::pin(async {
+            Ok(SandboxBackendSessionState {
+                backend_name: "mock".into(),
+                metadata: Default::default(),
+                session_key: "mock".into(),
+            })
+        })
+    }
+    fn get(
+        &self,
+    ) -> adam_channel::BoxFuture<'_, Result<Option<Arc<dyn SandboxSession>>, BoxError>> {
+        let sandbox = self.0.clone() as Arc<dyn SandboxSession>;
+        Box::pin(async { Ok(Some(sandbox)) })
+    }
+    fn delete(
+        &self,
+        _options: SandboxDeleteOptions,
+    ) -> adam_channel::BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop(&self) -> adam_channel::BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn skill_handle(&self, _identifier: &str) -> Box<dyn SkillHandle> {
+        unimplemented!("the checkout test never resolves a skill handle")
+    }
+}
+
+/// "turn.started checks out the triggering GitHub ref"
+#[tokio::test]
+async fn turn_started_checks_out_the_triggering_github_ref() {
+    let head_sha = "c".repeat(40);
+    let head_sha_probe = head_sha.clone();
+    let sandbox = mock_sandbox(move |options| {
+        let command = options.shell_command().unwrap_or_default();
+        if command.contains("git rev-parse HEAD 2>/dev/null") {
+            SandboxCommandResult {
+                exit_code: 128,
+                stderr: String::new(),
+                stdout: String::new(),
+            }
+        } else if command.contains("git rev-parse HEAD") {
+            SandboxCommandResult {
+                exit_code: 0,
+                stderr: String::new(),
+                stdout: format!("{head_sha_probe}\n"),
+            }
+        } else {
+            SandboxCommandResult {
+                exit_code: 0,
+                stderr: String::new(),
+                stdout: String::new(),
+            }
+        }
+    });
+
+    let mut state = issue_state();
+    state
+        .as_object_mut()
+        .unwrap()
+        .insert("headSha".into(), json!(head_sha));
+
+    let harness = event_harness_with_sandbox(
+        GitHubChannelConfig {
+            credentials: Some(app_credentials()),
+            ..Default::default()
+        },
+        state,
+        Some(Arc::new(MockSandboxAccess(sandbox.clone())) as Arc<dyn SandboxAccess>),
+    );
+
+    (harness.events.turn_started.clone().unwrap())(
+        event(json!({ "sequence": 0, "turnId": "t1" })),
+        harness.context(),
+        harness.session.clone(),
+    )
+    .await
+    .unwrap();
+
+    let state_after = harness.channel.state.lock().clone();
+    assert_eq!(
+        state_after.get("checkoutPath").and_then(Value::as_str),
+        Some("/workspace")
+    );
+    assert_eq!(
+        state_after.get("headSha").and_then(Value::as_str),
+        Some(head_sha.as_str())
+    );
+
+    let log = sandbox.command_log.lock().clone();
+    assert!(log.contains(&format!(
+        "cd '/workspace' && GIT_TERMINAL_PROMPT=0 git fetch --depth 1 origin '{head_sha}'"
+    )));
 }

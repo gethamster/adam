@@ -24,6 +24,9 @@ pub const LOAD_SKILL_TOOL_NAME: &str = "load_skill";
 pub struct AvailableSkillDescription {
     pub description: String,
     pub name: String,
+    /// `Some(false)` when the skill has no sandbox files; its path is omitted from the prompt
+    /// line. `None`/`Some(true)` render the path as before.
+    pub has_files: Option<bool>,
 }
 
 /// Formats the "Available skills" system prompt section. Skill instructions are never inlined;
@@ -53,10 +56,14 @@ pub fn format_available_skills_section(
         "When a loaded SKILL.md mentions sibling files such as `references/foo.md`, resolve them relative to the directory containing that specific SKILL.md.".to_string(),
     ];
     lines.extend(skills.iter().map(|skill| {
-        format!(
-            "- {}: {} (path: {root}/{}/SKILL.md)",
-            skill.name, skill.description, skill.name
-        )
+        if skill.has_files == Some(false) {
+            format!("- {}: {}", skill.name, skill.description)
+        } else {
+            format!(
+                "- {}: {} (path: {root}/{}/SKILL.md)",
+                skill.name, skill.description, skill.name
+            )
+        }
     }));
     Some(lines.join("\n"))
 }
@@ -551,6 +558,7 @@ mod tests {
             &[AvailableSkillDescription {
                 name: "forecasting".into(),
                 description: "Weather".into(),
+                has_files: None,
             }],
             None,
         )
@@ -566,12 +574,6 @@ mod tests {
 }
 
 /// 1:1 ports of eve's `execution/skills/instructions.test.ts`.
-///
-/// Not ported: "omits the path for skills without sandbox files" depends on eve's `hasFiles`/
-/// no-sandbox dynamic-skill concept (this module's own doc explains adam has not migrated to
-/// that model yet); `AvailableSkillDescription` has no `has_files` field for any caller to set,
-/// so there is no reachable state to port this case onto. This is a real pending feature gap, not
-/// an eve/JS-only case, so it stays unported rather than adapted.
 #[cfg(test)]
 mod eve_ports {
     use super::*;
@@ -580,7 +582,23 @@ mod eve_ports {
         AvailableSkillDescription {
             description: "A test skill".into(),
             name: name.into(),
+            has_files: None,
         }
+    }
+
+    /// eve: "omits the path for skills without sandbox files"
+    #[test]
+    fn omits_the_path_for_skills_without_sandbox_files() {
+        let result = format_available_skills_section(
+            &[AvailableSkillDescription {
+                description: "Inline only".into(),
+                name: "inline".into(),
+                has_files: Some(false),
+            }],
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.lines().last().unwrap(), "- inline: Inline only");
     }
 
     #[test]

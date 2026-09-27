@@ -1592,8 +1592,9 @@ async fn returns_the_verified_principal_on_a_matching_credential() {
     assert_eq!(result.principal_id, "ops");
 }
 
-/// eve's `httpBasic strategy helper` "rejects mismatched credentials" (the `verifyHttpBasic`
-/// case of the same title is [`rejects_mismatched_credentials`]).
+/// Extra coverage of [`rejects_mismatched_credentials`] through the exported `httpBasic`
+/// strategy helper rather than `verifyHttpBasic` directly; eve's `httpBasic strategy helper`
+/// describe block has no case of this title as of current HEAD.
 #[tokio::test]
 async fn http_basic_strategy_helper_rejects_mismatched_credentials() {
     let auth = http_basic(ops_credentials(), HttpBasicAuthOptions::default());
