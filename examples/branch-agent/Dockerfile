@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1.7
 # Both deployment images share the toolchain and native compilation. Build the
 # `adam-runs` and `branch-agent` targets with one persistent BuildKit builder.
-FROM rust:1.98-bookworm AS tools
-# The repository selects stable; keep builds on the installed pinned toolchain.
-ENV RUSTUP_TOOLCHAIN=1.98.1
+FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS tools
 RUN rustup target add wasm32-unknown-unknown \
     && cargo install trunk --version 0.21.14 --locked
 
 FROM tools AS build
+# Override the source repository stable channel with the installed compiler.
+ENV RUSTUP_TOOLCHAIN=1.98.1
 ARG TARGETARCH
 ARG SOURCE_DATE_EPOCH
 ENV CARGO_TARGET_DIR=/src/target

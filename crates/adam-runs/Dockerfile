@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Standalone Runs build. Whole-system publication uses the adam-runs target in
 # examples/branch-agent/Dockerfile to reuse its native compilation.
-FROM rust:1.98-bookworm AS build
+FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS build
 ENV RUSTUP_TOOLCHAIN=1.98.1
 ARG TARGETARCH
 ARG SOURCE_DATE_EPOCH
