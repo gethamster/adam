@@ -28,4 +28,4 @@ expression: screen.transcript_snapshot()
 
 │ /model
    ⎿  Model changed to anthropic/claude-opus-4.8. Live on your next prompt.
-☰eve  v0.1.1
+☰eve  v0.1.2

@@ -62,8 +62,8 @@ async function page(path='/'){
 }
 async function contains(page,text){await page.getByText(text,{exact:true}).waitFor();}
 
-test('loading and signed-out states gate chat and provide the same-origin Google login link',async()=>{
- const {page:p,context,errors}=await page();authStatus=403;authDelay=400;
+for (const status of [401,403]) test(`loading and signed-out HTTP ${status} states provide the Google login link`,async()=>{
+ const {page:p,context,errors}=await page();authStatus=status;authDelay=400;
  await p.reload();await contains(p,'Checking your session…');
  await contains(p,'Sign in with Google');assert.equal(await p.locator('textarea').count(),0);
  assert.equal(await p.getByText('Sign in with Google').getAttribute('href'),'/auth/login');

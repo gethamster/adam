@@ -20,7 +20,7 @@ pub async fn load_session(transport: &dyn HttpTransport) -> AuthState {
     let Ok(mut response) = transport.send(TransportRequest::get("/auth/session")).await else {
         return AuthState::Unavailable;
     };
-    if response.status == 403 {
+    if matches!(response.status, 401 | 403) {
         return AuthState::SignedOut;
     }
     if response.status != 200 {
