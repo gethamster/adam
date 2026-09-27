@@ -12292,6 +12292,7 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tokio",
  "toml 0.8.23",
 ]

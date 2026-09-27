@@ -33,6 +33,8 @@ mod extension_fixtures;
 mod matrix;
 mod parity_summary;
 mod release;
+#[cfg(test)]
+mod structural_tests;
 
 mod soak;
 
