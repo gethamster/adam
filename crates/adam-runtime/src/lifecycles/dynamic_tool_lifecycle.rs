@@ -947,6 +947,10 @@ pub async fn rebind_missing_compiled_dynamic_tool_callbacks(
 mod approval_resume_tests;
 
 #[cfg(test)]
+#[path = "dynamic_tool_cold_replay_tests.rs"]
+mod cold_replay_tests;
+
+#[cfg(test)]
 #[path = "dynamic_tool_lifecycle_parity_tests.rs"]
 mod parity_tests;
 
