@@ -32,11 +32,20 @@ pub struct HordeClient {
 
 impl HordeClient {
     pub fn new(base: &str, tokens: HashMap<String, String>) -> Result<Self, HordeError> {
+        Self::new_with_local_transport(base, tokens, false)
+    }
+
+    pub fn new_with_local_transport(
+        base: &str,
+        tokens: HashMap<String, String>,
+        local: bool,
+    ) -> Result<Self, HordeError> {
         let base = url::Url::parse(base).map_err(|_| HordeError::InvalidUrl)?;
         let private_http = base.scheme() == "http"
             && base.host_str().is_some_and(|host| {
                 matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1")
                     || kubernetes_service_host(host)
+                    || (local && host == "deliver-bridge")
             });
         if (base.scheme() != "https" && !private_http)
             || base.host_str().is_none()

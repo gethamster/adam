@@ -282,6 +282,7 @@ pub struct Run {
     pub release_id: Option<String>,
     pub released_sha: Option<String>,
     pub released_digest: Option<String>,
+    pub release_association: Option<Value>,
     pub preview: Option<Preview>,
     pub preview_failed_sha: Option<String>,
     pub preview_error: Option<String>,
@@ -291,9 +292,15 @@ pub struct Run {
 #[derive(Clone)]
 pub struct RunStore {
     pool: SqlitePool,
+    local_previews: bool,
 }
 
 impl RunStore {
+    pub fn with_local_previews(mut self, enabled: bool) -> Self {
+        self.local_previews = enabled;
+        self
+    }
+
     pub async fn begin_action_intent(
         &self,
         tenant_id: &str,
@@ -415,7 +422,10 @@ impl RunStore {
             .connect_with(options)
             .await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            local_previews: false,
+        })
     }
 
     pub async fn create(&self, input: &CreateRun) -> Result<Run, RunError> {
@@ -521,6 +531,12 @@ impl RunStore {
                 }
             })
             .collect();
+        let release_payload: Option<String> = sqlx::query_scalar("SELECT payload FROM events WHERE tenant_id=? AND project_id=? AND run_id=? AND event_type='run.released' ORDER BY rowid DESC LIMIT 1")
+            .bind(&scope.tenant_id).bind(&scope.project_id).bind(&scope.run_id).fetch_optional(&self.pool).await?;
+        let release_association = release_payload
+            .and_then(|p| serde_json::from_str::<Value>(&p).ok())
+            .and_then(|p| p.get("association").cloned())
+            .filter(|p| !p.is_null());
         Ok(Run {
             tenant_id: scope.tenant_id.clone(),
             project_id: scope.project_id.clone(),
@@ -535,6 +551,7 @@ impl RunStore {
             release_id: row.get("release_id"),
             released_sha: row.get("released_sha"),
             released_digest: row.get("released_digest"),
+            release_association,
             preview,
             preview_failed_sha: row.get("preview_failed_sha"),
             preview_error: row.get("preview_error"),
@@ -790,6 +807,9 @@ impl RunStore {
         valid_digest(&input.artifact_digest)?;
         let url = url::Url::parse(&input.url).map_err(|_| RunError::Invalid("url"))?;
         if url.scheme() != "https"
+            && !(self.local_previews
+                && url.scheme() == "http"
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1")))
             || url.host_str().is_none()
             || url.username() != ""
             || url.password().is_some()
@@ -985,6 +1005,15 @@ impl RunStore {
         scope: &RunScope,
         input: &ReleaseClosure,
     ) -> Result<Run, RunError> {
+        self.close_released_with_association(scope, input, None)
+            .await
+    }
+    pub async fn close_released_with_association(
+        &self,
+        scope: &RunScope,
+        input: &ReleaseClosure,
+        association: Option<Value>,
+    ) -> Result<Run, RunError> {
         valid_scope(&scope.tenant_id, &scope.project_id, &scope.run_id)?;
         same_project(scope, &input.tenant_id, &input.project_id)?;
         valid_id(&input.release_id, "release_id")?;
@@ -1031,7 +1060,7 @@ impl RunStore {
             "run.released",
             &input.idempotency_key,
             Some(&input.commit_sha),
-            json!({"release_id":input.release_id,"artifact_digest":input.artifact_digest}),
+            json!({"release_id":input.release_id,"artifact_digest":input.artifact_digest,"association":association}),
         )
         .await?;
         tx.commit().await?;

@@ -5,6 +5,7 @@ pub mod auth;
 pub mod browser_auth;
 pub mod horde;
 pub mod http;
+pub mod local_auth;
 pub mod reconcile;
 pub mod store;
 

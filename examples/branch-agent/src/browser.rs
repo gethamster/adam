@@ -35,6 +35,14 @@ pub struct BrowserClient {
 
 impl BrowserClient {
     pub fn new(base: &str, token: String, public_origin: &str) -> anyhow::Result<Self> {
+        Self::new_with_local_mode(base, token, public_origin, false)
+    }
+    pub fn new_with_local_mode(
+        base: &str,
+        token: String,
+        public_origin: &str,
+        local: bool,
+    ) -> anyhow::Result<Self> {
         let base_url = url::Url::parse(base)?;
         let origin = url::Url::parse(public_origin)?;
         let bare_origin = |u: &url::Url| {
@@ -57,7 +65,9 @@ impl BrowserClient {
             "private auth requires HTTPS or loopback"
         );
         anyhow::ensure!(
-            bare_origin(&origin) && origin.scheme() == "https",
+            bare_origin(&origin)
+                && (origin.scheme() == "https"
+                    || (local && adam_runs::local_auth::validate_origin(public_origin).is_ok())),
             "public origin must use HTTPS"
         );
         anyhow::ensure!(token.len() >= 32, "private auth token is too short");
@@ -74,10 +84,11 @@ impl BrowserClient {
     // Host configuration is read outside deterministic agent workflows.
     #[allow(clippy::disallowed_methods)]
     pub fn configured() -> anyhow::Result<Self> {
-        Self::new(
+        Self::new_with_local_mode(
             &std::env::var("ADAM_RUNS_API_URL")?,
             std::env::var("ADAM_RUNS_AGENT_TOKEN")?,
             &std::env::var("ADAM_BROWSER_PUBLIC_ORIGIN")?,
+            std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose"),
         )
     }
 
@@ -125,10 +136,21 @@ pub fn session_metadata(request: &ChannelRequest) -> Value {
         "csrf_token":request.header("x-adam-csrf")})
 }
 
+#[allow(clippy::disallowed_methods)]
 pub async fn public_route(request: ChannelRequest, operation: BrowserOperation) -> ChannelResponse {
+    let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
+    if local && matches!(operation, BrowserOperation::Login) && request.method == http::Method::GET
+    {
+        return ChannelResponse::html(http::StatusCode::OK, r#"<!doctype html><title>Local sign in</title><form><label>Installation access token <input type=password id=token autocomplete=off></label><button>Sign in</button></form><p id=error></p><script>document.querySelector('form').onsubmit=async(e)=>{e.preventDefault();let r=await fetch('/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:document.querySelector('#token').value})});if(r.ok)location.href='/';else document.querySelector('#error').textContent='Sign in failed';}</script>"#).with_header("cache-control", "no-store");
+    }
+
     let result = async {
         let client = BrowserClient::configured()?;
         let body = match operation {
+            BrowserOperation::Login if local => {
+                let input: Value = request.json::<Value>()?;
+                json!({"token":input.get("token").and_then(Value::as_str).unwrap_or_default(),"origin":request.header("origin").unwrap_or_default()})
+            },
             BrowserOperation::Login => json!({}),
             BrowserOperation::Callback => json!({"code":request.query("code").unwrap_or_default(),
                 "state":request.query("state").unwrap_or_default()}),

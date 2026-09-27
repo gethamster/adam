@@ -185,3 +185,34 @@ async fn adapter_bounds_response_size_and_cookie_size() {
     );
     server.abort();
 }
+
+#[test]
+fn local_http_origin_requires_explicit_mode_and_loopback() {
+    assert!(
+        BrowserClient::new_with_local_mode(
+            "http://127.0.0.1:8080",
+            "x".repeat(32),
+            "http://127.0.0.1:17300",
+            true
+        )
+        .is_ok()
+    );
+    assert!(
+        BrowserClient::new_with_local_mode(
+            "http://127.0.0.1:8080",
+            "x".repeat(32),
+            "http://public.example",
+            true
+        )
+        .is_err()
+    );
+    assert!(
+        BrowserClient::new_with_local_mode(
+            "http://127.0.0.1:8080",
+            "x".repeat(32),
+            "http://127.0.0.1:17300",
+            false
+        )
+        .is_err()
+    );
+}

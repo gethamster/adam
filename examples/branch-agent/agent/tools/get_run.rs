@@ -17,7 +17,7 @@ pub struct Output {
 #[adam::tool]
 pub async fn get_run(input: Input, ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
     let actor = ctx.session().auth.current.as_ref()
-        .filter(|auth| auth.authenticator == "oidc" && auth.principal_type == "user")
+        .filter(|auth| matches!(auth.authenticator.as_str(), "oidc" | "local-compose") && auth.principal_type == "user")
         .map(|auth| auth.principal_id.as_str())
         .ok_or_else(|| anyhow::anyhow!("Verified user identity is required"))?;
     let grants: Vec<Grant> = serde_json::from_str(&std::env::var("ADAM_RUNS_GRANTS_JSON")?)?;
