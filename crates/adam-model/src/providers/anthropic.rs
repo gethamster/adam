@@ -69,7 +69,14 @@ impl AnthropicModel {
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
         let mut body = JsonObject::new();
         body.insert("model".into(), json!(self.model_id));
-        let thinking_budget = anthropic_thinking_budget(request.reasoning);
+        // Sonnet 5 rejects manual thinking budgets. Older models keep their existing API shape.
+        let adaptive_thinking =
+            self.model_id == "claude-sonnet-5" || self.model_id.starts_with("claude-sonnet-5-");
+        let thinking_budget = if adaptive_thinking {
+            None
+        } else {
+            anthropic_thinking_budget(request.reasoning)
+        };
         let max_tokens = request
             .max_output_tokens
             .unwrap_or(DEFAULT_MAX_TOKENS + thinking_budget.unwrap_or(0));
@@ -106,7 +113,24 @@ impl AnthropicModel {
         if let Some(temperature) = request.temperature {
             body.insert("temperature".into(), json!(temperature));
         }
-        if let Some(budget) = thinking_budget {
+        if adaptive_thinking {
+            use adam_definitions::agent::Reasoning;
+            let effort = match request.reasoning {
+                None | Some(Reasoning::ProviderDefault) => None,
+                Some(Reasoning::None) => {
+                    body.insert("thinking".into(), json!({ "type": "disabled" }));
+                    None
+                }
+                Some(Reasoning::Minimal | Reasoning::Low) => Some("low"),
+                Some(Reasoning::Medium) => Some("medium"),
+                Some(Reasoning::High) => Some("high"),
+                Some(Reasoning::Xhigh) => Some("xhigh"),
+            };
+            if let Some(effort) = effort {
+                body.insert("thinking".into(), json!({ "type": "adaptive" }));
+                body.insert("output_config".into(), json!({ "effort": effort }));
+            }
+        } else if let Some(budget) = thinking_budget {
             body.insert(
                 "thinking".into(),
                 json!({ "type": "enabled", "budget_tokens": budget }),
@@ -753,8 +777,53 @@ mod tests {
     }
 
     #[test]
-    fn builds_request_body() {
+    fn sonnet_five_uses_adaptive_thinking_and_effort() {
+        use adam_definitions::agent::Reasoning;
+        for model_id in ["claude-sonnet-5", "claude-sonnet-5-20260901"] {
+            let model = AnthropicModel::new(model_id, "k");
+            for (reasoning, effort) in [
+                (Reasoning::Minimal, "low"),
+                (Reasoning::Low, "low"),
+                (Reasoning::Medium, "medium"),
+                (Reasoning::High, "high"),
+                (Reasoning::Xhigh, "xhigh"),
+            ] {
+                let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+                request.reasoning = Some(reasoning);
+                request.max_output_tokens = Some(128_000);
+                let body = model.build_body(&request).unwrap();
+                assert_eq!(body["thinking"], json!({"type": "adaptive"}));
+                assert_eq!(body["output_config"], json!({"effort": effort}));
+                assert_eq!(body["max_tokens"], json!(128_000));
+            }
+        }
+    }
+
+    #[test]
+    fn sonnet_five_preserves_provider_default_and_explicitly_disables_thinking() {
+        use adam_definitions::agent::Reasoning;
         let model = AnthropicModel::new("claude-sonnet-5", "k");
+        for reasoning in [
+            None,
+            Some(Reasoning::ProviderDefault),
+            Some(Reasoning::None),
+        ] {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+            request.reasoning = reasoning;
+            let body = model.build_body(&request).unwrap();
+            if reasoning == Some(Reasoning::None) {
+                assert_eq!(body["thinking"], json!({"type": "disabled"}));
+            } else {
+                assert!(!body.contains_key("thinking"));
+            }
+            assert!(!body.contains_key("output_config"));
+            assert_eq!(body["max_tokens"], json!(8192));
+        }
+    }
+
+    #[test]
+    fn builds_request_body() {
+        let model = AnthropicModel::new("claude-sonnet-4-5", "k");
         let mut request = ModelRequest::new(vec![
             ModelMessage::user_text("hi"),
             ModelMessage::Assistant {
