@@ -114,12 +114,69 @@ pub fn append_log_line(path: &Path, line: &str) {
     }
 }
 
-/// Picks an ephemeral local port by binding and immediately releasing it. Good enough for a
-/// dev supervisor (the window between release and the worker's own bind is a well-known, widely
-/// accepted TOCTOU in local dev tooling).
+/// The pool [`ephemeral_port`] hands out, `[PORT_POOL_START, PORT_POOL_END)`: below both Linux's
+/// (`32768..=60999`) and macOS's (`49152..=65535`) default dynamic port range, so the kernel never
+/// gives one of these ports to a concurrent `bind(:0)` or outbound `connect`, in this process or
+/// any other.
+const PORT_POOL_START: u16 = 20_000;
+const PORT_POOL_END: u16 = 32_000;
+
+/// Picks a free local port for a worker to bind.
+///
+/// The port is probed (bound and immediately released) and handed to a child process that binds
+/// it itself, so something else could take it in between. A kernel-assigned `bind(:0)` port is
+/// exactly what the next `bind(:0)` or outbound connection on the host may be given, which made
+/// that window a real collision: concurrent supervisors (the dev-server scenario tests run
+/// several at once) saw a worker exit on `EADDRINUSE` before it ever became healthy. Ports
+/// therefore come from a fixed pool outside the kernel's dynamic range, walked by a process-wide
+/// cursor from a random start: the kernel never assigns them, no two calls in one process return
+/// the same port until the pool wraps, and separate processes start at unrelated offsets. Falls
+/// back to a kernel-assigned port only when the whole pool is taken. Probes never overlap a
+/// worker spawn (`port_probe_guard`), so no worker can inherit a probe socket and keep its port.
 pub fn ephemeral_port() -> std::io::Result<u16> {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static CURSOR: OnceLock<AtomicU32> = OnceLock::new();
+    let span = u32::from(PORT_POOL_END - PORT_POOL_START);
+    let cursor = CURSOR.get_or_init(|| AtomicU32::new(random_seed() % span));
+    for _ in 0..span {
+        let offset = cursor.fetch_add(1, Ordering::Relaxed) % span;
+        let Ok(offset) = u16::try_from(offset) else {
+            continue;
+        };
+        let port = PORT_POOL_START + offset;
+        let _no_worker_spawn_in_flight = port_probe_guard();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok(port);
+        }
+    }
+    let _no_worker_spawn_in_flight = port_probe_guard();
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     Ok(listener.local_addr()?.port())
+}
+
+/// Serializes [`ephemeral_port`]'s probe sockets against [`Worker::spawn_with_tap`]'s spawn.
+///
+/// Where the platform cannot create a socket close-on-exec atomically (macOS: std sets
+/// `FD_CLOEXEC` in a second call after `socket()`), a worker spawned in that gap inherits the
+/// probe socket; the probe's own bound port then stays bound for that worker's whole life, and
+/// the worker handed that port fails its bind with `EADDRINUSE`. Concurrent supervisors in one
+/// process (the dev-server scenario tests) hit exactly this.
+fn port_probe_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A per-process random starting offset for [`ephemeral_port`]'s cursor (std's `RandomState`
+/// keys are seeded randomly per process).
+fn random_seed() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    // Truncation is the point: any 32 bits of the hash are an equally random offset.
+    hasher.finish() as u32
 }
 
 impl Worker {
@@ -200,9 +257,12 @@ impl Worker {
                 });
             }
         }
-        let mut child = command.spawn().map_err(|error| {
-            anyhow::anyhow!("failed to spawn {}: {error}", executable.display())
-        })?;
+        let mut child = {
+            let _no_port_probe_in_flight = port_probe_guard();
+            command.spawn().map_err(|error| {
+                anyhow::anyhow!("failed to spawn {}: {error}", executable.display())
+            })?
+        };
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -423,6 +483,22 @@ mod tests {
         };
         // SAFETY: signal 0 performs only the existence check; no signal is sent.
         unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// The ports handed to workers come from the pool the kernel never assigns, and successive
+    /// calls in one process never repeat a port, so neither a concurrent `bind(:0)` nor a sibling
+    /// supervisor can take a worker's port between the probe and the worker's own bind.
+    #[test]
+    fn ephemeral_ports_stay_outside_the_kernel_range_and_do_not_repeat() {
+        let ports: Vec<u16> = (0..64).map(|_| ephemeral_port().expect("port")).collect();
+        for port in &ports {
+            assert!(
+                (PORT_POOL_START..PORT_POOL_END).contains(port),
+                "{port} is outside the worker port pool"
+            );
+        }
+        let unique: std::collections::HashSet<_> = ports.iter().collect();
+        assert_eq!(unique.len(), ports.len(), "{ports:?}");
     }
 
     fn test_addr() -> SocketAddr {

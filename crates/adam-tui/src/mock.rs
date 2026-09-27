@@ -133,6 +133,9 @@ impl MockScreen {
 
     /// The whole scenario as one snapshot value: each checkpoint's label and screen, then the
     /// final screen. This is what the scripted-scenario tests hand to `insta`.
+    ///
+    /// The startup card's crate version (`☰eve  v0.1.1`) is replaced with `v<version>`, so a
+    /// workspace version bump does not invalidate every scenario snapshot that shows the card.
     #[must_use]
     pub fn transcript_snapshot(&self) -> String {
         let mut out = String::new();
@@ -140,7 +143,7 @@ impl MockScreen {
             out.push_str(&format!("=== {label} ===\n{}\n\n", grid.to_text()));
         }
         out.push_str(&format!("=== final ===\n{}", self.text()));
-        out
+        out.replace(concat!(" v", env!("CARGO_PKG_VERSION")), " v<version>")
     }
 
     /// Every frame captured so far (one per `set_live_region` call).
