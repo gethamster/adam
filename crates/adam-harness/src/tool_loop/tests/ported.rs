@@ -2414,6 +2414,7 @@ async fn parks_a_failed_boundary_and_accepts_the_next_turn(boundary: &'static st
             output: json!("admission denied"),
             is_error: Some(true),
             usage: None,
+            notify_caller: None,
         })
     );
     assert_eq!(result.session.output_schema, None);

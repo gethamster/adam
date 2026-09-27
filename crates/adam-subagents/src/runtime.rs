@@ -1541,6 +1541,7 @@ mod notify_turn_caller_tests {
                     output: serde_json::json!("late answer"),
                     is_error: None,
                     usage: None,
+                    notify_caller: None,
                 },
             })
             .await;

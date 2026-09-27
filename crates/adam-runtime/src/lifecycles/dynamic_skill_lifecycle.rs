@@ -93,6 +93,7 @@ pub async fn format_dynamic_skill_announcement(
         .map(|skill| AvailableSkillDescription {
             description: skill.description.clone(),
             name: skill.name.clone(),
+            has_files: None,
         })
         .collect();
     Ok(

@@ -46,6 +46,7 @@ pub fn compose_runtime_base_prompt(input: ComposeRuntimeBasePromptInput<'_>) -> 
         .map(|skill| AvailableSkillDescription {
             description: skill.description.clone(),
             name: skill.name.clone(),
+            has_files: None,
         })
         .collect();
     if let Some(section) = format_available_skills_section(&skills, None) {
