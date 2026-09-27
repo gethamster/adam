@@ -1,6 +1,7 @@
 use std::path::{Component, Path as FsPath};
 use std::sync::Arc;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -27,6 +28,7 @@ pub struct RunApi {
     pub acceptance_key: Option<Arc<Vec<u8>>>,
     pub releases: Option<Arc<ReleasesClient>>,
     pub signals_tokens: Arc<Vec<SignalsProjectToken>>,
+    pub project_repositories: Arc<Vec<ProjectRepository>>,
     pub action_policies: Arc<Vec<ActionPolicy>>,
     pub agent_lookup_token: Option<Arc<String>>,
 }
@@ -40,6 +42,7 @@ impl RunApi {
             acceptance_key: None,
             releases: None,
             signals_tokens: Arc::new(Vec::new()),
+            project_repositories: Arc::new(Vec::new()),
             action_policies: Arc::new(Vec::new()),
             agent_lookup_token: None,
         }
@@ -70,6 +73,26 @@ impl RunApi {
         self
     }
 
+    pub fn with_project_repositories(
+        mut self,
+        repositories: Vec<ProjectRepository>,
+    ) -> Result<Self, &'static str> {
+        for (index, repository) in repositories.iter().enumerate() {
+            if !valid_intent_id(&repository.tenant_id)
+                || !valid_intent_id(&repository.project_id)
+                || !valid_repo_path(&repository.repo)
+                || repositories[..index].iter().any(|prior| {
+                    prior.tenant_id == repository.tenant_id
+                        && prior.project_id == repository.project_id
+                })
+            {
+                return Err("invalid or duplicate project repository");
+            }
+        }
+        self.project_repositories = Arc::new(repositories);
+        Ok(self)
+    }
+
     pub fn with_agent_lookup_token(mut self, token: String) -> Self {
         self.agent_lookup_token = Some(Arc::new(token));
         self
@@ -82,6 +105,33 @@ struct AgentRunLookup {
     tenant_id: String,
     project_id: String,
     run_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRepository {
+    pub tenant_id: String,
+    pub project_id: String,
+    pub repo: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UserSubmission {
+    tenant_id: String,
+    project_id: String,
+    thread_id: String,
+    brief_id: String,
+    objective: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentSubmission {
+    subject: String,
+    idempotency_key: String,
+    #[serde(flatten)]
+    submission: UserSubmission,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -169,6 +219,8 @@ impl From<ReconcileError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let outcome_unknown = matches!(&self, Self::Bridge(HordeError::OutcomeUnknown));
+        let bridge_rejected = matches!(&self, Self::Bridge(HordeError::Rejected));
         let (status, message) = match self {
             Self::Auth(AuthError::Unauthenticated) => {
                 (StatusCode::UNAUTHORIZED, "authentication required")
@@ -192,11 +244,15 @@ impl IntoResponse for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Horde project bridge is not configured",
             ),
+            Self::Bridge(HordeError::OutcomeUnknown) => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "Delivery outcome is unknown; reconcile with the same idempotency key",
+            ),
             Self::Bridge(error) => {
                 tracing::warn!(%error, "feedback delivery to Horde failed");
                 (
                     StatusCode::BAD_GATEWAY,
-                    "Horde feedback delivery failed; retry with the same idempotency key",
+                    "Delivery rejected or could not complete the operation",
                 )
             }
             Self::AcceptanceUnavailable => (
@@ -215,7 +271,22 @@ impl IntoResponse for ApiError {
                 )
             }
         };
-        (status, Json(serde_json::json!({"error": message}))).into_response()
+        let code = if outcome_unknown {
+            "outcome_unknown"
+        } else {
+            match status {
+                StatusCode::UNAUTHORIZED => "unauthorized",
+                StatusCode::FORBIDDEN => "project_scope_violation",
+                StatusCode::BAD_REQUEST => "invalid_request",
+                StatusCode::NOT_FOUND => "not_found",
+                StatusCode::CONFLICT => "conflict",
+                StatusCode::SERVICE_UNAVAILABLE => "service_unavailable",
+                StatusCode::BAD_GATEWAY => "upstream_failure",
+                _ => "internal_error",
+            }
+        };
+        let retryable = status.is_server_error() && !outcome_unknown && !bridge_rejected;
+        (status, Json(json!({"schema_version":1,"error":{"code":code,"message":message,"retryable":retryable}}))).into_response()
     }
 }
 
@@ -231,6 +302,8 @@ pub fn router(api: RunApi) -> Router {
         .route("/adam/v1/runs/{run_id}/promote", post(promote))
         .route("/adam/v1/action-intents/{intent_id}", put(action_intent))
         .route("/internal/v1/run-lookup", post(agent_run_lookup))
+        .route("/adam/v1/run-submissions/{key}", post(user_submission))
+        .route("/internal/v1/run-submit", post(agent_submission))
         .with_state(api)
 }
 
@@ -570,6 +643,107 @@ fn valid_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+async fn user_submission(
+    State(api): State<RunApi>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+    input: Result<Json<UserSubmission>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(input) = input.map_err(|_| ApiError::Run(RunError::Invalid("submission")))?;
+    let principal = api
+        .authorizer
+        .authorize(
+            &headers,
+            &input.tenant_id,
+            &input.project_id,
+            Action::Submit,
+        )
+        .await?;
+    submit_for_user(&api, &principal.actor_id, &key, input).await
+}
+
+async fn agent_submission(
+    State(api): State<RunApi>,
+    headers: HeaderMap,
+    input: Result<Json<AgentSubmission>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let expected = api
+        .agent_lookup_token
+        .as_ref()
+        .ok_or(ApiError::Auth(AuthError::Forbidden))?;
+    let bearer = headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .ok_or(ApiError::Auth(AuthError::Unauthenticated))?;
+    if expected.len() < 32 || !bool::from(expected.as_bytes().ct_eq(bearer.as_bytes())) {
+        return Err(ApiError::Auth(AuthError::Forbidden));
+    }
+    let Json(input) = input.map_err(|_| ApiError::Run(RunError::Invalid("submission")))?;
+    api.authorizer
+        .authorize_subject(
+            &input.subject,
+            &input.submission.tenant_id,
+            &input.submission.project_id,
+            Action::Submit,
+        )
+        .await?;
+    submit_for_user(
+        &api,
+        &input.subject,
+        &input.idempotency_key,
+        input.submission,
+    )
+    .await
+}
+
+async fn submit_for_user(
+    api: &RunApi,
+    actor: &str,
+    key: &str,
+    input: UserSubmission,
+) -> Result<Json<Value>, ApiError> {
+    if !valid_intent_id(key)
+        || !valid_intent_id(&input.tenant_id)
+        || !valid_intent_id(&input.project_id)
+        || !valid_intent_id(&input.thread_id)
+        || !valid_intent_id(&input.brief_id)
+        || input.objective.trim().is_empty()
+        || input.objective.len() > 8192
+    {
+        return Err(ApiError::Run(RunError::Invalid("submission")));
+    }
+    let repo = api
+        .project_repositories
+        .iter()
+        .find(|repo| repo.tenant_id == input.tenant_id && repo.project_id == input.project_id)
+        .ok_or(ApiError::Auth(AuthError::Forbidden))?;
+    let mut hash = Sha256::new();
+    for part in [&input.tenant_id, &input.project_id, key] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    let request_id = format!("user:{}", hex::encode(hash.finalize()));
+    let bytes = serde_json::to_vec(&json!({"actor": actor, "input": input, "repo": repo.repo}))
+        .map_err(|_| ApiError::Run(RunError::Invalid("submission")))?;
+    let request_hash = hex::encode(Sha256::digest(bytes));
+    let submission = ActionIntentInput {
+        tenant_id: input.tenant_id,
+        project_id: input.project_id,
+        thread_id: input.thread_id,
+        brief_id: input.brief_id,
+        objective: input.objective,
+        repo: repo.repo.clone(),
+        kind: "run".into(),
+        source_finding_id: String::new(),
+        policy_id: String::new(),
+    };
+    let response = execute_submission(api, &request_id, &request_hash, submission).await?;
+    Ok(Json(
+        json!({"schema_version":1,"idempotency_key":key,"run":response.0}),
+    ))
+}
+
 async fn action_intent(
     State(api): State<RunApi>,
     Path(intent_id): Path<String>,
@@ -577,6 +751,7 @@ async fn action_intent(
     Json(input): Json<ActionIntentInput>,
 ) -> Result<Json<Value>, ApiError> {
     if !valid_intent_id(&intent_id)
+        || intent_id.starts_with("user:")
         || !valid_intent_id(&input.tenant_id)
         || !valid_intent_id(&input.project_id)
         || !valid_intent_id(&input.thread_id)
@@ -614,18 +789,22 @@ async fn action_intent(
     if !policy {
         return Err(ApiError::Auth(AuthError::Forbidden));
     }
-    let horde = api.horde.as_ref().ok_or(ApiError::PromotionUnavailable)?;
     let bytes = serde_json::to_vec(&input)
         .map_err(|_| ApiError::Run(RunError::Invalid("action intent")))?;
     let request_hash = hex::encode(Sha256::digest(&bytes));
+    execute_submission(&api, &intent_id, &request_hash, input).await
+}
+
+async fn execute_submission(
+    api: &RunApi,
+    intent_id: &str,
+    request_hash: &str,
+    input: ActionIntentInput,
+) -> Result<Json<Value>, ApiError> {
+    let horde = api.horde.as_ref().ok_or(ApiError::PromotionUnavailable)?;
     let state = api
         .store
-        .begin_action_intent(
-            &input.tenant_id,
-            &input.project_id,
-            &intent_id,
-            &request_hash,
-        )
+        .begin_action_intent(&input.tenant_id, &input.project_id, intent_id, request_hash)
         .await?;
     let run_id = match state.run_id {
         Some(id) => id,
@@ -635,7 +814,7 @@ async fn action_intent(
                     &input.project_id,
                     &input.objective,
                     &input.repo,
-                    &intent_id,
+                    intent_id,
                     &input.thread_id,
                     &input.brief_id,
                 )
@@ -684,8 +863,8 @@ async fn action_intent(
                 .complete_action_intent(
                     &input.tenant_id,
                     &input.project_id,
-                    &intent_id,
-                    &request_hash,
+                    intent_id,
+                    request_hash,
                     &id,
                 )
                 .await?;

@@ -14,6 +14,7 @@ use tokio::sync::RwLock;
 pub enum Action {
     Read,
     Feedback,
+    Submit,
     Update,
     Release,
     Accept,
@@ -350,7 +351,9 @@ fn grant_allows(
                         | "approver"
                         | "routine-policy"
                 ),
-                Action::Feedback => matches!(role.as_str(), "contributor" | "operator"),
+                Action::Feedback | Action::Submit => {
+                    matches!(role.as_str(), "contributor" | "operator")
+                }
                 Action::Update => role == "operator",
                 Action::Release => role == "release",
                 Action::Accept => matches!(role.as_str(), "approver" | "routine-policy"),
@@ -361,6 +364,36 @@ fn grant_allows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submission_requires_a_contributor_or_operator_in_the_same_project() {
+        for role in [
+            "reader",
+            "release",
+            "approver",
+            "routine-policy",
+            "contributor",
+            "operator",
+        ] {
+            let grants = vec![Grant {
+                subject: "alice".into(),
+                tenant_id: "tenant".into(),
+                project_id: "project".into(),
+                roles: vec![role.into()],
+            }];
+            assert_eq!(
+                grant_allows(&grants, "alice", "tenant", "project", Action::Submit),
+                matches!(role, "contributor" | "operator")
+            );
+            assert!(!grant_allows(
+                &grants,
+                "alice",
+                "tenant",
+                "other",
+                Action::Submit
+            ));
+        }
+    }
 
     #[test]
     fn grants_are_invite_only_and_project_scoped() {

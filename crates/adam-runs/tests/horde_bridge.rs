@@ -75,3 +75,25 @@ fn bridge_rejects_plaintext_network_targets() {
         Err(HordeError::InvalidUrl)
     ));
 }
+
+#[tokio::test]
+async fn submission_retains_uncertain_outcome_from_the_http_contract() {
+    let app = Router::new().route("/v1/projects/{project}/operations/{method}", post(|| async {
+        (StatusCode::GATEWAY_TIMEOUT, Json(json!({"schema_version":1,"error":{"code":"outcome_unknown","message":"reconcile","retryable":false}})))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = HordeClient::new(
+        &format!("http://{address}"),
+        HashMap::from([("project".into(), "token".into())]),
+    )
+    .unwrap();
+    assert!(matches!(
+        client
+            .submit("project", "Build it", "/repo", "key", "thread", "brief")
+            .await,
+        Err(HordeError::OutcomeUnknown)
+    ));
+    server.abort();
+}
