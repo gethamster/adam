@@ -22,6 +22,7 @@
 #![allow(clippy::large_enum_variant, clippy::type_complexity)]
 
 pub mod agent_header;
+pub mod argument_typeahead;
 pub mod blocks;
 pub mod client_turns;
 pub mod clipboard;
@@ -34,6 +35,7 @@ pub mod diagnostics;
 pub mod env;
 pub mod errors;
 pub mod file_content_cache;
+pub mod flow_drawer;
 pub mod line_diff;
 pub mod line_editor;
 pub mod log_display_mode;

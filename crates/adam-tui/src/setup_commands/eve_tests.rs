@@ -104,6 +104,7 @@ impl SetupFlowRenderer for FakePanel {
         _default_value: Option<String>,
         _mask: bool,
         _notices: Vec<SelectNotice>,
+        _validate: Option<crate::setup_flow::TextValidate>,
     ) -> FlowFuture<'a, Option<String>> {
         Box::pin(std::future::ready(Some(String::new())))
     }

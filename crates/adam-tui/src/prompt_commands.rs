@@ -113,6 +113,15 @@ impl Build {
     }
 }
 
+/// A command's live argument-completion catalog (eve's `PromptCommandSpec["typeahead"]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandArgumentTypeahead {
+    /// How many space-separated arguments the command accepts before the drawer stops opening.
+    pub max_arguments: usize,
+    /// Noun shown in the "Loading …" indicator while the catalog fetches.
+    pub loading_label: &'static str,
+}
+
 /// Metadata for one slash command (eve's `PromptCommandSpec`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PromptCommandSpec {
@@ -126,6 +135,10 @@ pub struct PromptCommandSpec {
     pub argument_hint: Option<&'static str>,
     /// Accepts a trailing argument (enables `/name <arg>` parsing).
     pub takes_argument: bool,
+    /// A live, fetched catalog for this command's argument (eve's `PROMPT_COMMANDS[n].typeahead`).
+    pub typeahead: Option<CommandArgumentTypeahead>,
+    /// Never recorded in prompt history, even on success (eve's `history: "omit"`).
+    pub omit_from_history: bool,
     build: Build,
     targets: &'static [PromptCommandTarget],
 }
@@ -157,6 +170,11 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Choose a model, speed, and reasoning",
         argument_hint: Some("[provider/model]"),
         takes_argument: true,
+        typeahead: Some(CommandArgumentTypeahead {
+            max_arguments: 2,
+            loading_label: "models",
+        }),
+        omit_from_history: true,
         build: Build::Extension(PromptCommandExtensionName::Model),
         targets: &[Local],
     },
@@ -166,6 +184,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Start a fresh session",
         argument_hint: None,
         takes_argument: false,
+        typeahead: None,
+        omit_from_history: false,
         build: Build::Reset,
         targets: &[Local, Remote],
     },
@@ -175,6 +195,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Clear the current session context",
         argument_hint: None,
         takes_argument: false,
+        typeahead: None,
+        omit_from_history: false,
         build: Build::Clear,
         targets: &[Local, Remote],
     },
@@ -184,6 +206,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Compact the current session context",
         argument_hint: None,
         takes_argument: false,
+        typeahead: None,
+        omit_from_history: false,
         build: Build::Compact,
         targets: &[Local, Remote],
     },
@@ -193,6 +217,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Cancel the running turn",
         argument_hint: None,
         takes_argument: false,
+        typeahead: None,
+        omit_from_history: false,
         build: Build::Cancel,
         targets: &[Local, Remote],
     },
@@ -200,8 +226,13 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         name: "login",
         aliases: &[],
         description: "Connect a model provider",
-        argument_hint: None,
-        takes_argument: false,
+        argument_hint: Some("[connection]"),
+        takes_argument: true,
+        typeahead: Some(CommandArgumentTypeahead {
+            max_arguments: 1,
+            loading_label: "connections",
+        }),
+        omit_from_history: true,
         build: Build::Extension(PromptCommandExtensionName::Login),
         targets: &[Local],
     },
@@ -211,6 +242,11 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Add an integration from the registry",
         argument_hint: None,
         takes_argument: true,
+        typeahead: Some(CommandArgumentTypeahead {
+            max_arguments: 1,
+            loading_label: "registry",
+        }),
+        omit_from_history: true,
         build: Build::Extension(PromptCommandExtensionName::Add),
         targets: &[Local],
     },
@@ -220,6 +256,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Deploy the agent",
         argument_hint: None,
         takes_argument: false,
+        typeahead: None,
+        omit_from_history: false,
         build: Build::Extension(PromptCommandExtensionName::Deploy),
         targets: &[Local],
     },
@@ -229,6 +267,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Open the local trace viewer",
         argument_hint: Some("[trace]"),
         takes_argument: true,
+        typeahead: None,
+        omit_from_history: true,
         build: Build::Traces,
         targets: &[Local],
     },
@@ -238,6 +278,11 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Show or hide captured stdout/stderr/sandbox logs",
         argument_hint: Some("[all|stderr|sandbox|none]"),
         takes_argument: true,
+        typeahead: Some(CommandArgumentTypeahead {
+            max_arguments: 1,
+            loading_label: "log levels",
+        }),
+        omit_from_history: true,
         build: Build::LogLevel,
         targets: &[Local, Remote],
     },
@@ -247,6 +292,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Show application and messaging information",
         argument_hint: None,
         takes_argument: false,
+        typeahead: None,
+        omit_from_history: true,
         build: Build::Info,
         targets: &[Local],
     },
@@ -256,6 +303,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Show available commands",
         argument_hint: None,
         takes_argument: false,
+        typeahead: None,
+        omit_from_history: true,
         build: Build::Help,
         targets: &[Local, Remote],
     },
@@ -265,6 +314,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         description: "Quit the TUI",
         argument_hint: None,
         takes_argument: false,
+        typeahead: None,
+        omit_from_history: false,
         build: Build::Exit,
         targets: &[Local, Remote],
     },
@@ -318,6 +369,15 @@ pub fn is_prompt_command_available_for(
 /// including unknown `/text` — is a normal message.
 #[must_use]
 pub fn parse_prompt_command(prompt: &str) -> Option<PromptCommand> {
+    let (spec, argument) = prompt_command_spec_for(prompt)?;
+    Some(spec.build(argument))
+}
+
+/// The spec a submitted prompt names, and its trailing argument — eve's `promptCommandSpec`,
+/// narrowed to what [`parse_prompt_command`] and the history-omit check both need: the spec
+/// itself, not yet built into a [`PromptCommand`].
+#[must_use]
+fn prompt_command_spec_for(prompt: &str) -> Option<(&'static PromptCommandSpec, &str)> {
     let trimmed = prompt.trim();
     if !trimmed.starts_with('/') {
         return None;
@@ -326,16 +386,24 @@ pub fn parse_prompt_command(prompt: &str) -> Option<PromptCommand> {
         for alias in std::iter::once(&spec.name).chain(spec.aliases.iter()) {
             let token = format!("/{alias}");
             if trimmed == token {
-                return Some(spec.build(""));
+                return Some((spec, ""));
             }
             if spec.takes_argument
                 && let Some(rest) = trimmed.strip_prefix(&format!("{token} "))
             {
-                return Some(spec.build(rest.trim()));
+                return Some((spec, rest.trim()));
             }
         }
     }
     None
+}
+
+/// eve's `promptCommandSpec(prompt)?.spec.history !== "omit"`: whether a submitted prompt should
+/// be recorded in prompt history at all. Anything that is not a recognized command (an ordinary
+/// chat message) always keeps its history.
+#[must_use]
+pub fn keeps_prompt_history(prompt: &str) -> bool {
+    prompt_command_spec_for(prompt).is_none_or(|(spec, _)| !spec.omit_from_history)
 }
 
 /// eve's `isPromptControlCommand`: true for prompts that are commands, which never echo as user

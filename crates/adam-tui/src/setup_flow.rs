@@ -7,11 +7,16 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use crate::setup_panel::SetupPanelOption;
 
 /// A boxed future returned by a renderer call.
 pub type FlowFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Checks a typed value before [`SetupFlowRenderer::read_text`] accepts it on Enter, returning
+/// the error to paint under the field, or `None` when it's valid (eve's `opts.validate`).
+pub type TextValidate = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Animation shown while a setup flow is between questions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -184,8 +189,18 @@ pub enum SingleSelectLayout {
     TaskList,
 }
 
+/// One row a [`SearchActionLoad`] returns (eve's `{ value, label }`).
+pub type SearchActionResult = (String, String);
+
+/// Loads more options from the live query instead of the picker resolving with the action's own
+/// encoded-query value (eve's `SearchActionOption["load"]`); the results merge into the panel's
+/// options once it resolves, so a later query can match against them too.
+pub type SearchActionLoad = Arc<
+    dyn Fn(&str) -> Pin<Box<dyn Future<Output = Vec<SearchActionResult>> + Send>> + Send + Sync,
+>;
+
 /// A row that runs an action against the current query.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SearchActionOption {
     /// The row's value.
     pub value: String,
@@ -193,7 +208,28 @@ pub struct SearchActionOption {
     pub label: String,
     /// Dim copy under the label.
     pub hint: Option<String>,
+    /// Loads more options instead of resolving the picker directly; see [`SearchActionLoad`].
+    pub load: Option<SearchActionLoad>,
 }
+
+impl std::fmt::Debug for SearchActionOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchActionOption")
+            .field("value", &self.value)
+            .field("label", &self.label)
+            .field("hint", &self.hint)
+            .field("load", &self.load.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for SearchActionOption {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value && self.label == other.label && self.hint == other.hint
+    }
+}
+
+impl Eq for SearchActionOption {}
 
 /// What a select returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -322,7 +358,8 @@ pub trait SetupFlowRenderer: Send + Sync {
         request: crate::model_picker::ModelSettingsRequest,
     ) -> FlowFuture<'a, Option<crate::model_picker::ModelSettingsResult>>;
 
-    /// Asks a free-text question.
+    /// Asks a free-text question. `validate` checks the typed value on Enter; a returned message
+    /// paints under the field instead of accepting the answer (eve's `opts.validate`).
     fn read_text<'a>(
         &'a self,
         message: String,
@@ -330,6 +367,7 @@ pub trait SetupFlowRenderer: Send + Sync {
         default_value: Option<String>,
         mask: bool,
         notices: Vec<SelectNotice>,
+        validate: Option<TextValidate>,
     ) -> FlowFuture<'a, Option<String>>;
 
     /// Shows lines the user must acknowledge.
@@ -364,6 +402,16 @@ pub trait SetupFlowRenderer: Send + Sync {
     /// discards input but does not cancel non-abortable work. Dropping the future releases the
     /// trap.
     fn wait_for_interrupt(&self, interruptible: bool) -> FlowFuture<'_, SetupFlowInterrupt>;
+
+    /// Gives an interactive subprocess (`Stdio::inherit()`) a temporary hold on the terminal,
+    /// then restores the transcript (eve's `withInheritedStdio`). The default implementation
+    /// just runs `task`: only [`crate::tui_prompter::TuiPrompter`] owns a real screen to suspend.
+    fn with_inherited_stdio<'a>(
+        &'a self,
+        task: Box<dyn FnOnce() -> FlowFuture<'a, ()> + Send + 'a>,
+    ) -> FlowFuture<'a, ()> {
+        task()
+    }
 }
 
 #[cfg(test)]

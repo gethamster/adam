@@ -285,6 +285,10 @@ pub(crate) enum PendingSetup {
     Select {
         request: SetupSelectRequest,
         select: SelectionState,
+        /// eve's `loading`: the request's search action is loading fresh options. The field is
+        /// inert — only Esc (clears the search) and Ctrl+C (cancels outright) do anything — while
+        /// the pump drives the in-flight [`crate::setup_flow::SearchActionLoad`].
+        loading: bool,
     },
     /// [`crate::setup_flow::SetupFlowRenderer::read_editable_select`].
     EditableSelect {
@@ -350,6 +354,17 @@ pub(crate) enum PumpKeyOutcome {
         pending: PendingSetup,
         validation: crate::provider_picker::ProviderKeyValidationFuture,
     },
+    /// eve's `loadSearch`: repaint `pending` (now `loading`) and drive `load` concurrently with
+    /// the key stream, feeding its result to [`PendingSetup::apply_search_load`] unless the field
+    /// leaves `loading` first.
+    LoadSearch {
+        pending: PendingSetup,
+        load: std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Vec<crate::setup_flow::SearchActionResult>> + Send,
+            >,
+        >,
+    },
 }
 
 impl PendingSetup {
@@ -359,7 +374,11 @@ impl PendingSetup {
         if let Some(request) = prompter.pending_select() {
             let options = to_selection_options(&base(&request).options);
             let select = select_initial_state(&request, &options);
-            return Some(Self::Select { request, select });
+            return Some(Self::Select {
+                request,
+                select,
+                loading: false,
+            });
         }
         if let Some(pending) = prompter.pending_editable_select() {
             let options = to_selection_options(&pending.options);
@@ -450,7 +469,34 @@ impl PendingSetup {
     #[must_use]
     pub fn apply_key(self, key: &TerminalKey) -> PumpKeyOutcome {
         match self {
-            Self::Select { request, select } => {
+            // eve's `readSelect` while `loading`: the field is inert but for Ctrl+C (cancel
+            // outright) and Esc (`clearSearch`, dropping back to an empty, not-loading query).
+            Self::Select {
+                request,
+                select,
+                loading: true,
+            } => match key {
+                TerminalKey::CtrlC => PumpKeyOutcome::AnswerSelect(SetupSelectResult::Cancelled),
+                TerminalKey::Escape => PumpKeyOutcome::Update(Self::Select {
+                    request,
+                    select: SelectionState {
+                        filter: String::new(),
+                        cursor: 0,
+                        selected: select.selected,
+                    },
+                    loading: false,
+                }),
+                _ => PumpKeyOutcome::Ignored(Self::Select {
+                    request,
+                    select,
+                    loading: true,
+                }),
+            },
+            Self::Select {
+                request,
+                select,
+                loading: false,
+            } => {
                 let options = to_selection_options(&base(&request).options);
                 let kind = select_kind(&request);
                 let navigation = select_navigation(&request);
@@ -468,7 +514,32 @@ impl PendingSetup {
                         PumpKeyOutcome::AnswerSelect(SetupSelectResult::Cancelled)
                     }
                     SetupSelectInputResult::Submit { values } => {
-                        PumpKeyOutcome::AnswerSelect(SetupSelectResult::Chosen(values))
+                        // eve's `submit` case in `#readSetupSelect`: a search action's own row
+                        // resolves the picker directly unless it carries a `load`, in which case
+                        // Enter starts that load instead and the picker stays open.
+                        let query =
+                            values
+                                .first()
+                                .filter(|_| values.len() == 1)
+                                .and_then(|value| {
+                                    crate::setup_selection_input::search_action_query(value)
+                                });
+                        let load = query.and_then(|_| search_action_load(&request));
+                        match (query, load) {
+                            (Some(query), Some(load)) => {
+                                let query = query.to_string();
+                                let load_future = load(&query);
+                                PumpKeyOutcome::LoadSearch {
+                                    pending: Self::Select {
+                                        request,
+                                        select,
+                                        loading: true,
+                                    },
+                                    load: load_future,
+                                }
+                            }
+                            _ => PumpKeyOutcome::AnswerSelect(SetupSelectResult::Chosen(values)),
+                        }
                     }
                     SetupSelectInputResult::Navigate { direction, values } => {
                         PumpKeyOutcome::AnswerSelect(SetupSelectResult::Navigate {
@@ -477,14 +548,24 @@ impl PendingSetup {
                         })
                     }
                     SetupSelectInputResult::Update { select } => {
-                        PumpKeyOutcome::Update(Self::Select { request, select })
+                        PumpKeyOutcome::Update(Self::Select {
+                            request,
+                            select,
+                            loading: false,
+                        })
                     }
                     SetupSelectInputResult::Repaint | SetupSelectInputResult::Error { .. } => {
-                        PumpKeyOutcome::Update(Self::Select { request, select })
+                        PumpKeyOutcome::Update(Self::Select {
+                            request,
+                            select,
+                            loading: false,
+                        })
                     }
-                    SetupSelectInputResult::Ignore => {
-                        PumpKeyOutcome::Ignored(Self::Select { request, select })
-                    }
+                    SetupSelectInputResult::Ignore => PumpKeyOutcome::Ignored(Self::Select {
+                        request,
+                        select,
+                        loading: false,
+                    }),
                 }
             }
             Self::EditableSelect {
@@ -588,17 +669,31 @@ impl PendingSetup {
                 } else {
                     editor.text().to_string()
                 };
-                PumpKeyOutcome::AnswerText(Some(text))
+                // eve's `opts.validate`: a returned message paints under the field instead of
+                // accepting the answer.
+                match pending
+                    .validate
+                    .as_ref()
+                    .and_then(|validate| validate(&text))
+                {
+                    Some(message) => PumpKeyOutcome::Update(Self::Text {
+                        pending,
+                        editor,
+                        error: Some(message),
+                    }),
+                    None => PumpKeyOutcome::AnswerText(Some(text)),
+                }
             }
             _ => match line_editor::apply_line_editor_key(
                 &editor,
                 key,
                 line_editor::LineEditorOptions::default(),
             ) {
+                // eve's `apply`: any edit clears a prior invalid-value message.
                 Some(editor) => PumpKeyOutcome::Update(Self::Text {
                     pending,
                     editor,
-                    error,
+                    error: None,
                 }),
                 None => PumpKeyOutcome::Ignored(Self::Text {
                     pending,
@@ -771,14 +866,11 @@ impl PendingSetup {
                 editor,
                 error,
             } => match key {
-                TerminalKey::CtrlC => PumpKeyOutcome::AnswerProviderPicker(None),
-                TerminalKey::Escape => {
+                // eve's `cancel` event (Escape and Ctrl+C alike): a non-empty field clears first;
+                // an already-empty field settles the whole picker as cancelled.
+                TerminalKey::CtrlC | TerminalKey::Escape => {
                     if editor.text().is_empty() {
-                        PumpKeyOutcome::Update(Self::ProviderPicker {
-                            request,
-                            select,
-                            stage: ProviderPickerStage::Select,
-                        })
+                        PumpKeyOutcome::AnswerProviderPicker(None)
                     } else {
                         PumpKeyOutcome::Update(Self::ProviderPicker {
                             request,
@@ -833,13 +925,15 @@ impl PendingSetup {
                     key,
                     line_editor::LineEditorOptions::default(),
                 ) {
+                    // eve's `edit` transition always returns to a plain `editing` phase, dropping
+                    // any prior invalid-key message: a key that changes the buffer starts fresh.
                     Some(editor) => PumpKeyOutcome::Update(Self::ProviderPicker {
                         request,
                         select,
                         stage: ProviderPickerStage::Key {
                             provider_id,
                             editor,
-                            error,
+                            error: None,
                         },
                     }),
                     None => PumpKeyOutcome::Ignored(Self::ProviderPicker {
@@ -935,6 +1029,48 @@ impl PendingSetup {
                     })
                 }
             },
+            other => PumpKeyOutcome::Ignored(other),
+        }
+    }
+
+    /// Whether this is a select whose search action is loading — the pump keeps the in-flight
+    /// [`crate::setup_flow::SearchActionLoad`] alive only while this holds.
+    #[must_use]
+    pub fn is_search_loading(&self) -> bool {
+        matches!(self, Self::Select { loading: true, .. })
+    }
+
+    /// Feeds a finished search-action load back in (eve's `loadSearch` resolving): the loaded
+    /// options replace the request's own, the live query is preserved, and the selection resets
+    /// onto the fresh list. Outside `loading` the outcome is stale (the field was cleared or
+    /// cancelled) and is ignored.
+    #[must_use]
+    pub fn apply_search_load(
+        self,
+        results: Vec<crate::setup_flow::SearchActionResult>,
+    ) -> PumpKeyOutcome {
+        match self {
+            Self::Select {
+                mut request,
+                select,
+                loading: true,
+            } => {
+                let filter = select.filter.clone();
+                let options: Vec<SetupPanelOption> = results
+                    .into_iter()
+                    .map(|(value, label)| SetupPanelOption::new(value, label))
+                    .collect();
+                if let SetupSelectRequest::Search { base, .. } = &mut request {
+                    base.options = options.clone();
+                }
+                let mut select = select_initial_state(&request, &to_selection_options(&options));
+                select.filter = filter;
+                PumpKeyOutcome::Update(Self::Select {
+                    request,
+                    select,
+                    loading: false,
+                })
+            }
             other => PumpKeyOutcome::Ignored(other),
         }
     }
@@ -1069,11 +1205,22 @@ impl PendingSetup {
         }
     }
 
-    /// Draws the active question with eve's `setup-panel.ts` painters.
+    /// Draws the active question with eve's `setup-panel.ts` painters. `spinner_frame` paints a
+    /// select's search action while [`Self::is_search_loading`] holds (eve's `#spinnerFrame()`).
     #[must_use]
-    pub fn render(&self, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    pub fn render(&self, theme: &Theme, width: usize, spinner_frame: &str) -> Vec<Line<'static>> {
         match self {
-            Self::Select { request, select } => render_select(request, select, theme, width),
+            Self::Select {
+                request,
+                select,
+                loading,
+            } => render_select(
+                request,
+                select,
+                loading.then_some(spinner_frame),
+                theme,
+                width,
+            ),
             Self::EditableSelect {
                 pending,
                 select,
@@ -1173,14 +1320,28 @@ fn request_search_action(
     ))
 }
 
+/// The request's search action `load`, when it has one (eve's `searchAction?.load`).
+fn search_action_load(request: &SetupSelectRequest) -> Option<crate::setup_flow::SearchActionLoad> {
+    let SetupSelectRequest::Search {
+        search_action: Some(action),
+        ..
+    } = request
+    else {
+        return None;
+    };
+    action.load.clone()
+}
+
 /// eve's `panelState()` for `#readSetupSelect`: the request's discriminant chooses the panel kind.
 fn render_select(
     request: &SetupSelectRequest,
     select: &SelectionState,
+    loading_frame: Option<&str>,
     theme: &Theme,
     width: usize,
 ) -> Vec<Line<'static>> {
     let mut panel = panel_base(base(request), select);
+    panel.loading_frame = loading_frame.map(str::to_string);
     let kind = match request {
         SetupSelectRequest::Single { layout, .. } => match layout {
             crate::setup_flow::SingleSelectLayout::Single => SetupSelectKind::Single,
@@ -1445,6 +1606,7 @@ mod tests {
         let pending = PendingSetup::Select {
             request: select_request(),
             select: select_initial_state(&select_request(), &to_selection_options(&options())),
+            loading: false,
         };
         let PumpKeyOutcome::Update(pending) = pending.apply_key(&TerminalKey::Down) else {
             panic!("expected update");
@@ -1467,6 +1629,7 @@ mod tests {
         let pending = PendingSetup::Select {
             request: select_request(),
             select: select_initial_state(&select_request(), &to_selection_options(&options())),
+            loading: false,
         };
         assert!(matches!(
             pending.apply_key(&TerminalKey::Escape),
@@ -1479,8 +1642,9 @@ mod tests {
         let pending = PendingSetup::Select {
             request: select_request(),
             select: select_initial_state(&select_request(), &to_selection_options(&options())),
+            loading: false,
         };
-        let lines = pending.render(&theme(), 80);
+        let lines = pending.render(&theme(), 80, "");
         let text = lines
             .iter()
             .map(std::string::ToString::to_string)
@@ -1501,6 +1665,7 @@ mod tests {
                 default_value: None,
                 mask: false,
                 notices: Vec::new(),
+                validate: None,
             },
             editor: line_editor::empty_line(),
             error: None,
@@ -1563,6 +1728,7 @@ mod tests {
         let pending = PendingSetup::Select {
             select: select_initial_state(&request, &to_selection_options(&options())),
             request,
+            loading: false,
         };
         let PumpKeyOutcome::AnswerSelect(SetupSelectResult::Navigate { direction, values }) =
             pending.apply_key(&TerminalKey::Right)
@@ -1586,6 +1752,7 @@ mod tests {
         let pending = PendingSetup::Select {
             select: select_initial_state(&request, &to_selection_options(&options())),
             request,
+            loading: false,
         };
         assert!(matches!(
             pending.apply_key(&TerminalKey::Left),
@@ -1598,6 +1765,7 @@ mod tests {
         let pending = PendingSetup::Select {
             request: select_request(),
             select: select_initial_state(&select_request(), &to_selection_options(&options())),
+            loading: false,
         };
         assert!(matches!(
             pending.apply_key(&TerminalKey::Right),
@@ -1852,7 +2020,7 @@ mod tests {
         })));
         let (pending, _validation) = start_validation(key_pending(request, "sk-slow"));
         let text = pending
-            .render(&theme(), 80)
+            .render(&theme(), 80, "")
             .iter()
             .map(std::string::ToString::to_string)
             .collect::<Vec<_>>()
@@ -1890,10 +2058,29 @@ mod tests {
         let pending2 = key_pending(request2, "");
         assert!(matches!(
             pending2.apply_key(&TerminalKey::Escape),
-            PumpKeyOutcome::Update(PendingSetup::ProviderPicker {
-                stage: ProviderPickerStage::Select,
-                ..
-            })
+            PumpKeyOutcome::AnswerProviderPicker(None)
+        ));
+    }
+
+    #[test]
+    fn ctrl_c_clears_a_non_empty_key_before_cancelling() {
+        let request = provider_request(None);
+        let pending = key_pending(request, "sk-typed");
+        let PumpKeyOutcome::Update(PendingSetup::ProviderPicker { stage, .. }) =
+            pending.apply_key(&TerminalKey::CtrlC)
+        else {
+            panic!("expected update (first Ctrl+C clears)");
+        };
+        let ProviderPickerStage::Key { editor, .. } = &stage else {
+            panic!("expected key stage");
+        };
+        assert_eq!(editor.text(), "");
+
+        let request2 = provider_request(None);
+        let pending2 = key_pending(request2, "");
+        assert!(matches!(
+            pending2.apply_key(&TerminalKey::CtrlC),
+            PumpKeyOutcome::AnswerProviderPicker(None)
         ));
     }
 }

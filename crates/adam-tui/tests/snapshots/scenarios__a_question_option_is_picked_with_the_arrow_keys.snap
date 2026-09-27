@@ -8,10 +8,10 @@ expression: screen.transcript_snapshot()
 
   Which environment should I deploy to?
 
-     1. Production
-        Live traffic
-   › 2. Preview ↵
-        A throwaway URL
+     Production
+     Live traffic
+     Preview
+     A throwaway URL
 
   Esc to dismiss
 

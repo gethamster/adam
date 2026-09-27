@@ -6,7 +6,7 @@ expression: screen.transcript_snapshot()
 
   What should I name the branch?
 
-   › 1. fix/login-redirect ↵
+     fix/login-redirect
      2. Type your own answer
 
   Esc to dismiss

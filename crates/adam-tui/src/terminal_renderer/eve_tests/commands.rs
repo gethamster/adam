@@ -5,9 +5,12 @@
 //! the prompt resolves (`run_loop.rs`, `render_command_invocation`), so the echo cases call it the
 //! same way ([`read_command`]).
 
+use super::make_renderer_with_argument_suggestions;
 use super::turns::read_prompt_with;
 use super::*;
+use crate::argument_typeahead::PromptArgumentSuggestion;
 use crate::runner::{AgentTUIToolApprovalRequest, AgentTUIToolApprovalResponse};
+use crate::terminal_renderer::ArgumentSuggestionsFn;
 
 fn delete_files_approval() -> AgentTUIToolApprovalRequest {
     AgentTUIToolApprovalRequest {
@@ -54,7 +57,18 @@ async fn read_command(harness: &Harness, typed: &str, keys: &[TerminalKey]) -> O
     .await;
     if let Some(prompt) = &read
         && crate::prompt_commands::is_prompt_control_command(prompt)
+        && !matches!(
+            crate::prompt_commands::parse_prompt_command(prompt),
+            Some(
+                crate::prompt_commands::PromptCommand::Help
+                    | crate::prompt_commands::PromptCommand::Info
+            )
+        )
     {
+        // `/help`/`/info` already got their own live echo from `read_prompt`'s Enter handling
+        // (settled only by their own transient drawer closing); every other command still needs
+        // this helper's manual echo, since eve's `readPrompt` pushes it itself but adam's run
+        // loop does (`render_command_invocation`).
         renderer.render_command_invocation(prompt, false);
     }
     read
@@ -67,6 +81,80 @@ fn remote_renderer() -> Harness {
     );
     harness.renderer.state.lock().available_prompt_commands = commands;
     harness
+}
+
+fn random_color_approval() -> AgentTUIToolApprovalRequest {
+    AgentTUIToolApprovalRequest {
+        approval_id: "a1".into(),
+        tool_call_id: "c1".into(),
+        tool_name: "random_color".into(),
+        title: None,
+        input: json!({}),
+    }
+}
+
+/// "renders tool approval in a drawer"
+#[tokio::test]
+async fn renders_tool_approval_in_a_drawer() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    let approving =
+        renderer.read_tool_approval(random_color_approval(), AgentTUISessionOptions::default());
+    let driver = async {
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        assert!(snapshot.contains("\n\n─"), "{snapshot}");
+        assert!(snapshot.contains("Approve random_color?"), "{snapshot}");
+        let yes = snapshot.lines().find(|line| line.contains("Yes"));
+        assert_eq!(yes, Some("     Yes"));
+        assert!(snapshot.contains("No"));
+        assert!(snapshot.contains("y yes · n no · Ctrl-C cancel"));
+        assert!(!snapshot.contains("(y/n)"));
+
+        renderer.push_key(TerminalKey::Down);
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        let no = snapshot.lines().find(|line| line.contains("No"));
+        assert_eq!(no, Some("     No"));
+
+        renderer.push_key(TerminalKey::Up);
+        settle().await;
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (response, ()) = tokio::join!(approving, driver);
+    assert_eq!(
+        response,
+        AgentTUIToolApprovalResponse {
+            approved: true,
+            reason: None
+        }
+    );
+    renderer.shutdown();
+}
+
+/// "clears a pending approval drawer when interrupted externally"
+#[tokio::test]
+async fn clears_a_pending_approval_drawer_when_interrupted_externally() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    let approving =
+        renderer.read_tool_approval(random_color_approval(), AgentTUISessionOptions::default());
+    let driver = async {
+        settle().await;
+        assert!(harness.screen.snapshot().contains("Approve random_color?"));
+        renderer.request_interrupt();
+    };
+    tokio::join!(approving, driver);
+    assert!(!harness.screen.snapshot().contains("Approve random_color?"));
+
+    let reading = renderer.read_prompt(AgentTUISessionOptions::default());
+    let driver = async {
+        settle().await;
+        renderer.request_interrupt();
+    };
+    let (read, ()) = tokio::join!(reading, driver);
+    assert_eq!(read, None);
+    renderer.shutdown();
 }
 
 /// "marks a tool block denied when the user rejects the approval"
@@ -100,6 +188,82 @@ async fn marks_a_tool_block_denied_when_the_user_rejects_the_approval() {
     let snapshot = harness.screen.snapshot();
     assert!(snapshot.contains("delete_files"));
     assert!(snapshot.contains("→ denied"), "{snapshot}");
+}
+
+/// "stops the turn ticker while a later human-input request is open"
+///
+/// eve's fake-timer `#tickTimer` keeps running across a blocking human-input request unless it is
+/// explicitly stopped; adam has no internal interval to leave running by mistake (see the
+/// `eve_tests::turns` ticker tests), so a request being open is asserted the adam way: nothing
+/// repaints the screen while it waits for a key, so [`Harness::screen`]'s frame count holds still
+/// across an idle clock advance.
+#[tokio::test]
+async fn stops_the_turn_ticker_while_a_later_human_input_request_is_open() {
+    use crate::runner::{
+        AgentTUIInputDisplay, AgentTUIInputOption, AgentTUIInputOptionStyle, AgentTUIInputQuestion,
+    };
+
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+
+    let first_approval = renderer.read_tool_approval(
+        AgentTUIToolApprovalRequest {
+            approval_id: "a1".into(),
+            tool_call_id: "c1".into(),
+            tool_name: "read_file".into(),
+            title: None,
+            input: json!({"path": "README.md"}),
+        },
+        AgentTUISessionOptions::default(),
+    );
+    let driver = async {
+        settle().await;
+        type_text(renderer, "y");
+    };
+    tokio::join!(first_approval, driver);
+
+    let asking = renderer.read_input_question(
+        AgentTUIInputQuestion {
+            request_id: "q1".into(),
+            prompt: "Continue?".into(),
+            display: AgentTUIInputDisplay::Select,
+            options: vec![AgentTUIInputOption {
+                id: "yes".into(),
+                label: "Yes".into(),
+                description: None,
+                style: AgentTUIInputOptionStyle::default(),
+            }],
+            allow_freeform: false,
+        },
+        AgentTUISessionOptions::default(),
+    );
+    let driver = async {
+        settle().await;
+        let frames_before = harness.screen.frames().len();
+        harness.clock.advance(300);
+        assert_eq!(harness.screen.frames().len(), frames_before);
+        renderer.push_key(TerminalKey::Enter);
+    };
+    tokio::join!(asking, driver);
+
+    let second_approval = renderer.read_tool_approval(
+        AgentTUIToolApprovalRequest {
+            approval_id: "a2".into(),
+            tool_call_id: "c2".into(),
+            tool_name: "write_file".into(),
+            title: None,
+            input: json!({"path": "README.md"}),
+        },
+        AgentTUISessionOptions::default(),
+    );
+    let driver = async {
+        settle().await;
+        let frames_before = harness.screen.frames().len();
+        harness.clock.advance(300);
+        assert_eq!(harness.screen.frames().len(), frames_before);
+        type_text(renderer, "n");
+    };
+    tokio::join!(second_approval, driver);
 }
 
 /// "does not treat bracketed-paste text as a tool approval action"
@@ -199,8 +363,10 @@ async fn offers_command_suggestions_while_the_draft_is_a_lone_slash_token() {
         assert!(snapshot.contains("/help"), "{snapshot}");
         assert!(snapshot.contains("Show available commands"));
         assert!(snapshot.contains("Choose a model, speed, and reasoning"));
-        let prompt_line = snapshot.lines().find(|line| line.contains("❯ /"));
-        assert!(prompt_line.is_some_and(|line| line.starts_with("❯ /")));
+        // eve's `promptInputRows`: a slash draft previews the gutter it will echo under once
+        // submitted, not the live-input caret.
+        let prompt_line = snapshot.lines().find(|line| line.contains("│ /"));
+        assert!(prompt_line.is_some_and(|line| line.starts_with("│ /")));
         renderer.push_key(TerminalKey::Enter);
     })
     .await;
@@ -223,6 +389,434 @@ async fn collapses_a_complete_command_into_an_inline_argument_hint() {
     })
     .await;
     assert_eq!(read.as_deref(), Some("/model"));
+}
+
+/// "delays loading until model argument suggestions remain pending"
+#[tokio::test]
+async fn delays_loading_until_model_argument_suggestions_remain_pending() {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<PromptArgumentSuggestion>>();
+    let rx = std::sync::Arc::new(parking_lot::Mutex::new(Some(rx)));
+    let fetch: ArgumentSuggestionsFn = std::sync::Arc::new(move |_command: &str| {
+        let rx = rx.clone();
+        Box::pin(async move {
+            let rx = rx.lock().take().expect("fetched once");
+            rx.await.unwrap_or_default()
+        })
+    });
+    let harness = make_renderer_with_argument_suggestions(80, 30, fetch);
+    let renderer = &harness.renderer;
+    let read = read_prompt_with(&harness, || async {
+        type_text(renderer, "/model ");
+        settle().await;
+        assert!(!harness.screen.snapshot().contains("Loading models…"));
+
+        harness.clock.advance(500);
+        renderer.repaint();
+        settle().await;
+        assert!(
+            harness.screen.snapshot().contains("Loading models…"),
+            "{}",
+            harness.screen.snapshot()
+        );
+
+        tx.send(vec![PromptArgumentSuggestion::new("openai/gpt-5", "GPT-5")])
+            .expect("send");
+        settle().await;
+        assert!(
+            harness.screen.snapshot().contains("openai/gpt-5"),
+            "{}",
+            harness.screen.snapshot()
+        );
+        renderer.push_key(TerminalKey::Enter);
+    })
+    .await;
+    assert_eq!(read.as_deref(), Some("/model openai/gpt-5"));
+}
+
+/// "does not paint loading when argument suggestions resolve within the delay"
+#[tokio::test]
+async fn does_not_paint_loading_when_argument_suggestions_resolve_within_the_delay() {
+    let fetch: ArgumentSuggestionsFn = std::sync::Arc::new(|_command: &str| {
+        Box::pin(async { vec![PromptArgumentSuggestion::new("openai/gpt-5", "GPT-5")] })
+    });
+    let harness = make_renderer_with_argument_suggestions(80, 30, fetch);
+    let renderer = &harness.renderer;
+    let read = read_prompt_with(&harness, || async {
+        type_text(renderer, "/model ");
+        settle().await;
+        harness.clock.advance(499);
+        renderer.repaint();
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        assert!(snapshot.contains("openai/gpt-5"), "{snapshot}");
+        assert!(!snapshot.contains("Loading models…"));
+        renderer.push_key(TerminalKey::Enter);
+    })
+    .await;
+    assert_eq!(read.as_deref(), Some("/model openai/gpt-5"));
+}
+
+/// "advances to reasoning after selecting a model with reasoning choices"
+#[tokio::test]
+async fn advances_to_reasoning_after_selecting_a_model_with_reasoning_choices() {
+    let fetch: ArgumentSuggestionsFn = std::sync::Arc::new(|_command: &str| {
+        Box::pin(async {
+            vec![PromptArgumentSuggestion {
+                value: "openai/gpt-6-sol".into(),
+                label: "openai/gpt-6-sol".into(),
+                hint: None,
+                next: vec![PromptArgumentSuggestion::new("high", "high")],
+            }]
+        })
+    });
+    let harness = make_renderer_with_argument_suggestions(80, 30, fetch);
+    let renderer = &harness.renderer;
+    let read = read_prompt_with(&harness, || async {
+        type_text(renderer, "/model sol");
+        settle().await;
+        assert!(
+            harness.screen.snapshot().contains("openai/gpt-6-sol"),
+            "{}",
+            harness.screen.snapshot()
+        );
+        renderer.push_key(TerminalKey::Enter);
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        // adam's `MockScreen` trims each row's trailing whitespace (unlike eve's, which preserves
+        // the trailing space this completion appends), so the draft's own gutter and text are
+        // checked without it.
+        assert!(snapshot.contains("│ /model openai/gpt-6-sol"), "{snapshot}");
+        assert!(snapshot.contains("high"));
+        renderer.push_key(TerminalKey::Enter);
+    })
+    .await;
+    assert_eq!(read.as_deref(), Some("/model openai/gpt-6-sol high"));
+}
+
+/// "completes a model argument from its inline catalog"
+#[tokio::test]
+async fn completes_a_model_argument_from_its_inline_catalog() {
+    let fetch: ArgumentSuggestionsFn = std::sync::Arc::new(|command: &str| {
+        let suggestions = if command == "model" {
+            vec![PromptArgumentSuggestion {
+                value: "anthropic/claude-sonnet-5".into(),
+                label: "Claude Sonnet 5".into(),
+                hint: Some("Anthropic".into()),
+                next: Vec::new(),
+            }]
+        } else {
+            Vec::new()
+        };
+        Box::pin(async move { suggestions })
+    });
+    let harness = make_renderer_with_argument_suggestions(80, 30, fetch);
+    let renderer = &harness.renderer;
+    let read = read_prompt_with(&harness, || async {
+        type_text(renderer, "/model claude");
+        settle().await;
+        assert!(
+            harness
+                .screen
+                .snapshot()
+                .contains("anthropic/claude-sonnet-5"),
+            "{}",
+            harness.screen.snapshot()
+        );
+        renderer.push_key(TerminalKey::Enter);
+    })
+    .await;
+    assert_eq!(read.as_deref(), Some("/model anthropic/claude-sonnet-5"));
+}
+
+/// "completes an add argument from its inline registry catalog"
+#[tokio::test]
+async fn completes_an_add_argument_from_its_inline_registry_catalog() {
+    let fetch: ArgumentSuggestionsFn = std::sync::Arc::new(|command: &str| {
+        let suggestions = if command == "add" {
+            vec![PromptArgumentSuggestion {
+                value: "channel/slack".into(),
+                label: "Slack".into(),
+                hint: Some("Slack channel".into()),
+                next: Vec::new(),
+            }]
+        } else {
+            Vec::new()
+        };
+        Box::pin(async move { suggestions })
+    });
+    let harness = make_renderer_with_argument_suggestions(80, 30, fetch);
+    let renderer = &harness.renderer;
+    let read = read_prompt_with(&harness, || async {
+        type_text(renderer, "/add slack");
+        settle().await;
+        assert!(
+            harness.screen.snapshot().contains("channel/slack"),
+            "{}",
+            harness.screen.snapshot()
+        );
+        renderer.push_key(TerminalKey::Tab);
+        renderer.push_key(TerminalKey::Enter);
+    })
+    .await;
+    assert_eq!(read.as_deref(), Some("/add channel/slack"));
+}
+
+fn is_divider(line: &str) -> bool {
+    line.chars().count() >= 20 && line.chars().all(|c| c == '─')
+}
+
+/// "keeps a submitted /help invocation above its transient drawer"
+#[tokio::test]
+async fn keeps_a_submitted_help_invocation_above_its_transient_drawer() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    let read = read_prompt_with(&harness, || async {
+        type_text(renderer, "/help");
+        renderer.push_key(TerminalKey::Enter);
+    })
+    .await;
+    assert_eq!(read.as_deref(), Some("/help"));
+
+    let choosing = renderer.choose_prompt_command(crate::prompt_commands::all_prompt_commands());
+    let driver = async {
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        let lines: Vec<&str> = snapshot.lines().collect();
+        let help_lines: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("│ /help"))
+            .collect();
+        assert_eq!(help_lines, vec!["│ /help"], "{snapshot}");
+        let help_index = lines
+            .iter()
+            .position(|line| line.starts_with("│ /help"))
+            .unwrap();
+        let divider_index = lines.iter().position(|line| is_divider(line)).unwrap();
+        assert!(help_index < divider_index, "{snapshot}");
+        renderer.push_key(TerminalKey::Escape);
+    };
+    let (choice, ()) = tokio::join!(choosing, driver);
+    assert_eq!(choice, None);
+    let snapshot = harness.screen.snapshot();
+    assert!(!snapshot.contains("Show available commands"));
+    assert!(!snapshot.contains("│ /help"));
+
+    renderer.begin_command_echo("/model anthropic/claude-opus-4.8");
+    renderer.finish_command(CommandFinish::Result {
+        message: Some(String::new()),
+        summary: Some("Model set to anthropic/claude-opus-4.8".into()),
+    });
+    renderer.shutdown();
+    let snapshot = harness.screen.snapshot();
+    assert!(
+        snapshot.contains("Model set to anthropic/claude-opus-4.8"),
+        "{snapshot}"
+    );
+    assert!(!snapshot.contains("/help"));
+}
+
+/// "lets /help choose a command without retaining the drawer"
+#[tokio::test]
+async fn lets_help_choose_a_command_without_retaining_the_drawer() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    let choosing = renderer.choose_prompt_command(crate::prompt_commands::all_prompt_commands());
+    let driver = async {
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        assert!(!snapshot.contains("┃ Commands"));
+        assert!(snapshot.contains("/model"));
+        assert!(snapshot.contains("↑/↓ move · Enter select · Esc close"));
+        let divider_count = snapshot.lines().filter(|line| is_divider(line)).count();
+        assert_eq!(divider_count, 2, "{snapshot}");
+        assert!(!snapshot.contains("1. /model"));
+        renderer.push_key(TerminalKey::Down);
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (choice, ()) = tokio::join!(choosing, driver);
+    assert_eq!(choice.as_deref(), Some("/reset"));
+    assert!(
+        !harness
+            .screen
+            .snapshot()
+            .contains("Choose a model, speed, and reasoning")
+    );
+    renderer.shutdown();
+}
+
+/// "restores a help selection as a command-gutter composer with argument suggestions"
+#[tokio::test]
+async fn restores_a_help_selection_as_a_command_gutter_composer_with_argument_suggestions() {
+    let fetch: ArgumentSuggestionsFn = std::sync::Arc::new(|_command: &str| {
+        Box::pin(async { vec![PromptArgumentSuggestion::new("openai/gpt-5", "GPT-5")] })
+    });
+    let harness = make_renderer_with_argument_suggestions(80, 30, fetch);
+    let renderer = &harness.renderer;
+    let choosing = renderer.choose_prompt_command(crate::prompt_commands::all_prompt_commands());
+    let driver = async {
+        settle().await;
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (selection, ()) = tokio::join!(choosing, driver);
+    assert_eq!(selection.as_deref(), Some("/model "));
+
+    let reading = renderer.read_prompt(AgentTUISessionOptions {
+        initial_draft: selection,
+        ..AgentTUISessionOptions::default()
+    });
+    let driver = async {
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        assert!(snapshot.contains("openai/gpt-5"), "{snapshot}");
+        assert!(snapshot.contains("│ /model"), "{snapshot}");
+        assert!(!snapshot.contains("❯ /model"));
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (read, ()) = tokio::join!(reading, driver);
+    assert_eq!(read.as_deref(), Some("/model openai/gpt-5"));
+    renderer.shutdown();
+}
+
+/// "keeps the selected help command visible on short terminals"
+#[tokio::test]
+async fn keeps_the_selected_help_command_visible_on_short_terminals() {
+    let harness = make_renderer(80, 10);
+    let renderer = &harness.renderer;
+    let choosing = renderer.choose_prompt_command(crate::prompt_commands::all_prompt_commands());
+    let driver = async {
+        settle().await;
+        for _ in 0..8 {
+            renderer.push_key(TerminalKey::Down);
+            settle().await;
+        }
+        let snapshot = harness.screen.snapshot();
+        assert!(snapshot.contains("/traces"), "{snapshot}");
+        assert!(!snapshot.contains("┃ Commands"));
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (choice, ()) = tokio::join!(choosing, driver);
+    assert_eq!(choice.as_deref(), Some("/traces "));
+    renderer.shutdown();
+}
+
+/// "keeps a submitted /info invocation above its transient drawer"
+#[tokio::test]
+async fn keeps_a_submitted_info_invocation_above_its_transient_drawer() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    let read = read_prompt_with(&harness, || async {
+        type_text(renderer, "/info");
+        renderer.push_key(TerminalKey::Enter);
+    })
+    .await;
+    assert_eq!(read.as_deref(), Some("/info"));
+
+    let panel = renderer.show_info_panel("Application");
+    let driver = async {
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        let lines: Vec<&str> = snapshot.lines().collect();
+        let info_lines: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|line| line.contains("/info"))
+            .collect();
+        assert_eq!(info_lines, vec!["│ /info"], "{snapshot}");
+        let info_index = lines
+            .iter()
+            .position(|line| line.contains("/info"))
+            .unwrap();
+        let divider_index = lines.iter().position(|line| is_divider(line)).unwrap();
+        assert!(info_index < divider_index, "{snapshot}");
+        renderer.push_key(TerminalKey::Escape);
+    };
+    tokio::join!(panel, driver);
+    let snapshot = harness.screen.snapshot();
+    assert!(!snapshot.contains("Application"));
+    assert!(!snapshot.contains("│ /info"));
+
+    renderer.begin_command_echo("/model anthropic/claude-opus-4.8");
+    renderer.finish_command(CommandFinish::Result {
+        message: Some(String::new()),
+        summary: Some("Model set to anthropic/claude-opus-4.8".into()),
+    });
+    renderer.shutdown();
+    let snapshot = harness.screen.snapshot();
+    assert!(
+        snapshot.contains("Model set to anthropic/claude-opus-4.8"),
+        "{snapshot}"
+    );
+    assert!(!snapshot.contains("/info"));
+}
+
+/// "closes the transient info panel without retaining its contents"
+#[tokio::test]
+async fn closes_the_transient_info_panel_without_retaining_its_contents() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    let panel =
+        renderer.show_info_panel("\x1b[36mApplication\x1b[39m\n\x1b[1mAgent\x1b[22m: Weather");
+    let driver = async {
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        assert!(!snapshot.contains("┃ Application info"));
+        assert!(snapshot.contains("Application"), "{snapshot}");
+        assert!(snapshot.contains("Agent: Weather"), "{snapshot}");
+        assert!(snapshot.contains("Esc to close"));
+        let divider_count = snapshot.lines().filter(|line| is_divider(line)).count();
+        assert_eq!(divider_count, 2, "{snapshot}");
+        assert!(!snapshot.contains("[36m"));
+        renderer.push_key(TerminalKey::Escape);
+    };
+    tokio::join!(panel, driver);
+    let snapshot = harness.screen.snapshot();
+    assert!(!snapshot.contains("Application"));
+    assert!(!snapshot.contains("Agent: Weather"));
+    renderer.shutdown();
+}
+
+/// "scrolls long info drawers within the terminal before closing"
+#[tokio::test]
+async fn scrolls_long_info_drawers_within_the_terminal_before_closing() {
+    let harness = make_renderer(60, 10);
+    let renderer = &harness.renderer;
+    let text = (0..12)
+        .map(|i| format!("Entry {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let panel = renderer.show_info_panel(&text);
+    let driver = async {
+        settle().await;
+        let snapshot = harness.screen.snapshot();
+        assert!(snapshot.contains("Entry 0"), "{snapshot}");
+        assert!(snapshot.contains("↑/↓ scroll · Esc close"), "{snapshot}");
+        for _ in 0..10 {
+            renderer.push_key(TerminalKey::Down);
+            settle().await;
+        }
+        let snapshot = harness.screen.snapshot();
+        assert!(snapshot.contains("Entry 11"), "{snapshot}");
+        assert!(!snapshot.contains("Entry 0"));
+        renderer.push_key(TerminalKey::Escape);
+    };
+    tokio::join!(panel, driver);
+    assert!(!harness.screen.snapshot().contains("Entry 11"));
+    renderer.shutdown();
+}
+
+/// "resolves an open transient drawer on shutdown"
+#[tokio::test]
+async fn resolves_an_open_transient_drawer_on_shutdown() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    let choosing = renderer.choose_prompt_command(crate::prompt_commands::all_prompt_commands());
+    let driver = async {
+        settle().await;
+        renderer.shutdown();
+    };
+    let (choice, ()) = tokio::join!(choosing, driver);
+    assert_eq!(choice, None);
 }
 
 /// "tab completes the highlighted command without submitting"
@@ -270,6 +864,31 @@ async fn moves_the_suggestion_highlight_with_arrows_instead_of_recalling_history
     assert_eq!(first.as_deref(), Some("an earlier prompt"));
     let second = read_command(&harness, "/", &[TerminalKey::Down, TerminalKey::Enter]).await;
     assert_eq!(second.as_deref(), Some("/reset"));
+}
+
+/// "leaves transient commands and setup drawers out of prompt history"
+#[tokio::test]
+async fn leaves_transient_commands_and_setup_drawers_out_of_prompt_history() {
+    let harness = make_renderer(80, 30);
+    for text in [
+        "an earlier prompt",
+        "/model anthropic/claude-opus-4.6 default",
+        "/help",
+        "/info",
+        "/add connection/linear",
+        "/login chatgpt",
+        "/loglevel all",
+        "/traces",
+    ] {
+        let read = read_command(&harness, text, &[TerminalKey::Enter]).await;
+        assert_eq!(read.as_deref(), Some(text));
+    }
+    let recalled = read_prompt_with(&harness, || async {
+        harness.renderer.push_key(TerminalKey::Up);
+        harness.renderer.push_key(TerminalKey::Enter);
+    })
+    .await;
+    assert_eq!(recalled.as_deref(), Some("an earlier prompt"));
 }
 
 /// "escape dismisses the suggestions until the draft changes"

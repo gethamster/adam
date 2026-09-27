@@ -18,12 +18,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 
 use crate::agent_header::AgentHeaderInput;
 use crate::blocks::{
-    Block, BlockKind, DisplayBlock, LogVisibility, PreviousBlock, RenderBlockContext, ToolStatus,
-    render_attention_rows, render_block_lines,
+    Block, BlockKind, COMMAND_ECHO_BLOCK_ID, DisplayBlock, LogVisibility, PreviousBlock,
+    RenderBlockContext, ToolStatus, render_attention_rows, render_block_lines,
 };
 use crate::command_typeahead::{
     CommandTypeaheadState, inline_command_hint, is_typeahead_open, render_command_suggestions,
@@ -41,7 +41,7 @@ use crate::remote_connection_types::RemoteConnectionSnapshot;
 use crate::runner::{
     AgentTUIAgentHeader, AgentTUIInputQuestion, AgentTUIInputQuestionResponse, AgentTUIRenderer,
     AgentTUISessionOptions, AgentTUIStreamEvent, AgentTUIStreamOutcome, AgentTUIStreamResult,
-    AgentTUIToolApprovalRequest, AgentTUIToolApprovalResponse, ConnectionAuthState,
+    AgentTUIToolApprovalRequest, AgentTUIToolApprovalResponse, CommandFinish, ConnectionAuthState,
     ConnectionAuthUpdate, RendererFuture, ResultTone, StartupPhase,
 };
 use crate::screen::Screen;
@@ -320,8 +320,6 @@ pub struct PromptInputRowsInput<'a> {
     pub theme: &'a Theme,
     /// Whether the caret is drawn this frame.
     pub caret_visible: bool,
-    /// Whether the draft is a recognized slash command (painted blue).
-    pub is_command: bool,
     /// The dim argument hint trailing a single-line command draft.
     pub ghost: Option<String>,
     /// How many rows the prompt may occupy.
@@ -360,11 +358,10 @@ pub fn prompt_input_rows(input: &PromptInputRowsInput<'_>) -> Vec<Line<'static>>
         ];
     }
 
-    let text_style = if input.is_command {
-        theme.colors.blue
-    } else {
-        theme.colors.reset
-    };
+    // eve no longer paints a fully typed known command blue in the composer line: it leaves the
+    // draft as plain text while typing (the setup attention line's own command styling is
+    // unaffected).
+    let text_style = theme.colors.reset;
     let layout = layout_prompt_input(input.editor);
     let visible_count = input.max_rows.max(1).min(layout.rows.len());
     let top = layout
@@ -372,8 +369,14 @@ pub fn prompt_input_rows(input: &PromptInputRowsInput<'_>) -> Vec<Line<'static>>
         .saturating_sub(visible_count.saturating_sub(1))
         .min(layout.rows.len().saturating_sub(visible_count));
 
+    // An inert draft always keeps the dim marker; otherwise a slash draft previews the gutter it
+    // will echo under once submitted (eve's `text.startsWith("/") ? theme.glyph.user :
+    // theme.glyph.prompt`) — a bare `/` included, so opening the command list already shows the
+    // committed-echo marker rather than the live-input caret.
     let prompt_glyph = if input.inert {
         theme.dim(theme.glyph.prompt)
+    } else if input.editor.text().starts_with('/') {
+        theme.plain_span(theme.glyph.user)
     } else {
         theme.cyan(theme.glyph.prompt)
     };
@@ -437,7 +440,26 @@ pub struct TerminalRendererOptions {
     pub capture_foreign_output: bool,
     /// Slash commands available in this local or remote session.
     pub available_prompt_commands: Vec<&'static crate::prompt_commands::PromptCommandSpec>,
+    /// Fetches a live argument catalog for a typeahead-capable command (`/model`, `/login`,
+    /// `/add`, `/loglevel`); `None` leaves those commands' argument drawer closed (eve's
+    /// `argumentSuggestions`). Fetched once per command name and cached for the renderer's
+    /// lifetime.
+    pub argument_suggestions: Option<ArgumentSuggestionsFn>,
 }
+
+/// eve's `TerminalRendererOptions["argumentSuggestions"]`.
+pub type ArgumentSuggestionsFn = Arc<
+    dyn Fn(
+            &str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Vec<crate::argument_typeahead::PromptArgumentSuggestion>,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
 
 impl std::fmt::Debug for TerminalRendererOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -462,8 +484,36 @@ impl TerminalRendererOptions {
             render_markdown: true,
             capture_foreign_output: false,
             available_prompt_commands: crate::prompt_commands::all_prompt_commands(),
+            argument_suggestions: None,
         }
     }
+}
+
+/// One typeahead-capable command's fetched catalog (eve's `#argumentCatalogs` entry). Visibility
+/// of the "Loading …" indicator is computed from elapsed time at paint time (the renderer has no
+/// internal timer; see the module doc), rather than tracked as a separate flag flipped by a
+/// callback.
+#[derive(Clone, Debug)]
+enum ArgumentCatalogState {
+    /// The fetch is in flight; started at this wall-clock instant.
+    Loading { started_at_ms: i64 },
+    /// The fetch resolved.
+    Ready(Vec<crate::argument_typeahead::PromptArgumentSuggestion>),
+}
+
+/// How long a command's argument catalog fetches before "Loading …" shows (eve's
+/// `ARGUMENT_CATALOG_LOADING_DELAY_MS`).
+const ARGUMENT_CATALOG_LOADING_DELAY_MS: i64 = 500;
+
+/// An open transient drawer (eve's `#transientPanel` closure, captured here as data instead of a
+/// render closure since adam's painter is a free function over explicit state).
+#[derive(Clone, Debug)]
+enum TransientPanel {
+    /// `/help`'s command chooser (eve's `choosePromptCommand`).
+    Choose(CommandTypeaheadState),
+    /// `/info`'s scrollable panel (eve's `showInfoPanel`): the ANSI-stripped source text and the
+    /// current scroll offset in wrapped rows.
+    Info { text: String, scroll: usize },
 }
 
 /// Everything the renderer mutates. Held behind one mutex so the `&self` trait methods of
@@ -493,6 +543,12 @@ struct RendererState {
 
     /// The prompt buffer (eve's `#inputText` / `#inputCursor`).
     editor: LineState,
+    /// Killed text shared by every line editor the renderer drives (eve's `#killRing`).
+    kill_ring: crate::line_editor::KillRing,
+    /// Whether a live command echo ([`TerminalRenderer::begin_command_echo`]) is still pending
+    /// its own outcome (eve's `#pendingCommandEcho`, tracked here by whether the fixed
+    /// [`COMMAND_ECHO_BLOCK_ID`] names a still-live block instead of by object identity).
+    pending_command_echo: bool,
     /// Whether the prompt is accepting keys (eve's `#inputActive`).
     input_active: bool,
     /// Whether the dim invitation shows (eve's `#promptPlaceholderActive`).
@@ -503,6 +559,20 @@ struct RendererState {
     history: PromptHistory,
     /// The open `/` popup (eve's `#typeahead`).
     typeahead: Option<CommandTypeaheadState>,
+    /// The open live argument drawer for a typeahead-capable command (eve's
+    /// `#argumentTypeahead`).
+    argument_typeahead: Option<crate::argument_typeahead::ArgumentTypeaheadState>,
+    /// Each typeahead-capable command's fetched catalog, cached for the renderer's lifetime once
+    /// fetched (eve's `#argumentCatalogs`).
+    argument_catalogs: HashMap<String, ArgumentCatalogState>,
+    /// A command name [`Self::sync_argument_typeahead`] just started loading, still needing the
+    /// outer [`TerminalRenderer`] to spawn its fetch (state has no runtime handle of its own).
+    pending_argument_fetch: Option<String>,
+    /// Fetches a command's live argument catalog (eve's `#argumentSuggestions`).
+    argument_suggestions: Option<ArgumentSuggestionsFn>,
+    /// An open transient drawer (`/help`'s command chooser, `/info`'s panel), owning the footer
+    /// down to its own control hints while it is open (eve's `#transientPanel`).
+    transient_panel: Option<TransientPanel>,
     /// Slash commands this session offers (eve's `#availablePromptCommands`).
     available_prompt_commands: Vec<&'static crate::prompt_commands::PromptCommandSpec>,
     /// Whether Ctrl+C is armed to exit on the next press (eve's `#exitArmed`).
@@ -523,9 +593,9 @@ struct RendererState {
     /// The open HITL question and its interaction state (eve's `#questionPanel` closure over
     /// `readInputQuestion`'s cursor/editor/mode); the overlay is painted from it on every frame.
     question: Option<live_input::OpenQuestion>,
-    /// The quiet status row an open tool approval shows in the prompt's place (eve's
-    /// `Approve …?  (y/n)` status).
-    approval_status: Option<String>,
+    /// An open tool approval's drawer and cursor (eve's `readToolApproval`'s closure state,
+    /// painted through `#hitlDrawer`).
+    open_approval: Option<live_input::OpenApproval>,
     /// The draft typed while a turn streams (eve's `#streamDraft`); carried into the next prompt.
     stream_draft: LineState,
     /// Carries a pending-cancel interrupt into the next prompt as the first exit press (eve's
@@ -545,6 +615,9 @@ struct RendererState {
     /// read on every paint for the flow panel's title, progress and status (eve's
     /// `#setupFlow`).
     flow: Option<Arc<crate::tui_prompter::TuiPrompter>>,
+    /// When the flow's current `Working` status began, paired with its text so a changed message
+    /// restarts the clock (eve's `SetupFlowStatusState.startedAtMs`).
+    working_status_started: Option<(String, i64)>,
     /// The open question's title (eve's `flow.questionTitle`).
     setup_question_title: Option<String>,
     /// eve's `#startupEditor`: the prompt is editable (and queues on Enter) before the agent is
@@ -603,8 +676,8 @@ struct RendererState {
     /// Whether this renderer ever painted a live frame — the parting-line gate (eve's
     /// `#everInteractive`).
     ever_live: bool,
-    /// Whether a full-screen view (the `/traces` viewer) owns the alternate screen, so the
-    /// transcript's live region must not paint over it.
+    /// Whether a full-screen view (the `/traces` viewer, an inherited subprocess) owns the
+    /// alternate screen, so the transcript's live region must not paint over it.
     alt_screen: bool,
     /// Whether the open prompt was suspended so a server-initiated request can own input
     /// (eve's `suspendPromptForInput` rejecting the active reader).
@@ -721,6 +794,7 @@ impl crate::tui_prompter::FlowSink for RendererFlowSink {
         if let Some(state) = self.state.upgrade()
             && let Some(mut state) = state.try_lock()
         {
+            state.sync_working_status_clock();
             state.paint();
         }
     }
@@ -741,6 +815,31 @@ impl crate::tui_prompter::FlowSink for RendererFlowSink {
                 live: Some(false),
                 ..Block::default()
             });
+            state.paint();
+        }
+    }
+
+    fn set_inherited(&self, inherited: bool) {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let mut state = state.lock();
+        if inherited {
+            if state.alt_screen {
+                return;
+            }
+            state.alt_screen = true;
+            let _ = state
+                .screen
+                .enter_alt_screen(crate::screen::AltScreenOptions::default());
+        } else {
+            if !state.alt_screen {
+                return;
+            }
+            state.alt_screen = false;
+            let _ = state.screen.leave_alt_screen();
+            // The transcript comes back exactly as it was before the handoff, discarding
+            // whatever the subprocess wrote (eve's `#live.reset(); #paint()`).
             state.paint();
         }
     }
@@ -810,11 +909,18 @@ impl TerminalRenderer {
             committed_transcript_rows: Vec::new(),
             last_committed: None,
             editor: LineState::default(),
+            kill_ring: crate::line_editor::KillRing::new(),
+            pending_command_echo: false,
             input_active: false,
             prompt_placeholder_active: true,
             has_user_message: false,
             history: PromptHistory::new(),
             typeahead: None,
+            argument_typeahead: None,
+            argument_catalogs: HashMap::new(),
+            pending_argument_fetch: None,
+            argument_suggestions: options.argument_suggestions,
+            transient_panel: None,
             available_prompt_commands: options.available_prompt_commands,
             exit_armed: false,
             caret_visible: true,
@@ -824,7 +930,7 @@ impl TerminalRenderer {
             message_queue: MessageQueue::new(),
             setup_attention: None,
             question: None,
-            approval_status: None,
+            open_approval: None,
             stream_draft: LineState::default(),
             arm_exit_on_next_prompt: false,
             cancel_requested_by_user: false,
@@ -832,6 +938,7 @@ impl TerminalRenderer {
             next_submitted_prompt_origin: None,
             setup_panel: None,
             flow: None,
+            working_status_started: None,
             setup_question_title: None,
             startup_draft: false,
             startup_title: None,
@@ -952,6 +1059,24 @@ impl TerminalRenderer {
         state.theme.spinner_frame(state.spinner_index)
     }
 
+    /// One firing of eve's `#tickTimer`: while a backgrounded or provisionally completed
+    /// subagent still has a live row, advances the spinner and repaints; otherwise does nothing.
+    ///
+    /// adam has no internal `setInterval`; whoever drives the terminal calls this on eve's
+    /// `tickMs` cadence for as long as it keeps returning `true` (eve's `#startTicker` /
+    /// `#stopTicker` pair, which only clears the interval once
+    /// `#hasLiveBackgroundActivity()` goes false). Returns whether it painted, so a caller
+    /// driving its own loop knows when to stop calling it.
+    pub fn tick_activity(&self) -> bool {
+        let mut state = self.state.lock();
+        if !state.has_live_background_activity() {
+            return false;
+        }
+        state.spinner_index = state.spinner_index.wrapping_add(1);
+        state.paint();
+        true
+    }
+
     /// Toggles the caret, as the blink timer does.
     pub fn toggle_caret(&self) {
         let mut state = self.state.lock();
@@ -991,6 +1116,11 @@ impl TerminalRenderer {
         state.arm_exit_on_next_prompt = false;
         state.refresh_typeahead();
         state.paint();
+        drop(state);
+        // A seeded initial draft (eve's `readPrompt({ initialDraft })`, e.g. right after `/help`
+        // picks a typeahead-capable command) can itself need a catalog fetch that no key press
+        // will trigger — `handle_key`'s wrapper only runs on the ones after this.
+        self.spawn_argument_catalog_fetch();
     }
 
     /// eve's `beginStartupDraft`: an editable prompt before the agent is ready. Enter queues the
@@ -1286,6 +1416,11 @@ impl TerminalRenderer {
                     return None;
                 }
                 if let Some(key) = state.keys.pop_front() {
+                    // eve's `#dispatchKey`: every key passes through here before whichever
+                    // consumer is currently reading sees it, so a controller-owned key (a
+                    // repaint, a menu move) ends an in-progress yank-pop cycle exactly as it
+                    // would if the line editor itself had consumed it.
+                    state.kill_ring.interrupt_yank(&key);
                     return Some(key);
                 }
                 if state.shut_down || state.exit_requested || !state.input_live {
@@ -1381,7 +1516,45 @@ impl TerminalRenderer {
         state.paint();
         drop(state);
         self.schedule_wakeups();
+        self.spawn_argument_catalog_fetch();
         outcome
+    }
+
+    /// Fetches the argument catalog [`RendererState::sync_argument_typeahead`] just discovered it
+    /// needs, if any (eve's fetch-once-per-command-name half of `#syncTypeahead`). Spawning lives
+    /// on the outer renderer because it needs a lockable handle to feed the result back and a
+    /// runtime to spawn onto — neither of which `RendererState`'s own `&mut self` methods have.
+    fn spawn_argument_catalog_fetch(&self) {
+        let (command, fetch) = {
+            let mut state = self.state.lock();
+            let Some(command) = state.pending_argument_fetch.take() else {
+                return;
+            };
+            let Some(fetch) = state.argument_suggestions.clone() else {
+                return;
+            };
+            (command, fetch)
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let state = Arc::downgrade(&self.state);
+        runtime.spawn(async move {
+            let suggestions = fetch(&command).await;
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let mut state = state.lock();
+            state
+                .argument_catalogs
+                .insert(command, ArgumentCatalogState::Ready(suggestions));
+            // The draft may have kept typing while the fetch was in flight; eve re-syncs against
+            // the input text once it resolves so the now-ready catalog applies immediately.
+            if state.input_active {
+                state.refresh_typeahead();
+            }
+            state.paint();
+        });
     }
 
     /// Repaints now, as eve's timers do when a transient status-line segment (the Ctrl+L hint,
@@ -1458,6 +1631,14 @@ impl TerminalRenderer {
     async fn run_setup_pump(&self) {
         let mut current: Option<crate::setup_flow_pump::PendingSetup> = None;
         let mut validation: Option<crate::provider_picker::ProviderKeyValidationFuture> = None;
+        let mut search_load: Option<
+            std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Vec<crate::setup_flow::SearchActionResult>>
+                        + Send,
+                >,
+            >,
+        > = None;
         let mut buffered_keys: std::collections::VecDeque<crate::stream_format::TerminalKey> =
             std::collections::VecDeque::new();
         loop {
@@ -1470,12 +1651,19 @@ impl TerminalRenderer {
             {
                 validation = None;
             }
+            if !current
+                .as_ref()
+                .is_some_and(crate::setup_flow_pump::PendingSetup::is_search_loading)
+            {
+                search_load = None;
+            }
             let theme = self.theme();
             let width = self.state.lock().width();
+            let spinner_frame = theme.spinner_frame(self.state.lock().spinner_index);
             match &current {
                 Some(pending) => self.set_setup_panel(Some((
                     pending.question_title(),
-                    pending.render(&theme, width),
+                    pending.render(&theme, width, spinner_frame),
                 ))),
                 None => self.set_setup_panel(None),
             }
@@ -1493,6 +1681,7 @@ impl TerminalRenderer {
                             self.apply_setup_outcome(
                                 pending.apply_validation(outcome),
                                 &mut validation,
+                                &mut search_load,
                             )
                         });
                         continue;
@@ -1507,6 +1696,38 @@ impl TerminalRenderer {
                             self.apply_setup_outcome(
                                 pending.apply_validation(outcome),
                                 &mut validation,
+                                &mut search_load,
+                            )
+                        });
+                        continue;
+                    }
+                }
+            } else if let Some(load) = search_load.as_mut() {
+                let next_key = self.next_key();
+                futures::pin_mut!(next_key);
+                match futures::future::select(load, next_key).await {
+                    futures::future::Either::Left((results, _)) => {
+                        search_load = None;
+                        current = current.take().and_then(|pending| {
+                            self.apply_setup_outcome(
+                                pending.apply_search_load(results),
+                                &mut validation,
+                                &mut search_load,
+                            )
+                        });
+                        continue;
+                    }
+                    futures::future::Either::Right((Some(key), _)) => key,
+                    futures::future::Either::Right((None, load)) => {
+                        // The key source is exhausted but the load is still running: let it
+                        // finish (it may settle the question) before parking below.
+                        let results = load.await;
+                        search_load = None;
+                        current = current.take().and_then(|pending| {
+                            self.apply_setup_outcome(
+                                pending.apply_search_load(results),
+                                &mut validation,
+                                &mut search_load,
                             )
                         });
                         continue;
@@ -1551,7 +1772,11 @@ impl TerminalRenderer {
                 key
             };
             current = match current.take() {
-                Some(pending) => self.apply_setup_outcome(pending.apply_key(&key), &mut validation),
+                Some(pending) => self.apply_setup_outcome(
+                    pending.apply_key(&key),
+                    &mut validation,
+                    &mut search_load,
+                ),
                 None => {
                     if let Some(interruptible) = self.prompter.pending_interrupt()
                         && matches!(
@@ -1580,12 +1805,20 @@ impl TerminalRenderer {
     }
 
     /// Acts on one transition of a live setup question — answering `self.prompter`, or arming
-    /// `validation` with a freshly started key check — and returns the next tracked state
-    /// (`None` once the question resolved).
+    /// `validation`/`search_load` with a freshly started check or load — and returns the next
+    /// tracked state (`None` once the question resolved).
     fn apply_setup_outcome(
         &self,
         outcome: crate::setup_flow_pump::PumpKeyOutcome,
         validation: &mut Option<crate::provider_picker::ProviderKeyValidationFuture>,
+        search_load: &mut Option<
+            std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Vec<crate::setup_flow::SearchActionResult>>
+                        + Send,
+                >,
+            >,
+        >,
     ) -> Option<crate::setup_flow_pump::PendingSetup> {
         use crate::setup_flow_pump::PumpKeyOutcome;
         match outcome {
@@ -1595,6 +1828,10 @@ impl TerminalRenderer {
                 validation: check,
             } => {
                 *validation = Some(check);
+                Some(pending)
+            }
+            PumpKeyOutcome::LoadSearch { pending, load } => {
+                *search_load = Some(load);
                 Some(pending)
             }
             PumpKeyOutcome::AnswerSelect(result) => {
@@ -1780,6 +2017,119 @@ impl RendererState {
             live: Some(false),
             ..Block::default()
         });
+    }
+
+    /// eve's `#hasLiveBackgroundActivity`: whether a backgrounded or provisionally completed
+    /// subagent still has a live row, so the activity ticker has something to animate.
+    fn has_live_background_activity(&self) -> bool {
+        self.blocks.iter().any(|block| {
+            block.live == Some(true)
+                && block.subagent_call_id.as_ref().is_some_and(|call_id| {
+                    self.background_subagent_call_ids.contains(call_id)
+                        || self.provisional_subagent_call_ids.contains(call_id)
+                })
+        })
+    }
+
+    /// eve's `#pushCommandEcho`: echoes a slash-command invocation live and pulsing until its own
+    /// outcome settles it. Settles a still-pending echo first (with no summary) — eve's own
+    /// model tolerates a second invocation starting before the first settled.
+    fn push_command_echo(&mut self, body: String) {
+        if self.pending_command_echo {
+            self.settle_command_echo(None);
+        }
+        self.pending_command_echo = true;
+        self.push_block(Block {
+            kind: BlockKind::Command,
+            id: Some(COMMAND_ECHO_BLOCK_ID.to_string()),
+            body: Some(body),
+            live: Some(true),
+            ..Block::default()
+        });
+    }
+
+    /// eve's `#settleCommandEcho`: marks the pending echo settled, painting `summary` as its
+    /// `result` when given. Returns whether one was pending.
+    fn settle_command_echo(&mut self, summary: Option<String>) -> bool {
+        if !self.pending_command_echo {
+            return false;
+        }
+        self.pending_command_echo = false;
+        let Some(&index) = self.block_index.get(COMMAND_ECHO_BLOCK_ID) else {
+            return false;
+        };
+        if let Some(block) = self.blocks.get_mut(index) {
+            block.live = Some(false);
+            block.status = Some(ToolStatus::Done);
+            if let Some(summary) = summary {
+                block.result = Some(strip_terminal_controls(&summary));
+            }
+        }
+        true
+    }
+
+    /// eve's `#removePendingCommandEcho`: drops the pending echo entirely, as if it were never
+    /// typed (a dismissed transient drawer's own invocation).
+    fn remove_pending_command_echo(&mut self) -> bool {
+        if !self.pending_command_echo {
+            return false;
+        }
+        self.pending_command_echo = false;
+        if let Some(index) = self.block_index.remove(COMMAND_ECHO_BLOCK_ID)
+            && index < self.blocks.len()
+        {
+            self.blocks.remove(index);
+            self.reindex();
+        }
+        true
+    }
+
+    /// eve's `#closeTransientPanel`: closes whichever drawer is open and dismisses the command
+    /// echo that opened it (the command settles only through its own drawer, never through a
+    /// later, unrelated `finish_command`).
+    fn close_transient_panel(&mut self) {
+        self.transient_panel = None;
+        self.remove_pending_command_echo();
+    }
+
+    /// The open drawer's rows, framed by [`crate::flow_drawer::render_transient_drawer`], or
+    /// `None` when none is open (eve's `#transientPanel(width)`).
+    fn transient_panel_rows(&self, width: usize) -> Option<Vec<Line<'static>>> {
+        let visible = self.height().saturating_sub(7).max(1);
+        match self.transient_panel.as_ref()? {
+            TransientPanel::Choose(state) => {
+                let rows =
+                    crate::command_typeahead::render_command_suggestions(state, &self.theme, width);
+                let count = rows.len();
+                let start = (state.selected_index as isize - visible as isize + 1)
+                    .max(0)
+                    .min((count as isize - visible as isize).max(0))
+                    as usize;
+                let end = (start + visible).min(count);
+                Some(crate::flow_drawer::render_transient_drawer(
+                    &rows[start..end],
+                    &["↑/↓ move · Enter select · Esc close"],
+                    &self.theme,
+                    width,
+                ))
+            }
+            TransientPanel::Info { text, scroll } => {
+                let rows = info_panel_rows(text, width);
+                let scroll = (*scroll).min(rows.len().saturating_sub(visible));
+                let end = (scroll + visible).min(rows.len());
+                let hint = if rows.len() > visible {
+                    "↑/↓ scroll · Esc close"
+                } else {
+                    "Esc to close"
+                };
+                Some(crate::flow_drawer::render_transient_drawer(
+                    &rows[scroll..end],
+                    &[hint],
+                    &self.theme,
+                    width,
+                ))
+            }
+        }
     }
 
     /// eve's `#pushBlock` placement: a new block lands ahead of any background subagent cohort,
@@ -2287,6 +2637,8 @@ impl RendererState {
             activity_pulse: pulse,
             render_markdown: Some(self.render_markdown),
             previous: previous.map(OwnedPreviousBlock::as_ref),
+            setup_flow_open: self.flow.as_ref().is_some_and(|flow| flow.is_active()),
+            transient_panel_open: self.transient_panel.is_some(),
         };
         let rows = render_block_lines(block, width, &self.theme, &context);
         if block.depth.unwrap_or(0) == 0 && leads_with_gap(block.kind, previous.map(|p| p.kind)) {
@@ -2451,6 +2803,42 @@ impl RendererState {
         }
     }
 
+    /// Restamps [`Self::working_status_started`] whenever the flow's `Working` status text
+    /// changes, so the elapsed-time suffix (eve's `startedAtMs`) restarts with it. Cleared once
+    /// the status is anything else.
+    fn sync_working_status_clock(&mut self) {
+        let text =
+            self.flow
+                .as_ref()
+                .and_then(|flow| flow.status())
+                .and_then(|status| match status {
+                    crate::setup_flow::SetupFlowStatus::Working(text) => Some(text),
+                    crate::setup_flow::SetupFlowStatus::ExternalAction { .. } => None,
+                });
+        match text {
+            Some(text) if self.working_status_started.as_ref().map(|(t, _)| t) != Some(&text) => {
+                self.working_status_started = Some((text, self.ambient.now_ms()));
+            }
+            Some(_) => {}
+            None => self.working_status_started = None,
+        }
+    }
+
+    /// Appends eve's ` Ns` suffix once a `Working` status has run at least 5 seconds.
+    fn working_status_text_with_elapsed(&self, text: String) -> String {
+        let Some((_, started_at)) = &self.working_status_started else {
+            return text;
+        };
+        let elapsed_ms = self.ambient.now_ms() - started_at;
+        if elapsed_ms < 5_000 {
+            return text;
+        }
+        format!(
+            "{text} {}",
+            crate::stream_format::format_turn_duration(elapsed_ms)
+        )
+    }
+
     /// eve's `#footerRows` flow branch: the whole setup flow panel — title, recent progress, and
     /// the open question, live status, output preview or idle pulse — while a flow runs.
     fn setup_flow_rows(&self, width: usize) -> Option<Vec<Line<'static>>> {
@@ -2466,7 +2854,7 @@ impl RendererState {
         let indicator = self.setup_flow_indicator(indicator_kind, status_source.as_ref());
         let status = status_source.map(|status| match status {
             crate::setup_flow::SetupFlowStatus::Working(text) => FlowPanelStatus::Progress {
-                text,
+                text: self.working_status_text_with_elapsed(text),
                 indicator: indicator.clone(),
             },
             crate::setup_flow::SetupFlowStatus::ExternalAction { text, emphasis } => {
@@ -2495,16 +2883,51 @@ impl RendererState {
             lines,
             content,
         };
-        Some(crate::setup_panel::render_flow_panel(
-            &state,
-            &self.theme,
-            width,
-        ))
+        let mut rows = crate::setup_panel::render_flow_panel(&state, &self.theme, width);
+        self.push_remote_status_line(&mut rows, width);
+        Some(rows)
+    }
+
+    /// eve's `#pushRemoteStatusLine`: a remote target's own auth/connection status rides inset,
+    /// one row below the flow panel, even though the ordinary status line is suppressed while the
+    /// panel is open — the flow itself is usually what's driving that connection forward.
+    fn push_remote_status_line(&self, rows: &mut Vec<Line<'static>>, width: usize) {
+        let Some(remote) = self.remote_connection.as_ref() else {
+            return;
+        };
+        let content_width = width.saturating_sub(STATUS_LINE_LEFT_PADDING.len()).max(1);
+        let Some(line) =
+            crate::status_line::build_status_line(&crate::status_line::StatusLineInput {
+                dev_build: None,
+                model: None,
+                reasoning: None,
+                fast_mode: false,
+                log_level: None,
+                endpoint: None,
+                vercel: None,
+                remote: Some(remote),
+                theme: &self.theme,
+                width: content_width,
+            })
+        else {
+            return;
+        };
+        let mut spans = vec![self.theme.plain_span(STATUS_LINE_LEFT_PADDING)];
+        spans.extend(line.spans);
+        rows.push(Line::default());
+        rows.push(clip_visible(&Line::from(spans), width));
     }
 
     /// eve's `#footerRows`: everything pinned below the transcript.
     fn footer_rows(&self, width: usize) -> Vec<Line<'static>> {
         let mut rows: Vec<Line<'static>> = vec![Line::default()];
+
+        // An open transient drawer (`/help`, `/info`) owns the footer down to its own control
+        // hints, ahead of every other footer state — eve checks `#transientPanel` first of all.
+        if let Some(panel_rows) = self.transient_panel_rows(width) {
+            rows.extend(panel_rows);
+            return rows;
+        }
 
         // A live setup flow (`/login`, `/add`, `/deploy`, `/model`, the onboarding wizard) owns
         // the footer exactly like the HITL question overlay below — both suspend the idle prompt,
@@ -2591,11 +3014,48 @@ impl RendererState {
         }
 
         if self.input_active {
+            // eve's `#typeaheadDrawerRows`: a typeahead-capable command's own live argument
+            // catalog takes the drawer first — a delayed "Loading …" while its first fetch is
+            // still in flight, then its filtered suggestions — ahead of the plain command-name
+            // dropdown below.
+            let commands: Vec<crate::prompt_commands::PromptCommandSpec> = self
+                .available_prompt_commands
+                .iter()
+                .map(|spec| **spec)
+                .collect();
+            let argument_command = crate::argument_typeahead::argument_typeahead_command(
+                &commands,
+                self.editor.text(),
+            );
+            let loading_rows = argument_command.as_deref().and_then(|command| {
+                let ArgumentCatalogState::Loading { started_at_ms } =
+                    self.argument_catalogs.get(command)?
+                else {
+                    return None;
+                };
+                if self.ambient.now_ms() - started_at_ms < ARGUMENT_CATALOG_LOADING_DELAY_MS {
+                    return None;
+                }
+                let label =
+                    crate::argument_typeahead::argument_typeahead_loading_label(&commands, command);
+                Some(vec![clip_visible(
+                    &self.theme.dim(format!("Loading {label}…")).into(),
+                    width,
+                )])
+            });
             // A complete command name with a single match collapses the dropdown into a dim
             // argument hint trailing the prompt; partial or ambiguous drafts still open the list
             // above the input.
             let inline_hint = self.typeahead.as_ref().and_then(inline_command_hint);
-            if inline_hint.is_none()
+            if let Some(loading_rows) = loading_rows {
+                rows.extend(loading_rows);
+            } else if let Some(argument_typeahead) = self.open_argument_typeahead() {
+                rows.extend(crate::argument_typeahead::render_argument_suggestions(
+                    argument_typeahead,
+                    &self.theme,
+                    width,
+                ));
+            } else if inline_hint.is_none()
                 && let Some(typeahead) = &self.typeahead
                 && is_typeahead_open(typeahead)
             {
@@ -2633,9 +3093,6 @@ impl RendererState {
                 width,
                 theme: &self.theme,
                 caret_visible: self.caret_visible,
-                // A fully typed known command paints blue, confirming it will dispatch as a
-                // command instead of being sent to the agent as a message.
-                is_command: is_prompt_control_command(self.editor.text()),
                 ghost: inline_hint,
                 max_rows: max_prompt_rows,
                 placeholder,
@@ -2645,18 +3102,30 @@ impl RendererState {
             return rows;
         }
 
-        // An open tool approval is an interactive prompt: a quiet dot-led status row in the
-        // prompt's place (eve's `Approve …?  (y/n)`), with no ticking spinner.
-        if let Some(approval) = &self.approval_status {
-            rows.push(clip_visible(
-                &Line::from(vec![
-                    self.theme.dim(self.theme.glyph.dot),
-                    self.theme.plain_span(" "),
-                    self.theme.plain_span(approval.clone()),
+        // An open tool approval is an interactive prompt: a drawer with selectable Yes/No rows
+        // (eve's `readToolApproval`'s `#hitlDrawer`), with no ticking spinner and no status line
+        // beneath it — the drawer owns the footer down to its own control hints.
+        if let Some(approval) = &self.open_approval {
+            let body = vec![
+                Line::from(vec![
+                    self.theme.plain_span("  "),
+                    self.theme.bold(format!("Approve {}?", approval.title)),
                 ]),
+                Line::default(),
+            ]
+            .into_iter()
+            .chain(crate::question_panel::render_question_choices(
+                &["Yes", "No"],
+                approval.cursor,
+                &self.theme,
+            ))
+            .collect::<Vec<_>>();
+            rows.extend(crate::flow_drawer::render_transient_drawer(
+                &body,
+                &["y yes · n no · Ctrl-C cancel"],
+                &self.theme,
                 width,
             ));
-            self.push_status_line(&mut rows, width);
             return rows;
         }
 
@@ -2681,7 +3150,6 @@ impl RendererState {
                 width,
                 theme: &self.theme,
                 caret_visible: true,
-                is_command: false,
                 ghost: None,
                 max_rows: 4,
                 placeholder: self.stream_draft.is_empty().then(String::new),
@@ -2846,6 +3314,84 @@ impl RendererState {
             return PromptKeyOutcome::Ignored;
         }
 
+        // A typeahead-capable command's own live argument drawer intercepts navigation ahead of
+        // the plain command-name typeahead below (eve's `argumentSuggestions()` checked first in
+        // every case of the key switch).
+        if let Some(argument_typeahead) = self.open_argument_typeahead().cloned() {
+            match key {
+                TerminalKey::Up | TerminalKey::CtrlP => {
+                    self.argument_typeahead = Some(
+                        crate::argument_typeahead::move_argument_typeahead_selection(
+                            &argument_typeahead,
+                            -1,
+                        ),
+                    );
+                    return PromptKeyOutcome::Consumed;
+                }
+                TerminalKey::Down | TerminalKey::CtrlN => {
+                    self.argument_typeahead = Some(
+                        crate::argument_typeahead::move_argument_typeahead_selection(
+                            &argument_typeahead,
+                            1,
+                        ),
+                    );
+                    return PromptKeyOutcome::Consumed;
+                }
+                TerminalKey::Tab => {
+                    if let Some(suggestion) =
+                        crate::argument_typeahead::selected_argument_suggestion(&argument_typeahead)
+                    {
+                        self.editor = LineState::new(
+                            crate::argument_typeahead::argument_typeahead_completion(
+                                &argument_typeahead,
+                                suggestion,
+                            ),
+                        );
+                        self.refresh_typeahead();
+                    }
+                    return PromptKeyOutcome::Consumed;
+                }
+                TerminalKey::Escape => {
+                    self.argument_typeahead = None;
+                    return PromptKeyOutcome::Consumed;
+                }
+                TerminalKey::Enter => {
+                    if let Some(suggestion) =
+                        crate::argument_typeahead::selected_argument_suggestion(&argument_typeahead)
+                    {
+                        let completion = crate::argument_typeahead::argument_typeahead_completion(
+                            &argument_typeahead,
+                            suggestion,
+                        );
+                        // A value with its own follow-up catalog (eve's model-then-reasoning
+                        // cascade) completes with a trailing space and stays open instead of
+                        // submitting — but only the first time: a later argument's own selection
+                        // (`completed` non-empty) always submits, even if it too carries `next`.
+                        if !suggestion.next.is_empty() && argument_typeahead.completed.is_empty() {
+                            self.editor = LineState::new(format!("{completion} "));
+                            self.refresh_typeahead();
+                            return PromptKeyOutcome::Consumed;
+                        }
+                        if completion.trim().is_empty() {
+                            return PromptKeyOutcome::Consumed;
+                        }
+                        if crate::prompt_commands::keeps_prompt_history(&completion) {
+                            self.history.add(&completion);
+                        }
+                        self.editor = LineState::default();
+                        self.typeahead = None;
+                        self.argument_typeahead = None;
+                        self.exit_armed = false;
+                        if !is_prompt_control_command(&completion) {
+                            self.has_user_message = true;
+                        }
+                        return PromptKeyOutcome::Submitted(completion);
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // The typeahead intercepts its own navigation before the editor sees it.
         if let Some(typeahead) = self.typeahead.clone()
             && is_typeahead_open(&typeahead)
@@ -2905,7 +3451,9 @@ impl RendererState {
                 if draft.trim().is_empty() {
                     return PromptKeyOutcome::Consumed;
                 }
-                self.history.add(&draft);
+                if crate::prompt_commands::keeps_prompt_history(&draft) {
+                    self.history.add(&draft);
+                }
                 self.editor = LineState::default();
                 self.typeahead = None;
                 self.exit_armed = false;
@@ -2977,7 +3525,7 @@ impl RendererState {
                 PromptKeyOutcome::Consumed
             }
             other => {
-                let edited = crate::line_editor::apply_line_editor_key(
+                let edited = self.kill_ring.apply(
                     &self.editor,
                     other,
                     crate::line_editor::LineEditorOptions { multiline: true },
@@ -3024,7 +3572,10 @@ impl RendererState {
                 self.background_subagent_call_ids.contains(call_id)
                     || self.provisional_subagent_call_ids.contains(call_id)
             });
-            if awaiting || pending_auth || mutable_subagent {
+            // A command's echo settles only with its own outcome.
+            let pending_command_echo =
+                self.pending_command_echo && block.id.as_deref() == Some(COMMAND_ECHO_BLOCK_ID);
+            if awaiting || pending_auth || mutable_subagent || pending_command_echo {
                 continue;
             }
             block.live = Some(false);
@@ -3523,6 +4074,59 @@ impl RendererState {
             self.editor.text(),
             self.typeahead.as_ref(),
         ));
+        self.sync_argument_typeahead(&commands);
+    }
+
+    /// eve's `#syncTypeahead`'s argument-catalog half: recomputes the live argument drawer for
+    /// the current draft, starting a catalog fetch the first time a typeahead-capable command's
+    /// argument is reached (eve fetches once per command name and caches it for the renderer's
+    /// lifetime). [`TerminalRenderer::spawn_argument_catalog_fetch`] does the actual fetching —
+    /// this only records that one is needed, since spawning needs the shared, lockable state
+    /// handle and a runtime this `&mut self` method does not have.
+    fn sync_argument_typeahead(&mut self, commands: &[crate::prompt_commands::PromptCommandSpec]) {
+        let Some(command) =
+            crate::argument_typeahead::argument_typeahead_command(commands, self.editor.text())
+        else {
+            self.argument_typeahead = None;
+            return;
+        };
+        if self.argument_suggestions.is_none() {
+            self.argument_typeahead = None;
+            return;
+        }
+        match self.argument_catalogs.get(&command) {
+            None => {
+                self.argument_catalogs.insert(
+                    command.clone(),
+                    ArgumentCatalogState::Loading {
+                        started_at_ms: self.ambient.now_ms(),
+                    },
+                );
+                self.pending_argument_fetch = Some(command);
+                self.argument_typeahead = None;
+            }
+            Some(ArgumentCatalogState::Loading { .. }) => {
+                self.argument_typeahead = None;
+            }
+            Some(ArgumentCatalogState::Ready(suggestions)) => {
+                self.argument_typeahead = crate::argument_typeahead::argument_typeahead_for(
+                    commands,
+                    self.editor.text(),
+                    suggestions,
+                    self.argument_typeahead.as_ref(),
+                );
+            }
+        }
+    }
+
+    /// The open argument drawer, only once it has at least one row (eve's inline
+    /// `() => this.#argumentTypeahead?.suggestions.length ? this.#argumentTypeahead : undefined`).
+    fn open_argument_typeahead(
+        &self,
+    ) -> Option<&crate::argument_typeahead::ArgumentTypeaheadState> {
+        self.argument_typeahead
+            .as_ref()
+            .filter(|state| !state.suggestions.is_empty())
     }
 }
 
@@ -3535,6 +4139,23 @@ pub const FOOTER_COLUMN_LEAD: &str = TOOL_COLUMN_LEAD;
 #[must_use]
 pub fn row_width(line: &Line<'_>) -> usize {
     line_width(line)
+}
+
+/// `/info`'s drawer rows: `text` with ANSI stripped, wrapped to the drawer's width and indented
+/// two cells (eve's `infoRows`).
+fn info_panel_rows(text: &str, width: usize) -> Vec<Line<'static>> {
+    let plain = crate::terminal_text::strip_ansi(text);
+    let wrap_width = width.saturating_sub(4).max(1);
+    let mut rows = Vec::new();
+    for logical in plain.split('\n') {
+        let line = Line::from(logical.to_string());
+        for wrapped in crate::terminal_text::wrap_visible_line(&line, wrap_width) {
+            let mut spans = vec![Span::raw("  ")];
+            spans.extend(wrapped.spans);
+            rows.push(Line::from(spans));
+        }
+    }
+    rows
 }
 
 /// Maps a child tool's lifecycle onto the transcript's [`crate::blocks::ToolStatus`].
@@ -4108,6 +4729,46 @@ impl AgentTUIRenderer for TerminalRenderer {
         state.paint();
     }
 
+    fn begin_command_echo(&self, text: &str) {
+        let content = strip_terminal_controls(text);
+        if content.trim().is_empty() {
+            return;
+        }
+        let mut state = self.state.lock();
+        state.push_command_echo(content);
+        state.paint();
+    }
+
+    fn finish_command(&self, outcome: CommandFinish) {
+        let mut state = self.state.lock();
+        match outcome {
+            CommandFinish::Dismiss => {
+                if state.remove_pending_command_echo() {
+                    state.paint();
+                }
+            }
+            CommandFinish::Result { message, summary } => {
+                let settled = state.settle_command_echo(summary);
+                let content = message
+                    .map(|message| crate::terminal_text::strip_ansi(&message))
+                    .unwrap_or_default();
+                if content.trim().is_empty() {
+                    if settled {
+                        state.paint();
+                    }
+                    return;
+                }
+                state.push_block(Block {
+                    kind: BlockKind::Result,
+                    body: Some(content),
+                    live: Some(false),
+                    ..Block::default()
+                });
+                state.paint();
+            }
+        }
+    }
+
     fn setup_flow(&self) -> Option<&dyn SetupFlowRenderer> {
         Some(self.prompter.as_ref())
     }
@@ -4167,7 +4828,21 @@ impl AgentTUIRenderer for TerminalRenderer {
                         }
                         self.end_prompt();
                         if command {
-                            self.render_command_invocation(draft.trim(), false);
+                            // `/help` and `/info` open a transient drawer that settles their own
+                            // echo once it closes (eve's `choosePromptCommand`/`showInfoPanel`
+                            // both dismiss it through `finishCommand`); every other command still
+                            // commits its echo in the same step it is recognized.
+                            if matches!(
+                                crate::prompt_commands::parse_prompt_command(&draft),
+                                Some(
+                                    crate::prompt_commands::PromptCommand::Help
+                                        | crate::prompt_commands::PromptCommand::Info
+                                )
+                            ) {
+                                self.begin_command_echo(draft.trim());
+                            } else {
+                                self.render_command_invocation(draft.trim(), false);
+                            }
                         }
                         return Some(draft);
                     }
@@ -4240,6 +4915,23 @@ impl AgentTUIRenderer for TerminalRenderer {
             }
             answer
         })
+    }
+
+    fn choose_prompt_command<'a>(
+        &'a self,
+        commands: Vec<&'static crate::prompt_commands::PromptCommandSpec>,
+    ) -> RendererFuture<'a, Option<String>> {
+        let commands: Vec<crate::prompt_commands::PromptCommandSpec> =
+            commands.into_iter().copied().collect();
+        Box::pin(self.read_choose_prompt_command_keys(commands))
+    }
+
+    fn show_info_panel<'a>(&'a self, text: &str) -> RendererFuture<'a, ()> {
+        Box::pin(self.read_info_panel_keys(text.to_string()))
+    }
+
+    fn supports_transient_panels(&self) -> bool {
+        true
     }
 
     fn render_stream<'a>(
@@ -4374,7 +5066,7 @@ impl AgentTUIRenderer for TerminalRenderer {
         state.last_committed = None;
         state.todo_items = None;
         state.question = None;
-        state.approval_status = None;
+        state.open_approval = None;
         state.stream_draft = LineState::default();
         state.message_queue.reset();
         state.child_tool_call_ids.clear();
@@ -4510,6 +5202,7 @@ mod tests {
             render_markdown: false,
             capture_foreign_output: false,
             available_prompt_commands: crate::prompt_commands::all_prompt_commands(),
+            argument_suggestions: None,
         })
     }
 
@@ -4833,7 +5526,6 @@ mod tests {
             width: 40,
             theme: &theme,
             caret_visible: true,
-            is_command: false,
             ghost: None,
             max_rows: 4,
             placeholder: None,
@@ -4857,7 +5549,6 @@ mod tests {
             width: 40,
             theme: &theme,
             caret_visible: false,
-            is_command: false,
             ghost: None,
             max_rows: 3,
             placeholder: None,
@@ -4879,7 +5570,6 @@ mod tests {
             width: 40,
             theme: &theme,
             caret_visible: false,
-            is_command: false,
             ghost: None,
             max_rows: 2,
             placeholder: None,
@@ -4890,7 +5580,6 @@ mod tests {
             width: 40,
             theme: &theme,
             caret_visible: false,
-            is_command: false,
             ghost: None,
             max_rows: 2,
             placeholder: None,

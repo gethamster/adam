@@ -309,9 +309,9 @@ async fn preserves_bracketed_multi_line_paste_in_freeform_question_input() {
     assert_eq!(answer, typed("New\nYork"));
 }
 
-/// "renders the question overlay with numbered rows and a bold cursor"
+/// "renders the question drawer with shared option rows"
 #[tokio::test]
-async fn renders_the_question_overlay_with_numbered_rows_and_a_bold_cursor() {
+async fn renders_the_question_drawer_with_shared_option_rows() {
     let harness = make_renderer(80, 30);
     let renderer = &harness.renderer;
     let answer = ask(&harness, access_question(false, true), || async {
@@ -322,13 +322,14 @@ async fn renders_the_question_overlay_with_numbered_rows_and_a_bold_cursor() {
             .find(|line| line.contains("AI Gateway"))
             .copied()
             .unwrap_or_default();
-        assert!(selected.contains(" › 1. AI Gateway "), "{snapshot}");
-        assert!(selected.contains('↵'));
+        assert_eq!(selected, "     AI Gateway", "{snapshot}");
+        assert!(!selected.contains('↵'));
+        assert!(!selected.contains('›'));
         let styled = harness.screen.live_region().to_styled_text();
         assert!(!styled.contains("inverse"));
         assert!(styled.contains("bold"));
-        assert!(lines.contains(&"        Managed access"), "{snapshot}");
-        assert!(lines.contains(&"        Direct access"));
+        assert!(lines.contains(&"     Managed access"), "{snapshot}");
+        assert!(lines.contains(&"     Direct access"));
         assert!(snapshot.contains("Esc to dismiss"));
         assert!(!snapshot.contains("Enter to select"));
         assert_eq!(count(&snapshot, "Esc to"), 1);
@@ -339,7 +340,7 @@ async fn renders_the_question_overlay_with_numbered_rows_and_a_bold_cursor() {
             .lines()
             .find(|line| line.contains("AI Gateway"))
             .unwrap_or_default();
-        assert!(unselected.contains("1. AI Gateway"));
+        assert!(unselected.contains("AI Gateway"));
         assert!(!unselected.contains('›'));
         type_text(renderer, "k");
         renderer.push_key(TerminalKey::Enter);
@@ -529,16 +530,17 @@ async fn edits_freeform_question_input_across_lines() {
     assert_eq!(answer, typed("first!\nsecond"));
 }
 
-/// "paints a fully typed known command blue in the input line"
+/// "leaves a fully typed known command as plain text in the input line"
 #[tokio::test]
-async fn paints_a_fully_typed_known_command_blue_in_the_input_line() {
+async fn leaves_a_fully_typed_known_command_as_plain_text_in_the_input_line() {
     let harness = make_renderer(80, 30);
     let renderer = &harness.renderer;
     read_prompt_with(&harness, || async {
         type_text(renderer, "/add");
         settle().await;
         let styled = harness.screen.live_region().to_styled_text();
-        assert!(styled.contains("blue»/add"), "{styled}");
+        assert!(!styled.contains("blue»/add"), "{styled}");
+        assert!(!styled.contains("bold»/add"), "{styled}");
         renderer.push_key(TerminalKey::Enter);
     })
     .await;
