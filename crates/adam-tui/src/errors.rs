@@ -293,19 +293,6 @@ mod tests {
         })
     }
 
-    /// eve's `stepFailed` test helper: a `step.failed` event with
-    /// `MODEL_CALL_FAILED` and the given `details`.
-    fn step_failed(details: Option<JsonObject>) -> FailureStreamEvent {
-        FailureStreamEvent::Step(StepFailedData {
-            code: "MODEL_CALL_FAILED".to_string(),
-            details,
-            message: "model call failed".to_string(),
-            sequence: 0,
-            step_index: 0,
-            turn_id: "t0".to_string(),
-        })
-    }
-
     #[test]
     fn interrupted_is_its_own_sentinel() {
         let error = interrupted_error();
@@ -386,69 +373,5 @@ mod tests {
         assert_eq!(format_failure_hint(&event), None);
         assert_eq!(format_failure_detail(&event), None);
         assert_eq!(local_failure_hint(&event), None);
-    }
-
-    /// eve `cli/dev/tui/errors.test.ts`: "projects the structured catalog fields and drops
-    /// everything else".
-    #[test]
-    fn projects_the_structured_catalog_fields_and_drops_everything_else() {
-        let mut details = JsonObject::new();
-        details.insert(
-            "semanticErrorId".into(),
-            "gateway-auth-invalid-api-key".into(),
-        );
-        details.insert("hint".into(), "  Run `eve link`.  ".into());
-        details.insert("detail".into(), "TypeError: boom\n    at x".into());
-        details.insert("gatewayName".into(), "GatewayAuthenticationError".into());
-        let projected = failure_details(&step_failed(Some(details)));
-        assert_eq!(
-            projected,
-            FailureDetails {
-                semantic_error_id: Some("gateway-auth-invalid-api-key".to_string()),
-                hint: Some("Run `eve link`.".to_string()),
-                detail: Some("TypeError: boom\n    at x".to_string()),
-            }
-        );
-    }
-
-    /// eve `cli/dev/tui/errors.test.ts`: "returns an empty projection for missing or malformed
-    /// details".
-    #[test]
-    fn returns_an_empty_projection_for_missing_or_malformed_details() {
-        assert_eq!(
-            failure_details(&step_failed(None)),
-            FailureDetails::default()
-        );
-        let mut blank_hint = JsonObject::new();
-        blank_hint.insert("hint".into(), "   ".into());
-        assert_eq!(
-            failure_details(&step_failed(Some(blank_hint))),
-            FailureDetails::default()
-        );
-    }
-
-    /// eve `cli/dev/tui/errors.test.ts`: "swaps gateway-auth catalog ids for the in-session
-    /// /model fix".
-    #[test]
-    fn swaps_gateway_auth_catalog_ids_for_the_in_session_model_fix() {
-        for id in [
-            "gateway-auth-invalid-api-key",
-            "gateway-auth-invalid-oidc-token",
-            "gateway-auth-missing-credentials",
-        ] {
-            let mut details = JsonObject::new();
-            details.insert("semanticErrorId".into(), id.into());
-            let hint = local_failure_hint(&step_failed(Some(details)));
-            assert!(hint.is_some_and(|hint| hint.contains("/model")));
-        }
-    }
-
-    /// eve `cli/dev/tui/errors.test.ts`: "keeps the harness hint for every other failure".
-    #[test]
-    fn keeps_the_harness_hint_for_every_other_failure() {
-        let mut details = JsonObject::new();
-        details.insert("semanticErrorId".into(), "network-request-failed".into());
-        assert_eq!(local_failure_hint(&step_failed(Some(details))), None);
-        assert_eq!(local_failure_hint(&step_failed(None)), None);
     }
 }

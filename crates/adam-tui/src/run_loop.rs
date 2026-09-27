@@ -902,7 +902,6 @@ impl Runtime {
                     command.name
                 )),
                 tone: None,
-                summary: None,
                 effect: None,
                 cancelled: false,
             },
@@ -1808,14 +1807,12 @@ fn remote_startup_outcome(
         RemoteAuthCompletion::Failed { message } => Some(PromptCommandOutcome {
             message: Some(message),
             tone: Some(PromptCommandTone::Error),
-            summary: None,
             effect: None,
             cancelled: false,
         }),
         RemoteAuthCompletion::Unavailable { failure } => Some(PromptCommandOutcome {
             message: Some(failure.message),
             tone: Some(PromptCommandTone::Error),
-            summary: None,
             effect: None,
             cancelled: false,
         }),
@@ -1832,7 +1829,6 @@ fn remote_startup_outcome(
                 )
             }),
             tone: None,
-            summary: None,
             effect: None,
             cancelled: true,
         }),

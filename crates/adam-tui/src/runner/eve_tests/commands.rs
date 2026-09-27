@@ -151,7 +151,7 @@ async fn prefers_the_elbow_styled_command_result_over_a_plain_notice() {
 
     let log = renderer.log.lock();
     assert_eq!(log.results.len(), 1);
-    assert!(log.results[0].0.contains("connected to a remote agent"));
+    assert!(log.results[0].0.contains("--url"));
     assert!(log.notices.is_empty());
 }
 

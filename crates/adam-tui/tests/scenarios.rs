@@ -2105,11 +2105,187 @@ async fn wait_for_screen(screen: &MockScreen, text: &str) {
     panic!("screen never showed {text:?}:\n{}", screen.snapshot());
 }
 
-// adapted: eve moved bare `/model` off the setup-flow path entirely (it now just points at "the
-// inline command drawer" — an argument-level typeahead adam has not built); adam's own
-// picker-driven catalog browsing (`default_model_flow`, `model_choices_from_catalog`) is no
-// longer reachable from a live terminal and is exercised directly instead, in
-// `crate::model_catalog`'s and `setup_commands.rs`'s own unit tests.
+/// `/model` typed into a live terminal completes: the prompt editor takes the command, the
+/// dispatch parks the model picker, the setup pump paints it and then *waits* — the event
+/// stream stays silent while the test checks the screen — and the Enter that eventually arrives
+/// selects the model and settles the command. Before the pump blocked on its key source it gave
+/// up on the first empty read, so the parked picker never saw that Enter.
+#[tokio::test]
+async fn a_live_terminal_drives_model_selection_through_the_setup_pump() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "adam-tui-live-model-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&root).expect("create app root");
+    std::fs::write(
+        root.join("agent.rs"),
+        "adam::agent! {\n    model: \"openai/gpt-5\",\n}\n",
+    )
+    .expect("write agent.rs");
+
+    let screen = scenario_screen();
+    let (keys, events) = futures::channel::mpsc::unbounded();
+    let mut options = RunnerOptions::new(DevelopmentTuiTarget::Local(DevelopmentTargetBase {
+        server_url: "http://127.0.0.1:3000".into(),
+        workspace_root: root.display().to_string(),
+        agent_root: None,
+    }));
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    options.events = Some(Box::pin(events));
+    // Offline: the catalog is unavailable, so the picker offers eve's static shortlist.
+    options.model_catalog = Some(adam_tui::model_catalog::fixed_model_catalog(None));
+
+    let driver = async {
+        let press = |code, modifiers| {
+            keys.unbounded_send(key_event(code, modifiers))
+                .expect("send")
+        };
+        for character in "/model".chars() {
+            press(KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        // The picker parks and paints; no key is pending, so the pump must wait for one.
+        wait_for_screen(&screen, "openai/gpt-5").await;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            screen.contains("openai/gpt-5"),
+            "the picker stays open while no key arrives:\n{}",
+            screen.snapshot()
+        );
+        screen.checkpoint("model picker waiting for a key");
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        wait_for_screen(&screen, "Model settings are already up to date.").await;
+        screen.checkpoint("model selected");
+        // Back at the prompt: Ctrl+D on the empty draft exits.
+        press(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    };
+    let run = adam_tui::runner::Runner::new(options).run();
+    let (result, ()) = tokio::join!(run, driver);
+    result.expect("run");
+
+    let _ = std::fs::remove_dir_all(&root);
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
+
+/// A pinned AI Gateway listing entry, as eve's `select-model.test.ts` catalog builds them.
+fn catalog_model(
+    id: &str,
+    name: &str,
+    released: f64,
+    tags: &[&str],
+) -> adam_model::gateway_models::GatewayCatalogModel {
+    adam_model::gateway_models::GatewayCatalogModel {
+        id: id.to_string(),
+        name: name.to_string(),
+        model_type: "language".to_string(),
+        owned_by: id.split('/').next().unwrap_or_default().to_string(),
+        released: Some(released),
+        tags: Some(tags.iter().map(|tag| (*tag).to_string()).collect()),
+        pricing: None,
+    }
+}
+
+/// Bare `/model` lists the AI Gateway catalog (eve's `runModelFlow` → `modelOptionsFromCatalog`):
+/// the authored model leads as "Current model" because the catalog does not list it, the curated
+/// shortlist follows, then the rest newest-first; models without `web-search` never show. Picking
+/// a catalog row rewrites the authored model.
+#[tokio::test]
+async fn bare_model_lists_the_gateway_catalog_and_switches_to_a_listed_model() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "adam-tui-model-catalog-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&root).expect("create app root");
+    let agent_file = root.join("agent.rs");
+    std::fs::write(
+        &agent_file,
+        "adam::agent! {\n    model: \"openai/gpt-5\",\n}\n",
+    )
+    .expect("write agent.rs");
+
+    let screen = scenario_screen();
+    let (keys, events) = futures::channel::mpsc::unbounded();
+    let mut options = RunnerOptions::new(DevelopmentTuiTarget::Local(DevelopmentTargetBase {
+        server_url: "http://127.0.0.1:3000".into(),
+        workspace_root: root.display().to_string(),
+        agent_root: None,
+    }));
+    // These scenarios are about their own flows; the startup header and boot detection
+    // (eve's `serverUrl` / `bootDetections`) are exercised elsewhere.
+    options.server_url = None;
+    options.boot_detections = Vec::new();
+    options.turns = Some(Arc::new(ScriptedTurnSource::new(Vec::new())));
+    options.screen = Some(Box::new(screen.clone()));
+    options.ambient = Ambient::fake(0, BTreeMap::new());
+    options.events = Some(Box::pin(events));
+    options.model_catalog = Some(adam_tui::model_catalog::fixed_model_catalog(Some(vec![
+        catalog_model("zai/glm-4.6", "GLM 4.6", 300.0, &["web-search"]),
+        catalog_model(
+            "anthropic/claude-opus-4.8",
+            "Claude Opus 4.8",
+            100.0,
+            &["web-search"],
+        ),
+        catalog_model("xai/grok-5", "Grok 5", 400.0, &["web-search"]),
+        catalog_model("google/gemma-2", "Gemma 2", 500.0, &[]),
+    ])));
+
+    let driver = async {
+        let press = |code, modifiers| {
+            keys.unbounded_send(key_event(code, modifiers))
+                .expect("send")
+        };
+        for character in "/model".chars() {
+            press(KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        wait_for_screen(&screen, "GLM 4.6").await;
+        assert!(!screen.contains("Gemma 2"), "{}", screen.snapshot());
+        screen.checkpoint("catalog listed");
+        // Row 0 is the authored model; row 1 is the curated Claude Opus 4.8.
+        press(KeyCode::Down, KeyModifiers::NONE);
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        for _ in 0..10_000 {
+            let source = std::fs::read_to_string(&agent_file).unwrap_or_default();
+            if source.contains("anthropic/claude-opus-4.8") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        screen.checkpoint("model switched");
+        press(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    };
+    let run = adam_tui::runner::Runner::new(options).run();
+    let (result, ()) = tokio::join!(run, driver);
+    result.expect("run");
+
+    let source = std::fs::read_to_string(&agent_file).expect("read agent.rs");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        source.contains("\"anthropic/claude-opus-4.8\""),
+        "the picked catalog model is authored:\n{source}"
+    );
+    insta::assert_snapshot!(screen.transcript_snapshot());
+}
 
 // ---------------------------------------------------------------------------------------------
 // Live input while a turn runs and while it is parked on human input, driven through the

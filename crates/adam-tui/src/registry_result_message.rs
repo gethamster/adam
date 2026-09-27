@@ -1,11 +1,12 @@
 //! Port of eve's `cli/dev/tui/registry-result-message.ts`.
 //!
 //! Renders the shared "installing registry selections" progress line and the final report once
-//! that transient panel closes, for both `/add` and initial onboarding. eve imports its payload
-//! shape, `RegistrySessionOutcome`/`RegistrySessionResult`, from `#setup/flows/registry-session.js`
-//! — a file outside this port's scope (and not backed by any crate `adam-tui` depends on). The
-//! types below carry only the fields this module actually reads from them; the richer originals
-//! live wherever the registry setup flow is ported.
+//! that transient panel closes, for both `/add` and initial onboarding. eve imports its two
+//! payload shapes, `RegistryCatalogItem` and `RegistrySessionResult`, from `#cli/commands/
+//! registry.js` and `#setup/flows/registry-session.js` — files outside this port's scope (and,
+//! for `RegistrySessionResult`, not backed by any crate `adam-tui` depends on). The types below
+//! carry only the fields this module actually reads from them; the richer originals live
+//! wherever the registry setup flow is ported.
 
 /// The subset of eve's `RegistryCatalogItem` that [`registry_item_progress`] reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,7 +18,7 @@ pub struct RegistryCatalogItem {
 }
 
 /// One `label`/`value` fact shown under an installed item (eve's inline `{label, value}` shape
-/// on an `"installed"` outcome's `facts`).
+/// on `RegistrySessionResult.items[].facts`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegistryFact {
     /// The fact's left column, e.g. `"Agent phone number"`.
@@ -26,45 +27,75 @@ pub struct RegistryFact {
     pub value: String,
 }
 
-/// eve's `RegistrySessionOutcome`: one selection's settled result.
+/// An item the registry session installed (eve's `RegistrySessionResult.items[]` element).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistryInstalledItem {
+    /// The item's display title.
+    pub title: String,
+    /// Key facts surfaced under the item (e.g. a provisioned phone number).
+    pub facts: Vec<RegistryFact>,
+    /// Free-form setup output lines.
+    pub output: Vec<String>,
+}
+
+/// An item the registry session failed to install (eve's `RegistrySessionResult.failures[]`
+/// element).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistryFailure {
+    /// The item's display title.
+    pub title: String,
+    /// Why it failed, possibly multi-sentence.
+    pub message: String,
+}
+
+/// One entry of eve's optional, richer `RegistrySessionResult.outcomes[]`. When present it
+/// takes priority over reconstructing outcomes from `items`/`failures` alone, since only
+/// `outcomes` can represent a `Cancelled` selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistryOutcome {
     /// Installed successfully.
     Installed {
         /// The item's display title.
         title: String,
-        /// Key facts surfaced under the item (e.g. a provisioned phone number).
+        /// Key facts surfaced under the item.
         facts: Vec<RegistryFact>,
         /// Free-form setup output lines.
         output: Vec<String>,
     },
-    /// Files were added, but the item's setup was cancelled or skipped.
-    Incomplete {
-        /// The item's display title.
-        title: String,
-        /// The command that finishes the item's setup.
-        resume_command: String,
-    },
-    /// User-facing installation error, including any actionable follow-up lines.
+    /// Failed to install.
     Failed {
         /// The item's display title.
         title: String,
         /// Why it failed.
         message: String,
     },
-    /// Stopped before anything was written.
+    /// The user backed out of this selection before it installed.
     Cancelled {
         /// The item's display title.
         title: String,
     },
 }
 
-/// eve's `RegistrySessionResult`.
+impl RegistryOutcome {
+    fn title(&self) -> &str {
+        match self {
+            RegistryOutcome::Installed { title, .. }
+            | RegistryOutcome::Failed { title, .. }
+            | RegistryOutcome::Cancelled { title } => title,
+        }
+    }
+}
+
+/// The subset of eve's `RegistrySessionResult` that this module's formatters read.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RegistrySessionResult {
-    /// Every item outcome in installation order.
-    pub outcomes: Vec<RegistryOutcome>,
-    /// Setup stopped outside an individual item after preserving settled results.
+    /// Selections that installed successfully.
+    pub items: Vec<RegistryInstalledItem>,
+    /// Selections that failed to install.
+    pub failures: Vec<RegistryFailure>,
+    /// The richer per-selection outcome list, when the caller tracked one.
+    pub outcomes: Option<Vec<RegistryOutcome>>,
+    /// Whether the session was stopped before every selection was attempted.
     pub cancelled: Option<bool>,
 }
 
@@ -95,109 +126,163 @@ pub fn registry_item_progress<R: RegistryProgressRenderer + ?Sized>(
     }
 }
 
-/// eve's `RegistryCommandOutcome`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RegistryCommandOutcome {
-    /// Whether at least one selection failed.
-    pub failed: bool,
-    /// Replaces the echoed `/add` once it settles.
-    pub summary: String,
-    /// Detail hung under the summary; empty when the summary says it all.
-    pub message: String,
+/// The tone eve's `registryResultTone` returns as `"success" | "error" | undefined`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultTone {
+    /// At least one selection installed and none were cancelled mid-session.
+    Success,
+    /// Every selection failed and none installed.
+    Error,
 }
 
-/// eve's `outcomeDetails`.
-fn outcome_details(outcome: &RegistryOutcome) -> Vec<String> {
-    match outcome {
-        RegistryOutcome::Installed { facts, output, .. } => {
-            let width = facts
-                .iter()
-                .filter(|fact| !fact.label.is_empty())
-                .map(|fact| fact.label.chars().count())
-                .max()
-                .unwrap_or(0);
-            facts
-                .iter()
-                .map(|fact| {
-                    if fact.label.is_empty() {
-                        fact.value.clone()
-                    } else {
-                        format!("{label:width$}  {}", fact.value, label = fact.label)
-                    }
-                })
-                .chain(output.iter().cloned())
-                .collect()
-        }
-        RegistryOutcome::Incomplete { resume_command, .. } => {
-            vec![format!("Finish with `{resume_command}`")]
-        }
-        RegistryOutcome::Failed { message, .. } => message
-            .replace(" Try again with `", "\nTry again with `")
-            .split('\n')
-            .map(str::to_string)
-            .collect(),
-        RegistryOutcome::Cancelled { .. } => Vec::new(),
-    }
-}
-
-/// eve's `registryOutcomeSummary`: the one-line record of an `/add` item left in place of its
-/// invocation.
+/// Chooses the tone for the transient result banner.
 #[must_use]
-pub fn registry_outcome_summary(outcome: &RegistryOutcome) -> String {
-    match outcome {
-        RegistryOutcome::Installed { title, .. } => format!("Added {title}"),
-        RegistryOutcome::Incomplete { title, .. } => format!("Added {title} · setup not finished"),
-        RegistryOutcome::Failed { title, .. } => format!("Couldn't add {title}"),
-        RegistryOutcome::Cancelled { title } => format!("{title} not added"),
+pub fn registry_result_tone(result: &RegistrySessionResult) -> Option<ResultTone> {
+    if !result.failures.is_empty() && result.items.is_empty() {
+        return Some(ResultTone::Error);
     }
-}
-
-fn has_failed_outcome(outcomes: &[RegistryOutcome]) -> bool {
-    outcomes
-        .iter()
-        .any(|outcome| matches!(outcome, RegistryOutcome::Failed { .. }))
-}
-
-/// eve's `registryCommandOutcome`: summarizes an `/add` session in place of its echoed command.
-/// One item folds into the summary itself; several items list one marked row each.
-#[must_use]
-pub fn registry_command_outcome(
-    result: &RegistrySessionResult,
-    notes: &[String],
-) -> RegistryCommandOutcome {
-    let outcomes = &result.outcomes;
-    let added = outcomes
-        .iter()
-        .filter(|outcome| {
-            matches!(
-                outcome,
-                RegistryOutcome::Installed { .. } | RegistryOutcome::Incomplete { .. }
-            )
-        })
-        .count();
-    let summary = match outcomes.as_slice() {
-        [only] => registry_outcome_summary(only),
-        _ => format!("Added {added} of {} items", outcomes.len()),
-    };
-    let mut lines: Vec<String> = match outcomes.as_slice() {
-        [only] => outcome_details(only),
-        _ => outcomes
+    let any_cancelled = result.outcomes.as_ref().is_some_and(|outcomes| {
+        outcomes
             .iter()
-            .flat_map(|outcome| {
-                std::iter::once(format!("* {}", registry_outcome_summary(outcome))).chain(
-                    outcome_details(outcome)
-                        .into_iter()
-                        .map(|line| format!("  {line}")),
-                )
-            })
-            .collect(),
-    };
-    lines.extend(notes.iter().map(|note| format!("⚠ {note}")));
-    RegistryCommandOutcome {
-        failed: has_failed_outcome(outcomes),
-        summary,
-        message: lines.join("\n"),
+            .any(|o| matches!(o, RegistryOutcome::Cancelled { .. }))
+    });
+    if any_cancelled {
+        return None;
     }
+    if result.items.is_empty() {
+        None
+    } else {
+        Some(ResultTone::Success)
+    }
+}
+
+fn joined_titles(titles: &[String]) -> String {
+    match titles {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        _ => {
+            let (last, rest) = titles.split_last().expect("non-empty by the arms above");
+            format!("{}, and {last}", rest.join(", "))
+        }
+    }
+}
+
+fn format_failure_message(message: &str) -> String {
+    message.replace(" Try again with `", "\nTry again with `")
+}
+
+fn result_headline(outcomes: &[RegistryOutcome], installed_titles: &[String]) -> String {
+    let failed = outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, RegistryOutcome::Failed { .. }))
+        .count();
+    let cancelled = outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, RegistryOutcome::Cancelled { .. }))
+        .count();
+    if failed == 0 && cancelled == 0 {
+        return format!("Added {}", joined_titles(installed_titles));
+    }
+
+    let installed = outcomes.len() - failed - cancelled;
+    let parts: Vec<String> = [
+        (installed > 0).then(|| format!("{installed} added")),
+        (failed > 0).then(|| format!("{failed} failed")),
+        (cancelled > 0).then(|| format!("{cancelled} cancelled")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!(
+        "{} {}: {}",
+        outcomes.len(),
+        if outcomes.len() == 1 {
+            "addition"
+        } else {
+            "additions"
+        },
+        parts.join(", ")
+    )
+}
+
+/// Formats structured registry setup results after their temporary panel closes.
+#[must_use]
+pub fn format_registry_session_result(result: &RegistrySessionResult) -> String {
+    let reconstructed;
+    let outcomes: &[RegistryOutcome] = match &result.outcomes {
+        Some(outcomes) => outcomes,
+        None => {
+            reconstructed = result
+                .items
+                .iter()
+                .map(|item| RegistryOutcome::Installed {
+                    title: item.title.clone(),
+                    facts: item.facts.clone(),
+                    output: item.output.clone(),
+                })
+                .chain(
+                    result
+                        .failures
+                        .iter()
+                        .map(|failure| RegistryOutcome::Failed {
+                            title: failure.title.clone(),
+                            message: failure.message.clone(),
+                        }),
+                )
+                .collect::<Vec<_>>();
+            &reconstructed
+        }
+    };
+
+    let installed_titles: Vec<String> =
+        result.items.iter().map(|item| item.title.clone()).collect();
+    let mut lines = vec![result_headline(outcomes, &installed_titles)];
+
+    for outcome in outcomes {
+        let marker = match outcome {
+            RegistryOutcome::Installed { .. } => "✓",
+            RegistryOutcome::Failed { .. } => "⨯",
+            RegistryOutcome::Cancelled { .. } => "–",
+        };
+        lines.push(String::new());
+        lines.push(format!("  {marker} {}", outcome.title()));
+        match outcome {
+            RegistryOutcome::Cancelled { .. } => lines.push("    Cancelled.".to_string()),
+            RegistryOutcome::Failed { message, .. } => {
+                lines.extend(
+                    format_failure_message(message)
+                        .split('\n')
+                        .map(|line| format!("    {line}")),
+                );
+            }
+            RegistryOutcome::Installed { facts, output, .. } => {
+                if facts.is_empty() && output.is_empty() {
+                    lines.push("    Installed.".to_string());
+                } else {
+                    let width = facts
+                        .iter()
+                        .map(|fact| fact.label.chars().count())
+                        .max()
+                        .unwrap_or(0);
+                    for fact in facts {
+                        lines.push(format!(
+                            "    {label:width$}  {}",
+                            fact.value,
+                            label = fact.label
+                        ));
+                    }
+                    lines.extend(output.iter().map(|line| format!("    {line}")));
+                }
+            }
+        }
+    }
+
+    if result.cancelled == Some(true) {
+        lines.push(String::new());
+        lines.push("Setup stopped before the remaining selections were added.".to_string());
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -249,120 +334,90 @@ mod tests {
         assert_eq!(renderer.content_cleared, 2);
     }
 
-    fn result(outcomes: Vec<RegistryOutcome>) -> RegistrySessionResult {
-        RegistrySessionResult {
-            outcomes,
-            cancelled: None,
+    fn installed(title: &str) -> RegistryInstalledItem {
+        RegistryInstalledItem {
+            title: title.to_string(),
+            facts: Vec::new(),
+            output: Vec::new(),
         }
     }
 
-    /// eve `cli/dev/tui/registry-result-message.test.ts`: "leaves a plain installation to its
-    /// summary".
     #[test]
-    fn leaves_a_plain_installation_to_its_summary() {
-        let outcome = registry_command_outcome(
-            &result(vec![RegistryOutcome::Installed {
-                title: "connection/notion".to_string(),
-                facts: Vec::new(),
-                output: Vec::new(),
-            }]),
-            &[],
-        );
-        assert_eq!(outcome.summary, "Added connection/notion");
-        assert_eq!(outcome.message, "");
-        assert!(!outcome.failed);
-    }
-
-    /// eve `cli/dev/tui/registry-result-message.test.ts`: "hangs one installation's facts under
-    /// its summary".
-    #[test]
-    fn hangs_one_installations_facts_under_its_summary() {
-        let outcome = registry_command_outcome(
-            &result(vec![RegistryOutcome::Installed {
-                title: "channel/photon".to_string(),
-                facts: vec![
-                    RegistryFact {
+    fn formats_installed_items_and_multiline_failures_in_one_report() {
+        let result = RegistrySessionResult {
+            items: vec![
+                installed("Web Chat"),
+                RegistryInstalledItem {
+                    title: "Photon iMessage".to_string(),
+                    facts: vec![RegistryFact {
                         label: "Agent phone number".to_string(),
                         value: "+15551234567".to_string(),
-                    },
-                    RegistryFact {
-                        label: "Mode".to_string(),
-                        value: "dev".to_string(),
-                    },
-                ],
-                output: vec!["Configured MCP connection.".to_string()],
-            }]),
-            &[],
-        );
-        assert_eq!(outcome.summary, "Added channel/photon");
-        assert_eq!(
-            outcome.message,
-            "Agent phone number  +15551234567\nMode                dev\nConfigured MCP connection."
-        );
-        assert!(!outcome.failed);
-    }
-
-    /// eve `cli/dev/tui/registry-result-message.test.ts`: "marks unfinished setup as neutral with
-    /// a resume command and flow warnings".
-    #[test]
-    fn marks_unfinished_setup_as_neutral_with_a_resume_command_and_flow_warnings() {
-        let outcome = registry_command_outcome(
-            &result(vec![RegistryOutcome::Incomplete {
-                title: "channel/slack".to_string(),
-                resume_command: "eve add channel/slack --skip-install".to_string(),
-            }]),
-            &["Wait for the Slack request to expire before retrying.".to_string()],
-        );
-        assert_eq!(outcome.summary, "Added channel/slack · setup not finished");
-        assert_eq!(
-            outcome.message,
-            "Finish with `eve add channel/slack --skip-install`\n\
-             ⚠ Wait for the Slack request to expire before retrying."
-        );
-        assert!(!outcome.failed);
-    }
-
-    /// eve `cli/dev/tui/registry-result-message.test.ts`: "reports a cancellation before
-    /// installation without detail".
-    #[test]
-    fn reports_a_cancellation_before_installation_without_detail() {
-        let outcome = registry_command_outcome(
-            &result(vec![RegistryOutcome::Cancelled {
-                title: "connection/sentry".to_string(),
-            }]),
-            &[],
-        );
-        assert_eq!(outcome.summary, "connection/sentry not added");
-        assert_eq!(outcome.message, "");
-        assert!(!outcome.failed);
-    }
-
-    /// eve `cli/dev/tui/registry-result-message.test.ts`: "splits a failure's retry hint onto its
-    /// own line".
-    #[test]
-    fn splits_a_failures_retry_hint_onto_its_own_line() {
-        let outcome = registry_command_outcome(
-            &result(vec![RegistryOutcome::Failed {
-                title: "channel/slack".to_string(),
+                    }],
+                    output: vec!["Configured MCP connection.".to_string()],
+                },
+            ],
+            failures: vec![RegistryFailure {
+                title: "Slack".to_string(),
                 message: "Vercel CLI is not authenticated. Try again with `eve add channel/slack --skip-install`."
                     .to_string(),
-            }]),
-            &[],
-        );
-        assert_eq!(outcome.summary, "Couldn't add channel/slack");
+            }],
+            outcomes: None,
+            cancelled: None,
+        };
+
         assert_eq!(
-            outcome.message,
-            "Vercel CLI is not authenticated.\nTry again with `eve add channel/slack --skip-install`."
+            format_registry_session_result(&result),
+            "3 additions: 2 added, 1 failed\n\n\
+             \u{20}\u{20}✓ Web Chat\n\
+             \u{20}\u{20}\u{20}\u{20}Installed.\n\n\
+             \u{20}\u{20}✓ Photon iMessage\n\
+             \u{20}\u{20}\u{20}\u{20}Agent phone number  +15551234567\n\
+             \u{20}\u{20}\u{20}\u{20}Configured MCP connection.\n\n\
+             \u{20}\u{20}⨯ Slack\n\
+             \u{20}\u{20}\u{20}\u{20}Vercel CLI is not authenticated.\n\
+             \u{20}\u{20}\u{20}\u{20}Try again with `eve add channel/slack --skip-install`."
         );
-        assert!(outcome.failed);
+        assert_eq!(registry_result_tone(&result), Some(ResultTone::Success));
     }
 
-    /// eve `cli/dev/tui/registry-result-message.test.ts`: "lists one marked row per item when
-    /// several settle".
     #[test]
-    fn lists_one_marked_row_per_item_when_several_settle() {
-        let outcome = registry_command_outcome(
-            &result(vec![
+    fn gives_an_all_failed_report_a_meaningful_headline() {
+        let result = RegistrySessionResult {
+            items: Vec::new(),
+            failures: vec![
+                RegistryFailure {
+                    title: "Web Chat".to_string(),
+                    message: "Dependency installation failed.".to_string(),
+                },
+                RegistryFailure {
+                    title: "Notion".to_string(),
+                    message: "Vercel Connect setup failed.".to_string(),
+                },
+            ],
+            outcomes: None,
+            cancelled: None,
+        };
+
+        assert_eq!(
+            format_registry_session_result(&result),
+            "2 additions: 2 failed\n\n\
+             \u{20}\u{20}⨯ Web Chat\n\
+             \u{20}\u{20}\u{20}\u{20}Dependency installation failed.\n\n\
+             \u{20}\u{20}⨯ Notion\n\
+             \u{20}\u{20}\u{20}\u{20}Vercel Connect setup failed."
+        );
+        assert_eq!(registry_result_tone(&result), Some(ResultTone::Error));
+    }
+
+    #[test]
+    fn reports_every_installed_cancelled_and_failed_selection_in_order() {
+        let result = RegistrySessionResult {
+            items: vec![installed("Web Chat"), installed("Notion")],
+            failures: vec![RegistryFailure {
+                title: "GitHub".to_string(),
+                message: "Installation failed.".to_string(),
+            }],
+            outcomes: Some(vec![
                 RegistryOutcome::Installed {
                     title: "Web Chat".to_string(),
                     facts: Vec::new(),
@@ -375,19 +430,50 @@ mod tests {
                     title: "GitHub".to_string(),
                     message: "Installation failed.".to_string(),
                 },
+                RegistryOutcome::Installed {
+                    title: "Notion".to_string(),
+                    facts: Vec::new(),
+                    output: Vec::new(),
+                },
             ]),
-            &[],
-        );
-        assert_eq!(outcome.summary, "Added 1 of 3 items");
+            cancelled: None,
+        };
+
         assert_eq!(
-            outcome.message,
-            "* Added Web Chat\n* Slack not added\n* Couldn't add GitHub\n  Installation failed."
+            format_registry_session_result(&result),
+            "4 additions: 2 added, 1 failed, 1 cancelled\n\n\
+             \u{20}\u{20}✓ Web Chat\n\
+             \u{20}\u{20}\u{20}\u{20}Installed.\n\n\
+             \u{20}\u{20}– Slack\n\
+             \u{20}\u{20}\u{20}\u{20}Cancelled.\n\n\
+             \u{20}\u{20}⨯ GitHub\n\
+             \u{20}\u{20}\u{20}\u{20}Installation failed.\n\n\
+             \u{20}\u{20}✓ Notion\n\
+             \u{20}\u{20}\u{20}\u{20}Installed."
         );
-        assert!(outcome.failed);
+        // A cancelled outcome withholds the success tone even though items installed.
+        assert_eq!(registry_result_tone(&result), None);
     }
 
     #[test]
-    fn an_empty_result_has_no_failures() {
-        assert!(!registry_command_outcome(&RegistrySessionResult::default(), &[]).failed);
+    fn a_stopped_session_appends_a_trailing_note() {
+        let result = RegistrySessionResult {
+            items: vec![installed("Web Chat")],
+            failures: Vec::new(),
+            outcomes: None,
+            cancelled: Some(true),
+        };
+        assert!(
+            format_registry_session_result(&result)
+                .ends_with("Setup stopped before the remaining selections were added.")
+        );
+    }
+
+    #[test]
+    fn an_empty_result_has_no_tone() {
+        assert_eq!(
+            registry_result_tone(&RegistrySessionResult::default()),
+            None
+        );
     }
 }
