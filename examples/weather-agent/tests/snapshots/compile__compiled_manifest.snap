@@ -143,26 +143,6 @@ expression: normalized
         "runtimeEntry": true
       }
     },
-<<<<<<< HEAD
-=======
-    "eve:defaults:tools/ask_question.rs": {
-      "backing": {
-        "kind": "programmatic",
-        "moduleId": "tools/ask_question.rs",
-        "registryId": "eve:defaults",
-        "revision": "adam@<version>:compiled-manifest-v50"
-      },
-      "logicalPath": "tools/ask_question.rs",
-      "owner": {
-        "feature": "eve:defaults",
-        "kind": "framework"
-      },
-      "usage": {
-        "compile": true,
-        "runtimeEntry": false
-      }
-    },
->>>>>>> origin/main
     "eve:defaults:tools/task_cancel.rs": {
       "backing": {
         "kind": "programmatic",
@@ -1553,26 +1533,6 @@ expression: normalized
               "runtimeEntry": true
             }
           },
-<<<<<<< HEAD
-=======
-          "eve:defaults:tools/ask_question.rs": {
-            "backing": {
-              "kind": "programmatic",
-              "moduleId": "tools/ask_question.rs",
-              "registryId": "eve:defaults",
-              "revision": "adam@<version>:compiled-manifest-v50"
-            },
-            "logicalPath": "tools/ask_question.rs",
-            "owner": {
-              "feature": "eve:defaults",
-              "kind": "framework"
-            },
-            "usage": {
-              "compile": true,
-              "runtimeEntry": false
-            }
-          },
->>>>>>> origin/main
           "eve:defaults:tools/task_cancel.rs": {
             "backing": {
               "kind": "programmatic",
