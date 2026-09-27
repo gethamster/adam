@@ -13,7 +13,9 @@ use crate::use_agent::{UseAgentOptions, use_agent};
 const AGENT_NAME: &str = "adam-agent";
 
 #[component]
-pub fn AgentChat() -> impl IntoView {
+pub fn AgentChat(
+    #[prop(default = UseAgentOptions::default())] options: UseAgentOptions,
+) -> impl IntoView {
     let initial_session_id = initial_session_id_from_location();
     let options = UseAgentOptions {
         initial_session: initial_session_id.clone().map(|session_id| {
@@ -22,7 +24,7 @@ pub fn AgentChat() -> impl IntoView {
                 stream_index: 0,
             }
         }),
-        ..UseAgentOptions::default()
+        ..options
     };
 
     let helpers = match use_agent(options) {

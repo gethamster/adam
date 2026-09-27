@@ -86,3 +86,51 @@ The PUT body contains `tenant_id`, `project_id`, `thread_id`, `brief_id`,
 require an existing Brief ID; this endpoint does not create a Brief narrative.
 The repo must be an absolute local path registered to the project and mounted in
 the Horde controller; external Git URLs are not valid `repo` values here.
+
+## Google browser sign-in
+
+The deployable `examples/branch-agent` host supports Google sign-in for explicitly
+invited subjects. Enable it with `ADAM_BROWSER_PUBLIC_ORIGIN` on both the
+conversation host and Runs. Set `ADAM_BROWSER_GOOGLE_CLIENT_ID` and
+`ADAM_BROWSER_GOOGLE_CLIENT_SECRET` only on Runs. The origin must be an exact
+HTTPS origin without a trailing slash, such as `https://adam.example.com`.
+Register exactly `<origin>/auth/callback` as the Google web client's redirect URI.
+All three Runs settings must be present together; otherwise leave all three unset.
+
+Use `https://accounts.google.com` as the OIDC issuer,
+`https://www.googleapis.com/oauth2/v3/certs` as JWKS, and the Google client ID as
+the OIDC audience in both processes. Grants use Google's stable `sub`, never an
+email suffix. A valid Google identity with no explicit project grant is denied.
+Configuration changes, including invitation revocation, take effect after restart.
+
+`GET /auth/login` starts a browser-bound, ten-minute authorization-code flow with
+PKCE and a nonce. Runs exchanges the code and verifies the returned identity.
+It stores an opaque application session for at most one hour or the ID token's
+remaining lifetime, whichever is shorter. State and session credentials are
+stored as hashes; the code verifier is held only until the callback. Google
+tokens are not persisted or sent to the model. Login admission is bounded to
+60 attempts per minute per Runs process.
+
+Cookies are host-only, Secure, HttpOnly, and SameSite=Lax. `GET /auth/session`
+returns the invited subject and a session-bound CSRF token with `Cache-Control:
+no-store`. A browser client must send that token in `X-Adam-CSRF` and the exact
+origin on every Eve write and `POST /auth/logout`. Logout deletes the server
+session and clears its cookie. Eve reads authenticate the cookie, and reject a
+supplied foreign origin. Eve streams use HTTP/NDJSON; this is not a WebSocket
+login policy. A stream already opened is not terminated when a session expires.
+
+The conversation host calls only fixed `/internal/browser/*` endpoints over its
+local Runs connection with `ADAM_RUNS_AGENT_TOKEN`. These routes must remain
+private. Existing OIDC bearer access remains available and does not acquire
+cookie authority. Cookie and bearer callers resolve to the same issuer/subject
+identity. Branch-agent enables immutable conversation ownership checks, so a
+session ID alone does not permit another invited user to read or control it.
+Older conversations without owner metadata are denied when this policy is enabled.
+The general Eve framework leaves this opt-in policy disabled by default; other
+applications must explicitly call `.enforce_session_ownership(true)`.
+
+Browser sign-in currently protects the conversation API. Runs' public product
+API still uses bearer grants, and arbitrary previews still need their own
+authenticated gateway. Test with a mock provider before deployment, then prove
+invited access, uninvited denial, cross-project denial, logout, and expiry against
+the configured public hostname. Passing unit tests is not a live login canary.

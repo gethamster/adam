@@ -7,7 +7,9 @@ publish = false
 [package.metadata.adam]
 
 [dependencies]
+http = "1"
 adam.workspace = true
+adam-web.workspace = true
 adam-runs.workspace = true
 reqwest.workspace = true
 url.workspace = true
@@ -20,3 +22,6 @@ tokio.workspace = true
 
 [build-dependencies]
 adam-build.workspace = true
+
+[dev-dependencies]
+axum = "0.8"

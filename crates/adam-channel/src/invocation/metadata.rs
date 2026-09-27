@@ -12,6 +12,8 @@ use crate::runtime::ExternalInvocation;
 pub const INVOCATION_TOKEN_ATTRIBUTE: &str = "$eve.invocation_token";
 /// Workflow attribute binding the invocation to its initiating principal.
 pub const INVOCATION_OWNER_ATTRIBUTE: &str = "$eve.invocation_owner";
+/// Immutable owner of an ordinary session, captured from route-authenticated identity.
+pub const SESSION_OWNER_ATTRIBUTE: &str = "$eve.session_owner";
 
 fn sha256_hex(input: &str) -> String {
     hex::encode(Sha256::digest(input.as_bytes()))
