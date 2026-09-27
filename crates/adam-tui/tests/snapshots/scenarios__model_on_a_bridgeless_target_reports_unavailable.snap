@@ -6,10 +6,10 @@ expression: screen.transcript_snapshot()
 
 │ /model openai/gpt-5
    ⎿  Couldn't read agent.rs: No such file or directory (os error 2).
-☰eve  v0.1.2
+☰eve  v<version>
 
 === final ===
 
 │ /model openai/gpt-5
    ⎿  Couldn't read agent.rs: No such file or directory (os error 2).
-☰eve  v0.1.2
+☰eve  v<version>
