@@ -42,6 +42,14 @@ The branch agent currently selects Anthropic's `claude-sonnet-5` and reads
 `ANTHROPIC_API_KEY`. Provider configuration is independent of local login;
 never include the provider key in an artifact manifest or tool output.
 
+Run submissions bind Horde's returned task ID to the idempotency key before
+looking for a branch head. Horde may allocate the integrated workspace after
+accepting the task. During that interval, the same submission returns HTTP 202
+with `state: "initializing"`, the task ID, and its branch ref. Retry the same
+key and unchanged body until the branch head exists; the response then becomes
+HTTP 200 with `state: "submitted"`. A lost bridge response uses Horde's durable
+request receipt on retry, so callers must not invent a new key.
+
 `get_run` exposes the Run branch, head and validated commit, exact preview commit
 and image digest, feedback staleness, and release association. A successful
 Release response records `built_commit_sha`, `validated_tree_sha`,

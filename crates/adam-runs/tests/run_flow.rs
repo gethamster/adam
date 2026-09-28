@@ -42,7 +42,7 @@ async fn event_cursor_is_stable_and_scoped_to_one_run() {
 
 #[tokio::test]
 async fn action_intent_is_durable_and_rejects_changed_replay() {
-    let (_dir, store, _scope) = fixture().await;
+    let (dir, store, _scope) = fixture().await;
     assert_eq!(
         store
             .begin_action_intent("tenant-a", "project-a", "intent-1", &"a".repeat(64))
@@ -61,8 +61,9 @@ async fn action_intent_is_durable_and_rejects_changed_replay() {
         )
         .await
         .unwrap();
+    let reopened = RunStore::open(dir.path().join("runs.db")).await.unwrap();
     assert_eq!(
-        store
+        reopened
             .begin_action_intent("tenant-a", "project-a", "intent-1", &"a".repeat(64))
             .await
             .unwrap()
@@ -71,7 +72,7 @@ async fn action_intent_is_durable_and_rejects_changed_replay() {
         Some("run-a")
     );
     assert!(matches!(
-        store
+        reopened
             .begin_action_intent("tenant-a", "project-a", "intent-1", &"b".repeat(64))
             .await,
         Err(RunError::Conflict)

@@ -650,7 +650,7 @@ async fn user_submission(
     Path(key): Path<String>,
     headers: HeaderMap,
     input: Result<Json<UserSubmission>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Json(input) = input.map_err(|_| ApiError::Run(RunError::Invalid("submission")))?;
     let principal = api
         .authorizer
@@ -668,7 +668,7 @@ async fn agent_submission(
     State(api): State<RunApi>,
     headers: HeaderMap,
     input: Result<Json<AgentSubmission>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let expected = api
         .agent_lookup_token
         .as_ref()
@@ -704,7 +704,7 @@ async fn submit_for_user(
     actor: &str,
     key: &str,
     input: UserSubmission,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     if !valid_intent_id(key)
         || !valid_intent_id(&input.tenant_id)
         || !valid_intent_id(&input.project_id)
@@ -740,9 +740,11 @@ async fn submit_for_user(
         source_finding_id: String::new(),
         policy_id: String::new(),
     };
-    let response = execute_submission(api, &request_id, &request_hash, submission).await?;
-    Ok(Json(
-        json!({"schema_version":1,"idempotency_key":key,"run":response.0}),
+    let (status, Json(response)) =
+        execute_submission(api, &request_id, &request_hash, submission).await?;
+    Ok((
+        status,
+        Json(json!({"schema_version":1,"idempotency_key":key,"run":response})),
     ))
 }
 
@@ -751,7 +753,7 @@ async fn action_intent(
     Path(intent_id): Path<String>,
     headers: HeaderMap,
     Json(input): Json<ActionIntentInput>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     if !valid_intent_id(&intent_id)
         || intent_id.starts_with("user:")
         || !valid_intent_id(&input.tenant_id)
@@ -802,7 +804,7 @@ async fn execute_submission(
     intent_id: &str,
     request_hash: &str,
     input: ActionIntentInput,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let horde = api.horde.as_ref().ok_or(ApiError::PromotionUnavailable)?;
     let state = api
         .store
@@ -826,41 +828,8 @@ async fn execute_submission(
                 .and_then(Value::as_str)
                 .ok_or(ApiError::Mismatch)?
                 .to_string();
-            let summary = horde.summary(&input.project_id, &id).await?;
-            let run = summary.get("run").ok_or(ApiError::Mismatch)?;
-            let matches = [
-                ("tenant_id", input.tenant_id.as_str()),
-                ("project_id", input.project_id.as_str()),
-                ("thread_id", input.thread_id.as_str()),
-                ("brief_id", input.brief_id.as_str()),
-                ("run_id", id.as_str()),
-            ]
-            .iter()
-            .all(|(field, expected)| run.get(*field).and_then(Value::as_str) == Some(*expected));
-            if !matches {
-                return Err(ApiError::Mismatch);
-            }
-            let branch_ref = run
-                .get("branch_ref")
-                .and_then(Value::as_str)
-                .ok_or(ApiError::Mismatch)?;
-            let commit_sha = run
-                .get("head_commit_sha")
-                .or_else(|| run.get("commit_sha"))
-                .and_then(Value::as_str)
-                .ok_or(ApiError::Mismatch)?;
-            api.store
-                .create(&CreateRun {
-                    tenant_id: input.tenant_id.clone(),
-                    project_id: input.project_id.clone(),
-                    run_id: id.clone(),
-                    thread_id: input.thread_id.clone(),
-                    brief_id: input.brief_id.clone(),
-                    branch_ref: branch_ref.to_string(),
-                    commit_sha: commit_sha.to_string(),
-                    idempotency_key: format!("intent:{intent_id}"),
-                })
-                .await?;
+            // Store the Horde task ID before asking for its lazily created branch.
+            // A lost response or a missing head must retry the same task.
             api.store
                 .complete_action_intent(
                     &input.tenant_id,
@@ -873,17 +842,75 @@ async fn execute_submission(
             id
         }
     };
-    let run = api
-        .store
-        .get(&RunScope {
+    let scope = RunScope {
+        tenant_id: input.tenant_id.clone(),
+        project_id: input.project_id.clone(),
+        run_id: run_id.clone(),
+    };
+    match api.store.get(&scope).await {
+        Ok(run) => {
+            return Ok((
+                StatusCode::OK,
+                Json(
+                    json!({"intent_id":intent_id,"run_id":run_id,"thread_id":run.thread_id,
+                    "brief_id":run.brief_id,"branch_ref":run.branch_ref,"state":"submitted"}),
+                ),
+            ));
+        }
+        Err(RunError::NotFound) => {}
+        Err(error) => return Err(ApiError::Run(error)),
+    }
+    let summary = horde.summary(&input.project_id, &run_id).await?;
+    let run = summary.get("run").ok_or(ApiError::Mismatch)?;
+    let matches = [
+        ("tenant_id", input.tenant_id.as_str()),
+        ("project_id", input.project_id.as_str()),
+        ("thread_id", input.thread_id.as_str()),
+        ("brief_id", input.brief_id.as_str()),
+        ("run_id", run_id.as_str()),
+    ]
+    .iter()
+    .all(|(field, expected)| run.get(*field).and_then(Value::as_str) == Some(*expected));
+    if !matches {
+        return Err(ApiError::Mismatch);
+    }
+    let branch_ref = run
+        .get("branch_ref")
+        .and_then(Value::as_str)
+        .ok_or(ApiError::Mismatch)?;
+    let commit_sha = run
+        .get("head_commit_sha")
+        .and_then(Value::as_str)
+        .or_else(|| run.get("commit_sha").and_then(Value::as_str));
+    let Some(commit_sha) = commit_sha else {
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(
+                json!({"intent_id":intent_id,"run_id":run_id,"thread_id":input.thread_id,
+                "brief_id":input.brief_id,"branch_ref":branch_ref,"state":"initializing",
+                "task_status":summary.get("status")}),
+            ),
+        ));
+    };
+    api.store
+        .create(&CreateRun {
             tenant_id: input.tenant_id,
             project_id: input.project_id,
             run_id: run_id.clone(),
+            thread_id: input.thread_id,
+            brief_id: input.brief_id,
+            branch_ref: branch_ref.to_string(),
+            commit_sha: commit_sha.to_string(),
+            idempotency_key: format!("intent:{intent_id}"),
         })
         .await?;
-    Ok(Json(
-        json!({"intent_id":intent_id,"run_id":run_id,"thread_id":run.thread_id,
-        "brief_id":run.brief_id,"branch_ref":run.branch_ref,"state":"submitted"}),
+    let run = api.store.get(&scope).await?;
+    Ok((
+        StatusCode::OK,
+        Json(
+            json!({"intent_id":intent_id,"run_id":run_id,"thread_id":run.thread_id,
+            "brief_id":run.brief_id,"branch_ref":run.branch_ref,"state":"submitted"}),
+        ),
     ))
 }
 
