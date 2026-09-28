@@ -63,7 +63,7 @@ pub struct PendingEditableSelect {
 }
 
 /// A pending [`SetupFlowRenderer::read_text`] question, without its answer channel.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct PendingText {
     /// The question.
     pub message: String,
@@ -75,7 +75,35 @@ pub struct PendingText {
     pub mask: bool,
     /// Outcome lines from earlier laps.
     pub notices: Vec<SelectNotice>,
+    /// Checks the typed value on Enter.
+    pub validate: Option<crate::setup_flow::TextValidate>,
 }
+
+impl std::fmt::Debug for PendingText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingText")
+            .field("message", &self.message)
+            .field("placeholder", &self.placeholder)
+            .field("default_value", &self.default_value)
+            .field("mask", &self.mask)
+            .field("notices", &self.notices)
+            .field("validate", &self.validate.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for PendingText {
+    fn eq(&self, other: &Self) -> bool {
+        self.message == other.message
+            && self.placeholder == other.placeholder
+            && self.default_value == other.default_value
+            && self.mask == other.mask
+            && self.notices == other.notices
+            && self.validate.is_some() == other.validate.is_some()
+    }
+}
+
+impl Eq for PendingText {}
 
 /// A pending [`SetupFlowRenderer::read_acknowledge`] question, without its answer channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +210,10 @@ pub trait FlowSink: Send + Sync {
     fn changed(&self);
     /// Commits one toned line to the transcript (eve's `#pushBlock({ kind: "flow" })`).
     fn commit(&self, tone: LineTone, text: &str);
+    /// Toggles whether an inherited subprocess owns the terminal (eve's `withInheritedStdio`):
+    /// while `true` the renderer suspends its own repaints; going back to `false` repaints once,
+    /// discarding whatever the subprocess wrote directly to the screen.
+    fn set_inherited(&self, inherited: bool);
 }
 
 /// The TUI's implementation of [`SetupFlowRenderer`] (eve's `TuiPrompterRenderer`/
@@ -736,6 +768,7 @@ impl SetupFlowRenderer for TuiPrompter {
         default_value: Option<String>,
         mask: bool,
         notices: Vec<SelectNotice>,
+        validate: Option<crate::setup_flow::TextValidate>,
     ) -> FlowFuture<'a, Option<String>> {
         Box::pin(async move {
             let (respond, answer) = oneshot::channel();
@@ -745,6 +778,7 @@ impl SetupFlowRenderer for TuiPrompter {
                 default_value,
                 mask,
                 notices,
+                validate,
             };
             self.park(Open::Text { pending, respond });
             answer.await.unwrap_or(None)
@@ -905,6 +939,21 @@ impl SetupFlowRenderer for TuiPrompter {
             // Dropping the future disposes the trap (eve's `interrupt.dispose()`).
             let _release = ReleaseTrap(&self.state);
             answer.await.unwrap_or(SetupFlowInterrupt::Escape)
+        })
+    }
+
+    fn with_inherited_stdio<'a>(
+        &'a self,
+        task: Box<dyn FnOnce() -> FlowFuture<'a, ()> + Send + 'a>,
+    ) -> FlowFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(sink) = self.sink() {
+                sink.set_inherited(true);
+            }
+            task().await;
+            if let Some(sink) = self.sink() {
+                sink.set_inherited(false);
+            }
         })
     }
 }
@@ -1077,7 +1126,7 @@ mod tests {
     async fn a_text_question_round_trips_through_its_own_answer() {
         let prompter = TuiPrompter::new();
         let (result, ()) = tokio::join!(
-            prompter.read_text("API key".to_string(), None, None, true, Vec::new()),
+            prompter.read_text("API key".to_string(), None, None, true, Vec::new(), None),
             async {
                 tokio::task::yield_now().await;
                 assert_eq!(
@@ -1088,6 +1137,7 @@ mod tests {
                         default_value: None,
                         mask: true,
                         notices: Vec::new(),
+                        validate: None,
                     })
                 );
                 assert!(prompter.answer_text(Some("secret".to_string())));
@@ -1100,7 +1150,7 @@ mod tests {
     async fn a_cancelled_text_question_answers_none() {
         let prompter = TuiPrompter::new();
         let (result, ()) = tokio::join!(
-            prompter.read_text("Name".to_string(), None, None, false, Vec::new()),
+            prompter.read_text("Name".to_string(), None, None, false, Vec::new(), None),
             async {
                 tokio::task::yield_now().await;
                 assert!(prompter.answer_text(None));

@@ -25,17 +25,24 @@ use adam_channel::adapter::{AdapterBehavior, ChannelAdapter};
 use adam_channel::adapter_context::AdapterContext;
 use adam_channel::{BoxError, BoxFuture};
 use adam_context::keys::{
-    AUTH_KEY, CONTINUATION_HOOK_TOKENS_KEY, SESSION_ID_KEY, SESSION_TRACE_SEED_KEY,
+    AUTH_KEY, CONTINUATION_HOOK_TOKENS_KEY, SESSION_ID_KEY, SESSION_KEY, SESSION_TRACE_SEED_KEY,
+    Session,
 };
+use adam_definitions::hook::{HookDefinition, HookEventKey, HookHandler};
+use adam_definitions::source_ref::ModuleSourceRef;
 use adam_protocol::{
     ApprovalCandidateData, ApprovalCandidateOutcome, ApprovalSettledData, ApprovalSettledOutcome,
     AuthorizationCompletedData, AuthorizationOutcome, AuthorizationRequiredData,
-    ConnectionAuthorizationChallenge, JsonValue, SubagentAuthorizationEventHookPayload,
+    ConnectionAuthorizationChallenge, JsonValue, SessionAuth, SessionTurn,
+    SubagentAuthorizationEventHookPayload,
 };
-use adam_runtime::runtime_context_keys::CHANNEL_KEY;
+use adam_runtime::hook_registry::{RuntimeHookRegistry, create_runtime_hook_registry};
+use adam_runtime::runtime_context_keys::{CHANNEL_KEY, CompiledBundle};
+use adam_runtime::types::ResolvedHookDefinition;
 use adam_session::durable_session_store::create_durable_session_state;
 use adam_workflow::{MemoryStore, WorldStore};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 /// eve's caching adapter: its `input.requested` handler appends to `pendingRequests`.
 struct Caching;
@@ -560,4 +567,158 @@ async fn preserves_required_completed_events_as_standalone_parent_turns() {
             "session.waiting",
         ]
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// eve: "dispatches the parent input hook once after %s channel delivery" (proxied delivery)
+// ---------------------------------------------------------------------------------------------
+
+/// eve's `input-hook-parity` adapter: its `input.requested` handler records that the channel ran,
+/// so the test can assert it runs before the authored hook registry.
+struct InputHookParity {
+    order: Mutex<Vec<&'static str>>,
+}
+
+impl AdapterBehavior for InputHookParity {
+    fn event_types(&self) -> Vec<&'static str> {
+        vec!["input.requested"]
+    }
+    fn on_event<'a>(
+        &'a self,
+        _event: &'a StreamEventBody,
+        _ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.order.lock().push("channel");
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The shared bundle with its hook registry replaced (eve's `createRuntimeHookRegistry`).
+async fn bundle_with_hook_registry(registry: RuntimeHookRegistry) -> CompiledBundle {
+    let base = crate::test_support::bundle_with(None, None, Default::default()).await;
+    let root = &base.node;
+    let node = adam_runtime::graph::ResolvedRuntimeAgentNode {
+        agent: root.agent.clone(),
+        channels: root.channels.clone(),
+        hook_registry: registry,
+        node_id: root.node_id.clone(),
+        sandbox_registry: parking_lot::RwLock::new(root.sandbox_registry.read().clone()),
+        source_id: root.source_id.clone(),
+        subagent_registry: root.subagent_registry.clone(),
+        tool_registry: root.tool_registry.clone(),
+        turn_agent: parking_lot::RwLock::new(root.turn_agent.read().clone()),
+    };
+    Arc::new(
+        adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle {
+            adapter_registry: base.adapter_registry.clone(),
+            compiled_artifacts_source: base.compiled_artifacts_source.clone(),
+            graph: base.graph.clone(),
+            module_map: base.module_map.clone(),
+            node_id: base.node_id.clone(),
+            node: Arc::new(node),
+        },
+    )
+}
+
+/// The hook subscriber for "dispatches the parent input hook once after %s channel delivery":
+/// asserts the parent session identity and the re-emitted event's correlation fields, then
+/// records its own call onto the shared order log.
+fn input_hook_parity_hook(parity: Arc<InputHookParity>) -> HookHandler {
+    Arc::new(move |event, hook_ctx| {
+        let parity = parity.clone();
+        Box::pin(async move {
+            assert_eq!(hook_ctx.session.session().id, "parent-session");
+            match &event.body {
+                StreamEventBody::InputRequested(data) => {
+                    assert_eq!(data.sequence, 0);
+                    assert_eq!(data.step_index, 0);
+                    assert_eq!(data.turn_id, "child-turn");
+                    assert_eq!(data.requests.len(), 1);
+                    assert_eq!(data.requests[0].request_id, "req-1");
+                }
+                other => panic!("expected input.requested, got {other:?}"),
+            }
+            parity.order.lock().push("hook");
+            Ok(())
+        })
+    })
+}
+
+fn input_hook_parity_registry(parity: Arc<InputHookParity>) -> RuntimeHookRegistry {
+    let mut events: BTreeMap<HookEventKey, HookHandler> = BTreeMap::new();
+    events.insert(
+        HookEventKey::Event("input.requested"),
+        input_hook_parity_hook(parity),
+    );
+    create_runtime_hook_registry(&[ResolvedHookDefinition {
+        slug: "audit".into(),
+        definition: Arc::new(HookDefinition { events }),
+        source: ModuleSourceRef::new("hooks/audit.ts", "hooks/audit.ts"),
+    }])
+}
+
+/// eve's `buildSerializedContextForAdapter(adapter, { hookRegistry })`, hydrated with a virtual
+/// `SESSION_KEY` since `proxy_subagent_event` dispatches hooks without a provider scope of its
+/// own (unlike the real `turnStep` path, which runs the harness step inside one).
+async fn context_for_input_hook_parity(
+    parity: Arc<InputHookParity>,
+    registry: RuntimeHookRegistry,
+) -> ContextContainer {
+    let bundle = bundle_with_hook_registry(registry).await;
+    let mut ctx = ContextContainer::new();
+    ctx.set(&AUTH_KEY, None);
+    ctx.set(&BUNDLE_KEY, bundle);
+    ctx.set(
+        &CHANNEL_KEY,
+        ChannelAdapter {
+            kind: "input-hook-parity".into(),
+            state: None,
+            behavior: parity,
+            activity_presentation: None,
+        },
+    );
+    ctx.set(&CONTINUATION_TOKEN_KEY, "http:proxy-test".to_string());
+    ctx.set(&MODE_KEY, RunMode::Conversation);
+    ctx.set(&SESSION_ID_KEY, "parent-session".to_string());
+    ctx.set_virtual_context(
+        &SESSION_KEY,
+        Session {
+            auth: SessionAuth::default(),
+            parent: None,
+            session_id: "parent-session".into(),
+            turn: SessionTurn {
+                id: "child-turn".into(),
+                sequence: 0,
+            },
+        },
+    );
+    ctx
+}
+
+/// eve: "dispatches the parent input hook once after %s channel delivery" (proxied delivery
+/// through `runProxySubagentEventStep`). The direct half of this `it.each` is
+/// `dispatches_the_parent_input_hook_once_after_direct_channel_delivery` in
+/// `adam-session/tests/session_turn_step.rs` — both paths funnel through the same
+/// `create_session_event_sink`, so this asserts the guarantee holds for the proxied entry point.
+#[tokio::test]
+async fn dispatches_the_parent_input_hook_once_after_proxied_channel_delivery() {
+    let parity = Arc::new(InputHookParity {
+        order: Mutex::new(Vec::new()),
+    });
+    let container =
+        context_for_input_hook_parity(parity.clone(), input_hook_parity_registry(parity.clone()))
+            .await;
+    let store = Arc::new(MemoryStore::new());
+    proxy_subagent_event(
+        container,
+        &parent_state(),
+        RunWritable::new(store, "parent-session".into(), None),
+        &hook_payload(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .expect("proxied");
+    assert_eq!(*parity.order.lock(), vec!["channel", "hook"]);
 }

@@ -6,8 +6,8 @@ expression: screen.transcript_snapshot()
 
   Which environment should I deploy to?
 
-   › 1. Production ↵
-     2. Preview
+     Production
+     Preview
 
   Esc to dismiss
 

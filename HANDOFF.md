@@ -1,4 +1,4 @@
-# adam handoff — status as of 2026-09-23 (main at `634891f`, PR #109)
+# adam handoff — status as of 2026-09-27 (test-parity determinations finished, PR #204)
 
 `adam` is a Rust reimplementation of Vercel's `eve` agent framework (https://github.com/vercel/eve), built in this
 cargo workspace to the plan in `docs/PLAN.md`. Non-negotiable constraints from the project owner: **full feature
@@ -19,40 +19,88 @@ The eve reference checkout used for porting is a scratchpad clone, not part of t
 
 ## Where things stand
 
-- **CI is green on main with an empty known-failures list.** Every one of the 43 `e2e/fixtures/*` passes on the
-  SQLite world with the mock model; the only skipped evals are ones eve also skips in a mock world (`real-model`
-  tags, dev-only schedule dispatch, non-routable fixture endpoints). A full local sweep on 2026-09-23 was clean, and
-  Postgres parity was re-checked on agent-basic-runtime, fixture-tasks, agent-workflow-tools and
-  agent-background-tools. #105's squash message quoted a skip-CI marker, so no push workflow ran on `9c55a52`; #109
-  fixed that and is the next main run.
-- **Test parity:** each row records `matched` (ported) and `eve-only` cases; the job is finished when no case is
-  undecided. At the 2026-09-25 migration: 9000 of 9620 eve cases determined (93.6%): 7836 ported, 1164 eve-only,
-  620 undecided; 668 of 1058 files `complete`, 175 `adapted`. See `docs/TEST-PARITY.md` and `docs/TEST-PARITY-SUMMARY.md`.
+- **CI runs on the `adam-build-x64` runners with an empty known-failures list.** All 43 `e2e/fixtures/*` pass on
+  the SQLite world with the mock model; the only skipped evals are ones eve also skips in a mock world. Goldens and
+  snapshots no longer embed the adam version (#195), so a version bump doesn't break them.
+- **Test parity is decided.** Every row records `matched` (ported) and `eve-only` cases. With #204: **9650 of 9654
+  eve cases determined: 7997 ported, 1653 eve-only, 4 undecided**. 863 of 1058 files are `complete`, 194 `adapted`,
+  and 1 is still open (`eve/test/scenarios/eve-init.scenario.test.ts`, 4 cases). See `docs/TEST-PARITY.md`
+  ("Determinations") and the generated `docs/TEST-PARITY-SUMMARY.md`. Eve-only cases are listed by title with a
+  one-line reason; they grew from 1164 to 1653 in the final pass, so a spot-check audit is worth doing (Known gaps).
 - **A new user can go from nothing to a served agent**: `adam init` → `adam add` (tool, connection,
   instrumentation, Web Chat) → `adam build` → `adam start` → create a session and read the reply. This is the
   `#[ignore]`d `adam-cli/tests/new_user_smoke.rs`; run it with `ADAM_LOCAL_PATH` set.
 - **No release has been cut.** No `v*` tag exists, so `adam init` projects cannot yet resolve their default git-tag
   dependency (see "User-owned steps").
 
-## In flight (2026-09-23)
+## In flight
 
-Work is orchestrated as isolated-worktree agents, one PR each. At the time of writing:
+Nothing. Every determinations batch (#187–#189, #194, #200, #204) and the CI fixes (#195, #199) are merged. The
+horde fleet VMs are stopped (see "Running the work on horde").
 
-| PR | Branch | State |
-|---|---|---|
-| #106 | `claude/test-port-batch-d` | green; needs one more merge of `main` after #107 |
-| #108 | `claude/test-port-batch-c` | CI running; subagent invoke/terminate, write-file, trace retention, dev world server, workflow-runtime, file memory, source-change, ACP, compiler scenarios |
-
-To pick up an open PR: check it out, `git fetch origin main && git merge origin/main` (no rebase), keep both sides'
-per-file rows in `docs/TEST-PARITY.md`, run `cargo xtask ci lint` and the touched crates' tests, push, wait for
-`gh pr checks`, then squash-merge. Read each PR body's "not done" list and fold anything open into "Known gaps".
+To pick up an open PR later: check it out, `git fetch origin main && git merge origin/main` (no rebase), resolve
+`docs/TEST-PARITY.md` conflicts row by row (`tools/horde/resolve-parity-conflict.py` keeps the row with more
+determined cases), run `cargo xtask ci lint` and the touched crates' tests, push, wait for `gh pr checks`, then
+squash-merge.
 
 After a push to `main`, confirm the `parity-summary` workflow ran (`gh run list --workflow parity-summary.yml`); it
 can also be started by hand with `gh workflow run parity-summary.yml --ref main`.
 
+## Running the work on horde
+
+Bulk porting ran on [horde](https://horde.sh): a controller daemon on a laptop and remote workers on GCP, joined
+over Tailscale with mTLS. The scripts are in `tools/horde/`; none holds a secret.
+
+**Fleet (GCP project `horde-fleet`, gcloud account `andrew@tryhamster.com`; all three are stopped):**
+
+| Worker | Zone | Machine | horde concurrency | OS user |
+|---|---|---|---|---|
+| horde-w2 | us-central1-c | n2d-standard-96 | 32 | `horde` |
+| horde-w3 | us-central1-b | n2d-standard-96 | 32 | `horde` |
+| horde-ax-1 | us-central1-a | n2d-standard-48 | 16 | `andrew_tryhamster_com` (isolated data dir under `~/.local/share/horde/fleet-workers/`) |
+
+Start them with `gcloud compute instances start NAME --zone Z --project horde-fleet`. SSH is
+`gcloud compute ssh NAME --zone Z --project horde-fleet` (IAP). Each has `gh` authenticated for git
+(`tools/horde/set-worker-github-token.sh`), the unprivileged-userns sysctl codex's sandbox needs, and an hourly
+`/etc/cron.hourly/horde-prune-targets` (`tools/horde/prune-targets.sh`) that deletes idle `target/` dirs.
+**Keep that cron:** a full disk stops a worker's 24-hour certificate from renewing and the worker drops out
+(`expired`). Recover with `horde network invite HOST`, `sudo tailscale file get`, `chmod 600` the invite, move the old
+`fleet-worker*` files aside, `horde network join FILE --name <unique>`, then recreate the project on the worker.
+
+**Setting up another machine or account as controller:**
+
+1. Install horde (`curl -fsSL https://horde.sh/install -o i && bash i`), `horde start`, and clone this repo to
+   `~/code/adam-horde`. That checkout is what horde snapshots, so keep it on `main`. Create two more worktrees:
+   `git worktree add --detach ~/code/adam-horde-batch origin/main` and `~/code/adam-horde-merge`.
+2. `horde project create adam`, then add the repo, and `horde project configure adam --file tools/horde/adam.project.toml`.
+   That file sets claude as the planner, worker and reviewer, `timeout_seconds = 7200` and step budgets (planner
+   1800, worker 3600, reviewer 1800). **Apply it on every worker too.** A worker executes a task with its own copy
+   of the project settings, and the default 1800 s limit silently killed long tasks until each worker was
+   configured. Also raise `timeout_seconds` and the `[executors.*]` budgets in each host's
+   `~/.config/horde/config.toml`, then restart the daemons.
+3. Accounts: `horde account create` plus `credential-set` per provider, with the secret read from a hidden prompt
+   (`claude setup-token` for Claude, `codex login` for Codex). Grant them to the project. This run used only
+   subscription accounts (Claude `setup-token`, ChatGPT login). No Anthropic or OpenAI API key was configured, and
+   the Tuara API-key accounts were never used. To avoid overage billing, turn off "extra usage" for the Claude org on
+   claude.ai: two orgs hit their monthly spend limit mid-run.
+4. Workers: `horde network setup` on the controller, `horde network invite HOST` per worker (Taildrop), then on the
+   worker `horde network join`. Mirror the project on each worker with the controller's project id
+   (`horde call project_create '{"id":"<id>","slug":"adam","name":"adam"}'`), grant `local` and the controller
+   runtime, and apply `adam.project.toml`. `tools/horde/worker-startup.sh` is the GCE startup script: build tools,
+   tailscale, node plus codex, a `horde` user with rustup and claude.
+
+**Batching work:** submit one task per small group of eve files, at most 4 files or about 20 cases:
+`horde --project adam submit --on <runtime> --repo ~/code/adam-horde "<brief> Eve files: a, b."`. Tell each task to
+plan ONE sequential step, since parallel sub-steps block on write-claim reconciliation. Also tell it never to delete
+or weaken an existing test (one task did, and it was reverted). Then run
+`tools/horde/det-harvest.sh IDS_FILE claude/det-batch 15`. It applies each succeeded task's snapshot (three-way,
+with the base found across all branches) to a batch branch in the batch worktree, opens one PR per 15 tasks, and
+merges green PRs with `merge-loop.sh`. The CI queue (5 `adam-build-x64` runners, 9 jobs per PR) is the limit, so
+batch; don't open a PR per task.
+
 ## Done, by area
 
-PRs #1–#105, #107 and #109 are merged. Grouped by area (PR numbers in parentheses):
+PRs #1–#204 are merged or closed. Grouped by area (PR numbers in parentheses):
 
 | Area | What landed |
 |---|---|
@@ -293,19 +341,14 @@ callback-routing scenario (#100), and terminal-event instrumentation and step-mo
    (`channel/blooio`, 16 Chat SDK adapters, 7 extensions, 3 memory providers). The broker connection items were
    never run against live vendor MCP servers. pnpm build policy and install-rollback reporting have no cargo
    equivalent.
-5. **Test-parity backlog** (`docs/TEST-PARITY.md`). The largest pieces:
-    - `tool-loop.test.ts`: 218 of 221 titles covered (#115, `claude/task-delivery-policy`); the 3 left exercise AI SDK or JavaScript internals.
-    - `workflow-runtime.test.ts` (16, #79; #108 ports part of it).
-    - `cli/commands/init.integration` (32, mostly npm/pnpm/yarn specifics) and `cli/run` (21, mostly Vercel/OIDC).
-    - `execution/session/turn-step.test.ts`: 3 remaining `turnStep` cases. "keeps one task stream open while
-      hiding a scheduled fallback from delivery hooks", "projects inherited task tool activity while routing HITL
-      only to the parent callback" (needs a fetch seam for the activity sink and parent callback), and "prepares
-      the session trace boundary before instrumenting a first-turn delivery" (adam's turn step has no
-      `preparePreamble`/`instrumentChannelDelivery` calls).
-    - The package-level `eve/test` suite (#118 ported most of it): 20 files remain `missing`/`partial`, mostly
-      scenarios that need a real agent worker under `adam dev` (steering, turn-cancellation, workflow
-      generations, dynamic tools), packaged extension mounts (`mounted-extension-*`), or `cli.scenario`'s
-      real-build cases. `adam dev <url>` does not load the app's `.env*` files for the TUI.
+5. **Test-parity follow-ups.**
+    - `eve/test/scenarios/eve-init.scenario.test.ts`: 4 undecided cases, the only undecided cases left.
+    - Audit the eve-only decisions. The final pass added about 490; sample them and port any that adam can express.
+    - `adam-harness` `fails_a_zero_budget_session_instead_of_raising_a_continuation_that_cannot_grant_tokens`
+      carries eve's new title but still asserts eve's old task-mode error. Current eve expects a normal session to
+      finish with `{ done: true, output: "" }`.
+    - `crates/adam-tui/src/line_editor.rs` (786 lines) joined the file-length allowlist in #204. Split it by concern
+      and drop the entry, which is eve's `file-length` rule.
 6. **Task-delivery policy leftovers (`claude/task-delivery-policy`).** eve's `agent-task-wake-policy` fixture
     (an `auto` schedule whose results report as they arrive) has no adam port. `channel/schedule.test.ts` "uses the
     schedule default unless send supplies %s" is ported only at its run-context half; the dispatcher forwards the

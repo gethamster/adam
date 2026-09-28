@@ -588,9 +588,22 @@ async fn handle_workflow_tool_run_request(
             // A bare `ctx.ask()` hook (no request coordinates) is answered by resuming its own
             // reply hook directly rather than routing through a descendant session's inbox
             // (`session-workflow-tool-run.ts`'s `answerHook` branch of `runProxySubagentEventStep`).
+            // Only a `ctx.ask()` request (`createAnswerHookRoute`) carries question metadata; a
+            // bare `Input`/`InputBatch` reply hook does not.
             let answer_hook = message.request_coordinates.is_none().then(|| {
+                let question = match &message.request {
+                    WorkflowToolRequest::Ask { request } => (request.allow_freeform.is_some()
+                        || request.options.is_some())
+                    .then(|| adam_harness::proxy_input_requests::AnswerHookQuestion {
+                        allow_freeform: request.allow_freeform,
+                        dismissible: None,
+                        options: request.options.clone(),
+                    }),
+                    _ => None,
+                };
                 adam_harness::proxy_input_requests::AnswerHookRoute {
                     run_id: message.from.run_id.clone(),
+                    question,
                 }
             });
             let transition = children

@@ -4,6 +4,7 @@
 //! routes that will carry the answer back down are recorded. Downward: one deliver payload is
 //! split into the parent-local remainder and one bucket per descendant.
 
+use adam_channel::resolve_text::resolve_text_to_response_for;
 use adam_harness::proxy_input_requests::{
     AnswerHookRoute, ProxyInputRequest, ProxyInputRequestBatch, get_proxy_input_requests,
     to_proxy_input_request_entries,
@@ -13,7 +14,7 @@ use adam_harness::types::SessionStateMap;
 use adam_protocol::inbox::SessionInboxAddress;
 use adam_protocol::{
     DeliverPayload, InputRequestKind, InputResponse, JsonValue, StreamEventBody,
-    SubagentInputRequestHookPayload,
+    SubagentInputRequestHookPayload, UserContent,
 };
 use indexmap::IndexMap;
 
@@ -56,6 +57,8 @@ pub struct RoutedChildDelivery {
     pub child_continuation_token: String,
     pub child_session_inbox: Option<SessionInboxAddress>,
     pub child_response_url: Option<String>,
+    /// Answer-hook requests a steering message passed over; each hook resumes as `dismissed`.
+    pub dismissed_request_ids: Vec<String>,
     pub payload: Vec<InputResponse>,
     /// Parent-visible request IDs safe to retire once this bucket is forwarded.
     pub retire_request_ids: Vec<String>,
@@ -87,6 +90,7 @@ struct ChildResponseBucket {
     child_continuation_token: String,
     child_session_inbox: Option<SessionInboxAddress>,
     child_response_url: Option<String>,
+    dismissed_request_ids: Vec<String>,
     /// Parent-visible request IDs answered in this bucket.
     parent_request_ids: Vec<String>,
     responses: Vec<InputResponse>,
@@ -97,14 +101,24 @@ struct ChildResponseBucket {
 /// Splits a deliver payload into parent-local and proxied-child buckets.
 ///
 /// `allow_route` vetoes individual routes (the task tier refuses routes it does not own); a
-/// vetoed response falls back into the parent-local remainder.
+/// vetoed response falls back into the parent-local remainder. With `resolve_message`, a
+/// plain-text message is also resolved against pending `ctx.ask()` questions: when exactly one
+/// question is pending, a matching option or permitted free text answers it and consumes the
+/// message; otherwise the message dismisses every `dismissible` question and stays with the
+/// parent.
 pub fn route_deliver_payload(
     payload: &DeliverPayload,
     state: Option<&SessionStateMap>,
     allow_route: Option<&dyn Fn(&str, &ProxyInputRequest) -> bool>,
+    resolve_message: bool,
 ) -> RoutedDeliverPayload {
     let entries = get_proxy_input_requests(state);
-    let input_responses = payload.input_responses.clone().unwrap_or_default();
+    let routable = |request_id: &str, route: &ProxyInputRequest| {
+        allow_route.is_none_or(|allow_route| allow_route(request_id, route))
+    };
+    let message = resolve_message_against_questions(resolve_message, &entries, payload, routable);
+    let mut input_responses = payload.input_responses.clone().unwrap_or_default();
+    input_responses.extend(message.responses);
 
     let mut responses_by_child: IndexMap<String, ChildResponseBucket> = IndexMap::new();
     let mut unrouted_responses: Vec<InputResponse> = Vec::new();
@@ -128,18 +142,7 @@ pub fn route_deliver_payload(
             parent_action = Some(RoutedParentAction::CancelTurn);
         }
 
-        let bucket_key = [
-            route.child_continuation_token.as_str(),
-            route
-                .child_session_inbox
-                .as_ref()
-                .map(|inbox| inbox.session_id.as_str())
-                .unwrap_or(""),
-            route.child_response_url.as_deref().unwrap_or("local"),
-            route.task_id.as_deref().unwrap_or(""),
-        ]
-        .join("\0");
-
+        let bucket_key = bucket_key_for(route);
         let child_response = to_child_input_response(&response, route);
         match responses_by_child.get_mut(&bucket_key) {
             Some(existing) => {
@@ -157,6 +160,7 @@ pub fn route_deliver_payload(
                         child_continuation_token: route.child_continuation_token.clone(),
                         child_session_inbox: route.child_session_inbox.clone(),
                         child_response_url: route.child_response_url.clone(),
+                        dismissed_request_ids: Vec::new(),
                         parent_request_ids: vec![response.request_id.clone()],
                         responses: vec![child_response],
                         routes: vec![route.clone()],
@@ -167,11 +171,36 @@ pub fn route_deliver_payload(
         }
     }
 
+    for request_id in &message.dismissed_request_ids {
+        let Some(route) = entries.get(request_id) else {
+            continue;
+        };
+        let bucket = responses_by_child
+            .entry(bucket_key_for(route))
+            .or_insert_with(|| ChildResponseBucket {
+                answer_hook: route.answer_hook.clone(),
+                child_continuation_token: route.child_continuation_token.clone(),
+                child_session_inbox: route.child_session_inbox.clone(),
+                child_response_url: route.child_response_url.clone(),
+                dismissed_request_ids: Vec::new(),
+                parent_request_ids: Vec::new(),
+                responses: Vec::new(),
+                routes: Vec::new(),
+                task_id: route.task_id.clone(),
+            });
+        bucket.dismissed_request_ids.push(request_id.clone());
+    }
+
     let for_children = responses_by_child
         .into_values()
         .map(|bucket| {
             let response_ids: Vec<String> = bucket.parent_request_ids.clone();
             let mut retire_request_ids: Vec<String> = response_ids.clone();
+            for request_id in &bucket.dismissed_request_ids {
+                if !retire_request_ids.contains(request_id) {
+                    retire_request_ids.push(request_id.clone());
+                }
+            }
 
             // A fully-answered approval batch retires its sibling requests too, so a late
             // free-form answer cannot route through a stale sibling entry after the batch
@@ -198,6 +227,7 @@ pub fn route_deliver_payload(
                 child_continuation_token: bucket.child_continuation_token,
                 child_session_inbox: bucket.child_session_inbox,
                 child_response_url: bucket.child_response_url,
+                dismissed_request_ids: bucket.dismissed_request_ids,
                 payload: bucket.responses,
                 retire_request_ids,
                 task_id: bucket.task_id,
@@ -206,11 +236,15 @@ pub fn route_deliver_payload(
         .collect();
 
     // Preserve every non-`inputResponses` field on the original payload and restore un-routed
-    // responses. `None` when the resulting payload has no actionable signal.
+    // responses. `None` when the resulting payload has no actionable signal. A message resolved
+    // against a pending question is consumed and does not also reach the parent as plain text.
     let mut remainder = DeliverPayload {
         input_responses: None,
         ..payload.clone()
     };
+    if message.consumed {
+        remainder.message = None;
+    }
     if !unrouted_responses.is_empty() {
         remainder.input_responses = Some(unrouted_responses);
     }
@@ -220,6 +254,108 @@ pub fn route_deliver_payload(
         for_children,
         for_self,
         parent_action,
+    }
+}
+
+fn bucket_key_for(route: &ProxyInputRequest) -> String {
+    [
+        route.child_continuation_token.as_str(),
+        route
+            .child_session_inbox
+            .as_ref()
+            .map(|inbox| inbox.session_id.as_str())
+            .unwrap_or(""),
+        route.child_response_url.as_deref().unwrap_or("local"),
+        route.task_id.as_deref().unwrap_or(""),
+    ]
+    .join("\0")
+}
+
+/// Outcome of resolving a plain-text message against pending `ctx.ask()` questions
+/// (`resolveMessageAgainstQuestions`).
+struct ResolvedMessage {
+    /// Whether the message answered a question and must not also reach the parent as text.
+    consumed: bool,
+    /// Dismissible questions a non-matching message passed over.
+    dismissed_request_ids: Vec<String>,
+    responses: Vec<InputResponse>,
+}
+
+/// Task and subagent questions carry no answer-hook metadata, so plain text cannot resolve them,
+/// but they still make the message ambiguous: resolution requires exactly one pending
+/// question-kind route overall, not just one carrying question metadata.
+fn resolve_message_against_questions(
+    enabled: bool,
+    entries: &IndexMap<String, ProxyInputRequest>,
+    payload: &DeliverPayload,
+    routable: impl Fn(&str, &ProxyInputRequest) -> bool,
+) -> ResolvedMessage {
+    let none = ResolvedMessage {
+        consumed: false,
+        dismissed_request_ids: Vec::new(),
+        responses: Vec::new(),
+    };
+    if !enabled
+        || payload
+            .input_responses
+            .as_ref()
+            .is_some_and(|r| !r.is_empty())
+    {
+        return none;
+    }
+    let Some(UserContent::Text(message_text)) = &payload.message else {
+        return none;
+    };
+    let pending: Vec<(&String, &ProxyInputRequest)> = entries
+        .iter()
+        .filter(|(request_id, route)| {
+            route.kind == InputRequestKind::Question && routable(request_id, route)
+        })
+        .collect();
+    let questions: Vec<(
+        &String,
+        &adam_harness::proxy_input_requests::AnswerHookQuestion,
+    )> = pending
+        .iter()
+        .filter_map(|(request_id, route)| {
+            route
+                .answer_hook
+                .as_ref()
+                .and_then(|hook| hook.question.as_ref())
+                .or(route.question.as_ref())
+                .map(|question| (*request_id, question))
+        })
+        .collect();
+    if questions.is_empty() {
+        return none;
+    }
+    let answer = if pending.len() == 1 {
+        questions.first().and_then(|(request_id, question)| {
+            resolve_text_to_response_for(
+                message_text,
+                request_id,
+                question.allow_freeform,
+                question.options.as_deref(),
+            )
+        })
+    } else {
+        None
+    };
+    if let Some(answer) = answer {
+        return ResolvedMessage {
+            consumed: true,
+            dismissed_request_ids: Vec::new(),
+            responses: vec![answer],
+        };
+    }
+    ResolvedMessage {
+        consumed: false,
+        dismissed_request_ids: questions
+            .iter()
+            .filter(|(_, question)| question.dismissible == Some(true))
+            .map(|(request_id, _)| (*request_id).clone())
+            .collect(),
+        responses: Vec::new(),
     }
 }
 
@@ -310,7 +446,7 @@ mod tests {
     #[test]
     fn returns_the_payload_unchanged_when_no_route_matches() {
         let delivery = payload(vec![response("req-1")]);
-        let routed = route_deliver_payload(&delivery, None, None);
+        let routed = route_deliver_payload(&delivery, None, None, false);
         assert!(routed.for_children.is_empty());
         assert_eq!(routed.for_self, Some(delivery));
         assert_eq!(routed.parent_action, None);
@@ -321,7 +457,8 @@ mod tests {
         let state = state(json!({
             "req-1": {"childContinuationToken": "child-a", "kind": "question"},
         }));
-        let routed = route_deliver_payload(&payload(vec![response("req-1")]), Some(&state), None);
+        let routed =
+            route_deliver_payload(&payload(vec![response("req-1")]), Some(&state), None, false);
         assert_eq!(routed.for_self, None);
         assert_eq!(routed.for_children.len(), 1);
         let bucket = &routed.for_children[0];
@@ -346,6 +483,7 @@ mod tests {
             ]),
             Some(&state),
             None,
+            false,
         );
         assert_eq!(routed.for_children.len(), 2);
         assert_eq!(routed.for_children[0].child_continuation_token, "child-a");
@@ -367,7 +505,7 @@ mod tests {
             message: Some(adam_protocol::UserContent::Text("hello".into())),
             ..Default::default()
         };
-        let routed = route_deliver_payload(&delivery, Some(&state), None);
+        let routed = route_deliver_payload(&delivery, Some(&state), None, false);
         let remainder = routed.for_self.expect("remainder");
         assert_eq!(remainder.input_responses, None);
         assert_eq!(
@@ -386,8 +524,12 @@ mod tests {
                 "taskId": "task-1",
             },
         }));
-        let routed =
-            route_deliver_payload(&payload(vec![response("task-1:req-1")]), Some(&state), None);
+        let routed = route_deliver_payload(
+            &payload(vec![response("task-1:req-1")]),
+            Some(&state),
+            None,
+            false,
+        );
         let bucket = &routed.for_children[0];
         assert_eq!(bucket.payload, vec![response("req-1")]);
         assert_eq!(bucket.task_id.as_deref(), Some("task-1"));
@@ -407,6 +549,7 @@ mod tests {
             }]),
             Some(&state),
             None,
+            false,
         );
         assert_eq!(routed.parent_action, Some(RoutedParentAction::CancelTurn));
     }
@@ -433,6 +576,7 @@ mod tests {
             &payload(vec![response("approval-1"), response("approval-2")]),
             Some(&state),
             None,
+            false,
         );
         let mut retired = routed.for_children[0].retire_request_ids.clone();
         retired.sort();
@@ -460,8 +604,12 @@ mod tests {
                 "kind": "tool-approval",
             },
         }));
-        let routed =
-            route_deliver_payload(&payload(vec![response("approval-1")]), Some(&state), None);
+        let routed = route_deliver_payload(
+            &payload(vec![response("approval-1")]),
+            Some(&state),
+            None,
+            false,
+        );
         assert_eq!(
             routed.for_children[0].retire_request_ids,
             vec!["approval-1".to_string()]
@@ -474,8 +622,12 @@ mod tests {
             "req-1": {"childContinuationToken": "child-a", "kind": "question"},
         }));
         let veto = |_: &str, _: &ProxyInputRequest| false;
-        let routed =
-            route_deliver_payload(&payload(vec![response("req-1")]), Some(&state), Some(&veto));
+        let routed = route_deliver_payload(
+            &payload(vec![response("req-1")]),
+            Some(&state),
+            Some(&veto),
+            false,
+        );
         assert!(routed.for_children.is_empty());
         assert_eq!(routed.for_self, Some(payload(vec![response("req-1")])));
     }
@@ -500,6 +652,7 @@ mod tests {
             &payload(vec![response("task-1:req-1"), response("task-2:req-1")]),
             Some(&state),
             None,
+            false,
         );
         assert_eq!(routed.for_children.len(), 2);
         assert_eq!(routed.for_children[0].task_id.as_deref(), Some("task-1"));
@@ -536,6 +689,7 @@ mod tests {
             ]),
             Some(&state),
             None,
+            false,
         );
         assert_eq!(routed.for_children.len(), 2);
         let [child_a, child_b] = [&routed.for_children[0], &routed.for_children[1]];
@@ -573,6 +727,7 @@ mod tests {
             ]),
             Some(&state),
             None,
+            false,
         );
         assert_eq!(routed.for_children.len(), 2);
         let child = |token: &str| {
@@ -602,7 +757,7 @@ mod tests {
         let delivery: DeliverPayload =
             serde_json::from_value(json!({ "message": "hello", "customField": { "foo": 1 } }))
                 .expect("payload");
-        let routed = route_deliver_payload(&delivery, None, None);
+        let routed = route_deliver_payload(&delivery, None, None, false);
         assert!(routed.for_children.is_empty());
         assert_eq!(
             serde_json::to_value(routed.for_self).unwrap(),
@@ -620,6 +775,7 @@ mod tests {
             &payload(vec![answer("req-a", Some("approve"), None)]),
             Some(&state),
             None,
+            false,
         );
         assert_eq!(routed.for_children.len(), 1);
         assert_eq!(routed.for_self, None);
@@ -649,6 +805,7 @@ mod tests {
             ]),
             Some(&state),
             None,
+            false,
         );
         assert_eq!(
             routed.for_children,
@@ -657,6 +814,7 @@ mod tests {
                 child_continuation_token: "child-a".into(),
                 child_session_inbox: None,
                 child_response_url: None,
+                dismissed_request_ids: Vec::new(),
                 payload: vec![
                     answer("req-a", Some("approve"), None),
                     answer("req-b", None, Some("west")),
@@ -688,6 +846,7 @@ mod tests {
             &payload(vec![answer("task-1:req-shared", Some("approve"), None)]),
             Some(&state),
             None,
+            false,
         );
         assert_eq!(
             routed.for_children,
@@ -696,6 +855,7 @@ mod tests {
                 child_continuation_token: "child-a".into(),
                 child_session_inbox: None,
                 child_response_url: None,
+                dismissed_request_ids: Vec::new(),
                 payload: vec![answer("req-shared", Some("approve"), None)],
                 retire_request_ids: vec!["task-1:req-shared".into()],
                 task_id: Some("task-1".into()),
@@ -713,6 +873,7 @@ mod tests {
             &payload(vec![answer("req-limit", Some("stop"), None)]),
             Some(&state),
             None,
+            false,
         );
         assert_eq!(
             routed.for_children,
@@ -721,6 +882,7 @@ mod tests {
                 child_continuation_token: "child-a".into(),
                 child_session_inbox: None,
                 child_response_url: None,
+                dismissed_request_ids: Vec::new(),
                 payload: vec![answer("req-limit", Some("stop"), None)],
                 retire_request_ids: vec!["req-limit".into()],
                 task_id: None,

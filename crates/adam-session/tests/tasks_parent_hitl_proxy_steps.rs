@@ -366,6 +366,7 @@ mod terminal_task_views {
                     child_request_id: None,
                     child_response_url: None,
                     kind: InputRequestKind::Question,
+                    question: None,
                     task_id: Some("task-1".to_string()),
                 },
             )],

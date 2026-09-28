@@ -476,6 +476,8 @@ mod tests {
             activity_pulse: "▪",
             render_markdown: None,
             previous: None,
+            setup_flow_open: false,
+            transient_panel_open: false,
         }
     }
 

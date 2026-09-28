@@ -2,7 +2,7 @@
 
 use adam_protocol::inbox::SessionInboxAddress;
 use adam_protocol::network_address::is_loopback_hostname;
-use adam_protocol::{InputRequestKind, JsonValue, SubagentInputRequestHookPayload};
+use adam_protocol::{InputOption, InputRequestKind, JsonValue, SubagentInputRequestHookPayload};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,21 @@ pub const PROXY_INPUT_REQUESTS_KEY: &str = "eve.runtime.proxyInputRequests";
 #[serde(rename_all = "camelCase")]
 pub struct AnswerHookRoute {
     pub run_id: String,
+    /// Present for a `ctx.ask()` question: what a plain-text message may answer or dismiss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<AnswerHookQuestion>,
+}
+
+/// The parts of a `ctx.ask()` request a plain-text message is resolved against.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerHookQuestion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_freeform: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<InputOption>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +57,9 @@ pub struct ProxyInputRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_response_url: Option<String>,
     pub kind: InputRequestKind,
+    /// Question metadata lets the human-facing parent resolve plain text before proxying by ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<AnswerHookQuestion>,
     /// Present when the route is authorized by a parent-owned durable task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
@@ -200,6 +218,13 @@ pub fn to_proxy_input_request_entries(
                 .as_ref()
                 .filter(|inbox| inbox.session_id == payload.child_session_id)
                 .cloned();
+            let question = (request.kind == InputRequestKind::Question
+                && (request.allow_freeform.is_some() || request.options.is_some()))
+            .then(|| AnswerHookQuestion {
+                allow_freeform: request.allow_freeform,
+                dismissible: None,
+                options: request.options.clone(),
+            });
             (
                 request.request_id.clone(),
                 ProxyInputRequest {
@@ -210,6 +235,7 @@ pub fn to_proxy_input_request_entries(
                     child_request_id: None,
                     child_response_url: None,
                     kind: request.kind,
+                    question,
                     task_id: task_id.map(str::to_string),
                 },
             )
@@ -270,6 +296,10 @@ fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<Prox
         None => None,
         Some(value) => Some(parse_answer_hook_route(value)?),
     };
+    let question = match object.get("question") {
+        None => None,
+        Some(value) => Some(parse_answer_hook_question(value)?),
+    };
     let child_session_inbox = match object.get("childSessionInbox") {
         None | Some(JsonValue::Null) => None,
         Some(value) => {
@@ -287,14 +317,47 @@ fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<Prox
         child_request_id,
         child_response_url,
         kind,
+        question,
         task_id,
     })
 }
 
 fn parse_answer_hook_route(value: &JsonValue) -> Option<AnswerHookRoute> {
-    let run_id = value.as_object()?.get("runId")?.as_str()?;
-    (!run_id.is_empty()).then(|| AnswerHookRoute {
+    let object = value.as_object()?;
+    let run_id = object.get("runId")?.as_str()?;
+    if run_id.is_empty() {
+        return None;
+    }
+    let question = match object.get("question") {
+        None => None,
+        Some(value) => Some(parse_answer_hook_question(value)?),
+    };
+    Some(AnswerHookRoute {
         run_id: run_id.to_string(),
+        question,
+    })
+}
+
+fn parse_answer_hook_question(value: &JsonValue) -> Option<AnswerHookQuestion> {
+    let object = value.as_object()?;
+    let allow_freeform = match object.get("allowFreeform") {
+        None => None,
+        Some(JsonValue::Bool(flag)) => Some(*flag),
+        _ => return None,
+    };
+    let dismissible = match object.get("dismissible") {
+        None => None,
+        Some(JsonValue::Bool(flag)) => Some(*flag),
+        _ => return None,
+    };
+    let options = match object.get("options") {
+        None => None,
+        Some(value) => Some(serde_json::from_value::<Vec<InputOption>>(value.clone()).ok()?),
+    };
+    Some(AnswerHookQuestion {
+        allow_freeform,
+        dismissible,
+        options,
     })
 }
 
@@ -382,6 +445,7 @@ mod tests {
             child_request_id: None,
             child_response_url: None,
             kind,
+            question: None,
             task_id: None,
         }
     }

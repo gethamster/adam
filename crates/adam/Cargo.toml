@@ -114,3 +114,7 @@ tokio-util.workspace = true
 tokio = { workspace = true, features = ["full"] }
 # `tests/mounted_extension_installed_scenario.rs` dispatches a composed extension channel route.
 http.workspace = true
+# `tests/dev_server_workflow_tool_scenario.rs` compiles a workflow-tool app on the real in-process
+# test runtime, then serves it over the real host router; only the facade may depend on both.
+adam-test-runtime.workspace = true
+http-body-util.workspace = true

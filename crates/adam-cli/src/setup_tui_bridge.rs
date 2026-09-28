@@ -438,6 +438,9 @@ fn single_select_request(opts: &SingleSelectOptions) -> SetupResult<SetupSelectR
                     value: (action.value)("{query}"),
                     label: (action.label)("{query}"),
                     hint: None,
+                    // `adam_setup::prompter::SearchAction` has no `load` capability yet; nothing
+                    // in adam-setup constructs one, so there is nothing to forward.
+                    load: None,
                 }),
         }
     } else {
@@ -495,6 +498,7 @@ fn planner_navigation(direction: FlowNavigationDirection, values: Vec<String>) -
 impl Prompter for TuiPrompter {
     async fn text(&self, opts: TextOptions) -> SetupResult<String> {
         let notices = opts.notices.iter().map(convert_notice).collect();
+        let validate = opts.validate.clone();
         self.channel
             .request(move |renderer| {
                 renderer.read_text(
@@ -503,6 +507,7 @@ impl Prompter for TuiPrompter {
                     opts.default_value,
                     false,
                     notices,
+                    validate,
                 )
             })
             .await
@@ -512,7 +517,9 @@ impl Prompter for TuiPrompter {
 
     async fn password(&self, opts: PasswordOptions) -> SetupResult<String> {
         self.channel
-            .request(move |renderer| renderer.read_text(opts.message, None, None, true, Vec::new()))
+            .request(move |renderer| {
+                renderer.read_text(opts.message, None, None, true, Vec::new(), None)
+            })
             .await
             .flatten()
             .ok_or(SetupError::Cancelled)

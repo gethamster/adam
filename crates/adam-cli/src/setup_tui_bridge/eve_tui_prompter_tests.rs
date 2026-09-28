@@ -116,6 +116,7 @@ impl SetupFlowRenderer for Recorder {
         _default_value: Option<String>,
         mask: bool,
         _notices: Vec<FlowSelectNotice>,
+        _validate: Option<adam_tui::setup_flow::TextValidate>,
     ) -> FlowFuture<'a, Option<String>> {
         self.texts.lock().expect("lock").push((message, mask));
         Box::pin(std::future::ready(

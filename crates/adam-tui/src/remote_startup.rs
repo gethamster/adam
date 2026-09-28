@@ -374,6 +374,7 @@ mod tests {
             _default_value: Option<String>,
             _mask: bool,
             _notices: Vec<crate::setup_flow::SelectNotice>,
+            _validate: Option<crate::setup_flow::TextValidate>,
         ) -> crate::setup_flow::FlowFuture<'a, Option<String>> {
             Box::pin(async { None })
         }
