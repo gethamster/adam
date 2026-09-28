@@ -49,3 +49,10 @@ Release response records `built_commit_sha`, `validated_tree_sha`,
 Run closure event. The built commit remains the original checkpoint even when
 promotion creates a distinct merge commit. Legacy releases without tree/merge
 metadata remain readable and show those fields as null.
+
+Feedback delivery selects one idle Horde implementation worker from the project-scoped
+Run inspection. The worker must own a succeeded `implement` agent step (or its
+follow-up) with a prior attempt. Adam stores that worker binding before sending
+the actionable message so a lost response retries the same target and message ID.
+Ambiguous or unavailable targets leave feedback pending; it never broadcasts
+feedback to planner and reviewer workers.

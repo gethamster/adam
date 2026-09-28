@@ -147,9 +147,33 @@ impl HordeClient {
 
     pub async fn steer_feedback(
         &self,
+        store: &RunStore,
         run: &Run,
         feedback: &Feedback,
     ) -> Result<Value, HordeError> {
+        let scope = RunScope {
+            tenant_id: run.tenant_id.clone(),
+            project_id: run.project_id.clone(),
+            run_id: run.run_id.clone(),
+        };
+        let worker = match store
+            .feedback_target(&scope, &feedback.feedback_id)
+            .await
+            .map_err(|_| HordeError::Unavailable)?
+        {
+            Some(bound) => bound,
+            None => {
+                let inspected = self
+                    .call(&run.project_id, "inspect", json!({"task": run.run_id}))
+                    .await?;
+                let selected =
+                    select_feedback_worker(&inspected, &run.run_id).ok_or(HordeError::Rejected)?;
+                store
+                    .bind_feedback_target(&scope, &feedback.feedback_id, &selected)
+                    .await
+                    .map_err(|_| HordeError::Unavailable)?
+            }
+        };
         let mut hasher = Sha256::new();
         for part in [
             &run.tenant_id,
@@ -166,7 +190,7 @@ impl HordeClient {
             "steer",
             json!({
                 "task": run.run_id, "id": message_id, "body": feedback.body,
-                "actionable": true,
+                "worker": worker, "actionable": true,
                 "refs": {
                     "tenant_id": run.tenant_id, "project_id": run.project_id,
                     "thread_id": run.thread_id, "brief_id": run.brief_id,
@@ -178,6 +202,66 @@ impl HordeClient {
         )
         .await
     }
+}
+
+/// Select one runnable implementation worker from Horde's project-scoped inspection.
+/// Feedback never fans out to planners, reviewers, or an uncertain recipient set.
+pub fn select_feedback_worker(inspect: &Value, run_id: &str) -> Option<String> {
+    if inspect.pointer("/task/id").and_then(Value::as_str) != Some(run_id)
+        || !matches!(
+            inspect.pointer("/task/status").and_then(Value::as_str),
+            Some("running" | "succeeded")
+        )
+    {
+        return None;
+    }
+    let steps = inspect.get("steps")?.as_array()?;
+    let workers = inspect.get("workers")?.as_array()?;
+    let attempts = inspect.get("attempts")?.as_array()?;
+    let mut selected = None;
+    for worker in workers {
+        if worker.get("status").and_then(Value::as_str) != Some("idle") {
+            continue;
+        }
+        let Some(worker_id) = worker.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(step_id) = worker.get("step").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(step) = steps
+            .iter()
+            .find(|step| step.get("id").and_then(Value::as_str) == Some(step_id))
+        else {
+            continue;
+        };
+        let Some(name) = step.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if name != "implement" && !name.starts_with("implement.followup-") {
+            continue;
+        }
+        let kind = step
+            .get("spec")
+            .and_then(Value::as_str)
+            .and_then(|spec| serde_json::from_str::<Value>(spec).ok())
+            .and_then(|spec| spec.get("kind").and_then(Value::as_str).map(str::to_owned));
+        if step.get("state").and_then(Value::as_str) != Some("succeeded")
+            || kind.as_deref() != Some("agent")
+        {
+            continue;
+        }
+        if !attempts.iter().any(|attempt| {
+            attempt.get("worker").and_then(Value::as_str) == Some(worker_id)
+                && attempt.get("step").and_then(Value::as_str) == Some(step_id)
+        }) {
+            continue;
+        }
+        if selected.replace(worker_id.to_owned()).is_some() {
+            return None;
+        }
+    }
+    selected
 }
 
 fn kubernetes_service_host(host: &str) -> bool {
@@ -208,7 +292,7 @@ pub async fn deliver_pending_forever(store: RunStore, client: HordeClient) {
         match store.pending_feedback(100).await {
             Ok(pending) => {
                 for (run, feedback) in pending {
-                    match client.steer_feedback(&run, &feedback).await {
+                    match client.steer_feedback(&store, &run, &feedback).await {
                         Ok(_) => {
                             let scope = RunScope {
                                 tenant_id: run.tenant_id,
