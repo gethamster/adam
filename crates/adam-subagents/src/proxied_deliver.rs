@@ -24,8 +24,8 @@ use adam_harness::proxy_input_requests::{
 use adam_harness::types::HarnessSession;
 use adam_protocol::inbox::SessionInboxAddress;
 use adam_protocol::{
-    ChannelDeliveryMetadataEntry, DeliverHookPayload, DeliverPayload, InputResponse, JsonValue,
-    TaskInboundAnswerInput,
+    ChannelDeliveryMetadataEntry, DeliverHookPayload, DeliverPayload, InputResponse, JsonObject,
+    JsonValue, TaskInboundAnswerInput,
 };
 use adam_session::child_session_runtime::{RoutedDelivery, SessionStateTransition};
 use adam_session::deliver_payloads::coalesce_deliver_payloads;
@@ -96,6 +96,7 @@ struct ChildBucket {
 /// Splits `delivery` and forwards every descendant's share (`routeProxiedDeliverStep`).
 pub async fn route_proxied_deliver(
     transport: &dyn ProxiedDeliverTransport,
+    serialized_context: &JsonObject,
     session_state: &DurableSessionState,
     delivery: DeliverHookPayload,
 ) -> SessionResult<RoutedDelivery> {
@@ -107,19 +108,40 @@ pub async fn route_proxied_deliver(
         ..Default::default()
     };
     let owned_state = durable.state.clone();
-    let allow_route = |_request_id: &str, route: &ProxyInputRequest| match &route.task_id {
-        None => true,
-        Some(task_id) => find_background_workflow_tool_run(owned_state.as_ref(), task_id)
-            .ok()
-            .flatten()
-            .is_some(),
+    // Every payload routes against the same state, so an answer-hook request resolved by an
+    // earlier payload is hidden from later ones; its hook accepts one answer, and later messages
+    // must reach the parent instead.
+    let resolved_questions: parking_lot::Mutex<std::collections::HashSet<String>> =
+        Default::default();
+    let allow_route = |request_id: &str, route: &ProxyInputRequest| {
+        if resolved_questions.lock().contains(request_id) {
+            return false;
+        }
+        match &route.task_id {
+            None => true,
+            Some(task_id) => find_background_workflow_tool_run(owned_state.as_ref(), task_id)
+                .ok()
+                .flatten()
+                .is_some(),
+        }
     };
+    // Only a person's own message may answer or skip a pending question: a delegated child (its
+    // own `eve.channel` or `eve.sessionCallback` context), a caller-relayed delivery, or a
+    // task-completion delivery are never proxying a human's own steering text.
+    let resolve_message = !has_delegated_session_context(serialized_context)
+        && delivery.caller.is_none()
+        && delivery.task_delivery_id.is_none();
 
     let mut parent_payloads: BTreeMap<usize, DeliverPayload> = BTreeMap::new();
     let mut children: IndexMap<String, ChildBucket> = IndexMap::new();
     let mut cancel_turn = false;
     for (source_payload_index, payload) in delivery.payloads.iter().enumerate() {
-        let routed = route_deliver_payload(payload, owned_state.as_ref(), Some(&allow_route));
+        let routed = route_deliver_payload(
+            payload,
+            owned_state.as_ref(),
+            Some(&allow_route),
+            resolve_message,
+        );
         if routed.parent_action == Some(RoutedParentAction::CancelTurn) {
             cancel_turn = true;
         }
@@ -128,6 +150,11 @@ pub async fn route_proxied_deliver(
             parent_payloads.insert(source_payload_index, for_self);
         }
         for (child_index, for_child) in routed.for_children.into_iter().enumerate() {
+            if for_child.answer_hook.is_some() {
+                resolved_questions
+                    .lock()
+                    .extend(for_child.retire_request_ids.iter().cloned());
+            }
             let key = [
                 for_child.child_continuation_token.as_str(),
                 for_child
@@ -313,6 +340,20 @@ fn merge_stranded_responses(
     }
 }
 
+/// Whether this session was created as a delegated child behind a parent input proxy
+/// (`hasDelegatedSessionContext`).
+fn has_delegated_session_context(serialized_context: &JsonObject) -> bool {
+    if serialized_context.contains_key(adam_context::key_names::SESSION_CALLBACK_CONTEXT_KEY_NAME) {
+        return true;
+    }
+    serialized_context
+        .get(adam_context::key_names::CHANNEL_CONTEXT_KEY_NAME)
+        .and_then(|value| value.as_object())
+        .and_then(|channel| channel.get("kind"))
+        .and_then(|kind| kind.as_str())
+        == Some("subagent")
+}
+
 #[cfg(test)]
 mod tests {
     //! `execution/session/turn-step.test.ts` (`describe("routeProxiedDeliverStep")`). eve mocks
@@ -337,6 +378,7 @@ mod tests {
         },
         AnswerHook {
             token: String,
+            responses: Vec<InputResponse>,
         },
         ChildInbox {
             address: String,
@@ -380,10 +422,11 @@ mod tests {
         fn resume_answer_hook<'a>(
             &'a self,
             token: &'a str,
-            _responses: Vec<InputResponse>,
+            responses: Vec<InputResponse>,
         ) -> BoxFuture<'a, SessionResult<()>> {
             self.calls.lock().unwrap().push(Call::AnswerHook {
                 token: token.into(),
+                responses,
             });
             Box::pin(async { Ok(()) })
         }
@@ -485,6 +528,7 @@ mod tests {
         let recorder = Recorder::default();
         route_proxied_deliver(
             &recorder,
+            &JsonObject::new(),
             &state,
             deliver(json!({ "payloads": [{ "inputResponses": [{ "requestId": "request-1", "text": "yes" }] }] })),
         )
@@ -528,6 +572,7 @@ mod tests {
         let recorder = Recorder::default();
         let routed = route_proxied_deliver(
             &recorder,
+            &JsonObject::new(),
             &state,
             deliver(json!({
                 "auth": auth,
@@ -597,6 +642,7 @@ mod tests {
         let recorder = Recorder::default();
         let routed = route_proxied_deliver(
             &recorder,
+            &JsonObject::new(),
             &state,
             deliver(json!({
                 "auth": auth,
@@ -728,7 +774,7 @@ mod tests {
     async fn hands_a_task_owned_answer_to_its_task_controller() {
         let state = task_route_state("child-token", None, true);
         let recorder = Recorder::default();
-        let routed = route_proxied_deliver(&recorder, &state, task_delivery())
+        let routed = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
             .await
             .expect("routed");
         assert_eq!(remainder(&routed), None);
@@ -753,7 +799,7 @@ mod tests {
     async fn preserves_the_task_owned_workflow_tool_answer_route_for_its_controller() {
         let state = task_route_state("eve:workflow-tool-run-answer:run-1:0", None, true);
         let recorder = Recorder::default();
-        route_proxied_deliver(&recorder, &state, task_delivery())
+        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
             .await
             .expect("routed");
         let calls = recorder.calls();
@@ -775,7 +821,7 @@ mod tests {
         let url = "https://child.example/eve/v1/task-input/token";
         let state = task_route_state("child-token", Some(url), true);
         let recorder = Recorder::default();
-        route_proxied_deliver(&recorder, &state, task_delivery())
+        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
             .await
             .expect("routed");
         let calls = recorder.calls();
@@ -792,7 +838,7 @@ mod tests {
     async fn keeps_a_response_for_a_task_this_session_does_not_own_on_the_parent() {
         let state = task_route_state("child-token", None, false);
         let recorder = Recorder::default();
-        let routed = route_proxied_deliver(&recorder, &state, task_delivery())
+        let routed = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
             .await
             .expect("routed");
         assert_eq!(remainder(&routed), Some(unanswered_remainder()));
@@ -809,7 +855,7 @@ mod tests {
             .lock()
             .unwrap()
             .push_back(Ok(TaskAnswerDelivery::Unreachable));
-        let routed = route_proxied_deliver(&recorder, &state, task_delivery())
+        let routed = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
             .await
             .expect("routed");
         assert_eq!(remainder(&routed), Some(unanswered_remainder()));
@@ -824,14 +870,122 @@ mod tests {
             Err(SessionError::message("transient")),
             Ok(TaskAnswerDelivery::Delivered),
         ]);
-        let error = route_proxied_deliver(&recorder, &state, task_delivery())
+        let error = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
             .await
             .expect_err("the first delivery fails");
         assert!(error.to_string().contains("transient"), "{error}");
-        let routed = route_proxied_deliver(&recorder, &state, task_delivery())
+        let routed = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
             .await
             .expect("the retry delivers");
         assert_eq!(remainder(&routed), None);
         assert_eq!(recorder.calls().len(), 2);
+    }
+
+    /// eve: "answers a root question once when one delivery carries several messages".
+    #[tokio::test]
+    async fn answers_a_root_question_once_when_one_delivery_carries_several_messages() {
+        let state = create_durable_session_state(&with_routes(
+            session(None),
+            "answer-token",
+            vec![(
+                "ask-1",
+                json!({
+                    "answerHook": {
+                        "question": { "allowFreeform": true, "dismissible": true },
+                        "runId": "run-1",
+                    },
+                    "childContinuationToken": "answer-token",
+                    "kind": "question",
+                }),
+            )],
+        ));
+        let recorder = Recorder::default();
+        let routed = route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            deliver(json!({
+                "payloads": [
+                    { "message": "Use the canary pool." },
+                    { "message": "Also check the logs." },
+                ],
+            })),
+        )
+        .await
+        .expect("routed");
+
+        assert_eq!(
+            recorder.calls(),
+            vec![Call::AnswerHook {
+                token: "answer-token".into(),
+                responses: vec![InputResponse {
+                    request_id: "ask-1".into(),
+                    option_id: None,
+                    text: Some("Use the canary pool.".into()),
+                }],
+            }]
+        );
+        assert_eq!(
+            remainder(&routed),
+            Some(json!({
+                "kind": "deliver",
+                "payloads": [{ "message": "Also check the logs." }],
+            }))
+        );
+    }
+
+    /// eve: "does not answer a delegated %s question from steering text" (local/remote).
+    #[tokio::test]
+    async fn does_not_answer_a_delegated_question_from_steering_text() {
+        for (label, serialized_context) in [
+            ("local", json!({ "eve.channel": { "kind": "subagent" } })),
+            (
+                "remote",
+                json!({
+                    "eve.sessionCallback": {
+                        "callId": "parent-call",
+                        "subagentName": "research",
+                        "token": "parent-token",
+                        "url": "https://parent.example/eve/v1/callback/parent-token",
+                    },
+                }),
+            ),
+        ] {
+            let state = create_durable_session_state(&with_routes(
+                session(None),
+                "answer-token",
+                vec![(
+                    "ask-1",
+                    json!({
+                        "answerHook": {
+                            "question": {
+                                "allowFreeform": false,
+                                "dismissible": false,
+                                "options": [{ "id": "approve", "label": "Approve" }],
+                            },
+                            "runId": "run-1",
+                        },
+                        "childContinuationToken": "answer-token",
+                        "kind": "question",
+                    }),
+                )],
+            ));
+            let recorder = Recorder::default();
+            let routed = route_proxied_deliver(
+                &recorder,
+                serialized_context.as_object().expect("object"),
+                &state,
+                deliver(json!({ "payloads": [{ "message": "Approve" }] })),
+            )
+            .await
+            .expect("routed");
+
+            assert_eq!(recorder.calls(), Vec::new(), "{label}");
+            assert_eq!(
+                remainder(&routed),
+                Some(json!({ "kind": "deliver", "payloads": [{ "message": "Approve" }] })),
+                "{label}"
+            );
+        }
     }
 }

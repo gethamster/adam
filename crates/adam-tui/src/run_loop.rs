@@ -102,6 +102,9 @@ fn open_renderer(
             render_markdown: true,
             capture_foreign_output: !options.target.is_remote(),
             available_prompt_commands: options.available_prompt_commands.clone(),
+            // No production catalog is wired to `/model`/`/add`'s live argument drawer yet; those
+            // commands keep their existing dedicated pickers.
+            argument_suggestions: None,
         },
     ));
     // The local dev host's recorder and captured output (eve's renderer `diagnostics` option and
@@ -268,6 +271,9 @@ struct RunState {
     disposed: bool,
     /// eve's `#reportedFirstResponse`.
     reported_first_response: bool,
+    /// A command chosen from `/help`'s drawer, seeded as the next prompt's draft (eve's
+    /// `initialDraft = selected` after `choosePromptCommand` resolves).
+    pending_initial_draft: Option<String>,
 }
 
 /// eve's `EveTUIRunner`: everything one run of the loop owns.
@@ -1044,7 +1050,13 @@ impl Runtime {
             return;
         };
         match inspect(app_root).await {
-            Ok(report) => self.render_command_outcome(Some(&report), None),
+            Ok(report) => {
+                if self.renderer.supports_transient_panels() {
+                    self.renderer.show_info_panel(&report).await;
+                } else {
+                    self.render_command_outcome(Some(&report), None);
+                }
+            }
             Err(error) => self.render_command_outcome(
                 Some(&format!("Couldn't inspect the application: {error}")),
                 Some(PromptCommandTone::Error),
@@ -1472,6 +1484,10 @@ impl Runtime {
                             follow_current_session = follow;
                             stream_without_prompt = false;
                             prompt = None;
+                            // eve's `initialDraft = selected` after `/help`'s drawer resolves.
+                            if let Some(draft) = self.state.lock().pending_initial_draft.take() {
+                                initial_draft = Some(draft);
+                            }
                             if !follow {
                                 continue;
                             }
@@ -1738,14 +1754,26 @@ impl Runtime {
                 }
             }
             // Help renders locally; unlike extension commands it must work even without a
-            // prompt-command handler (e.g. remote --url sessions).
+            // prompt-command handler (e.g. remote --url sessions). A renderer with a working
+            // transient drawer (eve's `renderer.choosePromptCommand !== undefined`) lets the user
+            // pick a command right there instead of just printing the table.
             PromptCommand::Help => {
-                self.render_command_outcome(
-                    Some(&crate::prompt_commands::format_prompt_command_help(
-                        &self.available_prompt_commands,
-                    )),
-                    None,
-                );
+                if self.renderer.supports_transient_panels() {
+                    if let Some(selected) = self
+                        .renderer
+                        .choose_prompt_command(self.available_prompt_commands.clone())
+                        .await
+                    {
+                        self.state.lock().pending_initial_draft = Some(selected);
+                    }
+                } else {
+                    self.render_command_outcome(
+                        Some(&crate::prompt_commands::format_prompt_command_help(
+                            &self.available_prompt_commands,
+                        )),
+                        None,
+                    );
+                }
                 CommandFlow::Next { follow: false }
             }
             PromptCommand::Info => {

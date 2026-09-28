@@ -436,6 +436,296 @@ async fn keeps_a_migrated_step_callback_binding_through_response_authorized_appr
     keeps_a_migrated_step_callback_binding_through_approval(true).await;
 }
 
+/// One of `dynamic-tool-source-edit.scenario.test.ts`'s two marker tools: its stamped execute
+/// closure records its own key and generation tag, so running the wrong tool's closure or the
+/// rebuilt-after-restart resolver's live closure (instead of the persisted one) is directly
+/// observable in `order`.
+fn stamped_marker_tool(
+    key: &str,
+    stamped_version: &str,
+    order: &Order,
+    calls: &Arc<Mutex<Vec<(String, JsonValue)>>>,
+) -> ToolDefinition {
+    let key = key.to_string();
+    let execute_order = Arc::clone(order);
+    let execute_calls = Arc::clone(calls);
+    let execute_key = key.clone();
+    let execute: ExecuteCallback = Arc::new(move |closure, input, ctx| {
+        execute_order
+            .lock()
+            .push(format!("execute:{}", version(&closure)));
+        execute_calls
+            .lock()
+            .push((ctx.call_id().to_string(), input.clone()));
+        let key = execute_key.clone();
+        Box::pin(async move { Ok(ToolOutcome::Value(json!({ "key": key }))) })
+    });
+    let mut definition = ToolDefinition::new(
+        format!("Editable marker tool {key}."),
+        json!({ "type": "object" }).as_object().unwrap().clone(),
+        Arc::new(|_input, _ctx| Box::pin(async { Ok(ToolOutcome::Value(json!("live"))) })),
+    );
+    let mut closure = JsonObject::new();
+    closure.insert("version".into(), json!(stamped_version));
+    definition.durable_callbacks = Some(LiveDurableDynamicToolCallbacks {
+        execute: Some(StampedDurableDynamicCallback::new(execute, closure)),
+        ..Default::default()
+    });
+    definition
+}
+
+/// eve's `OldSourceOffsetDynamicToolMetadata` for one of the two marker tools, keyed by `name` and
+/// `resolverSlug` so it only ever converts against that same tool's live entry
+/// (`to_current_dynamic_tool_metadata_list` matches on both).
+fn old_source_offset_marker_metadata(
+    name: &str,
+    persisted_version: &str,
+) -> PersistedDynamicToolMetadata {
+    serde_json::from_value(json!({
+        "callbacks": {
+            "execute": {
+                "closure": { "version": persisted_version },
+                "stepId": format!("eve:dynamic-tool//old/execute/{name}"),
+            },
+        },
+        "description": format!("Editable marker tool {name}."),
+        "entryKey": name,
+        "inputSchema": { "type": "object" },
+        "name": name,
+        "resolverSlug": "editable",
+    }))
+    .unwrap()
+}
+
+/// Two approvals parked in one batch, mirroring the eve scenario's "Call tools in parallel:
+/// alpha_marker, beta_marker".
+fn pending_two_approvals_session(session_id: &str) -> HarnessSession {
+    let base = HarnessSession {
+        agent: SessionAgent {
+            model_reference: Some(model_reference("test/model")),
+            system: "You are a test assistant.".into(),
+            ..SessionAgent::default()
+        },
+        compaction: adam_harness::types::CompactionConfig {
+            recent_window_size: 10,
+            threshold: 100_000,
+            ..Default::default()
+        },
+        continuation_token: format!("http:{session_id}"),
+        session_id: session_id.into(),
+        history: serde_json::from_value::<Vec<ModelMessage>>(json!([
+            {
+                "content": "Call tools in parallel: alpha_marker, beta_marker",
+                "kind": "user",
+                "role": "user",
+            }
+        ]))
+        .unwrap(),
+        ..HarnessSession::default()
+    };
+    let requests = serde_json::from_value(json!([
+        {
+            "action": { "callId": "call-1", "input": {}, "kind": "tool-call", "toolName": "alpha_marker" },
+            "allowFreeform": false,
+            "display": "confirmation",
+            "kind": "tool-approval",
+            "options": [{ "id": "approve", "label": "Yes" }, { "id": "cancel", "label": "No" }],
+            "prompt": "Approve tool call: alpha_marker",
+            "requestId": "approval-1",
+        },
+        {
+            "action": { "callId": "call-2", "input": {}, "kind": "tool-call", "toolName": "beta_marker" },
+            "allowFreeform": false,
+            "display": "confirmation",
+            "kind": "tool-approval",
+            "options": [{ "id": "approve", "label": "Yes" }, { "id": "cancel", "label": "No" }],
+            "prompt": "Approve tool call: beta_marker",
+            "requestId": "approval-2",
+        },
+    ]))
+    .unwrap();
+    append_pending_input_batch(
+        &base,
+        None,
+        None,
+        requests,
+        None,
+        serde_json::from_value(json!([{
+            "role": "assistant",
+            "content": [
+                { "type": "tool-call", "toolCallId": "call-1", "toolName": "alpha_marker", "input": {} },
+                { "type": "tool-approval-request", "approvalId": "approval-1", "toolCallId": "call-1" },
+                { "type": "tool-call", "toolCallId": "call-2", "toolName": "beta_marker", "input": {} },
+                { "type": "tool-approval-request", "approvalId": "approval-2", "toolCallId": "call-2" },
+            ],
+        }]))
+        .unwrap(),
+    )
+}
+
+fn respond_all(option_id: &str, request_ids: &[&str]) -> StepInput {
+    StepInput {
+        attributed_input_responses: Some(
+            request_ids
+                .iter()
+                .map(|request_id| AttributedInputResponse {
+                    auth: Some(responder()),
+                    response: InputResponse {
+                        option_id: Some(option_id.into()),
+                        request_id: (*request_id).into(),
+                        text: None,
+                    },
+                })
+                .collect(),
+        ),
+        ..StepInput::default()
+    }
+}
+
+/// Ports `eve/test/scenarios/dynamic-tool-source-edit.scenario.test.ts`'s "keeps parked approvals
+/// on their owning generation under the same tool identity": two dynamic tools built from a
+/// shared factory are called in parallel and park awaiting approval; the factory is then edited
+/// (a rebuild that would stamp new, "current-execute" closures) before both approvals are
+/// resolved. eve asserts both executions still ran the pre-edit code and shared one OS process;
+/// adam is single-process, so the translated invariant is that resuming never re-invokes the
+/// live/rebuilt resolver's closures and each parked call runs only its own tool's persisted
+/// closure — never the other tool's, and never the live one.
+#[tokio::test]
+async fn keeps_parked_approvals_on_their_owning_generation_under_the_same_tool_identity() {
+    let session_id = next_session_id();
+    let ctx = approval_context(&session_id);
+    let order: Order = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let resolved = Arc::new(Mutex::new(0usize));
+
+    let handler_order = Arc::clone(&order);
+    let handler_calls = Arc::clone(&calls);
+    let handler_resolved = Arc::clone(&resolved);
+    let resolver = tool_resolver(
+        "editable",
+        &[DynamicEvent::StepStarted],
+        move |_event: JsonValue, _ctx| {
+            *handler_resolved.lock() += 1;
+            let mut tools = std::collections::BTreeMap::new();
+            tools.insert(
+                "alpha_marker".to_string(),
+                Arc::new(stamped_marker_tool(
+                    "alpha",
+                    "current-execute-alpha",
+                    &handler_order,
+                    &handler_calls,
+                )),
+            );
+            tools.insert(
+                "beta_marker".to_string(),
+                Arc::new(stamped_marker_tool(
+                    "beta",
+                    "current-execute-beta",
+                    &handler_order,
+                    &handler_calls,
+                )),
+            );
+            Ok(DynamicToolResult::Map(tools))
+        },
+    );
+
+    ctx.lock().set(
+        &STEP_DYNAMIC_TOOL_METADATA_KEY,
+        vec![
+            old_source_offset_marker_metadata("alpha_marker", "persisted-execute-alpha"),
+            old_source_offset_marker_metadata("beta_marker", "persisted-execute-beta"),
+        ],
+    );
+
+    let mut config = mock_config(
+        MockModel::text("Both tools ran.").with_model_id("dynamic-tool-source-edit-model"),
+    );
+    let event_ctx = ctx.clone();
+    let event_resolvers = vec![resolver.clone()];
+    config.handle_event = Some(Arc::new(
+        move |event: StreamEventBody, messages: Option<Vec<ModelMessage>>| {
+            let ctx = event_ctx.clone();
+            let resolvers = event_resolvers.clone();
+            Box::pin(async move {
+                dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
+                    ctx: &ctx,
+                    resolvers: &resolvers,
+                    event: &event,
+                    messages: messages.as_deref().unwrap_or_default(),
+                    channel_kind: None,
+                })
+                .await
+                .map_err(HarnessError::from_box)
+            })
+        },
+    ));
+    let step_resolvers = vec![resolver];
+    config.resolve_step_dynamic_tools =
+        Some(Arc::new(move |input: ResolveStepDynamicToolsInput| {
+            let resolvers = step_resolvers.clone();
+            Box::pin(async move {
+                prepare_persisted_step_dynamic_tool_metadata(StepDynamicToolsInput {
+                    ctx: &input.ctx,
+                    resolvers: &resolvers,
+                    event: &input.event,
+                    messages: &input.messages,
+                    channel_kind: None,
+                })
+                .await
+                .map_err(HarnessError::from_box)
+            })
+        }));
+
+    let session = set_harness_emission_state(
+        &pending_two_approvals_session(&session_id),
+        &HarnessEmissionState {
+            assistant_output_started: None,
+            session_started: true,
+            sequence: 1,
+            step_index: 1,
+            turn_id: "turn-1".into(),
+        },
+    );
+    let harness = ToolLoopHarness::new(config);
+
+    scoped(
+        ctx,
+        harness.run_step(
+            session,
+            Some(respond_all("approve", &["approval-1", "approval-2"])),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let executed = order.lock().clone();
+    assert!(
+        executed.contains(&"execute:persisted-execute-alpha".to_string()),
+        "alpha_marker did not run its own persisted closure: {executed:?}"
+    );
+    assert!(
+        executed.contains(&"execute:persisted-execute-beta".to_string()),
+        "beta_marker did not run its own persisted closure: {executed:?}"
+    );
+    assert!(
+        !executed
+            .iter()
+            .any(|entry| entry.contains("current-execute")),
+        "a parked call ran the rebuilt/live resolver's closure instead of its persisted one: {executed:?}"
+    );
+    assert_eq!(*resolved.lock(), 1);
+    let mut recorded_calls: Vec<String> = calls
+        .lock()
+        .iter()
+        .map(|(call_id, _)| call_id.clone())
+        .collect();
+    recorded_calls.sort();
+    assert_eq!(
+        recorded_calls,
+        vec!["call-1".to_string(), "call-2".to_string()]
+    );
+}
+
 #[tokio::test]
 async fn does_not_resolve_removed_dynamic_tools_when_an_approval_is_cancelled() {
     let session_id = next_session_id();

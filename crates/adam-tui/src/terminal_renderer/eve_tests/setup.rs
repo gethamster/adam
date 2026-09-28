@@ -382,9 +382,9 @@ fn drives_the_ephemeral_flow_status_through_the_footer() {
     harness.renderer.shutdown();
 }
 
-/// "commits toned flow lines to the transcript"
+/// "commits flow lines to the transcript with a shared marker"
 #[test]
-fn commits_toned_flow_lines_to_the_transcript() {
+fn commits_flow_lines_to_the_transcript_with_a_shared_marker() {
     let harness = make_renderer(80, 30);
     flow(&harness).render_line(
         "Connected the agent to the Vercel AI Gateway.",
@@ -393,8 +393,132 @@ fn commits_toned_flow_lines_to_the_transcript() {
     flow(&harness).render_line("visit https://vercel.com/connect", LineTone::Info);
     harness.renderer.shutdown();
     let snapshot = snapshot(&harness);
-    assert!(snapshot.contains("✓ Connected the agent to the Vercel AI Gateway."));
-    assert!(snapshot.contains("· visit https://vercel.com/connect"));
+    assert!(snapshot.contains("* Connected the agent to the Vercel AI Gateway."));
+    assert!(snapshot.contains("* visit https://vercel.com/connect"));
+}
+
+/// "does not repaint while inherited stdio owns the terminal"
+#[tokio::test]
+async fn does_not_repaint_while_inherited_stdio_owns_the_terminal() {
+    let harness = make_renderer(80, 30);
+    flow(&harness).begin("Add integration", SetupFlowIndicator::Spinner);
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let inherited = flow(&harness).with_inherited_stdio(Box::new(move || {
+        Box::pin(async move {
+            let _ = release_rx.await;
+        })
+    }));
+    futures::pin_mut!(inherited);
+    // One poll runs the synchronous prelude (entering the alt screen) and then parks on the
+    // release channel — the handoff is now "in progress".
+    assert!(
+        futures::future::poll_immediate(&mut inherited)
+            .await
+            .is_none()
+    );
+
+    let flushes_during_handoff = harness.screen.flush_count();
+    harness
+        .renderer
+        .render_notice("should not paint while inherited");
+    assert_eq!(harness.screen.flush_count(), flushes_during_handoff);
+    assert!(!snapshot(&harness).contains("should not paint while inherited"));
+
+    release_tx
+        .send(())
+        .expect("callback still awaiting release");
+    inherited.await;
+    flow(&harness).end(false);
+    harness.renderer.shutdown();
+}
+
+/// "discards inherited subprocess output when restoring the transcript"
+#[tokio::test]
+async fn discards_inherited_subprocess_output_when_restoring_the_transcript() {
+    use crate::screen::Screen as _;
+
+    let harness = make_renderer(80, 30);
+    harness.renderer.render_notice("anchor");
+    flow(&harness).begin("Add integration", SetupFlowIndicator::Spinner);
+
+    let mut inherited = false;
+    flow(&harness)
+        .with_inherited_stdio(Box::new(|| {
+            Box::pin(async {
+                inherited = true;
+                let mut screen = harness.screen.clone();
+                let _ = screen.append(&[ratatui::text::Line::from("temporary OAuth instructions")]);
+                assert!(snapshot(&harness).contains("temporary OAuth instructions"));
+            })
+        }))
+        .await;
+
+    assert!(inherited);
+    assert!(snapshot(&harness).contains("anchor"));
+    assert!(!snapshot(&harness).contains("\u{2503} Add integration"));
+    assert!(!snapshot(&harness).contains("temporary OAuth instructions"));
+    flow(&harness).end(false);
+    harness.renderer.shutdown();
+}
+
+/// "lays out the remote authentication panel and inset status line"
+#[test]
+fn lays_out_the_remote_authentication_panel_and_inset_status_line() {
+    use crate::remote_connection_types::{
+        RemoteAuthChallenge, RemoteConnectionSnapshot, RemoteConnectionState,
+    };
+    use crate::target::DevelopmentTargetBase;
+
+    let harness = make_renderer_with(100, 40, true);
+    harness.renderer.render_notice("anchor");
+    harness
+        .renderer
+        .set_remote_connection_status(RemoteConnectionSnapshot {
+            target: DevelopmentTargetBase {
+                server_url: "https://vpoke.playground-vercel.tools".to_string(),
+                workspace_root: "/tmp/weather-agent".to_string(),
+                agent_root: None,
+            },
+            connection: RemoteConnectionState::Authenticating {
+                challenge: RemoteAuthChallenge::EveOidc,
+            },
+            deployment: None,
+        });
+
+    flow(&harness).begin("Authenticate via Vercel OIDC", SetupFlowIndicator::Spinner);
+    let mut answer = Drive::new(
+        &harness.renderer,
+        flow(&harness).read_select(SetupSelectRequest::Search {
+            base: base(
+                "Select your team",
+                vec![opt("vercel", "Vercel"), opt("labs", "Vercel Labs")],
+            ),
+            task_list_layout: false,
+            initial_value: None,
+            placeholder: Some("type to search teams".into()),
+            search_action: None,
+        }),
+    );
+    assert!(answer.step().is_none());
+
+    let text = snapshot(&harness);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let title = lines
+        .iter()
+        .position(|line| *line == "   Select your team")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(!lines.contains(&"   Authenticate via Vercel OIDC"));
+    let status = lines
+        .iter()
+        .position(|line| *line == "   ↗ vpoke.playground-vercel.tools  Authenticating via OIDC…")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(status > title);
+    assert_eq!(lines[status - 1], "");
+
+    harness.renderer.push_key(TerminalKey::Escape);
+    assert_eq!(answer.settled(), SetupSelectResult::Cancelled);
+    flow(&harness).end(false);
+    harness.renderer.shutdown();
 }
 
 // describe("TerminalRenderer setup flow session")
@@ -454,6 +578,44 @@ fn uses_the_build_phase_pulse_for_pulse_setup_flows() {
         "Checking the project…".into(),
     )));
     assert!(snapshot(&harness).contains("▪ Checking the project…"));
+    harness.renderer.shutdown();
+}
+
+/// "shows elapsed time after a setup status has run for five seconds"
+#[test]
+fn shows_elapsed_time_after_a_setup_status_has_run_for_five_seconds() {
+    let harness = make_renderer(80, 30);
+    flow(&harness).begin("Add to your agent", SetupFlowIndicator::Spinner);
+    flow(&harness).set_status(Some(SetupFlowStatus::Working(
+        "Installing Slack and dependencies…".into(),
+    )));
+    assert!(!snapshot(&harness).contains("5s"));
+
+    harness.clock.advance(5_100);
+    harness.renderer.toggle_caret();
+    assert!(
+        snapshot(&harness).contains("Installing Slack and dependencies… 5s"),
+        "{}",
+        snapshot(&harness)
+    );
+    harness.renderer.shutdown();
+}
+
+/// "keeps a browser wait on the green pulse without highlighting its text"
+#[test]
+fn keeps_a_browser_wait_on_the_green_pulse_without_highlighting_its_text() {
+    let harness = make_renderer(80, 30);
+    flow(&harness).begin("Agent connections", SetupFlowIndicator::Pulse);
+    flow(&harness).set_status(Some(SetupFlowStatus::Working(
+        "Finish signing in to Vercel in your browser".into(),
+    )));
+    let styled = harness.screen.styled_text();
+    assert!(styled.contains("«green»▪"), "{styled}");
+    assert!(
+        styled.contains("«dim»Finish signing in to Vercel in your browser"),
+        "{styled}"
+    );
+    assert!(!styled.contains("«yellow»"), "{styled}");
     harness.renderer.shutdown();
 }
 
@@ -882,6 +1044,7 @@ fn appends_a_search_action_after_matching_options() {
                 value: String::new(),
                 label: "Search for '{query}'".into(),
                 hint: None,
+                load: None,
             }),
         }),
     );
@@ -900,6 +1063,92 @@ fn appends_a_search_action_after_matching_options() {
         SetupSelectResult::Chosen(vec![crate::setup_selection_input::search_action_value("v")])
     );
     flow(&harness).end(true);
+    harness.renderer.shutdown();
+}
+
+/// "keeps the searchable panel open while a search action loads results"
+#[test]
+fn keeps_the_searchable_panel_open_while_a_search_action_loads_results() {
+    let harness = make_renderer(80, 30);
+    flow(&harness).begin("/model", SetupFlowIndicator::Spinner);
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<(String, String)>>();
+    let rx = std::sync::Arc::new(parking_lot::Mutex::new(Some(rx)));
+    let calls: std::sync::Arc<parking_lot::Mutex<Vec<String>>> =
+        std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let load: crate::setup_flow::SearchActionLoad = {
+        let rx = rx.clone();
+        let calls = calls.clone();
+        std::sync::Arc::new(move |query: &str| {
+            calls.lock().push(query.to_string());
+            let rx = rx.lock().take().expect("load called once");
+            Box::pin(async move { rx.await.unwrap_or_default() })
+        })
+    };
+
+    let mut answer = Drive::new(
+        &harness.renderer,
+        flow(&harness).read_select(SetupSelectRequest::Search {
+            base: base("Project to link", vec![opt("prj_recent", "recent-agent")]),
+            task_list_layout: false,
+            initial_value: None,
+            placeholder: None,
+            search_action: Some(SearchActionOption {
+                value: String::new(),
+                label: "Search for '{query}'".into(),
+                hint: None,
+                load: Some(load),
+            }),
+        }),
+    );
+
+    type_text(&harness.renderer, "older-agent");
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert!(answer.step().is_none());
+    assert_eq!(calls.lock().as_slice(), ["older-agent"]);
+    let text = snapshot(&harness);
+    assert!(text.contains("older-agent▏ ⠋"), "{text}");
+    assert!(text.contains("Project to link"), "{text}");
+
+    tx.send(vec![
+        ("prj_recent".into(), "recent-agent".into()),
+        ("prj_older".into(), "older-agent".into()),
+    ])
+    .expect("send");
+    assert!(answer.step().is_none());
+    assert!(
+        snapshot(&harness).contains("Search for 'older-agent'"),
+        "{}",
+        snapshot(&harness)
+    );
+
+    for _ in 0.."older-agent".chars().count() {
+        harness.renderer.push_key(TerminalKey::Backspace);
+    }
+    assert!(answer.step().is_none());
+    let text = snapshot(&harness);
+    assert!(text.contains("recent-agent"), "{text}");
+    assert!(text.contains("older-agent"), "{text}");
+
+    type_text(&harness.renderer, "older-agent");
+    assert!(answer.step().is_none());
+    assert!(
+        snapshot(&harness).contains("older-agent▏"),
+        "{}",
+        snapshot(&harness)
+    );
+
+    harness.renderer.push_key(TerminalKey::Escape);
+    assert!(answer.step().is_none());
+    let text = snapshot(&harness);
+    assert!(text.contains("recent-agent"), "{text}");
+    assert!(text.contains("older-agent"), "{text}");
+
+    harness.renderer.push_key(TerminalKey::Down);
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert_eq!(answer.settled(), chosen(&["prj_older"]));
+
+    flow(&harness).end(false);
     harness.renderer.shutdown();
 }
 
@@ -1006,6 +1255,393 @@ fn keeps_a_live_pulse_when_the_flow_is_between_phases() {
     let harness = make_renderer(80, 30);
     flow(&harness).begin("/deploy", SetupFlowIndicator::Spinner);
     assert!(snapshot(&harness).contains("Working…"));
+    flow(&harness).end(true);
+    harness.renderer.shutdown();
+}
+
+// describe("setup interaction transitions")
+
+/// "anchors the heading from loading through filtering at %i columns"
+#[test]
+fn anchors_the_heading_from_loading_through_filtering_at_columns() {
+    for columns in [32, 80] {
+        let harness = make_renderer(columns, 30);
+        let title_row = || {
+            snapshot(&harness)
+                .lines()
+                .position(|row| row.contains("Add to your agent"))
+        };
+        flow(&harness).begin("Add to your agent", SetupFlowIndicator::Spinner);
+        let initial_row = title_row();
+        flow(&harness).set_status(Some(SetupFlowStatus::Working("Loading catalog…".into())));
+        assert_eq!(title_row(), initial_row, "{columns}");
+
+        let mut answer = Drive::new(
+            &harness.renderer,
+            flow(&harness).read_select(SetupSelectRequest::Search {
+                base: base(
+                    "Add to your agent",
+                    vec![opt("slack", "Slack"), opt("linear", "Linear")],
+                ),
+                task_list_layout: false,
+                initial_value: None,
+                placeholder: None,
+                search_action: None,
+            }),
+        );
+        assert!(answer.step().is_none());
+        // eve frames an open question in a divider-bordered drawer (`renderFlowDrawer`), which
+        // pushes the heading a further two rows down than the plain idle/status rendering; adam's
+        // flow panel has no separate drawer frame, so the heading holds its row instead of moving
+        // — the anchoring property under test (stable through filtering) still holds either way.
+        let question_row = title_row();
+        assert!(question_row >= initial_row, "{columns}");
+        assert_eq!(
+            count(&snapshot(&harness), "Add to your agent"),
+            1,
+            "{columns}: {}",
+            snapshot(&harness)
+        );
+
+        type_text(&harness.renderer, "sl");
+        assert_eq!(title_row(), question_row, "{columns}");
+
+        harness.renderer.push_key(TerminalKey::Escape);
+        harness.renderer.push_key(TerminalKey::Escape);
+        assert_eq!(answer.settled(), SetupSelectResult::Cancelled);
+        // eve's `readSelect` never touches `flow.status`, so its prior "Loading catalog…" status
+        // still rides the idle pulse once the question closes; adam's `park()` clears the flow's
+        // status whenever a question opens (relied on by other ported cases), so the idle pulse
+        // falls back to its plain "Working…" placeholder here instead. Either way nothing from
+        // the closed question's own rows survives.
+        assert!(!snapshot(&harness).contains("Slack"));
+        assert!(!snapshot(&harness).contains("type to filter"));
+
+        flow(&harness).end(false);
+        harness.renderer.shutdown();
+        assert!(
+            !snapshot(&harness).contains("Add to your agent"),
+            "{columns}"
+        );
+    }
+}
+
+fn provider_options_with_chatgpt() -> Vec<crate::provider_picker::ProviderChoice> {
+    use crate::provider_picker::ProviderChoice;
+    vec![
+        ProviderChoice {
+            id: "ai-gateway-project".into(),
+            name: "AI Gateway via Project".into(),
+            env_var: String::new(),
+            configured: false,
+        },
+        ProviderChoice {
+            id: "ai-gateway-key".into(),
+            name: "AI Gateway via AI_GATEWAY_API_KEY".into(),
+            env_var: "AI_GATEWAY_API_KEY".into(),
+            configured: false,
+        },
+        // eve's "chatgpt"/"external" entries carry no key field at all: selecting either
+        // resolves the picker immediately. adam's `ProviderChoice` has no separate "no key
+        // needed" flag; `configured: true` is the existing state that already skips straight to
+        // an immediate answer (`setup_flow_pump.rs`'s `apply_provider_picker_key`), so it stands
+        // in for that behavior here.
+        ProviderChoice {
+            id: "chatgpt".into(),
+            name: "ChatGPT subscription".into(),
+            env_var: String::new(),
+            configured: true,
+        },
+        ProviderChoice {
+            id: "external".into(),
+            name: "Other providers".into(),
+            env_var: String::new(),
+            configured: true,
+        },
+    ]
+}
+
+/// "selects ChatGPT as a provider sibling"
+#[test]
+fn selects_chatgpt_as_a_provider_sibling() {
+    use crate::provider_picker::ProviderPickerRequest;
+
+    let harness = make_renderer(80, 30);
+    flow(&harness).begin("/login", SetupFlowIndicator::Spinner);
+    let mut answer = Drive::new(
+        &harness.renderer,
+        flow(&harness).read_provider_picker(ProviderPickerRequest {
+            message: "Provider".into(),
+            providers: provider_options_with_chatgpt(),
+            initial_value: Some("ai-gateway-project".into()),
+            validate_key: None,
+        }),
+    );
+    assert!(answer.step().is_none());
+    assert!(snapshot(&harness).contains("ChatGPT subscription"));
+    harness.renderer.push_key(TerminalKey::Down);
+    harness.renderer.push_key(TerminalKey::Down);
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert_eq!(
+        answer.settled(),
+        Some(crate::provider_picker::ProviderPickerChoice {
+            provider: "chatgpt".into(),
+            api_key: None,
+        })
+    );
+    flow(&harness).end(true);
+    harness.renderer.shutdown();
+}
+
+/// "validates a masked key without replacing the provider frame"
+#[test]
+fn validates_a_masked_key_without_replacing_the_provider_frame() {
+    use crate::provider_picker::{ProviderKeyValidation, ProviderPickerRequest};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::oneshot;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let pending: Arc<parking_lot::Mutex<Vec<oneshot::Sender<ProviderKeyValidation>>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let calls_for_validate = calls.clone();
+    let pending_for_validate = pending.clone();
+    let validate: crate::provider_picker::ValidateProviderKey = Arc::new(move |_key: &str| {
+        calls_for_validate.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        pending_for_validate.lock().push(tx);
+        Box::pin(async move { rx.await.unwrap_or(ProviderKeyValidation::Valid) })
+    });
+
+    let harness = make_renderer(80, 30);
+    flow(&harness).begin("/login", SetupFlowIndicator::Spinner);
+    let mut answer = Drive::new(
+        &harness.renderer,
+        flow(&harness).read_provider_picker(ProviderPickerRequest {
+            message: "Provider".into(),
+            providers: vec![crate::provider_picker::ProviderChoice {
+                id: "ai-gateway-key".into(),
+                name: "AI Gateway via AI_GATEWAY_API_KEY".into(),
+                env_var: "AI_GATEWAY_API_KEY".into(),
+                configured: false,
+            }],
+            initial_value: Some("ai-gateway-key".into()),
+            validate_key: Some(validate),
+        }),
+    );
+    assert!(answer.step().is_none());
+    // eve's picker starts a lone "ai-gateway-key" row already in its masked-key `editing` phase
+    // (`keyPhase`'s hardcoded id check); adam's picker always opens on the select list, so one
+    // Enter on the already-focused row is what puts it in the same key-editing phase.
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert!(answer.step().is_none());
+    let styled = harness.screen.styled_text();
+    assert!(styled.contains("inverse"), "{styled}");
+
+    type_text(&harness.renderer, "bad-key");
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert!(answer.step().is_none());
+    let text = snapshot(&harness);
+    assert!(text.contains("Provider"), "{text}");
+    assert!(text.contains("•••••••"), "{text}");
+    assert!(!text.contains("bad-key"));
+    assert!(text.contains("▪ validating"), "{text}");
+
+    let first = pending.lock().pop().expect("first validation started");
+    first
+        .send(ProviderKeyValidation::Invalid {
+            message: "Rejected.".into(),
+        })
+        .expect("picker still awaiting the result");
+    for _ in 0..16 {
+        if snapshot(&harness).contains("API key is not valid") {
+            break;
+        }
+        assert!(answer.step().is_none());
+    }
+    assert!(
+        snapshot(&harness).contains("API key is not valid"),
+        "{}",
+        snapshot(&harness)
+    );
+
+    type_text(&harness.renderer, "x");
+    assert!(answer.step().is_none());
+    assert!(!snapshot(&harness).contains("API key is not valid"));
+
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert!(answer.step().is_none());
+    let second = pending.lock().pop().expect("second validation started");
+    second.send(ProviderKeyValidation::Valid).unwrap();
+
+    let choice = answer.settled();
+    assert_eq!(
+        choice,
+        Some(crate::provider_picker::ProviderPickerChoice {
+            provider: "ai-gateway-key".into(),
+            api_key: Some("bad-keyx".into()),
+        })
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    flow(&harness).end(true);
+    harness.renderer.shutdown();
+}
+
+/// "clears a masked key before $name cancels its editable row" (`it.each`: Escape, Ctrl-C)
+#[test]
+fn clears_a_masked_key_before_name_cancels_its_editable_row() {
+    use crate::provider_picker::{ProviderKeyValidation, ProviderPickerRequest, validate_key_with};
+
+    for key in [TerminalKey::Escape, TerminalKey::CtrlC] {
+        let harness = make_renderer(80, 30);
+        flow(&harness).begin("/login", SetupFlowIndicator::Spinner);
+        let mut answer = Drive::new(
+            &harness.renderer,
+            flow(&harness).read_provider_picker(ProviderPickerRequest {
+                message: "Provider".into(),
+                providers: vec![crate::provider_picker::ProviderChoice {
+                    id: "ai-gateway-key".into(),
+                    name: "AI Gateway via AI_GATEWAY_API_KEY".into(),
+                    env_var: "AI_GATEWAY_API_KEY".into(),
+                    configured: false,
+                }],
+                initial_value: Some("ai-gateway-key".into()),
+                validate_key: Some(validate_key_with(|_| ProviderKeyValidation::Valid)),
+            }),
+        );
+        assert!(answer.step().is_none());
+        harness.renderer.push_key(TerminalKey::Enter);
+        assert!(answer.step().is_none());
+
+        type_text(&harness.renderer, "sk-secret");
+        assert!(answer.step().is_none());
+        assert!(snapshot(&harness).contains("esc to clear"), "{key:?}");
+
+        harness.renderer.push_key(key.clone());
+        assert!(
+            answer.step().is_none(),
+            "{key:?}: still open after the clearing key"
+        );
+        let text = snapshot(&harness);
+        assert!(!text.contains("•••••••••"), "{key:?}: {text}");
+        assert!(text.contains("type your key"), "{key:?}: {text}");
+        assert!(text.contains("esc to cancel"), "{key:?}: {text}");
+
+        harness.renderer.push_key(key.clone());
+        assert_eq!(answer.settled(), None, "{key:?}");
+        flow(&harness).end(true);
+        harness.renderer.shutdown();
+    }
+}
+
+/// "aborts stale validation and keeps the latest result"
+#[test]
+fn aborts_stale_validation_and_keeps_the_latest_result() {
+    use crate::provider_picker::{ProviderKeyValidation, ProviderPickerRequest};
+    use tokio::sync::oneshot;
+
+    let pending: Arc<parking_lot::Mutex<Vec<(String, oneshot::Sender<ProviderKeyValidation>)>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let pending_for_validate = pending.clone();
+    let validate: crate::provider_picker::ValidateProviderKey = Arc::new(move |key: &str| {
+        let (tx, rx) = oneshot::channel();
+        pending_for_validate.lock().push((key.to_string(), tx));
+        Box::pin(async move { rx.await.unwrap_or(ProviderKeyValidation::Valid) })
+    });
+
+    let harness = make_renderer(80, 30);
+    flow(&harness).begin("/login", SetupFlowIndicator::Spinner);
+    let mut answer = Drive::new(
+        &harness.renderer,
+        flow(&harness).read_provider_picker(ProviderPickerRequest {
+            message: "Provider".into(),
+            providers: vec![crate::provider_picker::ProviderChoice {
+                id: "ai-gateway-key".into(),
+                name: "AI Gateway via AI_GATEWAY_API_KEY".into(),
+                env_var: "AI_GATEWAY_API_KEY".into(),
+                configured: false,
+            }],
+            initial_value: Some("ai-gateway-key".into()),
+            validate_key: Some(validate),
+        }),
+    );
+    assert!(answer.step().is_none());
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert!(answer.step().is_none());
+
+    type_text(&harness.renderer, "sk-first");
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert!(answer.step().is_none());
+    assert_eq!(pending.lock().len(), 1);
+
+    // Ctrl+C while validating aborts the in-flight check (dropping it, per the module doc) and
+    // returns to a fresh, empty key field.
+    harness.renderer.push_key(TerminalKey::CtrlC);
+    assert!(answer.step().is_none());
+
+    type_text(&harness.renderer, "sk-second");
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert!(answer.step().is_none());
+    assert_eq!(pending.lock().len(), 2);
+
+    // The pump drops the aborted future the moment the field left `validating`, so its receiver
+    // is already gone: sending into it errors, proving the stale check cannot affect the outcome.
+    let (first_key, first_tx) = pending.lock().remove(0);
+    assert_eq!(first_key, "sk-first");
+    assert!(first_tx.send(ProviderKeyValidation::Valid).is_err());
+    assert!(answer.step().is_none());
+
+    let (second_key, second_tx) = pending.lock().remove(0);
+    assert_eq!(second_key, "sk-second");
+    second_tx.send(ProviderKeyValidation::Valid).unwrap();
+
+    assert_eq!(
+        answer.settled(),
+        Some(crate::provider_picker::ProviderPickerChoice {
+            provider: "ai-gateway-key".into(),
+            api_key: Some("sk-second".into()),
+        })
+    );
+    flow(&harness).end(true);
+    harness.renderer.shutdown();
+}
+
+/// "reads text with validation errors painted in the panel"
+#[test]
+fn reads_text_with_validation_errors_painted_in_the_panel() {
+    let harness = make_renderer(80, 30);
+    flow(&harness).begin("Add to your agent", SetupFlowIndicator::Spinner);
+    let validate: crate::setup_flow::TextValidate = Arc::new(|value: &str| {
+        if value.len() < 3 {
+            Some("Too short.".to_string())
+        } else {
+            None
+        }
+    });
+    let mut answer = Drive::new(
+        &harness.renderer,
+        flow(&harness).read_text(
+            "Project name".into(),
+            None,
+            None,
+            false,
+            vec![],
+            Some(validate),
+        ),
+    );
+    assert!(answer.step().is_none());
+
+    type_text(&harness.renderer, "ab");
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert!(answer.step().is_none());
+    assert!(
+        snapshot(&harness).contains("Too short."),
+        "{}",
+        snapshot(&harness)
+    );
+
+    type_text(&harness.renderer, "c");
+    harness.renderer.push_key(TerminalKey::Enter);
+    assert_eq!(answer.settled(), Some("abc".to_string()));
     flow(&harness).end(true);
     harness.renderer.shutdown();
 }

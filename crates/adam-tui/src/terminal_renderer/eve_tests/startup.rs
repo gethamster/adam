@@ -183,7 +183,7 @@ fn restores_the_startup_draft_after_a_masked_key_question_is_cancelled() {
     flow.begin("Connect a model", SetupFlowIndicator::Pulse);
     let mut answer = Drive::new(
         renderer,
-        flow.read_text("API key".into(), None, None, true, vec![]),
+        flow.read_text("API key".into(), None, None, true, vec![], None),
     );
     assert!(answer.step().is_none());
     type_text(renderer, "private-test-key");

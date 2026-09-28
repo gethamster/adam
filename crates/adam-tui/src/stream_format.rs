@@ -98,6 +98,10 @@ pub enum TerminalKey {
     CtrlR,
     /// Ctrl+C.
     CtrlC,
+    /// Ctrl+Y: yanks the most recently killed text (eve's `ctrl-y`).
+    CtrlY,
+    /// Alt+Y: cycles the yank back through the kill ring (eve's `alt-y`).
+    AltY,
     /// An OSC sequence from the terminal (`ESC ] … BEL`/`ST`) — a reply to a query such as the
     /// OSC 11 background-color probe, never a keypress. The value is the payload between the
     /// opener and the terminator.
@@ -209,11 +213,13 @@ pub fn terminal_key_from_event(event: KeyEvent) -> TerminalKey {
             'r' => TerminalKey::CtrlR,
             'u' => TerminalKey::CtrlU,
             'w' => TerminalKey::CtrlW,
+            'y' => TerminalKey::CtrlY,
             _ => TerminalKey::Ignore,
         },
         KeyCode::Char(character) if alt => match character.to_ascii_lowercase() {
             'b' => TerminalKey::AltB,
             'f' => TerminalKey::AltF,
+            'y' => TerminalKey::AltY,
             _ => TerminalKey::Ignore,
         },
         KeyCode::Char(character) => TerminalKey::Text {

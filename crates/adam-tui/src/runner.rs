@@ -465,6 +465,23 @@ pub enum ResultTone {
     Error,
 }
 
+/// How a live command echo settles (eve's `CommandPresentation`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandFinish {
+    /// The user backed out before the command produced anything to show (eve's `{kind:
+    /// "dismiss"}`): the pending echo is simply removed, as if it had never been typed.
+    Dismiss,
+    /// The command ran to some conclusion (eve's `{kind: "result", message, summary}`).
+    Result {
+        /// Hung under the (now settled) invocation with the elbow connector; absent or empty
+        /// renders nothing.
+        message: Option<String>,
+        /// Replaces the echoed invocation text once the command settles; absent leaves the
+        /// original invocation text in place, just no longer pulsing.
+        summary: Option<String>,
+    },
+}
+
 /// Everything the runner paints through (eve's `AgentTUIRenderer`).
 ///
 /// eve makes almost every member optional so a headless renderer can exist. adam gives each one
@@ -494,11 +511,45 @@ pub trait AgentTUIRenderer: Send + Sync {
     /// Clears the setup attention line once its issue is resolved.
     fn clear_setup_warning(&self) {}
 
-    /// Commits a slash command's echoed invocation.
+    /// Commits a slash command's echoed invocation, invocation and outcome together in one shot
+    /// — for a command dispatched synchronously, with no async "running" phase to show live.
     fn render_command_invocation(&self, _text: &str, _failed: bool) {}
 
-    /// Commits a slash command's outcome line.
+    /// Commits a slash command's outcome line, for the synchronous [`Self::render_command_invocation`].
     fn render_command_result(&self, _text: &str, _tone: ResultTone) {}
+
+    /// Echoes a slash-command invocation live and pulsing until [`Self::finish_command`] settles
+    /// it (eve's `renderCommandInvocation`, current signature — for a command whose own work runs
+    /// after the echo, unlike the synchronous [`Self::render_command_invocation`] above).
+    fn begin_command_echo(&self, _text: &str) {}
+
+    /// Settles the live command echo [`Self::begin_command_echo`] started (eve's `finishCommand`).
+    fn finish_command(&self, _outcome: CommandFinish) {}
+
+    /// Lets `/help` choose a command without leaving a transcript row (eve's
+    /// `choosePromptCommand`): a transient drawer over the full command list, resolving to the
+    /// chosen command's composer text, or `None` on Esc/Ctrl+C/shutdown.
+    fn choose_prompt_command<'a>(
+        &'a self,
+        _commands: Vec<&'static crate::prompt_commands::PromptCommandSpec>,
+    ) -> RendererFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    /// Shows local application metadata without retaining it in the transcript (eve's
+    /// `showInfoPanel`): a transient, scrollable drawer that resolves once dismissed.
+    fn show_info_panel<'a>(&'a self, _text: &str) -> RendererFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    /// Whether [`Self::choose_prompt_command`]/[`Self::show_info_panel`] are real, interactive
+    /// drawers rather than the default no-op (eve's `renderer.choosePromptCommand !==
+    /// undefined`/`renderer.showInfoPanel !== undefined`): `/help`/`/info` fall back to
+    /// committing plain text when this is `false`, so a renderer that never overrides the two
+    /// methods above still answers them somehow.
+    fn supports_transient_panels(&self) -> bool {
+        false
+    }
 
     /// The renderer's setup-question surface, when it has one.
     fn setup_flow(&self) -> Option<&dyn SetupFlowRenderer> {

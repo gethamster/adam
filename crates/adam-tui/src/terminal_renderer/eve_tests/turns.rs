@@ -178,6 +178,118 @@ async fn shows_the_live_turn_bar_while_waiting_for_the_first_stream_event() {
     tokio::join!(rendering, driver);
 }
 
+/// eve's `vi.advanceTimersByTimeAsync(90)` firing its fake `#tickTimer`: adam has no internal
+/// interval (see the module doc), so a test simulates one firing of the caller's own loop
+/// directly through [`crate::terminal_renderer::TerminalRenderer::tick_activity`].
+fn hold_tool(call_id: &str) -> crate::subagent_pump::SubagentToolUpdate {
+    subagent_tool(
+        call_id,
+        "researcher",
+        &format!("{call_id}-hold"),
+        "hold",
+        json!({"durationMs": 45_000}),
+        SubagentToolStatus::Executing,
+        None,
+    )
+}
+
+/// "keeps the activity ticker running while a background subagent remains live"
+#[tokio::test]
+async fn keeps_the_activity_ticker_running_while_a_background_subagent_remains_live() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    header(renderer);
+    subagents(renderer).begin("background", "researcher");
+    subagents(renderer).background("background");
+    subagents(renderer).upsert_tool(hold_tool("background"));
+
+    renderer
+        .render_stream(vec![finish()], opts(Some("start background work"), true))
+        .await;
+    let frames_before_tick = harness.screen.frames().len();
+    assert!(renderer.tick_activity());
+    assert!(harness.screen.frames().len() > frames_before_tick);
+
+    subagents(renderer).complete("background", true);
+    let frames_after_completion = harness.screen.frames().len();
+    assert!(!renderer.tick_activity());
+    assert_eq!(harness.screen.frames().len(), frames_after_completion);
+}
+
+/// "keeps the ticker running when one of two background subagents completes"
+#[tokio::test]
+async fn keeps_the_ticker_running_when_one_of_two_background_subagents_completes() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    header(renderer);
+    let start_background = |call_id: &str| {
+        subagents(renderer).begin(call_id, "hang-worker");
+        subagents(renderer).background(call_id);
+        subagents(renderer).upsert_tool(subagent_tool(
+            call_id,
+            "hang-worker",
+            &format!("{call_id}-hold"),
+            "hold",
+            json!({"durationMs": 45_000}),
+            SubagentToolStatus::Executing,
+            None,
+        ));
+    };
+
+    start_background("first");
+    renderer
+        .render_stream(
+            vec![finish()],
+            opts(Some("start first background worker"), true),
+        )
+        .await;
+    renderer
+        .render_stream(
+            vec![
+                AgentTUIStreamEvent::AssistantComplete {
+                    id: "a".into(),
+                    text: Some("Mock reply: a".into()),
+                },
+                finish(),
+            ],
+            opts(Some("a"), true),
+        )
+        .await;
+    start_background("second");
+    renderer
+        .render_stream(
+            vec![finish()],
+            opts(Some("start second background worker"), true),
+        )
+        .await;
+
+    subagents(renderer).complete("first", true);
+    let frames_before_tick = harness.screen.frames().len();
+    assert!(renderer.tick_activity());
+    assert!(harness.screen.frames().len() > frames_before_tick);
+
+    subagents(renderer).complete("second", true);
+    let frames_after_completion = harness.screen.frames().len();
+    assert!(!renderer.tick_activity());
+    assert_eq!(harness.screen.frames().len(), frames_after_completion);
+}
+
+/// "stops background activity ticking when a session boundary abandons its child"
+#[tokio::test]
+async fn stops_background_activity_ticking_when_a_session_boundary_abandons_its_child() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    header(renderer);
+    subagents(renderer).begin("background", "researcher");
+    subagents(renderer).background("background");
+    subagents(renderer).upsert_tool(hold_tool("background"));
+
+    renderer.render_session_boundary();
+    let frames_after_boundary = harness.screen.frames().len();
+    assert!(!renderer.tick_activity());
+    assert_eq!(harness.screen.frames().len(), frames_after_boundary);
+}
+
 /// "commits completed foreground turns ahead of a live background subagent"
 #[tokio::test]
 async fn commits_completed_foreground_turns_ahead_of_a_live_background_subagent() {
@@ -390,7 +502,8 @@ fn commits_the_one_line_session_boundary() {
     );
 }
 
-/// "closes the dying turn's coda and dismisses the todo panel at the boundary"
+/// eve's "closes the dying turn's coda at the boundary"; also covers the todo-panel dismissal
+/// asserted by an earlier revision of that same test.
 #[tokio::test]
 async fn closes_the_dying_turns_coda_and_dismisses_the_todo_panel_at_the_boundary() {
     let harness = make_renderer(80, 30);
@@ -630,6 +743,135 @@ fn keeps_a_single_line_successful_command_result_under_the_elbow() {
             .screen
             .snapshot()
             .contains("⎿  ✓ Registry items added: connection/linear.")
+    );
+}
+
+/// "pulses a running command's gutter"
+#[test]
+fn pulses_a_running_commands_gutter() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    renderer.begin_command_echo("/add connection/notion");
+    let snapshot = harness.screen.snapshot();
+    assert!(
+        snapshot
+            .lines()
+            .any(|line| line == "▪ /add connection/notion" || line == "  /add connection/notion"),
+        "{snapshot}"
+    );
+    assert!(!snapshot.contains("│ /add connection/notion"));
+    renderer.shutdown();
+}
+
+/// "holds a running command's gutter still while its setup panel pulses"
+#[test]
+fn holds_a_running_commands_gutter_still_while_its_setup_panel_pulses() {
+    use crate::setup_flow::SetupFlowIndicator;
+
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    renderer.begin_command_echo("/deploy");
+    super::setup::flow(&harness).begin("", SetupFlowIndicator::Spinner);
+
+    assert!(
+        harness
+            .screen
+            .snapshot()
+            .lines()
+            .any(|line| line == "▪ /deploy")
+    );
+    let styled = harness.screen.styled_text();
+    assert!(styled.contains("dim»▪"), "{styled}");
+    super::setup::flow(&harness).end(false);
+    renderer.shutdown();
+}
+
+/// "keeps a running command pending when an idle session stream closes"
+#[tokio::test]
+async fn keeps_a_running_command_pending_when_an_idle_session_stream_closes() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    renderer.begin_command_echo("/model anthropic/claude-opus-4.6 default");
+    renderer
+        .render_idle_stream(
+            AgentTUIStreamResult::from_events(Vec::new()),
+            opts(None, true),
+        )
+        .await;
+    renderer.finish_command(CommandFinish::Result {
+        message: Some(String::new()),
+        summary: Some("Model set to anthropic/claude-opus-4.6 default".into()),
+    });
+    let snapshot = harness.screen.snapshot();
+    assert!(
+        snapshot
+            .lines()
+            .any(|line| line == "* Model set to anthropic/claude-opus-4.6 default"),
+        "{snapshot}"
+    );
+    assert!(!snapshot.contains("/model anthropic"));
+    renderer.shutdown();
+}
+
+/// "replaces a settled command with its dimmed summary"
+#[test]
+fn replaces_a_settled_command_with_its_dimmed_summary() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    renderer.begin_command_echo("/add connection/notion");
+    renderer.finish_command(CommandFinish::Result {
+        message: Some(String::new()),
+        summary: Some("Added connection/notion".into()),
+    });
+    renderer.shutdown();
+    let snapshot = harness.screen.snapshot();
+    assert!(
+        snapshot
+            .lines()
+            .any(|line| line == "* Added connection/notion"),
+        "{snapshot}"
+    );
+    assert!(!snapshot.contains("/add connection/notion"));
+    assert!(!snapshot.contains("⎿"));
+    let styled = harness.screen.styled_text();
+    assert!(styled.contains("dim»Added connection/notion"), "{styled}");
+}
+
+/// "hangs a settled command's details under its summary"
+#[test]
+fn hangs_a_settled_commands_details_under_its_summary() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    renderer.begin_command_echo("/add channel/slack");
+    renderer.finish_command(CommandFinish::Result {
+        message: Some("Finish with `eve add channel/slack --skip-install`".into()),
+        summary: Some("Added channel/slack · setup not finished".into()),
+    });
+    renderer.shutdown();
+    let snapshot = harness.screen.snapshot();
+    assert!(
+        snapshot.contains(
+            "* Added channel/slack · setup not finished\n   ⎿  Finish with `eve add channel/slack --skip-install`"
+        ),
+        "{snapshot}"
+    );
+}
+
+/// "keeps the invocation when a settled command has no summary"
+#[test]
+fn keeps_the_invocation_when_a_settled_command_has_no_summary() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    renderer.begin_command_echo("/deploy");
+    renderer.finish_command(CommandFinish::Result {
+        message: Some("Deployed: https://example.vercel.app".into()),
+        summary: None,
+    });
+    renderer.shutdown();
+    let snapshot = harness.screen.snapshot();
+    assert!(
+        snapshot.contains("* /deploy\n   ⎿  Deployed: https://example.vercel.app"),
+        "{snapshot}"
     );
 }
 

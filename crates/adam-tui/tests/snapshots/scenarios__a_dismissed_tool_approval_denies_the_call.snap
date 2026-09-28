@@ -4,7 +4,15 @@ expression: screen.transcript_snapshot()
 ---
 === approval panel open ===
 
-· Approve Run `rm -rf build`??  (y/n)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  Approve Run `rm -rf build`??
+
+     Yes
+     No
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  y yes · n no · Ctrl-C cancel
 
 === final ===
 

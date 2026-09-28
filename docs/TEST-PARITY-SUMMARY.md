@@ -3,7 +3,7 @@
 Generated from the per-file map in [TEST-PARITY.md](TEST-PARITY.md) by `cargo xtask parity-summary`.
 Do not edit or commit this file from a PR: the `parity-summary` workflow regenerates it after every push to `main`.
 
-9590 of 9656 eve cases determined (99.3%): 7969 ported, 1621 eve-only, 66 undecided.
+9650 of 9654 eve cases determined (100.0%): 7997 ported, 1653 eve-only, 4 undecided.
 
 | Area | eve test files | complete | ported | partial | missing | adapted | eve cases | cases matched | eve-only | undecided |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -13,7 +13,7 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/ai | 2 | 1 | 0 | 0 | 0 | 1 | 7 | 5 | 2 | 0 |
 | eve/approval | 1 | 1 | 0 | 0 | 0 | 0 | 3 | 3 | 0 | 0 |
 | eve/channel | 14 | 14 | 0 | 0 | 0 | 0 | 117 | 111 | 6 | 0 |
-| eve/cli | 101 | 94 | 2 | 0 | 0 | 5 | 1371 | 1256 | 94 | 21 |
+| eve/cli | 101 | 96 | 0 | 0 | 0 | 5 | 1383 | 1284 | 99 | 0 |
 | eve/client | 18 | 18 | 0 | 0 | 0 | 0 | 201 | 198 | 3 | 0 |
 | eve/compiler | 16 | 15 | 0 | 0 | 0 | 1 | 118 | 107 | 11 | 0 |
 | eve/connections | 1 | 1 | 0 | 0 | 0 | 0 | 13 | 10 | 3 | 0 |
@@ -21,8 +21,8 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/discover | 10 | 10 | 0 | 0 | 0 | 0 | 102 | 102 | 0 | 0 |
 | eve/evals | 30 | 30 | 0 | 0 | 0 | 0 | 231 | 221 | 10 | 0 |
 | eve/eve-channel | 6 | 6 | 0 | 0 | 0 | 0 | 15 | 15 | 0 | 0 |
-| eve/execution | 144 | 122 | 1 | 3 | 0 | 18 | 1114 | 906 | 188 | 20 |
-| eve/harness | 56 | 53 | 1 | 0 | 0 | 2 | 853 | 837 | 15 | 1 |
+| eve/execution | 144 | 126 | 0 | 0 | 0 | 18 | 1099 | 900 | 199 | 0 |
+| eve/harness | 56 | 54 | 0 | 0 | 0 | 2 | 852 | 836 | 16 | 0 |
 | eve/instrumentation | 22 | 16 | 0 | 0 | 0 | 6 | 193 | 142 | 51 | 0 |
 | eve/internal | 142 | 54 | 0 | 0 | 0 | 88 | 1124 | 582 | 542 | 0 |
 | eve/models | 1 | 1 | 0 | 0 | 0 | 0 | 7 | 5 | 2 | 0 |
@@ -38,8 +38,8 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/subagents | 19 | 19 | 0 | 0 | 0 | 0 | 177 | 176 | 1 | 0 |
 | eve/svelte | 1 | 0 | 0 | 0 | 0 | 1 | 4 | 0 | 4 | 0 |
 | eve/tasks | 7 | 7 | 0 | 0 | 0 | 0 | 30 | 30 | 0 | 0 |
-| eve/test (package-level) | 81 | 51 | 2 | 3 | 3 | 22 | 447 | 325 | 98 | 24 |
+| eve/test (package-level) | 81 | 58 | 0 | 1 | 0 | 22 | 449 | 332 | 113 | 4 |
 | eve/tools | 12 | 10 | 0 | 0 | 0 | 2 | 60 | 34 | 26 | 0 |
 | eve/tracing | 26 | 22 | 0 | 0 | 0 | 4 | 250 | 207 | 43 | 0 |
 | eve/vue | 1 | 0 | 0 | 0 | 0 | 1 | 12 | 0 | 12 | 0 |
-| **all** | 1058 | 849 | 6 | 6 | 3 | 194 | 9656 | 7969 | 1621 | 66 |
+| **all** | 1058 | 863 | 0 | 1 | 0 | 194 | 9654 | 7997 | 1653 | 4 |

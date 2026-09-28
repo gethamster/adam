@@ -28,6 +28,14 @@ use crate::terminal_text::{slice_visible, visible_length, wrap_visible_line};
 use crate::theme::Theme;
 use crate::tool_presentation::ToolGroupPresentation;
 
+/// The fixed block id a live command echo carries while pending (eve tracks it by object
+/// identity, `#pendingCommandEcho`; adam looks it up by id instead). Only one echo is ever
+/// pending at a time, so a fixed id is enough; it stays on the [`Block`] once settled too, which
+/// is how [`render_block_lines`] tells a `begin_command_echo`/`finish_command` invocation apart
+/// from one [`crate::terminal_renderer::TerminalRenderer::render_command_invocation`] committed
+/// synchronously in one shot.
+pub(crate) const COMMAND_ECHO_BLOCK_ID: &str = "command-echo";
+
 /// A tool, connection, or synthetic command's lifecycle status (eve's `ToolStatus`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolStatus {
@@ -321,6 +329,15 @@ pub struct RenderBlockContext<'a> {
     /// label) without any mutable run state — each captured write stays its own immediately-
     /// committed block.
     pub previous: Option<PreviousBlock<'a>>,
+    /// Whether an embedded setup flow is currently active (eve's `context.setupFlowOpen`): a
+    /// live command echo's gutter holds a static square instead of pulsing on its own, since the
+    /// flow's own pulse is already animating the screen.
+    pub setup_flow_open: bool,
+    /// Whether a transient drawer (`/help`, `/info`) is currently open (eve's
+    /// `context.transientPanelOpen`): a live command echo's gutter previews the settled `│`
+    /// marker instead of pulsing, since the command that opened the drawer is effectively done
+    /// deciding what it will echo.
+    pub transient_panel_open: bool,
 }
 
 /// Diagnostic dumps below an error headline are capped to this many physical lines — enough for
@@ -420,7 +437,7 @@ fn render_body(
         BlockKind::Warning => render_warning(block, width, theme),
         BlockKind::Result => render_result(block, width, theme),
         BlockKind::Flow => render_flow(block, width, theme),
-        BlockKind::Command => render_command(block, theme),
+        BlockKind::Command => render_command(block, theme, context),
         BlockKind::Question | BlockKind::ConnectionAuth => render_preformatted(block, width, theme),
         BlockKind::Sandbox => render_sandbox(block, width, theme, context),
         BlockKind::Log => render_log(block, width, theme),
@@ -769,19 +786,50 @@ fn paint_commands(line: &str, theme: &Theme) -> Vec<Span<'static>> {
     spans
 }
 
-/// A slash command invocation under the user gutter. Automatic commands use the same row so
-/// their result can follow it. The `❯` glyph remains exclusive to live input because the TUI
-/// tests use `❯` to detect a ready prompt (eve's `renderCommand`).
+/// A slash command invocation under the user gutter (eve's `renderCommand`). The `❯` glyph
+/// remains exclusive to live input because the TUI tests use `❯` to detect a ready prompt.
 ///
-/// eve's "keeps a transient command invocation visible without a progress glyph" — **eve-only**:
-/// this crate has no live→done transition for a command echo to gutter-swap during. Every caller
-/// ([`crate::terminal_renderer::TerminalRenderer::render_command_invocation`]) pushes the block
-/// already `status: Done, live: false` in one shot (adam's slash commands run synchronously, with
-/// no async "running" phase the way eve's can), so eve's `transientPanelOpen`/`setupFlowOpen`
-/// gutter-swap and its settled `*` never apply here; the bare bar stays the echo's marker in every
-/// case, as this crate's own integration tests (`terminal_renderer::eve_tests::commands`) already
-/// pin.
-fn render_command(block: &DisplayBlock, theme: &Theme) -> Vec<Line<'static>> {
+/// Two invocation lifecycles share this row. [`crate::terminal_renderer::TerminalRenderer::
+/// render_command_invocation`] pushes the block already `status: Done, live: false` in one shot,
+/// for a command dispatched synchronously with no async "running" phase to show live — that form
+/// always renders the plain bar, its error glyph, and the invocation text.
+/// [`crate::terminal_renderer::TerminalRenderer::begin_command_echo`]/`finish_command` instead
+/// leave the block `live: true` until the command's own outcome settles it: while live, the
+/// gutter pulses (eve's `context.activityPulse`) or, with an embedded setup flow already
+/// animating the screen, holds a static square instead; once settled, `status: Done` marks a dim
+/// `*`, and a `result` (the settled outcome's summary) replaces the echoed text, dimmed, in place
+/// of it.
+fn render_command(
+    block: &DisplayBlock,
+    theme: &Theme,
+    context: &RenderBlockContext<'_>,
+) -> Vec<Line<'static>> {
+    if block.live == Some(true) {
+        let gutter = if context.transient_panel_open {
+            theme.plain_span(theme.glyph.user)
+        } else if context.setup_flow_open {
+            theme.dim(theme.glyph.square)
+        } else {
+            theme.dim(context.activity_pulse)
+        };
+        return vec![Line::from(vec![
+            gutter,
+            Span::raw(" "),
+            Span::raw(block.body.clone().unwrap_or_default()),
+        ])];
+    }
+    // Only a block that was ever live through `begin_command_echo` carries this id; a command
+    // dispatched synchronously through `render_command_invocation` never does, even though it too
+    // settles with `status: Done` on success, so it falls through to the plain bar below instead.
+    if block.id.as_deref() == Some(COMMAND_ECHO_BLOCK_ID) && block.status == Some(ToolStatus::Done)
+    {
+        let marker = theme.dim("*");
+        let text = match &block.result {
+            Some(result) => theme.dim(result.clone()),
+            None => Span::raw(block.body.clone().unwrap_or_default()),
+        };
+        return vec![Line::from(vec![marker, Span::raw(" "), text])];
+    }
     let mut spans = vec![theme.cyan(theme.glyph.user), Span::raw(" ")];
     if block.status == Some(ToolStatus::Error) {
         spans.push(theme.red(theme.glyph.error));
@@ -791,64 +839,21 @@ fn render_command(block: &DisplayBlock, theme: &Theme) -> Vec<Line<'static>> {
     vec![Line::from(spans)]
 }
 
-/// One persistent setup-flow line: progress the user must keep (the Slack Connect URL, a written
-/// env file). The tone travels in the block's title; info dims, the other tones keep the body at
-/// full intensity behind their glyph (eve's `paintOutcomeMarker`).
-///
-/// eve's version does a literal search-and-replace of the marker character inside an
-/// already-ANSI-composed string, then papers over SGR 22 also closing dim by re-opening it after
-/// every bold close. Neither concern applies here: adam's spans carry style structurally, so
-/// splitting off the marker as its own span and keeping `base_style` on the rest achieves the
-/// identical visual result without either workaround.
-fn paint_outcome_marker(theme: &Theme, line: &str, base_style: Style) -> Vec<Span<'static>> {
-    let trimmed_start = line.trim_start();
-    let leading_ws_len = line.len() - trimmed_start.len();
-    let marker = trimmed_start.chars().next();
-    let resolved = match marker {
-        Some('✓') => Some((theme.glyph.success, theme.colors.green)),
-        Some('⨯') => Some((theme.glyph.error, theme.colors.red)),
-        Some('–') => Some((theme.glyph.dash, theme.colors.yellow)),
-        _ => None,
-    };
-    let Some((glyph, style)) = resolved else {
-        return vec![Span::styled(line.to_string(), base_style)];
-    };
-    let marker_len = marker.unwrap().len_utf8();
-    let before = &line[..leading_ws_len];
-    let after = &trimmed_start[marker_len..];
-    vec![
-        Span::styled(before.to_string(), base_style),
-        Span::styled(glyph.to_string(), style),
-        Span::styled(after.to_string(), base_style),
-    ]
-}
-
 fn render_flow(block: &DisplayBlock, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let tone = block.title.as_deref().unwrap_or("info");
-    let glyph = match tone {
-        "success" => theme.green(theme.glyph.success),
-        "warning" => theme.yellow(theme.glyph.warning),
-        "error" => theme.red(theme.glyph.error),
-        _ => theme.dim(theme.glyph.dot),
-    };
+    // eve's `renderFlow` no longer reads the line's tone: every committed flow line carries the
+    // same dim "*" marker, whatever tone it was recorded with (the tone still selects the
+    // marker/color while the setup panel itself is open; see `setup_panel.rs`'s `tone_glyph`).
+    let marker = theme.dim("*");
     wrap(block.body.as_deref().unwrap_or(""), width.saturating_sub(2))
         .into_iter()
         .enumerate()
         .map(|(index, line)| {
             let lead = if index == 0 {
-                glyph.clone()
+                marker.clone()
             } else {
                 Span::raw(" ")
             };
-            let text = line.to_string();
-            let painted = if tone == "info" {
-                vec![theme.dim(text)]
-            } else {
-                paint_outcome_marker(theme, &text, Style::default())
-            };
-            let mut spans = vec![lead, Span::raw(" ")];
-            spans.extend(painted);
-            Line::from(spans)
+            Line::from(vec![lead, Span::raw(" "), Span::raw(line.to_string())])
         })
         .collect()
 }
@@ -1222,6 +1227,8 @@ mod tests {
             activity_pulse: "▪",
             render_markdown: None,
             previous: None,
+            setup_flow_open: false,
+            transient_panel_open: false,
         }
     }
 
@@ -1300,6 +1307,8 @@ mod tests {
             activity_pulse: "▪",
             render_markdown: Some(false),
             previous: None,
+            setup_flow_open: false,
+            transient_panel_open: false,
         };
         let lines = render_at(&b, 60, &theme(), &context);
         assert_eq!(lines, vec!["▲ **bold**", "  ", "  - item"]);
@@ -1407,6 +1416,8 @@ mod tests {
                 activity_pulse: "▪",
                 render_markdown: None,
                 previous: None,
+                setup_flow_open: false,
+                transient_panel_open: false,
             },
         );
         let off_beat = render_block_lines(
@@ -1417,6 +1428,8 @@ mod tests {
                 activity_pulse: " ",
                 render_markdown: None,
                 previous: None,
+                setup_flow_open: false,
+                transient_panel_open: false,
             },
         );
 
@@ -1601,6 +1614,8 @@ mod tests {
                 kind: BlockKind::Sandbox,
                 title: None,
             }),
+            setup_flow_open: false,
+            transient_panel_open: false,
         };
         let lines = render_at(&b, 80, &theme(), &context);
         assert_eq!(
@@ -1624,6 +1639,8 @@ mod tests {
                 kind: BlockKind::Log,
                 title: Some("stderr"),
             }),
+            setup_flow_open: false,
+            transient_panel_open: false,
         };
         let lines = render_at(&b, 60, &theme(), &context);
         assert_eq!(lines, vec!["○ stderr", "│ boom"]);
@@ -1865,6 +1882,8 @@ mod subagent_section_tests {
                     activity_pulse: "▪",
                     render_markdown: None,
                     previous: None,
+                    setup_flow_open: false,
+                    transient_panel_open: false,
                 },
             )
         })
