@@ -102,6 +102,7 @@ impl SetupFlowRenderer for FakePanel {
         _default_value: Option<String>,
         _mask: bool,
         _notices: Vec<SelectNotice>,
+        _validate: Option<crate::setup_flow::TextValidate>,
     ) -> FlowFuture<'a, Option<String>> {
         Box::pin(std::future::ready(Some(String::new())))
     }
@@ -437,7 +438,9 @@ async fn suspends_the_runtime_during_registry_installation() {
     );
 }
 
-/// "edits the selected workspace agent while configuring project-level provider access"
+/// Not a current eve title (upstream eve no longer has a `/model` case in this file for
+/// per-agent provider-edit scoping); adapted to keep this file's own coverage of `/model`
+/// forwarding the selected workspace agent's root to the model flow.
 #[tokio::test]
 async fn edits_the_selected_workspace_agent_while_configuring_project_level_provider_access() {
     let panel = FakePanel::new();
@@ -456,7 +459,9 @@ async fn edits_the_selected_workspace_agent_while_configuring_project_level_prov
     );
 }
 
-/// "does not rebuild model access after a rejected edit"
+/// Not a current eve title (upstream eve no longer has a `/model` case in this file for a
+/// rejected edit); adapted to keep this file's own coverage of `/model` reporting the
+/// model flow's rejection message without an access-changed effect.
 #[tokio::test]
 async fn does_not_rebuild_model_access_after_a_rejected_edit() {
     let panel = FakePanel::new();
@@ -472,7 +477,9 @@ async fn does_not_rebuild_model_access_after_a_rejected_edit() {
     );
 }
 
-/// "keeps model setup attached to the TUI panel"
+/// Not a current eve title (upstream eve no longer has a `/model` case in this file for
+/// terminal exclusivity); adapted to keep this file's own coverage of `/model` never
+/// suspending the terminal, unlike the registry `/add` flow.
 #[tokio::test]
 async fn keeps_model_setup_attached_to_the_tui_panel() {
     let panel = FakePanel::new();
@@ -487,7 +494,10 @@ async fn keeps_model_setup_attached_to_the_tui_panel() {
     assert_eq!(exclusive_calls.load(Ordering::SeqCst), 0);
 }
 
-/// "forwards an automatic provider entry to the model flow"
+/// Not a current eve title (upstream eve no longer has a `/model` case in this file for
+/// the initial-step provider); adapted to keep this file's own coverage of `/model`
+/// forwarding `initial_step_provider` to the model flow when the command starts on that
+/// step.
 #[tokio::test]
 async fn forwards_an_automatic_provider_entry_to_the_model_flow() {
     let panel = FakePanel::new();
@@ -506,7 +516,9 @@ async fn forwards_an_automatic_provider_entry_to_the_model_flow() {
     assert_eq!(captured.values(), [format!("{APP_ROOT}|true")]);
 }
 
-/// "reports the selected API-key provider without claiming a connection"
+/// Not a current eve title (upstream eve no longer has a `/model` case in this file for
+/// the API-key provider outcome); adapted to keep this file's own coverage of `/model`
+/// reporting an API-key provider selection with the access-changed effect.
 #[tokio::test]
 async fn reports_the_selected_api_key_provider_without_claiming_a_connection() {
     let panel = FakePanel::new();
@@ -527,7 +539,9 @@ async fn reports_the_selected_api_key_provider_without_claiming_a_connection() {
     );
 }
 
-/// "reports the selected ChatGPT subscription"
+/// Not a current eve title (upstream eve no longer has a `/model` case in this file for
+/// the ChatGPT subscription outcome); adapted to keep this file's own coverage of
+/// `/model` reporting a ChatGPT subscription selection with the access-changed effect.
 #[tokio::test]
 async fn reports_the_selected_chatgpt_subscription() {
     let panel = FakePanel::new();
@@ -564,7 +578,9 @@ fn upgrade_command<'a>(
     command
 }
 
-/// "prompts to upgrade an old Vercel CLI when setup reports it unsupported"
+/// Not a current eve title (upstream eve no longer has a Vercel-CLI-upgrade case in this
+/// file); adapted to keep this file's own coverage of `/model` prompting to upgrade an
+/// unsupported Vercel CLI and reporting a successful upgrade.
 #[tokio::test]
 async fn prompts_to_upgrade_an_old_vercel_cli_when_setup_reports_it_unsupported() {
     let panel = FakePanel::answering("upgrade");
@@ -586,7 +602,9 @@ async fn prompts_to_upgrade_an_old_vercel_cli_when_setup_reports_it_unsupported(
     assert_eq!(captured.values(), [format!("{APP_ROOT}|true")]);
 }
 
-/// "gives the manual upgrade command when the old-CLI prompt is declined"
+/// Not a current eve title (see the previous test's note); adapted to keep this file's
+/// own coverage of `/model` giving the manual `vercel upgrade` command when the upgrade
+/// prompt is declined.
 #[tokio::test]
 async fn gives_the_manual_upgrade_command_when_the_old_cli_prompt_is_declined() {
     let panel = FakePanel::answering("later");
@@ -608,7 +626,8 @@ async fn gives_the_manual_upgrade_command_when_the_old_cli_prompt_is_declined() 
     assert!(captured.values().is_empty());
 }
 
-/// "prints a thrown upgrade error with the manual command"
+/// Not a current eve title (see the previous test's note); adapted to keep this file's
+/// own coverage of `/model` printing a thrown upgrade error alongside the manual command.
 #[tokio::test]
 async fn prints_a_thrown_upgrade_error_with_the_manual_command() {
     let panel = FakePanel::answering("upgrade");
@@ -628,7 +647,9 @@ async fn prints_a_thrown_upgrade_error_with_the_manual_command() {
     );
 }
 
-/// "prints the native CLI failure reason with the manual command"
+/// Not a current eve title (see the previous test's note); adapted to keep this file's
+/// own coverage of `/model` printing the native CLI's failure reason alongside the
+/// manual command.
 #[tokio::test]
 async fn prints_the_native_cli_failure_reason_with_the_manual_command() {
     let panel = FakePanel::answering("upgrade");

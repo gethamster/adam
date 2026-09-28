@@ -66,6 +66,7 @@ fn renderer_with(screen: MockScreen, display: TuiDisplayOptions) -> TerminalRend
         render_markdown: false,
         capture_foreign_output: true,
         available_prompt_commands: adam_tui::prompt_commands::all_prompt_commands(),
+        argument_suggestions: None,
     })
 }
 
@@ -1128,6 +1129,7 @@ fn boot_traces_runner(
         render_markdown: false,
         capture_foreign_output: true,
         available_prompt_commands: adam_tui::prompt_commands::all_prompt_commands(),
+        argument_suggestions: None,
     }));
     renderer.open_input();
     let mut options = RunnerOptions::new(local_target());
@@ -2747,8 +2749,8 @@ fn approval_pending() -> adam_tui::runner::PendingTurnInput {
     }
 }
 
-/// eve's `readToolApproval` from keys: a turn parked on an approval shows `Approve bash?  (y/n)`;
-/// a typed `y` approves, the runner posts `approve` and renders the resumed turn.
+/// eve's `readToolApproval` from keys: a turn parked on an approval shows an `Approve bash?`
+/// drawer; a typed `y` approves, the runner posts `approve` and renders the resumed turn.
 #[tokio::test]
 async fn a_tool_approval_is_approved_from_the_keyboard() {
     use crossterm::event::KeyCode;
@@ -2774,7 +2776,7 @@ async fn a_tool_approval_is_approved_from_the_keyboard() {
     let driver = async {
         type_keys(&keys, "clean up");
         press(&keys, KeyCode::Enter);
-        wait_for_screen(&screen, "Approve bash?  (y/n)").await;
+        wait_for_screen(&screen, "Approve bash?").await;
         screen.checkpoint("approval pending");
         type_keys(&keys, "y");
         wait_for_screen(&screen, "Build directory removed.").await;
@@ -2816,7 +2818,7 @@ async fn a_tool_approval_is_denied_from_the_keyboard() {
     let driver = async {
         type_keys(&keys, "clean up");
         press(&keys, KeyCode::Enter);
-        wait_for_screen(&screen, "(y/n)").await;
+        wait_for_screen(&screen, "Approve bash?").await;
         // Bracketed-paste text is never an approval action.
         keys.unbounded_send(Ok(crossterm::event::Event::Paste("y".into())))
             .expect("paste");

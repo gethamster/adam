@@ -30,6 +30,7 @@ fn renderer_with_logs(columns: u16, rows: u16, logs: LogDisplayMode) -> Harness 
         render_markdown: true,
         capture_foreign_output: true,
         available_prompt_commands: crate::prompt_commands::all_prompt_commands(),
+        argument_suggestions: None,
     });
     renderer.open_input();
     Harness {

@@ -650,6 +650,136 @@ impl PromptHistory {
     }
 }
 
+/// How many kills [`KillRing`] remembers before dropping the oldest (eve's `KillRing` default
+/// capacity).
+const KILL_RING_CAPACITY: usize = 20;
+
+/// The in-progress yank-pop cycle a [`KillRing`] is tracking (eve's `YankState`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct YankState {
+    state: LineState,
+    start: usize,
+    replacement_end: usize,
+    ring_index: usize,
+}
+
+/// Session-local killed text shared by the renderer's line editors (eve's `KillRing`).
+///
+/// Ctrl+K/Ctrl+U/Ctrl+W push what they delete here; Ctrl+Y yanks the most recent entry back in,
+/// and Alt+Y — while the just-yanked text is still selected and untouched — cycles it through
+/// older entries. Any other key, including one the line editor itself does not act on (eve's
+/// controller-owned keys such as a repaint), ends that cycle via [`Self::interrupt_yank`].
+#[derive(Clone, Debug, Default)]
+pub struct KillRing {
+    entries: std::collections::VecDeque<String>,
+    yank: Option<YankState>,
+}
+
+impl KillRing {
+    /// An empty kill ring.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forgets every kill and any in-progress yank-pop cycle.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.yank = None;
+    }
+
+    /// eve's `KillRing#interruptYank`: any key other than Ctrl+Y/Alt+Y ends a yank-pop cycle, so
+    /// a later Alt+Y starts fresh from the latest kill instead of cycling further.
+    pub fn interrupt_yank(&mut self, key: &TerminalKey) {
+        if !matches!(key, TerminalKey::CtrlY | TerminalKey::AltY) {
+            self.yank = None;
+        }
+    }
+
+    /// eve's `KillRing#apply`: applies `key` to `state`, recording what a kill deletes and
+    /// serving Ctrl+Y/Alt+Y from what was previously killed.
+    #[must_use]
+    pub fn apply(
+        &mut self,
+        state: &LineState,
+        key: &TerminalKey,
+        options: LineEditorOptions,
+    ) -> Option<LineState> {
+        match key {
+            TerminalKey::CtrlY => Some(self.yank_latest(state)),
+            TerminalKey::AltY => Some(self.yank_previous(state)),
+            _ => {
+                self.yank = None;
+                let next = apply_line_editor_key(state, key, options);
+                if let Some(next) = &next {
+                    self.record(killed_text(state, next, key));
+                }
+                next
+            }
+        }
+    }
+
+    fn record(&mut self, text: String) {
+        if text.is_empty() || KILL_RING_CAPACITY == 0 {
+            return;
+        }
+        self.entries.push_front(text);
+        self.entries.truncate(KILL_RING_CAPACITY);
+    }
+
+    fn yank_latest(&mut self, state: &LineState) -> LineState {
+        let Some(text) = self.entries.front().cloned() else {
+            self.yank = None;
+            return state.clone();
+        };
+        let next = insert(state, &text);
+        self.yank = Some(YankState {
+            state: next.clone(),
+            start: state.cursor(),
+            replacement_end: state.cursor() + text.len(),
+            ring_index: 0,
+        });
+        next
+    }
+
+    fn yank_previous(&mut self, state: &LineState) -> LineState {
+        let Some(yank) = &self.yank else {
+            return state.clone();
+        };
+        if self.entries.len() < 2 || *state != yank.state {
+            return state.clone();
+        }
+        let ring_index = (yank.ring_index + 1) % self.entries.len();
+        let text = self.entries[ring_index].clone();
+        let replacement_end = yank.start + text.len();
+        let mut next_text = String::with_capacity(state.text().len());
+        next_text.push_str(&state.text()[..yank.start]);
+        next_text.push_str(&text);
+        next_text.push_str(&state.text()[yank.replacement_end..]);
+        let next = LineState::with_cursor(next_text, replacement_end);
+        self.yank = Some(YankState {
+            state: next.clone(),
+            start: yank.start,
+            replacement_end,
+            ring_index,
+        });
+        next
+    }
+}
+
+/// eve's `killedText`: the text a kill key removed, for [`KillRing::record`].
+fn killed_text(before: &LineState, after: &LineState, key: &TerminalKey) -> String {
+    match key {
+        TerminalKey::CtrlK => {
+            before.text[before.cursor..logical_line_end(&before.text, before.cursor)].to_string()
+        }
+        TerminalKey::CtrlU | TerminalKey::CtrlW => {
+            before.text[after.cursor..before.cursor].to_string()
+        }
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

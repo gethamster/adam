@@ -22,10 +22,17 @@ use adam_context::keys::{
     AUTH_KEY, CONTINUATION_TOKEN_KEY, MODE_KEY, SESSION_ID_KEY, TURN_DELIVERY_IDS_KEY,
 };
 use adam_context::{ContextContainer, ContextReaderExt};
+use adam_definitions::hook::{HookDefinition, HookEventKey, HookHandler};
+use adam_definitions::source_ref::ModuleSourceRef;
 use adam_harness::emission_state::set_harness_emission_state;
 use adam_harness::types::{HarnessSession, StepDone, StepInput, StepNext, StepResult};
-use adam_protocol::{DeliverPayload, JsonObject, JsonValue, RunMode, SessionAuthContext};
+use adam_protocol::{
+    DeliverPayload, InputRequest, InputRequestedData, JsonObject, JsonValue, RunMode,
+    SessionAuthContext, StreamEventBody,
+};
+use adam_runtime::hook_registry::{RuntimeHookRegistry, create_runtime_hook_registry};
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY, CompiledBundle};
+use adam_runtime::types::ResolvedHookDefinition;
 use adam_session::durable_session_store::{DurableSessionState, create_durable_session_state};
 use adam_session::error::SessionResult;
 use adam_session::session::turn_step::{
@@ -120,6 +127,56 @@ impl AdapterBehavior for IgnoreCorrection {
     }
 }
 
+/// eve's `input-hook-parity` adapter: its `input.requested` handler records that the channel ran,
+/// for "dispatches the parent input hook once after %s channel delivery".
+struct InputHookParity {
+    order: Mutex<Vec<&'static str>>,
+}
+
+impl AdapterBehavior for InputHookParity {
+    fn event_types(&self) -> Vec<&'static str> {
+        vec!["input.requested"]
+    }
+    fn on_event<'a>(
+        &'a self,
+        _event: &'a StreamEventBody,
+        _ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        self.order.lock().push("channel");
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// eve's `scheduled-output-capture` adapter: records every `message.appended` delta and
+/// `message.completed` message it sees, for "keeps one task stream open while hiding a scheduled
+/// fallback from delivery hooks".
+struct ScheduledOutputCapture {
+    appended: Mutex<Vec<String>>,
+    delivered: Mutex<Vec<Option<String>>>,
+}
+
+impl AdapterBehavior for ScheduledOutputCapture {
+    fn event_types(&self) -> Vec<&'static str> {
+        vec!["message.appended", "message.completed"]
+    }
+    fn on_event<'a>(
+        &'a self,
+        event: &'a StreamEventBody,
+        _ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        match event {
+            StreamEventBody::MessageAppended(data) => {
+                self.appended.lock().push(data.message_delta.clone());
+            }
+            StreamEventBody::MessageCompleted(data) => {
+                self.delivered.lock().push(data.message.clone());
+            }
+            _ => {}
+        }
+        Box::pin(async { Ok(()) })
+    }
+}
+
 /// eve's `deliver-failure` adapter: its deliver hook throws.
 struct DeliverFailure;
 
@@ -184,6 +241,26 @@ static IGNORE_CORRECTION: std::sync::LazyLock<Arc<IgnoreCorrection>> =
         })
     });
 
+static INPUT_HOOK_PARITY: std::sync::LazyLock<Arc<InputHookParity>> =
+    std::sync::LazyLock::new(|| {
+        Arc::new(InputHookParity {
+            order: Mutex::new(Vec::new()),
+        })
+    });
+
+static INPUT_HOOK_CALL_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+static SCHEDULED_OUTPUT_CAPTURE: std::sync::LazyLock<Arc<ScheduledOutputCapture>> =
+    std::sync::LazyLock::new(|| {
+        Arc::new(ScheduledOutputCapture {
+            appended: Mutex::new(Vec::new()),
+            delivered: Mutex::new(Vec::new()),
+        })
+    });
+
+static SCHEDULED_HOOK_EVENTS: std::sync::LazyLock<Mutex<Vec<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
+
 /// One compiled bundle for the whole binary: the bundle cache is process-wide, so every test
 /// adapter is registered before the first load (eve: `createTurnStepTestBundle`).
 async fn bundle() -> CompiledBundle {
@@ -199,8 +276,18 @@ async fn bundle() -> CompiledBundle {
                 None,
             ));
             adam_runtime::compiled_agent_cache::register_framework_adapter(adapter(
+                "input-hook-parity",
+                INPUT_HOOK_PARITY.clone(),
+                None,
+            ));
+            adam_runtime::compiled_agent_cache::register_framework_adapter(adapter(
                 "deliver-failure",
                 Arc::new(DeliverFailure),
+                None,
+            ));
+            adam_runtime::compiled_agent_cache::register_framework_adapter(adapter(
+                "scheduled-output-capture",
+                SCHEDULED_OUTPUT_CAPTURE.clone(),
                 None,
             ));
             adam_session::node_step::install_default_model_resolver(Arc::new(NoModels));
@@ -368,6 +455,19 @@ async fn serialized_context(mode: RunMode) -> JsonObject {
     ctx.set(&CONTINUATION_TOKEN_KEY, "http:thread-context".to_string());
     ctx.set(&MODE_KEY, mode);
     ctx.set(&SESSION_ID_KEY, "session-1".to_string());
+    adam_context::serialize_context(&ctx).expect("serializes the context")
+}
+
+/// Like [`serialized_context`], with a caller-supplied channel adapter in place of
+/// `thread_context_adapter()` (eve's `buildSerializedContextForAdapter(adapter, ...)`).
+async fn serialized_context_with_channel(channel: ChannelAdapter) -> JsonObject {
+    let mut ctx = ContextContainer::new();
+    ctx.set(&AUTH_KEY, None);
+    ctx.set(&BUNDLE_KEY, bundle().await);
+    ctx.set(&CHANNEL_KEY, channel);
+    ctx.set(&CONTINUATION_TOKEN_KEY, "http:proxy-test".to_string());
+    ctx.set(&MODE_KEY, RunMode::Conversation);
+    ctx.set(&SESSION_ID_KEY, "parent-session".to_string());
     adam_context::serialize_context(&ctx).expect("serializes the context")
 }
 
@@ -1839,5 +1939,503 @@ async fn refreshes_the_system_prompt_from_the_current_bundled_deployment() {
     assert_eq!(
         result.fields.session_state.snapshot.session.agent.system,
         expected
+    );
+}
+
+/// The shared bundle with its hook registry replaced.
+async fn bundle_with_hook_registry(registry: RuntimeHookRegistry) -> CompiledBundle {
+    let base = bundle().await;
+    let root = &base.node;
+    let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
+        agent: root.agent.clone(),
+        channels: root.channels.clone(),
+        hook_registry: registry,
+        node_id: root.node_id.clone(),
+        sandbox_registry: parking_lot::RwLock::new(root.sandbox_registry.read().clone()),
+        source_id: root.source_id.clone(),
+        subagent_registry: root.subagent_registry.clone(),
+        tool_registry: root.tool_registry.clone(),
+        turn_agent: parking_lot::RwLock::new(root.turn_agent.read().clone()),
+    });
+    let mut graph = base.graph.clone();
+    graph.root = node.clone();
+    Arc::new(
+        adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle {
+            adapter_registry: base.adapter_registry.clone(),
+            compiled_artifacts_source: base.compiled_artifacts_source.clone(),
+            graph,
+            module_map: base.module_map.clone(),
+            node_id: base.node_id.clone(),
+            node,
+        },
+    )
+}
+
+fn input_hook_parity_requests() -> Vec<InputRequest> {
+    vec![pending_question("tool-call-1", "req-1", "tool-approval")]
+}
+
+/// The hook subscriber for "dispatches the parent input hook once after %s channel delivery":
+/// asserts the parent session identity and the exact event data, then records its own call.
+fn input_hook_parity_hook() -> HookHandler {
+    Arc::new(move |event, hook_ctx| {
+        Box::pin(async move {
+            assert_eq!(hook_ctx.session.session().id, "parent-session");
+            match &event.body {
+                StreamEventBody::InputRequested(data) => {
+                    assert_eq!(data.requests, input_hook_parity_requests());
+                    assert_eq!(data.sequence, 0);
+                    assert_eq!(data.step_index, 0);
+                    assert_eq!(data.turn_id, "child-turn");
+                }
+                other => panic!("expected input.requested, got {other:?}"),
+            }
+            INPUT_HOOK_CALL_COUNT.fetch_add(1, Ordering::SeqCst);
+            INPUT_HOOK_PARITY.order.lock().push("hook");
+            Ok(())
+        })
+    })
+}
+
+fn input_hook_parity_registry() -> RuntimeHookRegistry {
+    let mut events: std::collections::BTreeMap<HookEventKey, HookHandler> = Default::default();
+    events.insert(
+        HookEventKey::Event("input.requested"),
+        input_hook_parity_hook(),
+    );
+    create_runtime_hook_registry(&[ResolvedHookDefinition {
+        slug: "audit".into(),
+        definition: Arc::new(HookDefinition { events }),
+        source: ModuleSourceRef::new("hooks/audit.ts", "hooks/audit.ts"),
+    }])
+}
+
+/// eve: "dispatches the parent input hook once after %s channel delivery" (direct delivery
+/// through `turnStep`). The shared event sink (`create_session_event_sink`) calls the channel
+/// adapter's own event handler before dispatching to the authored hook registry for every path
+/// that emits through it; this exercises that guarantee for a real `turnStep` call. The proxied
+/// half of this `it.each` is
+/// `dispatches_the_parent_input_hook_once_after_proxied_channel_delivery` in
+/// `adam-subagents/src/event_proxy_step/tests.rs`, since both paths funnel through the same sink.
+#[tokio::test]
+async fn dispatches_the_parent_input_hook_once_after_direct_channel_delivery() {
+    INPUT_HOOK_PARITY.order.lock().clear();
+    INPUT_HOOK_CALL_COUNT.store(0, Ordering::SeqCst);
+    let event = StreamEventBody::InputRequested(InputRequestedData {
+        requests: input_hook_parity_requests(),
+        sequence: 0,
+        step_index: 0,
+        turn_id: "child-turn".into(),
+    });
+    let mut step = Step::new(
+        serialized_context_with_channel(adapter(
+            "input-hook-parity",
+            INPUT_HOOK_PARITY.clone(),
+            None,
+        ))
+        .await,
+        durable_state(&stub_session()),
+        script_call(move |call: HarnessStepCall| {
+            let event = event.clone();
+            async move {
+                (call.handle_event)(event, None).await?;
+                Ok(StepResult::new(StepNext::Park, call.session))
+            }
+        }),
+    );
+    step.bundle_override = Some(bundle_with_hook_registry(input_hook_parity_registry()).await);
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "hi" }] })));
+    turn_step(step).await.expect("turn step");
+    assert_eq!(*INPUT_HOOK_PARITY.order.lock(), vec!["channel", "hook"]);
+    assert_eq!(
+        INPUT_HOOK_CALL_COUNT.load(Ordering::SeqCst),
+        1,
+        "the hook fires exactly once"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// eve: "keeps one task stream open while hiding a scheduled fallback from delivery hooks"
+// ---------------------------------------------------------------------------------------------
+
+fn scheduled_wildcard_hook() -> HookHandler {
+    Arc::new(move |event, _hook_ctx| {
+        Box::pin(async move {
+            SCHEDULED_HOOK_EVENTS
+                .lock()
+                .push(serde_json::to_string(&event).expect("serializes"));
+            Ok(())
+        })
+    })
+}
+
+fn scheduled_hook_registry() -> RuntimeHookRegistry {
+    let mut events: std::collections::BTreeMap<HookEventKey, HookHandler> = Default::default();
+    events.insert(HookEventKey::Wildcard, scheduled_wildcard_hook());
+    create_runtime_hook_registry(&[ResolvedHookDefinition {
+        slug: "audit".into(),
+        definition: Arc::new(HookDefinition { events }),
+        source: ModuleSourceRef::new("hooks/audit.ts", "hooks/audit.ts"),
+    }])
+}
+
+async fn scheduled_serialized_context() -> JsonObject {
+    let mut ctx = ContextContainer::new();
+    ctx.set(&AUTH_KEY, None);
+    ctx.set(
+        &BUNDLE_KEY,
+        bundle_with_hook_registry(scheduled_hook_registry()).await,
+    );
+    ctx.set(
+        &CHANNEL_KEY,
+        adapter(
+            "scheduled-output-capture",
+            SCHEDULED_OUTPUT_CAPTURE.clone(),
+            None,
+        ),
+    );
+    ctx.set(
+        &CONTINUATION_TOKEN_KEY,
+        "http:scheduled-output-capture".to_string(),
+    );
+    ctx.set(
+        &adam_context::keys::SCHEDULE_ID_KEY,
+        "daily-report".to_string(),
+    );
+    ctx.set(&SESSION_ID_KEY, "session-1".to_string());
+    adam_context::serialize_context(&ctx).expect("serializes the context")
+}
+
+fn scheduled_session(state: JsonValue) -> HarnessSession {
+    HarnessSession {
+        continuation_token: "http:scheduled-output-capture".into(),
+        session_id: "session-1".into(),
+        state: state.as_object().cloned(),
+        ..Default::default()
+    }
+}
+
+/// The `eve.workflowTool` registry entry for the `daily_report` background task, launched on
+/// `turn_0`. `outcome` is `None` until the task settles.
+fn scheduled_task_json(outcome: Option<JsonValue>) -> JsonValue {
+    let mut task = json!({
+        "callId": "task_report",
+        "toolName": "daily_report",
+        "lifetime": "session",
+        "origin": { "turnId": "turn_0", "stepIndex": 0 },
+        "address": { "runId": "task-run", "hookToken": "task-token" },
+        "task": {
+            "dispatchContext": { "auth": { "current": null, "initiator": null } },
+            "metadata": { "kind": "report", "name": "daily_report" },
+            "taskId": "task_report",
+        },
+    });
+    if let Some(outcome) = outcome {
+        task["task"]["outcome"] = outcome;
+    }
+    task
+}
+
+fn scheduled_pending_state() -> JsonValue {
+    json!({
+        "eve.harness.emission": {
+            "sequence": 0,
+            "sessionStarted": true,
+            "stepIndex": 0,
+            "turnId": "turn_0",
+        },
+        "eve.workflowTool": { "version": 3, "runs": [scheduled_task_json(None)] },
+    })
+}
+
+fn scheduled_settled_state() -> JsonValue {
+    json!({
+        "eve.harness.emission": {
+            "sequence": 1,
+            "sessionStarted": true,
+            "stepIndex": 0,
+            "turnId": "turn_1",
+        },
+        "eve.workflowTool": {
+            "version": 3,
+            "runs": [scheduled_task_json(Some(json!({
+                "lastOutput": { "data": "report complete", "type": "result" },
+                "status": "completed",
+            })))],
+        },
+    })
+}
+
+/// The launch turn's scripted model call: emits a message the schedule has not been asked to
+/// deliver yet (the task it just launched has not settled), then parks with a settled turn.
+fn premature_fallback_step() -> HarnessStepRunner {
+    script_call(|call: HarnessStepCall| async move {
+        let message = "Premature fallback";
+        (call.handle_event)(
+            StreamEventBody::MessageAppended(adam_protocol::MessageAppendedData {
+                message_delta: message.into(),
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn_0".into(),
+            }),
+            Some(call.session.history.clone()),
+        )
+        .await?;
+        (call.handle_event)(
+            StreamEventBody::MessageCompleted(adam_protocol::MessageCompletedData {
+                finish_reason: adam_protocol::AssistantStepFinishReason::Stop,
+                message: Some(message.into()),
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn_0".into(),
+            }),
+            Some(call.session.history.clone()),
+        )
+        .await?;
+        (call.handle_event)(
+            StreamEventBody::ResultCompleted(adam_protocol::ResultCompletedData {
+                result: json!({ "report": message }),
+                sequence: 0,
+                step_index: 0,
+                turn_id: "turn_0".into(),
+            }),
+            Some(call.session.history.clone()),
+        )
+        .await?;
+        let settled: adam_harness::types::SettledTurn =
+            serde_json::from_value(json!({ "output": { "report": message } }))
+                .expect("settled turn");
+        Ok(StepResult::new(StepNext::Park, call.session).with_settled_turn(settled))
+    })
+}
+
+/// The task-completion turn's scripted model call: the same task stream now delivers the real
+/// report, and the turn completes normally.
+fn final_report_step() -> HarnessStepRunner {
+    script_call(|call: HarnessStepCall| async move {
+        let message = "Final report";
+        (call.handle_event)(
+            StreamEventBody::MessageAppended(adam_protocol::MessageAppendedData {
+                message_delta: message.into(),
+                sequence: 1,
+                step_index: 0,
+                turn_id: "turn_1".into(),
+            }),
+            Some(call.session.history.clone()),
+        )
+        .await?;
+        (call.handle_event)(
+            StreamEventBody::MessageCompleted(adam_protocol::MessageCompletedData {
+                finish_reason: adam_protocol::AssistantStepFinishReason::Stop,
+                message: Some(message.into()),
+                sequence: 1,
+                step_index: 0,
+                turn_id: "turn_1".into(),
+            }),
+            Some(call.session.history.clone()),
+        )
+        .await?;
+        (call.handle_event)(
+            StreamEventBody::ResultCompleted(adam_protocol::ResultCompletedData {
+                result: json!({ "report": message }),
+                sequence: 1,
+                step_index: 0,
+                turn_id: "turn_1".into(),
+            }),
+            Some(call.session.history.clone()),
+        )
+        .await?;
+        Ok(StepResult::new(
+            StepNext::Done(StepDone::output(json!({ "report": message }))),
+            call.session,
+        ))
+    })
+}
+
+/// Runs one real `turnStep` as its own workflow run, writing to the caller's `writable` (a
+/// fixed-namespace stream addressed independently of this run, standing in for eve's shared task
+/// stream that outlives any one `turnStep` call). Returns its durable result.
+async fn run_one_scheduled_turn_step(
+    engine: &Arc<adam_workflow::Engine>,
+    workflow_run_id: &str,
+    writable: adam_workflow::RunWritable,
+    serialized_context: JsonObject,
+    session_state: DurableSessionState,
+    harness_step: HarnessStepRunner,
+    payload: JsonValue,
+) -> SessionResult<DurableStepResult> {
+    let result: Arc<Mutex<Option<SessionResult<DurableStepResult>>>> = Arc::new(Mutex::new(None));
+    let slot = result.clone();
+    let (_, outcome) = support::run_ctx_on(engine, workflow_run_id, move |ctx| {
+        let (slot, writable, serialized_context, session_state, harness_step, payload) = (
+            slot.clone(),
+            writable.clone(),
+            serialized_context.clone(),
+            session_state.clone(),
+            harness_step.clone(),
+            payload.clone(),
+        );
+        async move {
+            let workflow_ctx = ctx.clone();
+            ctx.step("turnStep", JsonValue::Null, move |_step, _payload| {
+                    let (
+                        ctx,
+                        slot,
+                        writable,
+                        serialized_context,
+                        session_state,
+                        harness_step,
+                        payload,
+                    ) = (
+                        workflow_ctx.clone(),
+                        slot.clone(),
+                        writable.clone(),
+                        serialized_context.clone(),
+                        session_state.clone(),
+                        harness_step.clone(),
+                        payload.clone(),
+                    );
+                    async move {
+                        let mut deps = TurnStepDependencies::new(writable);
+                        deps.harness_step = Some(harness_step);
+                        let input = TurnStepInput {
+                            abort: None,
+                            steering: None,
+                            input: Some(TurnStepPayload::delivery(
+                                serde_json::from_value(payload).expect("deliver payload"),
+                            )),
+                            serialized_context,
+                            session_state,
+                        };
+                        let outcome = run_session_step(&input, &deps, &ctx).await;
+                        *slot.lock() = Some(outcome);
+                        Ok(JsonValue::Null)
+                    }
+                })
+                .await?;
+            Ok(JsonValue::Null)
+        }
+    })
+    .await;
+    outcome.expect("the harness run completes");
+    result.lock().take().expect("the step ran")
+}
+
+async fn scheduled_stream_events(engine: &adam_workflow::Engine, run_id: &str) -> Vec<JsonValue> {
+    let mut events = Vec::new();
+    let chunks = engine
+        .store()
+        .stream_chunks(run_id, "scheduled-task", 0, 10_000)
+        .await
+        .expect("chunks");
+    for chunk in chunks.chunks {
+        for line in String::from_utf8_lossy(&chunk).lines() {
+            if !line.trim().is_empty() {
+                events.push(serde_json::from_str(line).expect("an NDJSON event"));
+            }
+        }
+    }
+    events
+}
+
+/// eve: "keeps one task stream open while hiding a scheduled fallback from delivery hooks".
+#[tokio::test]
+async fn keeps_one_task_stream_open_while_hiding_a_scheduled_fallback_from_delivery_hooks() {
+    SCHEDULED_OUTPUT_CAPTURE.appended.lock().clear();
+    SCHEDULED_OUTPUT_CAPTURE.delivered.lock().clear();
+    SCHEDULED_HOOK_EVENTS.lock().clear();
+
+    let serialized_context = scheduled_serialized_context().await;
+    let pending_state = create_durable_session_state(&scheduled_session(scheduled_pending_state()));
+    // One task stream, addressed independently of either `turnStep` call's own workflow run: the
+    // launch turn and the later task-completion-delivery turn write to it across a durable-step
+    // boundary, exactly as eve's two `turnStep()` calls share one `sessionWritable`.
+    let task_stream_run_id = "scheduled-task-stream";
+    let engine = support::build_engine();
+    let task_writable = engine.writable(task_stream_run_id, Some("scheduled-task"));
+
+    let launch = run_one_scheduled_turn_step(
+        &engine,
+        "scheduled-launch",
+        task_writable.clone(),
+        serialized_context,
+        pending_state,
+        premature_fallback_step(),
+        json!({
+            "payloads": [{
+                "message": "Run the daily report",
+                "outputSchema": {
+                    "properties": { "report": { "type": "string" } },
+                    "required": ["report"],
+                    "type": "object",
+                },
+            }],
+        }),
+    )
+    .await
+    .expect("the launch turn completes");
+
+    // The launch turn's own text is a premature fallback: hidden from the channel adapter
+    // entirely and blanked (not withheld) on the durable `message.completed` boundary.
+    assert_eq!(
+        *SCHEDULED_OUTPUT_CAPTURE.appended.lock(),
+        Vec::<String>::new()
+    );
+    assert_eq!(*SCHEDULED_OUTPUT_CAPTURE.delivered.lock(), vec![None]);
+    let hook_events = SCHEDULED_HOOK_EVENTS.lock().join("\n");
+    assert!(!hook_events.contains("Premature fallback"), "{hook_events}");
+
+    let launch_events = scheduled_stream_events(&engine, task_stream_run_id).await;
+    assert_eq!(launch_events.len(), 1, "{launch_events:?}");
+    assert_eq!(launch_events[0]["type"], "message.completed");
+    assert_eq!(launch_events[0]["data"]["message"], JsonValue::Null);
+    assert!(
+        !serde_json::to_string(&launch_events)
+            .expect("serializes")
+            .contains("Premature fallback")
+    );
+
+    let settled_state = create_durable_session_state(&scheduled_session(scheduled_settled_state()));
+    run_one_scheduled_turn_step(
+        &engine,
+        "scheduled-settle",
+        task_writable,
+        launch.fields.serialized_context.clone(),
+        settled_state,
+        final_report_step(),
+        json!({
+            "payloads": [{ "message": "Background task task_report is completed." }],
+            "taskDeliveryId": "task_report:ready:completed",
+        }),
+    )
+    .await
+    .expect("the settlement turn completes");
+
+    // The task-completion turn delivers on the same stream: its own text is not withheld.
+    assert_eq!(
+        *SCHEDULED_OUTPUT_CAPTURE.appended.lock(),
+        vec!["Final report".to_string()]
+    );
+    assert_eq!(
+        *SCHEDULED_OUTPUT_CAPTURE.delivered.lock(),
+        vec![None, Some("Final report".to_string())]
+    );
+
+    let settled_events = scheduled_stream_events(&engine, task_stream_run_id).await;
+    let completed: Vec<&JsonValue> = settled_events
+        .iter()
+        .filter(|event| event["type"] == "message.completed")
+        .collect();
+    assert_eq!(completed.len(), 2, "{settled_events:?}");
+    assert_eq!(completed[0]["data"]["message"], JsonValue::Null);
+    assert_eq!(completed[1]["data"]["message"], json!("Final report"));
+    let results: Vec<&JsonValue> = settled_events
+        .iter()
+        .filter(|event| event["type"] == "result.completed")
+        .collect();
+    assert_eq!(results.len(), 1, "{settled_events:?}");
+    assert_eq!(
+        results[0]["data"]["result"],
+        json!({ "report": "Final report" })
     );
 }

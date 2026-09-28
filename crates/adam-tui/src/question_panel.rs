@@ -114,7 +114,7 @@ pub fn render_question_panel(
     rows.push(Line::default());
 
     for (index, option) in state.options.iter().enumerate() {
-        rows.extend(option_rows(
+        rows.extend(question_choice_rows(
             &option.label,
             option.description.as_deref(),
             index,
@@ -148,9 +148,58 @@ pub fn render_question_panel(
     rows.iter().map(|row| clip_visible(row, width)).collect()
 }
 
-/// eve's `optionRows`. Both variants put the number at column 5 and the label at column 8 — the
-/// selected row's extra cells are its pointer and padding, so moving the cursor never shifts the
-/// text horizontally.
+/// eve's `renderQuestionChoices`: plain option rows in the shared `renderOptionRow` "minimal"
+/// presentation — no number, no cursor glyph, the cursor row bold and every other row dim, both
+/// starting at the same column so the cursor never shifts the text horizontally. Reused as-is by
+/// [`crate::terminal_renderer`]'s tool-approval drawer, whose two rows (`Yes`/`No`) carry no
+/// description.
+#[must_use]
+pub fn render_question_choices(
+    labels: &[&str],
+    cursor: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let styled = if cursor == index {
+                theme.bold((*label).to_string())
+            } else {
+                theme.dim((*label).to_string())
+            };
+            Line::from(vec![theme.plain_span("     "), styled])
+        })
+        .collect()
+}
+
+fn question_choice_rows(
+    label: &str,
+    description: Option<&str>,
+    index: usize,
+    state: &QuestionPanelState,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let styled_label = if state.cursor == index {
+        theme.bold(label.to_string())
+    } else {
+        theme.dim(label.to_string())
+    };
+    let mut rows = vec![Line::from(vec![theme.plain_span("     "), styled_label])];
+    if let Some(description) = description
+        && !description.is_empty()
+    {
+        rows.push(Line::from(vec![
+            theme.plain_span("     "),
+            theme.dim(description.to_string()),
+        ]));
+    }
+    rows
+}
+
+/// eve's `optionRows` (pre-"minimal" shape), kept for the freeform row's own cursor header —
+/// eve's current `question-panel.ts` renders that row through a dedicated `renderFreeformRow`
+/// with no numbered/cursor-glyph header at all, but that redesign is out of scope here.
 fn option_rows(
     label: &str,
     description: Option<&str>,
@@ -251,53 +300,37 @@ mod tests {
 
         assert_eq!(rows[0], "  What type of options would you like to see?");
         assert!(rows.contains(&"  What type of options would you like to see?".to_string()));
-        assert!(
-            rows.iter()
-                .any(|row| row.contains("1. Available Tools") && row.contains("›"))
-        );
-        assert!(rows.contains(&"        See 4 tools I can use".to_string()));
-        assert!(rows.contains(&"     2. Connected Services".to_string()));
+        assert!(rows.contains(&"     Available Tools".to_string()));
+        assert!(rows.contains(&"     See 4 tools I can use".to_string()));
+        assert!(rows.contains(&"     Connected Services".to_string()));
         assert_eq!(rows[1], "");
         assert_eq!(rows.last().unwrap(), "  Esc to dismiss");
     }
 
     #[test]
-    fn marks_only_the_cursor_row_with_the_pointer_and_enter_badge() {
+    fn marks_only_the_cursor_row_with_bold_not_a_pointer_glyph() {
         let rows = render(1, true, empty_line(), true);
-        let selected = rows
-            .iter()
-            .find(|row| row.contains("Connected Services"))
-            .unwrap();
-        assert!(selected.contains(" › 2. Connected Services "));
-        assert!(selected.contains("↵"));
+        assert!(rows.contains(&"     Connected Services".to_string()));
+        assert!(rows.contains(&"     Available Tools".to_string()));
         assert!(
             !rows
                 .iter()
-                .find(|row| row.contains("Available Tools"))
-                .unwrap()
-                .contains('›')
+                .any(|row| row.contains('›') || row.contains('↵'))
         );
     }
 
     #[test]
-    fn keeps_every_rows_number_and_label_in_the_same_columns_as_the_cursor_moves() {
-        // eve's test compares `indexOf` results, which count UTF-16 code units — one per
-        // character for the BMP glyphs this panel uses. `str::find` returns a *byte* offset, and
-        // the multi-byte `›` pointer would otherwise inflate the selected row's column past the
-        // unselected row's, even though both lay the label out at the same visual column; count
-        // characters instead to match eve's notion of "column".
-        let columns_of = |rows: &[String]| -> Vec<usize> {
-            rows.iter()
-                .filter(|row| row.contains("Connected Services"))
-                .map(|row| {
-                    let byte_index = row.find("2. Connected Services").unwrap();
-                    row[..byte_index].chars().count()
-                })
-                .collect()
+    fn keeps_every_rows_label_in_the_same_column_as_the_cursor_moves() {
+        let column_of = |rows: &[String]| -> usize {
+            let row = rows
+                .iter()
+                .find(|row| row.contains("Connected Services"))
+                .unwrap();
+            row.find("Connected Services").unwrap()
         };
         assert_eq!(
-            columns_of(&render(1, true, empty_line(), true)),
-            columns_of(&render(0, true, empty_line(), true))
+            column_of(&render(1, true, empty_line(), true)),
+            column_of(&render(0, true, empty_line(), true))
         );
     }
 

@@ -1038,7 +1038,7 @@ pub fn instrumentation_environment_label() -> String {
     .to_string()
 }
 
-fn session_trace_to_instrumentation(
+pub(crate) fn session_trace_to_instrumentation(
     context: &adam_protocol::session::SessionTraceContext,
 ) -> RuntimeTraceContext {
     RuntimeTraceContext {

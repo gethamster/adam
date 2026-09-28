@@ -10,10 +10,12 @@
 //!
 //! **`preparePreamble`/`instrumentChannelDelivery`.** eve's `binding.preparePreamble` is
 //! [`ExecutionInstrumentation::prepare_preamble`] directly. eve's `instrumentChannelDelivery` has
-//! no single adam equivalent (see `HANDOFF.md`'s known-gaps note on `turn-step.test.ts`): its start
-//! branch is [`ExecutionInstrumentation::start_channel_deliveries`] and its terminal branch is the
-//! free function [`adam_instrumentation::channel_delivery::settle_channel_deliveries`], composed
-//! here exactly as the harness would.
+//! no single adam equivalent: its start branch is [`ExecutionInstrumentation::start_channel_deliveries`]
+//! and its terminal branch is the free function
+//! [`adam_instrumentation::channel_delivery::settle_channel_deliveries`]. `turn_step.rs` now calls
+//! both (through `HarnessInstrumentation::prepare_preamble`/`start_channel_deliveries`, see
+//! `crates/adam-instrumentation-runtime/src/harness_instrumentation.rs`); this test composes the
+//! same two functions directly to exercise the OTel/telemetry contract in isolation.
 //!
 //! **OTLP round trip.** eve serializes the exported spans through
 //! `@opentelemetry/otlp-transformer`'s `JsonTraceSerializer` and re-parses them with

@@ -18,11 +18,18 @@
 //!   that `@workflow/local`'s data directory has migrated from the legacy `.workflow-data` name to
 //!   `.eve`. adam's durable store is a single `.adam/adam.db` file (or an in-memory store), with no
 //!   directory-name migration to observe.
-//! - "surfaces discovery diagnostics in build failures": missing, no adam equivalent. The eve
-//!   fixture omits every authored-instructions path and expects discovery to fail with
-//!   `DISCOVER_REQUIRED_INSTRUCTIONS_MISSING`. adam does not require an authored instructions file
-//!   at all (`adam-cli/src/info.rs` prints "No instructions prompt discovered." for an agent with
-//!   none, not an error), so this specific failure trigger has no adam counterpart.
+//! - "forwards the sandbox prewarm opt-out to the build host": adapted. Vercel Sandbox snapshot
+//!   prewarming is Vercel build-infrastructure-specific; adam's build has no such step.
+//!
+//! "surfaces discovery diagnostics in build failures" is ported below as
+//! `surfaces_discovery_diagnostics_in_build_failures`: `discover_agent_with` actually does require
+//! an authored instructions file for a top-level agent (`DiscoverRole::Agent`, unlike
+//! `DiscoverRole::Extension`), via `adam_discover::grammar::DISCOVER_REQUIRED_INSTRUCTIONS_MISSING`,
+//! and `adam-compiler::compile_agent::finish` fails the build with the exact
+//! "Discovery failed with N error(s) and M warning(s)." message eve's case expects. The stale
+//! module doc claiming no such requirement exists was wrong; `adam-cli/src/info.rs`'s "No
+//! instructions prompt discovered." branch is unreachable for a real agent root, since a missing
+//! instructions file fails discovery before `load_compiled_state` runs.
 #![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
@@ -108,4 +115,54 @@ fn prints_compiled_discovery_metadata_when_run_inside_an_adam_app() {
     assert!(printed.contains("instructions.md"), "{printed}");
     assert!(printed.contains("ready"), "{printed}");
     assert!(printed.contains("0 errors, 0 warnings"), "{printed}");
+}
+
+/// "surfaces discovery diagnostics in build failures"
+///
+/// eve's case authors an agent with no instructions path at all and expects `runCli(["build"])`
+/// to throw with `DISCOVER_REQUIRED_INSTRUCTIONS_MISSING`'s message. adam's port scaffolds a real
+/// agent crate with `adam init`, deletes the generated `agent/instructions.md`, and asserts `adam
+/// build` fails with the same "Discovery failed with N error(s) and M warning(s)." / "Discovery
+/// diagnostics:" shape and the equivalent "Expected authored instructions at ..." message (`.rs`
+/// instead of eve's `.ts`/`.js` extensions, since adam authors modules in Rust).
+#[test]
+#[ignore = "compiles the full adam crate graph"]
+fn surfaces_discovery_diagnostics_in_build_failures() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = dir.path().join("weather-agent");
+    run(
+        Command::new(env!("CARGO_BIN_EXE_adam"))
+            .arg("init")
+            .arg(&project)
+            .arg("--non-interactive")
+            .env("ADAM_LOCAL_PATH", CHECKOUT)
+            .env("NO_COLOR", "1")
+            .env("ADAM_TELEMETRY_DISABLED", "1"),
+        "adam init",
+    );
+    let resolved_agent_root = project
+        .join("agent")
+        .canonicalize()
+        .expect("canonicalize agent root");
+    std::fs::remove_file(project.join("agent/instructions.md")).expect("remove instructions.md");
+
+    let output = adam(&project, &["build"]).output().expect("run adam build");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Discovery failed with 1 error(s) and 0 warning(s)."),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Discovery diagnostics:"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "Expected authored instructions at \"instructions.md\", \"instructions.rs\", or \"instructions/\" directory."
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("source: {}", resolved_agent_root.display())),
+        "{stderr}"
+    );
 }

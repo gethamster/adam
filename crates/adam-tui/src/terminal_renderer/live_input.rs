@@ -12,7 +12,7 @@
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 
-use super::{RendererState, STATUS_PROCESSING, TerminalRenderer};
+use super::{RendererState, STATUS_PROCESSING, TerminalRenderer, TransientPanel};
 use crate::blocks::{Block, BlockKind, PromptOrigin, ToolStatus};
 use crate::line_editor::{
     LineEditorOptions, LineState, PromptLineDirection, apply_line_editor_key, move_prompt_line,
@@ -65,6 +65,14 @@ pub(super) enum QuestionMode {
     Overlay,
     /// A question without options: a live transcript section plus the prompt editor.
     Text,
+}
+
+/// An open tool approval's drawer state (the mutable closure state of eve's `readToolApproval`):
+/// its title and which row (`0` = Yes, `1` = No) the cursor rests on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OpenApproval {
+    pub(super) title: String,
+    pub(super) cursor: usize,
 }
 
 /// An open agent-asked question and its interaction state (the mutable closure state of eve's
@@ -629,9 +637,10 @@ impl TerminalRenderer {
         }
     }
 
-    /// eve's `readToolApproval`: a quiet `Approve …?  (y/n)` status row; typed `y` approves and
-    /// `n` denies (bracketed-paste text never does — terminal framing is not a signal of
-    /// intent), and Ctrl+C interrupts the TUI.
+    /// eve's `readToolApproval`: a selectable drawer (`Yes`/`No`, no ticking spinner); typed `y`
+    /// approves and `n` denies directly (bracketed-paste text never does — terminal framing is
+    /// not a signal of intent), the arrows move the cursor, Enter picks the cursor row, and
+    /// Ctrl+C interrupts the TUI.
     pub(super) async fn read_approval_keys(
         &self,
         request: AgentTUIToolApprovalRequest,
@@ -647,7 +656,7 @@ impl TerminalRenderer {
                     .as_deref()
                     .unwrap_or(request.tool_name.as_str()),
             );
-            state.approval_status = Some(format!("Approve {title}?  (y/n)"));
+            state.open_approval = Some(OpenApproval { title, cursor: 0 });
             state.paint();
         }
         loop {
@@ -666,11 +675,46 @@ impl TerminalRenderer {
                     }),
                     _ => None,
                 },
+                HumanEvent::Key(TerminalKey::Up | TerminalKey::CtrlP) => {
+                    let mut state = self.state.lock();
+                    if let Some(open) = state.open_approval.as_mut() {
+                        open.cursor = 0;
+                    }
+                    state.paint();
+                    None
+                }
+                HumanEvent::Key(TerminalKey::Down | TerminalKey::CtrlN) => {
+                    let mut state = self.state.lock();
+                    if let Some(open) = state.open_approval.as_mut() {
+                        open.cursor = 1;
+                    }
+                    state.paint();
+                    None
+                }
+                HumanEvent::Key(TerminalKey::Enter) => {
+                    let cursor = self
+                        .state
+                        .lock()
+                        .open_approval
+                        .as_ref()
+                        .map_or(0, |open| open.cursor);
+                    Some(if cursor == 0 {
+                        AgentTUIToolApprovalResponse {
+                            approved: true,
+                            reason: None,
+                        }
+                    } else {
+                        AgentTUIToolApprovalResponse {
+                            approved: false,
+                            reason: Some(DENIED_BY_USER.to_string()),
+                        }
+                    })
+                }
                 HumanEvent::Key(TerminalKey::CtrlC) => {
                     let mut state = self.state.lock();
                     state.interrupted = true;
                     state.exit_requested = true;
-                    state.approval_status = None;
+                    state.open_approval = None;
                     state.paint();
                     return AgentTUIToolApprovalResponse {
                         approved: false,
@@ -692,7 +736,7 @@ impl TerminalRenderer {
                 }),
                 HumanEvent::Closed => {
                     let mut state = self.state.lock();
-                    state.approval_status = None;
+                    state.open_approval = None;
                     state.paint();
                     return AgentTUIToolApprovalResponse {
                         approved: false,
@@ -702,7 +746,7 @@ impl TerminalRenderer {
             };
             if let Some(response) = decision {
                 let mut state = self.state.lock();
-                state.approval_status = None;
+                state.open_approval = None;
                 state.status = STATUS_PROCESSING.to_string();
                 if !response.approved {
                     state.mark_tool_denied(&request.tool_call_id);
@@ -792,6 +836,113 @@ impl TerminalRenderer {
             };
             state.paint();
             return response;
+        }
+    }
+
+    /// eve's `choosePromptCommand`: lets `/help` pick a command through a transient drawer over
+    /// the full command list, resolving to the chosen command's composer text (a trailing space
+    /// when it takes an argument, so `read_prompt`'s own argument drawer can open immediately),
+    /// or `None` on Esc/Ctrl+C/shutdown.
+    pub(super) async fn read_choose_prompt_command_keys(
+        &self,
+        commands: Vec<crate::prompt_commands::PromptCommandSpec>,
+    ) -> Option<String> {
+        {
+            let mut state = self.state.lock();
+            state.input_active = false;
+            state.status = String::new();
+            state.transient_panel = Some(TransientPanel::Choose(
+                crate::command_typeahead::typeahead_for(&commands, "/", None),
+            ));
+            state.paint();
+        }
+        loop {
+            let Some(key) = self.next_key().await else {
+                let mut state = self.state.lock();
+                state.close_transient_panel();
+                state.paint();
+                return None;
+            };
+            let mut state = self.state.lock();
+            let Some(TransientPanel::Choose(typeahead)) = state.transient_panel.clone() else {
+                return None;
+            };
+            match key {
+                TerminalKey::Up | TerminalKey::CtrlP => {
+                    state.transient_panel = Some(TransientPanel::Choose(
+                        crate::command_typeahead::move_typeahead_selection(&typeahead, -1),
+                    ));
+                    state.paint();
+                }
+                TerminalKey::Down | TerminalKey::CtrlN => {
+                    state.transient_panel = Some(TransientPanel::Choose(
+                        crate::command_typeahead::move_typeahead_selection(&typeahead, 1),
+                    ));
+                    state.paint();
+                }
+                TerminalKey::Enter => {
+                    let selection =
+                        crate::command_typeahead::selected_typeahead_command(&typeahead)
+                            .map(|spec| crate::command_typeahead::typeahead_completion(&spec));
+                    state.close_transient_panel();
+                    state.paint();
+                    return selection;
+                }
+                TerminalKey::Escape | TerminalKey::CtrlC => {
+                    state.close_transient_panel();
+                    state.paint();
+                    return None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// eve's `showInfoPanel`: shows local application metadata in a transient, scrollable drawer
+    /// without retaining it in the transcript, resolving once dismissed.
+    pub(super) async fn read_info_panel_keys(&self, text: String) {
+        {
+            let mut state = self.state.lock();
+            state.input_active = false;
+            state.status = String::new();
+            state.transient_panel = Some(TransientPanel::Info { text, scroll: 0 });
+            state.paint();
+        }
+        loop {
+            let Some(key) = self.next_key().await else {
+                let mut state = self.state.lock();
+                state.close_transient_panel();
+                state.paint();
+                return;
+            };
+            let mut state = self.state.lock();
+            match key {
+                TerminalKey::Up | TerminalKey::CtrlP => {
+                    if let Some(TransientPanel::Info { scroll, .. }) =
+                        state.transient_panel.as_mut()
+                    {
+                        *scroll = scroll.saturating_sub(1);
+                    }
+                    state.paint();
+                }
+                TerminalKey::Down | TerminalKey::CtrlN => {
+                    let width = state.width();
+                    let visible = state.height().saturating_sub(7).max(1);
+                    if let Some(TransientPanel::Info { text, scroll }) =
+                        state.transient_panel.as_mut()
+                    {
+                        let rows = super::info_panel_rows(text, width).len();
+                        *scroll = (*scroll + 1).min(rows.saturating_sub(visible));
+                    }
+                    state.paint();
+                }
+                TerminalKey::Escape | TerminalKey::CtrlC | TerminalKey::Enter => {
+                    state.close_transient_panel();
+                    state.paint();
+                    return;
+                }
+                _ => {}
+            }
         }
     }
 
@@ -918,6 +1069,7 @@ mod tests {
             render_markdown: false,
             capture_foreign_output: false,
             available_prompt_commands: crate::prompt_commands::all_prompt_commands(),
+            argument_suggestions: None,
         });
         // A live key source: readers wait for keys instead of treating the queue as exhausted.
         renderer.open_input();
@@ -978,6 +1130,7 @@ mod tests {
         }
     }
 
+    /// eve's "restores the submitted message when the turn is cancelled without an Esc"
     #[tokio::test]
     async fn restores_the_submitted_message_when_the_turn_is_cancelled_without_an_escape() {
         let screen = MockScreen::new(100, 40);
@@ -1022,6 +1175,7 @@ mod tests {
         assert_eq!(renderer.draft(), "");
     }
 
+    /// eve's "keeps slash commands out of the steering message"
     #[tokio::test]
     async fn keeps_slash_commands_out_of_the_steering_message() {
         let screen = MockScreen::new(100, 40);
@@ -1060,6 +1214,7 @@ mod tests {
         assert_eq!(renderer.take_queued_prompt().as_deref(), Some("go north"));
     }
 
+    /// eve's "keeps the draft in place when the queue is full"
     #[tokio::test]
     async fn keeps_the_draft_in_place_when_the_queue_is_full() {
         let screen = MockScreen::new(100, 40);
@@ -1221,7 +1376,7 @@ mod tests {
         let approving = renderer.read_approval_keys(request);
         let driver = async {
             settle().await;
-            assert!(screen.contains("Approve delete_files?  (y/n)"));
+            assert!(screen.contains("Approve delete_files?"));
             renderer.push_key(TerminalKey::Text {
                 value: "y".into(),
                 framing: TextFraming::BracketedPaste,

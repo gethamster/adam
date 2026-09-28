@@ -13,6 +13,12 @@
 //! - `GET /stream` -> a chunked response that never ends on its own.
 //! - `GET /crash` -> `200 crashing`, then the process exits with status 7.
 //! - `GET /socket` (an upgrade) -> `101`, then echoes each line as `hidden:<generation>:<line>`.
+//! - `GET /local-dev-capability` -> eve's `getLocalDevCapability()`: with no `EVE_DEV_CONTROL_URL`
+//!   in its own environment, `200 {"available":false}`; otherwise it suspends the dev host's
+//!   watcher lease over real HTTP (`EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH`), writes
+//!   `local-dev-capability.marker` under `ADAM_APP_ROOT`, resumes the lease, then answers
+//!   `200 {"appRoot":...,"available":true,"interactiveClient":<bool>}` (the last field carrying
+//!   the caller's `x-eve-dev-interactive-client` header).
 //!
 //! On `SIGTERM` it stops accepting new connections but lets in-flight ones finish (an
 //! `active` counter gates the actual `exit`), mirroring the graceful drain
@@ -29,8 +35,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+
+use adam_protocol::dev_client_address::LOCAL_DEV_CONTROL_URL_ENV;
+use adam_protocol::routes::{
+    EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH, EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH,
+};
 
 #[tokio::main]
 async fn main() {
@@ -94,11 +105,20 @@ async fn serve_one(stream: TcpStream) -> std::io::Result<()> {
     if reader.read_line(&mut request_line).await? == 0 {
         return Ok(());
     }
-    // Drain the rest of the request headers (ignored — no bodies in these fixed routes).
+    // Drain the rest of the request headers (ignored — no bodies in these fixed routes — except
+    // the interactive-client hint `/local-dev-capability` echoes back).
+    let mut interactive_client = false;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).await? == 0 || line == "\r\n" || line.is_empty() {
             break;
+        }
+        if let Some((name, value)) = line.trim_end().split_once(':')
+            && name
+                .trim()
+                .eq_ignore_ascii_case("x-eve-dev-interactive-client")
+        {
+            interactive_client = value.trim() == "1";
         }
     }
     let path = request_line
@@ -160,6 +180,9 @@ async fn serve_one(stream: TcpStream) -> std::io::Result<()> {
                 line.clear();
             }
         }
+        "/local-dev-capability" => {
+            respond_local_dev_capability(&mut write_half, interactive_client).await?;
+        }
         "/crash" => {
             // eve's `/drain/crash`: answer, then die unexpectedly.
             write_response(&mut write_half, 200, "crashing").await?;
@@ -188,4 +211,78 @@ async fn write_response(
         body.len()
     );
     write_half.write_all(response.as_bytes()).await
+}
+
+/// `getLocalDevCapability()`'s route body (`runtime/local-dev-capability.ts`): scoped to whatever
+/// `EVE_DEV_CONTROL_URL` this generation was launched with, exactly like a real agent worker
+/// resolves the capability from its own process environment.
+async fn respond_local_dev_capability(
+    write_half: &mut tokio::net::tcp::OwnedWriteHalf,
+    interactive_client: bool,
+) -> std::io::Result<()> {
+    let Some(control_addr) = std::env::var(LOCAL_DEV_CONTROL_URL_ENV)
+        .ok()
+        .filter(|url| !url.is_empty())
+        .and_then(|url| {
+            url.strip_prefix("http://")
+                .and_then(|host| host.parse().ok())
+        })
+    else {
+        return write_json_response(write_half, 200, &serde_json::json!({ "available": false }))
+            .await;
+    };
+    let app_root = std::env::var("ADAM_APP_ROOT").unwrap_or_default();
+    let lease = uuid::Uuid::new_v4().to_string();
+
+    post_control(
+        control_addr,
+        &format!("{EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH}?lease={lease}"),
+    )
+    .await?;
+    tokio::fs::write(
+        std::path::Path::new(&app_root).join("local-dev-capability.marker"),
+        "updated\n",
+    )
+    .await?;
+    post_control(
+        control_addr,
+        &format!("{EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH}?lease={lease}"),
+    )
+    .await?;
+
+    write_json_response(
+        write_half,
+        200,
+        &serde_json::json!({
+            "appRoot": app_root,
+            "available": true,
+            "interactiveClient": interactive_client,
+        }),
+    )
+    .await
+}
+
+/// A bodyless `POST` to the dev host's control plane, over its own connection (matching this
+/// fixture's hand-rolled HTTP/1.1 style — no reqwest client here).
+async fn post_control(addr: SocketAddr, path_and_query: &str) -> std::io::Result<()> {
+    let mut stream = TcpStream::connect(addr).await?;
+    stream
+        .write_all(
+            format!(
+                "POST {path_and_query} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await?;
+    Ok(())
+}
+
+async fn write_json_response(
+    write_half: &mut tokio::net::tcp::OwnedWriteHalf,
+    status: u16,
+    body: &serde_json::Value,
+) -> std::io::Result<()> {
+    write_response(write_half, status, &body.to_string()).await
 }

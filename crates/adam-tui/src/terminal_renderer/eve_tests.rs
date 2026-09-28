@@ -9,6 +9,32 @@
 //! adam (see `stream_format.rs`), so a byte-split paste arrives as one bracketed-paste key.
 //! Fake timers become a [`FixedClock`] the test advances plus an explicit repaint (adam's paint
 //! ticker is driven by its caller, not an internal `setInterval`).
+//!
+//! eve-only cases (no adam equivalent; see the Determinations rule in `docs/TEST-PARITY.md`):
+//!
+//! - "recovers from an unterminated bracketed paste instead of wedging input" and "does not treat
+//!   an unterminated bracketed paste as a tool approval action": both advance eve's fake timers
+//!   past a flush timeout inside eve's own hand-rolled escape-sequence parser once a bracketed
+//!   paste starts but never terminates. crossterm owns that decoding in adam and only emits a
+//!   `Paste` event once the terminator arrives, so there is no seam to inject a timeout-driven
+//!   partial-paste flush without displacing crossterm's own parser.
+//! - "reassembles an arrow key split across reads": crossterm's parser already resolves a split
+//!   escape sequence internally before ever emitting a [`TerminalKey`], so there is no way for an
+//!   adam test to inject a read-boundary mid-sequence the way eve's `MockUserInput` does.
+//! - "renders a cataloged summary for a recognized stream error and logs the raw dump": eve's
+//!   error catalog lives in its CLI package directly; adam's equivalent
+//!   (`adam_harness::semantic_errors`) lives in a crate `adam-tui` is forbidden from depending on
+//!   (`TUI_FORBIDDEN` in `xtask/src/main.rs`, `cargo xtask check-deps`), so the TUI cannot reach
+//!   the catalog to reproduce this case.
+//! - "restores the terminal when a forced process exit preempts teardown": eve's single
+//!   `TerminalRenderer` class owns both the mockable screen/input and the real raw-mode/bracketed-
+//!   paste toggle, so one `process.on("exit", ...)` backstop and one `MockUserInput` can observe
+//!   both. adam splits that ownership on purpose: [`crate::screen::HostTerminalMode`] is the only
+//!   thing that enters/exits raw mode and bracketed paste, and it gates entirely on
+//!   `std::io::IsTerminal` — there is no mock seam for it (unlike [`TerminalRenderer`], which is
+//!   deliberately real-terminal-agnostic so it can be unit-tested through [`MockScreen`]). A CI
+//!   unit test never has a real tty, so there is no way to drive `HostTerminalMode` into raw mode
+//!   and observe a forced-exit restore without a real terminal.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -38,6 +64,25 @@ pub(super) struct Harness {
 }
 
 pub(super) fn make_renderer_with(columns: u16, rows: u16, unicode: bool) -> Harness {
+    make_renderer_full(columns, rows, unicode, None)
+}
+
+/// [`make_renderer_with`], plus eve's `argumentSuggestions` constructor option for the
+/// `/model`/`/add` live argument-catalog tests.
+pub(super) fn make_renderer_with_argument_suggestions(
+    columns: u16,
+    rows: u16,
+    argument_suggestions: crate::terminal_renderer::ArgumentSuggestionsFn,
+) -> Harness {
+    make_renderer_full(columns, rows, true, Some(argument_suggestions))
+}
+
+fn make_renderer_full(
+    columns: u16,
+    rows: u16,
+    unicode: bool,
+    argument_suggestions: Option<crate::terminal_renderer::ArgumentSuggestionsFn>,
+) -> Harness {
     let screen = MockScreen::new(columns, rows);
     let clock = Arc::new(FixedClock::new(0));
     let mut ambient = Ambient::fake(0, Default::default());
@@ -55,6 +100,7 @@ pub(super) fn make_renderer_with(columns: u16, rows: u16, unicode: bool) -> Harn
         render_markdown: true,
         capture_foreign_output: false,
         available_prompt_commands: crate::prompt_commands::all_prompt_commands(),
+        argument_suggestions,
     });
     renderer.open_input();
     Harness {
@@ -814,6 +860,28 @@ async fn clears_and_arms_on_the_first_idle_ctrl_c_then_exits_on_a_second_press()
     let (read, ()) = tokio::join!(reading, driver);
     assert_eq!(read, None);
     assert!(renderer.exit_requested());
+}
+
+/// "does not yank-pop after a controller-owned repaint key"
+#[tokio::test]
+async fn does_not_yank_pop_after_a_controller_owned_repaint_key() {
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    let reading = renderer.read_prompt(AgentTUISessionOptions::default());
+    let driver = async {
+        settle().await;
+        type_text(renderer, "one");
+        renderer.push_key(TerminalKey::CtrlU);
+        type_text(renderer, "two");
+        renderer.push_key(TerminalKey::CtrlU);
+        renderer.push_key(TerminalKey::CtrlY); // inserts "two"
+        renderer.push_key(TerminalKey::CtrlR); // interrupts yank-pop
+        renderer.push_key(TerminalKey::AltY); // must not replace it with "one"
+        settle().await;
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (read, ()) = tokio::join!(reading, driver);
+    assert_eq!(read.as_deref(), Some("two"));
 }
 
 /// "windows a line longer than the terminal around the caret"

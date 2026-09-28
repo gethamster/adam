@@ -12,8 +12,8 @@ use adam_definitions::sandbox::SandboxBackendSessionState;
 use adam_definitions::{BoxError, BoxFuture};
 use adam_model::SharedModel;
 use adam_protocol::{
-    JsonObject, JsonValue, ModelMessage, RunMode, RuntimeIdentity, RuntimeTraceContext,
-    SessionCapabilities, StepStartedData, StreamEventBody, TokenUsage,
+    DeliverHookPayload, JsonObject, JsonValue, ModelMessage, RunMode, RuntimeIdentity,
+    RuntimeTraceContext, SessionCapabilities, StepStartedData, StreamEventBody, TokenUsage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -427,6 +427,17 @@ pub trait HarnessInstrumentation: Send + Sync {
     ) -> BoxFuture<'_, HarnessResult<Option<RuntimeTraceContext>>> {
         Box::pin(async { Ok(None) })
     }
+    /// Starts instrumentation for a raw delivery's channel-delivery metadata
+    /// (`instrumentChannelDelivery`, the start branch). The caller runs this before
+    /// [`Self::prepare_preamble`]'s turn trace is prepared, so the session trace boundary (which
+    /// `channel.delivery.started` needs) exists first while the turn trace is still left for the
+    /// tool loop to prepare on the park path.
+    fn start_channel_deliveries(
+        &self,
+        _input: StartChannelDeliveriesInput,
+    ) -> BoxFuture<'_, HarnessResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Publishes resolved input batches.
     fn publish_input_resolutions(
         &self,
@@ -464,6 +475,14 @@ pub struct PreparePreambleInput {
     pub sequence: u64,
     pub session_started: bool,
     pub turn_id: String,
+}
+
+/// Input to [`HarnessInstrumentation::start_channel_deliveries`].
+#[derive(Clone, Debug)]
+pub struct StartChannelDeliveriesInput {
+    pub sequence: u64,
+    pub turn_id: String,
+    pub delivery: DeliverHookPayload,
 }
 
 /// Input to [`HarnessInstrumentation::prepare_attempt`].

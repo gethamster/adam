@@ -12,7 +12,15 @@ expression: screen.transcript_snapshot()
        "command": "rm -rf build"
      }
 
-· Approve bash?  (y/n)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  Approve bash?
+
+     Yes
+     No
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  y yes · n no · Ctrl-C cancel
 
 === approved and resumed ===
 

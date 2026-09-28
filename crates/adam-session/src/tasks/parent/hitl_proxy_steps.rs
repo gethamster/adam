@@ -95,6 +95,13 @@ pub fn record_task_input_request(
     for request_value in &parsed {
         let child_request_id = request_value.request_id.to_string();
         let parent_request_id = create_task_input_request_id(&request.task_id, &child_request_id);
+        let question = (request_value.kind == adam_protocol::InputRequestKind::Question
+            && (request_value.allow_freeform.is_some() || request_value.options.is_some()))
+        .then(|| adam_harness::proxy_input_requests::AnswerHookQuestion {
+            allow_freeform: request_value.allow_freeform,
+            dismissible: None,
+            options: request_value.options.clone(),
+        });
         entries.push((
             parent_request_id.clone(),
             ProxyInputRequest {
@@ -105,6 +112,7 @@ pub fn record_task_input_request(
                 child_request_id: Some(child_request_id),
                 child_response_url: remote_response_url.clone(),
                 kind: request_value.kind,
+                question,
                 task_id: Some(request.task_id.clone()),
             },
         ));

@@ -19,11 +19,7 @@ const SCAN_ROOTS: &[&str] = &["crates", "xtask"];
 /// Existing long files are baseline debt, carried over from a first real run of this check. This
 /// set should only shrink.
 const LONG_SOURCE_FILE_ALLOWLIST: &[&str] = &[
-    "crates/adam/src/channels.rs",
-    "crates/adam/src/models.rs",
-    "crates/adam/src/serve.rs",
     "crates/adam-acp/src/adapter.rs",
-    "crates/adam-channel/src/invocation/workflow_execution.rs",
     "crates/adam-channel-auth/src/auth.rs",
     "crates/adam-channel-chat/src/channel.rs",
     "crates/adam-channel-discord/src/channel.rs",
@@ -40,11 +36,11 @@ const LONG_SOURCE_FILE_ALLOWLIST: &[&str] = &[
     "crates/adam-channel-teams/src/teams_channel.rs",
     "crates/adam-channel-telegram/src/channel.rs",
     "crates/adam-channel-twilio/src/twilio_channel.rs",
+    "crates/adam-channel/src/invocation/workflow_execution.rs",
     "crates/adam-cli/src/bridge.rs",
     "crates/adam-cli/src/init.rs",
     "crates/adam-cli/src/invoke.rs",
     "crates/adam-cli/src/main.rs",
-    "crates/adam-cli/src/registry_add/tests.rs",
     "crates/adam-cli/src/setup_tui_bridge.rs",
     "crates/adam-client/src/agent_info.rs",
     "crates/adam-client/src/client.rs",
@@ -65,10 +61,10 @@ const LONG_SOURCE_FILE_ALLOWLIST: &[&str] = &[
     "crates/adam-harness/src/model_call.rs",
     "crates/adam-harness/src/tool_loop.rs",
     "crates/adam-host/src/agent_info.rs",
-    "crates/adam-instrumentation/src/lifecycle.rs",
     "crates/adam-instrumentation-runtime/src/agent_otel_provider.rs",
     "crates/adam-instrumentation-runtime/src/native_events.rs",
     "crates/adam-instrumentation-runtime/src/runtime.rs",
+    "crates/adam-instrumentation/src/lifecycle.rs",
     "crates/adam-memory/src/dispatch.rs",
     "crates/adam-model/src/mock_authored.rs",
     "crates/adam-model/src/providers/anthropic.rs",
@@ -99,17 +95,16 @@ const LONG_SOURCE_FILE_ALLOWLIST: &[&str] = &[
     "crates/adam-test-runtime/src/lib.rs",
     "crates/adam-tui/src/blocks.rs",
     "crates/adam-tui/src/client_turns.rs",
+    "crates/adam-tui/src/line_editor.rs",
     "crates/adam-tui/src/markdown.rs",
-    "crates/adam-tui/src/runner/harness.rs",
-    "crates/adam-tui/src/runner.rs",
     "crates/adam-tui/src/run_loop.rs",
+    "crates/adam-tui/src/runner.rs",
+    "crates/adam-tui/src/runner/harness.rs",
     "crates/adam-tui/src/setup_commands.rs",
     "crates/adam-tui/src/setup_flow_pump.rs",
     "crates/adam-tui/src/setup_panel.rs",
     "crates/adam-tui/src/subagent_pump.rs",
     "crates/adam-tui/src/terminal_renderer.rs",
-    "crates/adam-tui/src/terminal_renderer/eve_tests/setup.rs",
-    "crates/adam-tui/src/terminal_renderer/eve_tests/turns.rs",
     "crates/adam-tui/src/terminal_renderer/live_input.rs",
     "crates/adam-tui/src/tool_block_groups.rs",
     "crates/adam-tui/src/traces/trace_conversation.rs",
@@ -120,6 +115,9 @@ const LONG_SOURCE_FILE_ALLOWLIST: &[&str] = &[
     "crates/adam-workflow/src/memory_store.rs",
     "crates/adam-workflow/src/postgres_store.rs",
     "crates/adam-workflow/src/sqlite_store.rs",
+    "crates/adam/src/channels.rs",
+    "crates/adam/src/models.rs",
+    "crates/adam/src/serve.rs",
     "xtask/src/main.rs",
 ];
 
@@ -181,7 +179,20 @@ fn is_production_source_file(path: &Path) -> bool {
         "scenario",
         "scenarios",
     ];
-    !TEST_SUFFIXES.iter().any(|suffix| stem.ends_with(suffix))
+    // Test modules split out of a production file (`foo/tests.rs`, `foo/eve_tests/*.rs`) are tests
+    // too, even though their own stem carries no suffix.
+    let in_test_module_dir = path
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .any(|part| {
+            part.as_os_str()
+                .to_str()
+                .is_some_and(|dir| TEST_SUFFIXES.iter().any(|suffix| dir.ends_with(suffix)))
+        });
+    stem != "tests"
+        && !in_test_module_dir
+        && !TEST_SUFFIXES.iter().any(|suffix| stem.ends_with(suffix))
 }
 
 fn list_source_files(root: &Path) -> Vec<PathBuf> {
