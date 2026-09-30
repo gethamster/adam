@@ -17,7 +17,7 @@ const events=[
 ];
 before(async()=>{
  server=createServer(async(req,res)=>{
-  const path=new URL(req.url,'http://localhost').pathname;
+  const url=new URL(req.url,'http://localhost'),path=url.pathname;
   if(path.startsWith('/browser/'))return json(res,404,{error:'unsupported'});
   if(path==='/auth/session'){
    const status=authStatus;
@@ -32,9 +32,11 @@ before(async()=>{
    requests.push({path,method:req.method,csrf:req.headers['x-adam-csrf']});
    if(forbidden)return json(res,403,{error:'Session access denied.'});
    if(path.endsWith('/stream')){
-    res.writeHead(200,{'content-type':'application/x-ndjson','x-eve-stream-version':'25'});
+    const replay=manualStream?[]:holdStream?events.slice(0,1):events,bounded=url.searchParams.get('includeTailIndex')==='1',start=Number(url.searchParams.get('startIndex')??0);
+    const headers={'content-type':'application/x-ndjson','x-eve-stream-version':'25'};if(bounded)headers['x-eve-stream-tail-index']=String(replay.length-1);
+    res.writeHead(200,headers);
     currentStream=res;
-    for(const event of (manualStream?[]:holdStream?events.slice(0,1):events))res.write(JSON.stringify(event)+'\n');
+    for(const event of replay.slice(Math.max(0,start)))res.write(JSON.stringify(event)+'\n');if(bounded)res.end();
     res.on("close",()=>closedStreams++);openStreams.push(res); return;
    }
    if(path.endsWith('/cancel'))return json(res,200,{ok:true,sessionId:'s1',status:'cancelling'});
@@ -235,4 +237,17 @@ test('healthy focus check for another person detaches the old stream and clears 
  assert.equal(await p.getByText('Hello from Adam',{exact:true}).count(),0);
  await new Promise(resolve=>setTimeout(resolve,100));assert.ok(closedStreams>0);
  assert.deepEqual(errors,[]);await context.close();
+});
+
+test('legacy and standalone chat keep one column and a visible composer',async()=>{
+ const {page:p,context,errors}=await page();try{
+  const viewport={width:1024,height:600};await p.setViewportSize(viewport);await p.reload();await p.locator('.composer textarea').waitFor();
+  for(const mode of ['legacy','standalone']){
+   if(mode==='standalone'){authRequired=false;await p.reload();await p.locator('.composer textarea').waitFor();}
+   assert.equal(await p.locator('.chat-workspace').evaluate(element=>getComputedStyle(element).gridTemplateColumns.trim().split(/\s+/).length),1);
+   assert.equal(await p.locator('.run-panel').count(),0);const chat=await p.locator('.agent-chat').boundingBox(),composer=await p.locator('.composer').boundingBox();
+   assert.ok(chat.width>=700,JSON.stringify({mode,chat}));assert.ok(composer.y+composer.height<=viewport.height+1,JSON.stringify({mode,composer}));
+  }
+  assert.deepEqual(errors,[]);
+ }finally{await context.close();}
 });

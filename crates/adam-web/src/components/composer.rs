@@ -11,8 +11,10 @@ pub fn Composer(
     disabled: Signal<bool>,
     on_send: Callback<String, bool>,
     on_cancel: Callback<()>,
+    #[prop(optional)] draft: Option<RwSignal<String>>,
+    #[prop(optional)] textarea_ref: NodeRef<leptos::html::Textarea>,
 ) -> impl IntoView {
-    let (text, set_text) = signal(String::new());
+    let text = draft.unwrap_or_else(|| RwSignal::new(String::new()));
     let has_text = move || !text.get().trim().is_empty();
 
     let send_current = move || {
@@ -21,7 +23,7 @@ pub fn Composer(
             return;
         }
         if on_send.run(value) {
-            set_text.set(String::new());
+            text.set(String::new());
         }
     };
 
@@ -38,13 +40,15 @@ pub fn Composer(
 
     view! {
         <form class="composer" on:submit=submit>
-            <textarea
+            <div class="composer-input"><textarea
+                node_ref=textarea_ref
+                aria-label="Message"
                 placeholder="Send a message…"
                 disabled=move || disabled.try_get().unwrap_or(true)
                 prop:value=move || text.get()
-                on:input=move |ev| set_text.set(event_target_value(&ev))
+                on:input=move |ev| text.set(event_target_value(&ev))
                 on:keydown=keydown
-            ></textarea>
+            ></textarea><p class="composer-hint">"Enter to send · Shift+Enter for a new line"</p></div>
             {move || {
                 if is_busy.get() && !has_text() {
                     view! {

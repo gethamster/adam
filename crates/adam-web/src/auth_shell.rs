@@ -88,8 +88,7 @@ pub fn AuthenticatedChat() -> impl IntoView {
                         if changed_person || !matches!(next,AuthState::SignedIn{..}) {update(state,next)}
                     }
                 });
-                view!{<button class="logout-button" on:click=move |_| logout.run(())>"Sign out"</button>
-                    <crate::delivery_ui::DeliveryWorkspace subject=subject observer=observer />}.into_any()
+                view!{<crate::delivery_ui::DeliveryWorkspace subject=subject observer=observer on_sign_out=logout />}.into_any()
             }
         }}
     </div> }

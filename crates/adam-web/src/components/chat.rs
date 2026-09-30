@@ -99,6 +99,14 @@ pub fn AgentChat(
     });
     let messages = Signal::derive(move || helpers.data().messages);
     let is_empty = Signal::derive(move || messages.get().is_empty());
+    let draft = RwSignal::new(String::new());
+    let textarea_ref = NodeRef::<leptos::html::Textarea>::new();
+    let suggest = Callback::new(move |text: &'static str| {
+        draft.set(text.into());
+        if let Some(textarea) = textarea_ref.get() {
+            let _ = textarea.focus();
+        }
+    });
     let session_id = Signal::derive(move || helpers.session().map(|s| s.session_id));
     let can_respond = Signal::derive(move || !is_busy.get());
 
@@ -328,7 +336,7 @@ pub fn AgentChat(
     };
 
     view! {
-        <div class="chat-workspace"><main class="agent-chat">
+        <div class="chat-workspace" class:has-review=has_delivery><main class="agent-chat">
             <header class="agent-chat-header">
                 <span class="agent-chat-title">{chat_title}</span>
                 {move || {
@@ -345,6 +353,10 @@ pub fn AgentChat(
             </header>
 
             <div class="agent-chat-body">
+                {move || (has_delivery && is_empty.get()).then(|| view! {
+                    <section class="chat-welcome"><p class="welcome-kicker">"Start a conversation"</p><h2>"What would you like to change?"</h2><p>"Describe a change to your project. You'll review a preview before releasing it."</p>
+                    <div class="welcome-examples"><button type="button" on:click=move |_|suggest.run("Add a new feature: ")>"Add a feature"</button><button type="button" on:click=move |_|suggest.run("Fix a problem: ")>"Fix a problem"</button></div></section>
+                })}
                 <MessageList messages=messages can_respond=can_respond on_respond=on_respond />
                 {move || {
                     is_busy
@@ -368,12 +380,11 @@ pub fn AgentChat(
             </div>
 
             {move || {
-                is_empty
-                    .get()
+                (!has_delivery && is_empty.get())
                     .then(|| view! { <h1 class="chat-empty-title">{empty_title}</h1> })
             }}
             {move||pending_send.try_get().flatten().map(|_|view!{<p role="status">"Your message is awaiting confirmation."</p><button type="button" disabled=move||is_busy.try_get().unwrap_or(true) on:click=move|_|retry_send.run(())>"Retry message"</button>})}
-            <Composer is_busy=is_busy disabled=Signal::derive(move||pending_send.try_get().is_none_or(|pending|pending.is_some()) || delivery.try_get_value().flatten().is_some_and(|ctx|ctx.project.permissions["submit"]!=true)) on_send=on_send on_cancel=on_cancel />
+            <Composer is_busy=is_busy disabled=Signal::derive(move||pending_send.try_get().is_none_or(|pending|pending.is_some()) || delivery.try_get_value().flatten().is_some_and(|ctx|ctx.project.permissions["submit"]!=true)) on_send=on_send on_cancel=on_cancel draft=draft textarea_ref=textarea_ref />
         </main>
         {move||delivery.get_value().map(|context|view!{<crate::delivery_ui::RunPanel helpers=helpers context=context/>})}</div>
     }
