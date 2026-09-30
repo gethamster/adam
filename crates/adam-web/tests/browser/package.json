@@ -1,1 +1,1 @@
-{"private":true,"type":"module","scripts":{"test":"node --test browser.test.mjs","test:host":"node native_host_smoke.mjs"},"devDependencies":{"playwright":"1.58.2"}}
+{"private":true,"type":"module","scripts":{"test":"node --test browser.test.mjs delivery.test.mjs","test:host":"node native_host_smoke.mjs"},"devDependencies":{"playwright":"1.58.2"}}

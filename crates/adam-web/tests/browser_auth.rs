@@ -137,3 +137,199 @@ async fn changed_person_prevents_mutation_in_the_old_conversation() {
     );
     assert_eq!(inner.requests.lock().await.len(), 1);
 }
+
+#[tokio::test]
+async fn browser_review_routes_share_auth_and_csrf_but_reject_unrelated_routes() {
+    let inner = Arc::new(ScriptedTransport::with_handler(|r| {
+        if r.url == "/auth/session" {
+            ScriptedResponse::json(
+                200,
+                serde_json::json!({"subject":"alice","csrf_token":"csrf"}),
+            )
+        } else {
+            ScriptedResponse::json(200, serde_json::json!({}))
+        }
+    }));
+    let transport = BrowserTransport::new(inner.clone(), Arc::new(|_| {}), "alice".into());
+    transport
+        .send(TransportRequest::post("/browser/v1/sessions/s1/accept"))
+        .await
+        .unwrap();
+    assert!(
+        inner
+            .requests
+            .lock()
+            .await
+            .last()
+            .unwrap()
+            .headers
+            .contains(&("X-Adam-CSRF".into(), "csrf".into()))
+    );
+    for path in [
+        "/browser/v1/../../auth/login",
+        "/browser/v1/sessions/s1/%2f%2fevil",
+        "/browser/v1/arbitrary",
+    ] {
+        assert!(transport.send(TransportRequest::post(path)).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn restored_chat_creation_uses_original_operation_body_and_route() {
+    let inner = Arc::new(ScriptedTransport::with_handler(|r| {
+        if r.url == "/auth/session" {
+            ScriptedResponse::json(
+                200,
+                serde_json::json!({"subject":"alice","csrf_token":"csrf"}),
+            )
+        } else {
+            ScriptedResponse::json(
+                200,
+                serde_json::json!({"sessionId":"s1","deliveryId":"d1","operationId":"op1"}),
+            )
+        }
+    }));
+    let transport = BrowserTransport::new(inner.clone(), Arc::new(|_| {}), "alice".into());
+    transport
+        .send(
+            TransportRequest::post("/eve/v1/session/s1")
+                .header("X-Adam-Operation", "op1")
+                .header("X-Adam-Initial", "1")
+                .body(
+                    serde_json::to_vec(&serde_json::json!({"message":"Change Hello"}))
+                        .unwrap()
+                        .into(),
+                ),
+        )
+        .await
+        .unwrap();
+    let requests = inner.requests.lock().await;
+    assert_eq!(requests[1].url, "/eve/v1/session");
+    let body: serde_json::Value =
+        serde_json::from_slice(requests[1].body.as_ref().unwrap()).unwrap();
+    assert_eq!(body["operationId"], "op1");
+    assert_eq!(body["message"], "Change Hello");
+}
+
+#[tokio::test]
+async fn only_a_valid_server_receipt_confirms_a_durable_chat_operation() {
+    for body in ["{", "{}", "{\"sessionId\":\"s1\"}"] {
+        let body = body.to_string();
+        let inner = Arc::new(ScriptedTransport::with_handler(move |r| {
+            if r.url == "/auth/session" {
+                ScriptedResponse::json(
+                    200,
+                    serde_json::json!({"subject":"alice","csrf_token":"csrf"}),
+                )
+            } else {
+                ScriptedResponse::text(200, body.clone())
+            }
+        }));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let observer = seen.clone();
+        let transport = BrowserTransport::new(inner, Arc::new(|_| {}), "alice".into())
+            .with_command_observer(Some(Arc::new(move |key| {
+                observer.lock().unwrap().push(key)
+            })));
+        assert!(
+            transport
+                .send(
+                    TransportRequest::post("/eve/v1/session")
+                        .header("X-Adam-Operation", "op1")
+                        .body(
+                            serde_json::to_vec(&serde_json::json!({"message":"Hello"}))
+                                .unwrap()
+                                .into()
+                        )
+                )
+                .await
+                .is_err()
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+    let inner = Arc::new(ScriptedTransport::with_handler(|r| {
+        if r.url == "/auth/session" {
+            ScriptedResponse::json(
+                200,
+                serde_json::json!({"subject":"alice","csrf_token":"csrf"}),
+            )
+        } else {
+            ScriptedResponse::json(
+                200,
+                serde_json::json!({"sessionId":"s1","deliveryId":"op1"}),
+            )
+        }
+    }));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observer = seen.clone();
+    let transport = BrowserTransport::new(inner.clone(), Arc::new(|_| {}), "alice".into())
+        .with_command_observer(Some(Arc::new(move |key| {
+            observer.lock().unwrap().push(key)
+        })));
+    let response = transport
+        .send(
+            TransportRequest::post("/eve/v1/session/s1")
+                .header("X-Adam-Operation", "op1")
+                .body(
+                    serde_json::to_vec(&serde_json::json!({"message":"Hello"}))
+                        .unwrap()
+                        .into(),
+                ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec!["op1"]);
+    assert!(response.text().await.unwrap().contains("op1"));
+    let requests = inner.requests.lock().await;
+    let body: serde_json::Value =
+        serde_json::from_slice(requests[1].body.as_ref().unwrap()).unwrap();
+    assert_eq!(body["deliveryId"], "op1");
+}
+
+#[tokio::test]
+async fn durable_chat_receipts_must_match_the_original_operation_and_session() {
+    for (route, receipt) in [
+        (
+            "/eve/v1/session",
+            serde_json::json!({"sessionId":"s1","deliveryId":"d1","operationId":"wrong"}),
+        ),
+        (
+            "/eve/v1/session",
+            serde_json::json!({"sessionId":"s1","deliveryId":"d1"}),
+        ),
+        (
+            "/eve/v1/session/s1",
+            serde_json::json!({"sessionId":"s1","deliveryId":"wrong"}),
+        ),
+        (
+            "/eve/v1/session/s1",
+            serde_json::json!({"sessionId":"wrong","deliveryId":"op1"}),
+        ),
+    ] {
+        let inner = Arc::new(ScriptedTransport::with_handler(move |request| {
+            if request.url == "/auth/session" {
+                ScriptedResponse::json(
+                    200,
+                    serde_json::json!({"subject":"alice","csrf_token":"csrf"}),
+                )
+            } else {
+                ScriptedResponse::json(200, receipt.clone())
+            }
+        }));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let observer = seen.clone();
+        let transport = BrowserTransport::new(inner, Arc::new(|_| {}), "alice".into())
+            .with_command_observer(Some(Arc::new(move |key| {
+                observer.lock().unwrap().push(key)
+            })));
+        let request = TransportRequest::post(route)
+            .header("X-Adam-Operation", "op1")
+            .body(
+                serde_json::to_vec(&serde_json::json!({"message":"Hello"}))
+                    .unwrap()
+                    .into(),
+            );
+        assert!(transport.send(request).await.is_err(), "{route}");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+}

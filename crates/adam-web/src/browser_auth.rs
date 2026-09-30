@@ -14,6 +14,7 @@ pub enum AuthState {
 }
 
 pub type AuthObserver = Arc<dyn Fn(AuthState) + Send + Sync>;
+pub type CommandObserver = Arc<dyn Fn(String) + Send + Sync>;
 
 /// Checks the Runs-owned session without exposing provider tokens to the browser.
 pub async fn load_session(transport: &dyn HttpTransport) -> AuthState {
@@ -58,6 +59,7 @@ pub struct BrowserTransport {
     inner: Arc<dyn HttpTransport>,
     observer: AuthObserver,
     subject: String,
+    command_observer: Option<CommandObserver>,
 }
 impl BrowserTransport {
     pub fn new(inner: Arc<dyn HttpTransport>, observer: AuthObserver, subject: String) -> Self {
@@ -65,7 +67,12 @@ impl BrowserTransport {
             inner,
             observer,
             subject,
+            command_observer: None,
         }
+    }
+    pub fn with_command_observer(mut self, observer: Option<CommandObserver>) -> Self {
+        self.command_observer = observer;
+        self
     }
 }
 
@@ -75,7 +82,9 @@ impl HttpTransport for BrowserTransport {
         &self,
         mut request: TransportRequest,
     ) -> Result<TransportResponse, TransportError> {
-        if !(request.url.starts_with("/eve/v1/") || request.url == "/auth/logout")
+        if !(request.url.starts_with("/eve/v1/")
+            || browser_route(&request.url)
+            || request.url == "/auth/logout")
             || request.url.contains(['\\', '\r', '\n'])
         {
             return Err(TransportError::Other(
@@ -103,11 +112,127 @@ impl HttpTransport for BrowserTransport {
             .retain(|(name, _)| !name.eq_ignore_ascii_case("x-adam-csrf"));
         if request.method == Method::Post {
             request.headers.push(("X-Adam-CSRF".into(), csrf_token));
+            if request.url.starts_with("/eve/v1/")
+                && request.headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("x-adam-initial") && value == "1"
+                })
+            {
+                request.url = "/eve/v1/session".into();
+            }
+            if request.url.starts_with("/eve/v1/")
+                && let Some((_, key)) = request
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("x-adam-operation"))
+            {
+                if key.is_empty()
+                    || !key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    return Err(TransportError::Other(
+                        "The request identity is invalid.".into(),
+                    ));
+                }
+                let mut body = request
+                    .body
+                    .as_ref()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+                    .ok_or_else(|| {
+                        TransportError::Other("The request could not be prepared.".into())
+                    })?;
+                let field = if request.url == "/eve/v1/session" {
+                    "operationId"
+                } else {
+                    "deliveryId"
+                };
+                body[field] = serde_json::json!(key);
+                request.body = Some(
+                    serde_json::to_vec(&body)
+                        .map_err(|_| {
+                            TransportError::Other("The request could not be prepared.".into())
+                        })?
+                        .into(),
+                );
+            }
         }
-        let response = self.inner.send(request).await?;
+        let validate_receipt = request.method == Method::Post
+            && request.url.starts_with("/eve/v1/")
+            && request
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("x-adam-operation"));
+        let operation = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("x-adam-operation"))
+            .map(|(_, key)| key.clone());
+        let is_creation = request.url == "/eve/v1/session";
+        let expected_session = request
+            .url
+            .strip_prefix("/eve/v1/session/")
+            .map(str::to_owned);
+        let mut response = self.inner.send(request).await?;
         if matches!(response.status, 401 | 403) {
             (self.observer)(load_session(self.inner.as_ref()).await);
         }
+        if validate_receipt && (200..300).contains(&response.status) {
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.body.next().await {
+                let chunk = chunk?;
+                if bytes.len() + chunk.len() > 16_384 {
+                    return Err(TransportError::Other(
+                        "The response could not be verified. Retry the original message.".into(),
+                    ));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            let receipt: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+                TransportError::Other(
+                    "The response could not be verified. Retry the original message.".into(),
+                )
+            })?;
+            if !["sessionId", "deliveryId"]
+                .iter()
+                .all(|field| receipt[field].as_str().is_some_and(|v| !v.is_empty()))
+                || operation.as_deref().is_none_or(|key| {
+                    if is_creation {
+                        receipt["operationId"].as_str() != Some(key)
+                    } else {
+                        receipt["deliveryId"].as_str() != Some(key)
+                            || receipt["sessionId"].as_str() != expected_session.as_deref()
+                    }
+                })
+            {
+                return Err(TransportError::Other(
+                    "The response could not be verified. Retry the original message.".into(),
+                ));
+            }
+            response.body = Box::pin(futures::stream::once(async move { Ok(bytes.into()) }));
+            if let (Some(observer), Some(operation)) = (&self.command_observer, operation) {
+                observer(operation);
+            }
+        }
         Ok(response)
     }
+}
+
+fn browser_route(path: &str) -> bool {
+    if path == "/browser/v1/projects" {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix("/browser/v1/sessions/") else {
+        return false;
+    };
+    let parts: Vec<_> = rest.split('/').collect();
+    let valid_id = parts.first().is_some_and(|id| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    });
+    valid_id
+        && (parts.len() == 1
+            || (parts.len() == 2
+                && matches!(parts[1], "feedback" | "accept" | "promote" | "events")))
 }
