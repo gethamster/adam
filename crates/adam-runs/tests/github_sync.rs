@@ -100,13 +100,21 @@ async fn synchronization_forwards_exact_scope_and_does_not_promote() {
             headers["authorization"],
             format!("Bearer {}", "s".repeat(32))
         );
+        if query["tenant_id"] == "missing-schema" {
+            return Json(json!({"tenant_id":"missing-schema","project_id":"app"}));
+        }
+        if query["tenant_id"] == "future-schema" {
+            return Json(
+                json!({"schema_version":2,"tenant_id":"future-schema","project_id":"app"}),
+            );
+        }
         assert_eq!(query["tenant_id"], "team");
         if query["project_id"] == "other" {
-            return Json(json!({"tenant_id":"team","project_id":"app"}));
+            return Json(json!({"schema_version":1,"tenant_id":"team","project_id":"app"}));
         }
         assert_eq!(query["project_id"], "app");
         Json(
-            json!({"tenant_id":"team","project_id":"app","observations":[{"source_ref":"refs/heads/main","commit_sha":"a".repeat(40),"present":true}],"publications":[]}),
+            json!({"schema_version":1,"tenant_id":"team","project_id":"app","observations":[{"source_ref":"refs/heads/main","commit_sha":"a".repeat(40),"present":true}],"publications":[]}),
         )
     }
     async fn retry(
@@ -119,7 +127,7 @@ async fn synchronization_forwards_exact_scope_and_does_not_promote() {
         (
             StatusCode::ACCEPTED,
             Json(
-                json!({"tenant_id":"team","project_id":"app","publications":[{"release_id":id,"state":"pending"}]}),
+                json!({"schema_version":1,"tenant_id":"team","project_id":"app","publications":[{"release_id":id,"state":"pending"}]}),
             ),
         )
     }
@@ -138,6 +146,19 @@ async fn synchronization_forwards_exact_scope_and_does_not_promote() {
             .is_err()
     );
     assert!(client.synchronization("team", "other", None).await.is_err());
+    assert!(
+        client
+            .synchronization("missing-schema", "app", None)
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .synchronization("future-schema", "app", None)
+            .await
+            .is_err()
+    );
+
     let app = router(
         RunApi::new(
             RunStore::open(dir.path().join("runs.db")).await.unwrap(),

@@ -27,6 +27,8 @@ use progress::{display_name, safe_delivery_progress};
 #[path = "browser_delivery/projection.rs"]
 mod projection;
 use projection::bounded_snapshot;
+#[path = "browser_delivery/synchronization.rs"]
+mod synchronization;
 
 #[derive(Clone)]
 pub enum BrowserIdentity {
@@ -431,33 +433,7 @@ async fn dispatch_request(
         .await?
         .ok_or(AuthError::Forbidden)?;
     if matches!(op, "sync" | "sync-retry") {
-        s.api
-            .authorizer
-            .authorize_subject(
-                &actor,
-                &a.tenant_id,
-                &a.project_id,
-                if op == "sync" {
-                    Action::Read
-                } else {
-                    Action::Release
-                },
-            )
-            .await?;
-        let releases = s
-            .api
-            .releases
-            .as_ref()
-            .ok_or(ApiError::PromotionUnavailable)?;
-        let release_id = if op == "sync-retry" {
-            Some(required(&r.data, "release_id")?)
-        } else {
-            None
-        };
-        let result = releases
-            .synchronization(&a.tenant_id, &a.project_id, release_id)
-            .await?;
-        return Ok((StatusCode::OK, result));
+        return synchronization::dispatch(&s.api, &actor, &a, op, &r.data).await;
     }
     let scope = RunScope {
         tenant_id: a.tenant_id.clone(),
