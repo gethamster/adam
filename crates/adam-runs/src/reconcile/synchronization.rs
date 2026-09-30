@@ -53,7 +53,8 @@ impl ReleasesClient {
             .json()
             .await
             .map_err(|_| ReconcileError::ReleasesInvalidResponse)?;
-        if value["tenant_id"].as_str() != Some(tenant_id)
+        if value["schema_version"].as_u64() != Some(1)
+            || value["tenant_id"].as_str() != Some(tenant_id)
             || value["project_id"].as_str() != Some(project_id)
         {
             return Err(ReconcileError::ReleasesInvalidResponse);

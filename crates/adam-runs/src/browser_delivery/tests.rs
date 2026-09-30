@@ -629,12 +629,12 @@ async fn github_sync_is_session_scoped_and_retry_requires_csrf() {
     let remote = axum::Router::new().route("/v1/sync", get(|Query(q): Query<std::collections::HashMap<String,String>>| async move {
         assert_eq!(q["tenant_id"], "tenant");
         assert_eq!(q["project_id"], "hello");
-        Json(json!({"tenant_id":"tenant","project_id":"hello","observations":[],"publications":[]}))
+        Json(json!({"schema_version":1,"tenant_id":"tenant","project_id":"hello","observations":[],"publications":[]}))
     })).route("/v1/sync/{release_id}/retry", axum::routing::post(|Path(id): Path<String>, Query(q): Query<std::collections::HashMap<String,String>>| async move {
         assert_eq!(id, "release-1");
         assert_eq!(q["tenant_id"], "tenant");
         assert_eq!(q["project_id"], "hello");
-        (StatusCode::ACCEPTED, Json(json!({"tenant_id":"tenant","project_id":"hello","observations":[],"publications":[{"release_id":id,"state":"pending"}]})))
+        (StatusCode::ACCEPTED, Json(json!({"schema_version":1,"tenant_id":"tenant","project_id":"hello","observations":[],"publications":[{"release_id":id,"state":"pending"}]})))
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
