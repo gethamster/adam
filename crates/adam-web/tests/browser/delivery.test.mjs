@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 const dist=fileURLToPath(new URL('../../dist/',import.meta.url));
-let server,browser,origin,requests=[],snapshot,streams=[],dropFeedback=false,dropAfterFeedback=false,dropCreate=false,authStatus=200;
+let server,browser,origin,requests=[],snapshot,streams=[],dropFeedback=false,dropAfterFeedback=false,dropCreate=false,rejectAccept=false,authStatus=200;
 const json=(r,s,v)=>{r.writeHead(s,{'content-type':'application/json'});r.end(JSON.stringify(v));};
 const project={tenant_id:'t',project_id:'p',display_name:'Hello',permissions:{submit:true,feedback:true,accept:true,release:true}};
 const fixture=()=>({association:{session_id:'s1',tenant_id:'t',project_id:'p',thread_id:'th1',brief_id:'b1',run_id:'r1'},permissions:project.permissions,main_head:'main1',acceptance:null,operations:[],run:{run_id:'r1',head_commit_sha:'a'.repeat(40),validated_sha:'a'.repeat(40),validation_id:'v1',state:'open',feedback:[],preview:{url:'/preview/r1',access_state:'ready',commit_sha:'a'.repeat(40),preview_id:'p1',artifact_digest:'sha256:123',stale:false}}});
@@ -18,9 +18,9 @@ before(async()=>{
   if(path.startsWith('/browser/v1/sessions/')){
    let chunks=[];for await(const chunk of req)chunks.push(chunk);const body=Buffer.concat(chunks).toString();const value=body?JSON.parse(body):null;
    requests.push({path,method:req.method,csrf:req.headers['x-adam-csrf'],body:value});
-   if(path.endsWith('/feedback')){if(dropFeedback){dropFeedback=false;res.writeHead(200,{"content-type":"application/json"});res.end("{");return;}snapshot.operations.push({idempotency_key:value.idempotency_key,state:'succeeded'});snapshot.run.feedback=[{feedback_id:'f1',delivery_state:'pending'}];if(dropAfterFeedback){dropAfterFeedback=false;res.writeHead(200,{'content-type':'application/json'});res.end('{');return;}return json(res,202,{state:'pending'});}
-   if(path.endsWith('/accept')){snapshot.acceptance={...value};snapshot.operations.push({idempotency_key:value.idempotency_key,state:'succeeded'});return json(res,202,{state:'pending'});}
-   if(path.endsWith('/promote')){snapshot.run.state='released';snapshot.run.release_id='rel1';snapshot.operations.push({idempotency_key:value.idempotency_key,state:'succeeded'});return json(res,202,{state:'pending'});}
+   if(path.endsWith('/feedback')){if(dropFeedback){dropFeedback=false;res.writeHead(200,{"content-type":"application/json"});res.end("{");return;}snapshot.operations.push({idempotency_key:value.idempotency_key,kind:path.split('/').at(-1),state:'succeeded'});snapshot.run.feedback=[{feedback_id:'f1',delivery_state:'pending'}];if(dropAfterFeedback){dropAfterFeedback=false;res.writeHead(200,{'content-type':'application/json'});res.end('{');return;}return json(res,202,{state:'pending'});}
+   if(path.endsWith('/accept')){if(rejectAccept){rejectAccept=false;snapshot.operations.push({idempotency_key:value.idempotency_key,kind:'accept',state:'rejected',result:{status:409}});snapshot.run.head_commit_sha='b'.repeat(40);snapshot.run.preview.stale=true;return json(res,202,{state:'pending'});}snapshot.acceptance={...value};snapshot.operations.push({idempotency_key:value.idempotency_key,kind:path.split('/').at(-1),state:'succeeded'});return json(res,202,{state:'pending'});}
+   if(path.endsWith('/promote')){snapshot.run.state='released';snapshot.run.release_id='rel1';snapshot.operations.push({idempotency_key:value.idempotency_key,kind:path.split('/').at(-1),state:'succeeded'});return json(res,202,{state:'pending'});}
    return json(res,200,snapshot);
   }
   if(path.startsWith('/eve/')){
@@ -36,7 +36,7 @@ before(async()=>{
 });
 after(async()=>{for(const s of streams)s.end();await browser.close();await new Promise(r=>server.close(r));});
 async function open(path='/'){
- snapshot=fixture();requests=[];dropFeedback=false;dropAfterFeedback=false;dropCreate=false;authStatus=200;const context=await browser.newContext();await context.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
+ snapshot=fixture();requests=[];dropFeedback=false;dropAfterFeedback=false;dropCreate=false;rejectAccept=false;authStatus=200;const context=await browser.newContext();await context.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
  const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(origin+path);await page.locator('.composer textarea').waitFor();return {page,context,errors};
 }
 async function send(p){await p.locator('.composer textarea').fill('Please change Hello.');await p.getByRole('button',{name:'Send',exact:true}).click();await p.getByText('Your change is underway.',{exact:true}).waitFor();await p.getByRole('link',{name:'Open preview'}).waitFor();}
@@ -90,5 +90,16 @@ test('lost initial chat result retries one saved operation after reload',async()
   for(let i=0;!requests.some(r=>r.path==='/eve/v1/session')&&i<100;i++)await new Promise(r=>setTimeout(r,10));const first=requests.find(r=>r.path==='/eve/v1/session');
   await p.reload();await p.getByRole('button',{name:'Retry message'}).waitFor();await p.getByRole('button',{name:'Retry message'}).click();await p.getByText('Your change is underway.',{exact:true}).waitFor();
   const attempts=requests.filter(r=>r.path==='/eve/v1/session');assert.equal(attempts.length,2);assert.deepEqual(attempts[1].body,first.body);assert.equal(attempts[1].body.operationId,first.operation);assert.deepEqual(errors,[]);
+ }finally{await context.close();}
+});
+test('a conclusive stale acceptance rejection permits a fresh checkpoint decision',async()=>{
+ const {page:p,context,errors}=await open('/s/s1');try{
+  await p.getByRole('link',{name:'Open preview'}).waitFor();rejectAccept=true;await p.getByRole('button',{name:'Accept preview'}).click();
+  await p.getByText('The preview changed before this request could complete. Review the current preview and try again.',{exact:true}).waitFor();
+  assert.equal(await p.getByRole('button',{name:'Retry request'}).count(),0);assert.equal(await p.getByRole('button',{name:'Accept preview'}).isDisabled(),true);
+  snapshot.run.validated_sha='b'.repeat(40);snapshot.run.validation_id='v2';snapshot.run.preview={...snapshot.run.preview,stale:false,commit_sha:'b'.repeat(40),preview_id:'p2',artifact_digest:'sha256:456'};
+  await p.getByRole('button',{name:'Refresh status'}).click();await p.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Accept preview').disabled);
+  await p.getByRole('button',{name:'Accept preview'}).click();await p.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Release').disabled);
+  const attempts=requests.filter(r=>r.path.endsWith('/accept'));assert.equal(attempts.length,2);assert.notEqual(attempts[0].body.idempotency_key,attempts[1].body.idempotency_key);assert.equal(attempts[1].body.commit_sha,'b'.repeat(40));assert.equal(requests.filter(r=>r.path.endsWith('/promote')).length,0);assert.deepEqual(errors,[]);
  }finally{await context.close();}
 });

@@ -274,18 +274,15 @@ pub fn RunPanel(helpers: UseAgentHelpers, context: DeliveryContext) -> impl Into
                         }
                         pending.set(Some(op));
                     }
-                    if let Some(op) = pending.get_untracked()
-                        && next.value["operations"].as_array().is_some_and(|items| {
-                            items.iter().any(|i| {
-                                i["idempotency_key"] == op.key && i["state"] == "succeeded"
-                            })
-                        })
-                    {
+                    let outcome = pending.get_untracked().and_then(|op| op.outcome(&next));
+                    if outcome.is_some() {
                         pending.set(None);
                         storage_remove(&storage_key(&session));
                     }
                     snapshot.set(Some(next));
-                    error.set(None);
+                    if let Some(outcome) = outcome {
+                        error.set(outcome.err());
+                    }
                 }
                 Err(e) => {
                     if !error.is_disposed() {

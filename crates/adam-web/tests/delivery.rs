@@ -198,3 +198,29 @@ fn pending_server_operation_restores_its_exact_request() {
         assert!(PendingMutation::from_operation(&changed).is_none());
     }
 }
+
+#[test]
+fn conclusive_rejection_unlocks_a_fresh_checkpoint_without_replaying_the_old_request() {
+    let op = PendingMutation::review(
+        "old-accept",
+        "accept",
+        &snapshot().checkpoint().unwrap(),
+        None,
+    );
+    let mut s = snapshot();
+    for state in ["pending", "running", "unknown"] {
+        s.value["operations"] = json!([{"idempotency_key":op.key,"kind":"accept","state":state}]);
+        assert!(op.outcome(&s).is_none());
+    }
+    s.value["operations"] = json!([{"idempotency_key":"other","kind":"accept","state":"rejected"}]);
+    assert!(op.outcome(&s).is_none());
+    s.value["operations"] =
+        json!([{"idempotency_key":op.key,"kind":"feedback","state":"rejected"}]);
+    assert!(op.outcome(&s).is_none());
+    s.value["operations"] = json!([{"idempotency_key":op.key,"kind":"accept","state":"rejected","result":{"status":409,"error":"private diagnostic"}}]);
+    let error = op.outcome(&s).unwrap().unwrap_err();
+    assert!(error.contains("preview changed"));
+    assert!(!error.contains("private diagnostic"));
+    s.value["operations"][0]["state"] = json!("succeeded");
+    assert_eq!(op.outcome(&s), Some(Ok(())));
+}

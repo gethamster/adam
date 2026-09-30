@@ -195,6 +195,22 @@ pub struct PendingMutation {
     pub body: Value,
 }
 impl PendingMutation {
+    /// Terminal receipts acknowledge this exact operation. Uncertain outcomes retain its key.
+    pub fn outcome(&self, snapshot: &SessionSnapshot) -> Option<Result<(), String>> {
+        let receipt = snapshot.value["operations"]
+            .as_array()?
+            .iter()
+            .find(|value| value["idempotency_key"] == self.key && value["kind"] == self.kind)?;
+        match receipt["state"].as_str()? {
+            "succeeded" => Some(Ok(())),
+            "rejected" => Some(Err(match receipt["result"]["status"].as_u64() {
+                Some(409) => "The preview changed before this request could complete. Review the current preview and try again.",
+                Some(403) => "Your project access changed. Check your access before trying again.",
+                _ => "This request was rejected. Review the current preview before trying again.",
+            }.into())),
+            _ => None,
+        }
+    }
     pub fn from_operation(value: &Value) -> Option<Self> {
         if !matches!(
             value["state"].as_str(),
