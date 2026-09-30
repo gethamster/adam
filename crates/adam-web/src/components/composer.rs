@@ -9,7 +9,7 @@ use leptos::prelude::*;
 pub fn Composer(
     is_busy: Signal<bool>,
     disabled: Signal<bool>,
-    on_send: Callback<String>,
+    on_send: Callback<String, bool>,
     on_cancel: Callback<()>,
 ) -> impl IntoView {
     let (text, set_text) = signal(String::new());
@@ -20,8 +20,9 @@ pub fn Composer(
         if value.trim().is_empty() {
             return;
         }
-        on_send.run(value);
-        set_text.set(String::new());
+        if on_send.run(value) {
+            set_text.set(String::new());
+        }
     };
 
     let submit = move |ev: SubmitEvent| {
@@ -39,7 +40,7 @@ pub fn Composer(
         <form class="composer" on:submit=submit>
             <textarea
                 placeholder="Send a message…"
-                disabled=move || disabled.get()
+                disabled=move || disabled.try_get().unwrap_or(true)
                 prop:value=move || text.get()
                 on:input=move |ev| set_text.set(event_target_value(&ev))
                 on:keydown=keydown
@@ -61,7 +62,7 @@ pub fn Composer(
                         <button
                             type="submit"
                             class="composer-submit"
-                            disabled=move || disabled.get() || !has_text()
+                            disabled=move || disabled.try_get().unwrap_or(true) || !has_text()
                         >
                             "Send"
                         </button>

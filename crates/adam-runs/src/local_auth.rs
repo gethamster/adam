@@ -140,6 +140,7 @@ pub struct LocalBrowser {
     internal: String,
     pool: SqlitePool,
     cookie_name: String,
+    session_ttl: u32,
 }
 impl LocalBrowser {
     pub async fn new(
@@ -156,12 +157,41 @@ impl LocalBrowser {
         let cookie_name = format!("adam-local-{}", &hash(&origin)[..12]);
         Ok(Self {
             cookie_name,
+            session_ttl: 3600,
             identity,
             origin,
             internal,
             pool,
         })
     }
+    /// Trusted installation setting, primarily for disposable expiry conformance fixtures.
+    pub fn with_session_ttl(mut self, seconds: u32) -> Result<Self, &'static str> {
+        if !(30..=3600).contains(&seconds) {
+            return Err("local session TTL must be 30..3600 seconds");
+        }
+        self.session_ttl = seconds;
+        Ok(self)
+    }
+    pub(crate) async fn browser_subject(
+        &self,
+        headers: &HeaderMap,
+        method: String,
+        origin: Option<String>,
+        csrf_token: Option<String>,
+    ) -> Result<String, StatusCode> {
+        verified(
+            self,
+            headers,
+            &Session {
+                method,
+                origin,
+                csrf_token,
+            },
+        )
+        .await?;
+        Ok(self.identity.subject.clone())
+    }
+
     fn internal(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
         let supplied = headers
             .get(header::AUTHORIZATION)
@@ -221,12 +251,12 @@ async fn login(
     sqlx::query("INSERT INTO local_browser_sessions VALUES (?,?,?)")
         .bind(hash(&session))
         .bind(&csrf)
-        .bind(chrono::Utc::now().timestamp() + 3600)
+        .bind(chrono::Utc::now().timestamp() + i64::from(auth.session_ttl))
         .execute(&auth.pool)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let mut response = reply(json!({"subject": auth.identity.subject, "csrf_token":csrf}));
-    session_cookie(&mut response, &auth.cookie_name, &session, 3600);
+    session_cookie(&mut response, &auth.cookie_name, &session, auth.session_ttl);
     Ok(response)
 }
 #[derive(Deserialize)]

@@ -81,6 +81,10 @@ CREATE TABLE IF NOT EXISTS action_intents (
   request_hash TEXT NOT NULL, run_id TEXT,
   PRIMARY KEY (tenant_id, project_id, intent_id)
 );
+CREATE TABLE IF NOT EXISTS promotion_intents (
+ tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,run_id TEXT NOT NULL,operation_key TEXT NOT NULL,commit_sha TEXT NOT NULL,acceptance_signature TEXT NOT NULL,
+ PRIMARY KEY(tenant_id,project_id,run_id)
+);
 "#;
 
 #[derive(Debug, Error)]
@@ -298,7 +302,7 @@ pub struct Run {
 
 #[derive(Clone)]
 pub struct RunStore {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
     local_previews: bool,
 }
 
@@ -695,6 +699,10 @@ impl RunStore {
             drop(tx);
             return self.get(scope).await;
         }
+        let promoting:i64=sqlx::query_scalar("SELECT COUNT(*) FROM promotion_intents WHERE tenant_id=? AND project_id=? AND run_id=?").bind(&scope.tenant_id).bind(&scope.project_id).bind(&scope.run_id).fetch_one(&mut *tx).await?;
+        if promoting != 0 {
+            return Err(RunError::Conflict);
+        }
         let known = sqlx::query("SELECT 1 FROM head_history WHERE tenant_id = ? AND project_id = ? AND run_id = ? AND commit_sha = ?")
             .bind(&scope.tenant_id).bind(&scope.project_id).bind(&scope.run_id).bind(&input.commit_sha)
             .fetch_optional(&mut *tx).await?.is_some();
@@ -973,8 +981,8 @@ impl RunStore {
         {
             return Err(RunError::Conflict);
         }
-        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM feedback WHERE tenant_id = ? AND project_id = ? AND run_id = ? AND delivery_state = 'pending'")
-            .bind(&scope.tenant_id).bind(&scope.project_id).bind(&scope.run_id)
+        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM feedback WHERE tenant_id = ? AND project_id = ? AND run_id = ? AND (delivery_state = 'pending' OR commit_sha = ?)")
+            .bind(&scope.tenant_id).bind(&scope.project_id).bind(&scope.run_id).bind(&input.commit_sha)
             .fetch_one(&mut *tx).await?;
         if pending != 0 {
             return Err(RunError::Conflict);

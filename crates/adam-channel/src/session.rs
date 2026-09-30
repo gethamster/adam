@@ -25,6 +25,7 @@ use crate::send_input::serialize_url_file_parts_in_message;
 /// Options shared by `send` and `respond` on a fixed session handle.
 #[derive(Clone, Debug, Default)]
 pub struct SessionDeliveryOptions {
+    pub delivery_id: Option<String>,
     pub activity_observer: Option<ActivityObserverConfig>,
     pub auth: Option<SessionAuthContext>,
     /// Public callback destination for a delegated continuation turn.
@@ -154,6 +155,7 @@ impl Session {
             ..Default::default()
         };
         let command = SendCommand {
+            delivery_id: options.delivery.delivery_id.clone(),
             auth: Some(options.delivery.auth.clone()),
             caller,
             delivery,
@@ -197,6 +199,7 @@ impl Session {
             ..Default::default()
         };
         let command = SendCommand {
+            delivery_id: options.delivery_id.clone(),
             auth: Some(options.auth.clone()),
             caller,
             delivery,

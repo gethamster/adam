@@ -45,6 +45,8 @@ pub struct UseAgentOptions {
     pub headers: Option<HeadersValue>,
     /// Enables same-origin browser session checks and CSRF for this instance.
     pub browser_auth: Option<(String, crate::browser_auth::AuthObserver)>,
+    /// Receives a request identity only after its server acceptance receipt was verified.
+    pub command_accepted: Option<crate::browser_auth::CommandObserver>,
     pub initial_session: Option<ClientSessionState>,
     pub initial_events: Vec<StreamEvent>,
     /// Project submitted user messages before eve confirms them. Defaults to `true`.
@@ -58,6 +60,7 @@ impl Default for UseAgentOptions {
             host: None,
             headers: None,
             browser_auth: None,
+            command_accepted: None,
             initial_session: None,
             initial_events: Vec::new(),
             optimistic: true,
@@ -102,11 +105,14 @@ pub fn use_agent(options: UseAgentOptions) -> Result<UseAgentHelpers, AgentBridg
         client_options.host.clear();
         Client::with_transport(
             client_options,
-            Arc::new(crate::browser_auth::BrowserTransport::new(
-                Arc::new(adam_client::transport::GlooTransport),
-                observer,
-                subject,
-            )),
+            Arc::new(
+                crate::browser_auth::BrowserTransport::new(
+                    Arc::new(adam_client::transport::GlooTransport),
+                    observer,
+                    subject,
+                )
+                .with_command_observer(options.command_accepted),
+            ),
             Arc::new(adam_client::clock::GlooSleeper),
         )
     } else {
@@ -176,6 +182,10 @@ pub fn use_agent(options: UseAgentOptions) -> Result<UseAgentHelpers, AgentBridg
 }
 
 impl UseAgentHelpers {
+    /// Reads command outcome directly; the reactive snapshot may settle on a later microtask.
+    pub async fn command_snapshot(&self) -> crate::agent_bridge::BridgeSnapshot {
+        self.bridge.get_value().snapshot().await
+    }
     /// The reducer-projected UI message tree (`snapshot.data` in every framework binding).
     pub fn data(&self) -> EveMessageData {
         self.snapshot.get().data

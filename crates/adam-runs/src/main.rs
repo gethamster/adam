@@ -126,7 +126,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
         (None, None) => {}
         _ => return Err("both Horde bridge settings must be configured together".into()),
     }
-    let mut app = router(api);
+    match (
+        env::var("ADAM_RUNS_OBSERVATIONS_URL").ok(),
+        env::var("ADAM_RUNS_OBSERVATIONS_TENANT_TOKENS_JSON").ok(),
+    ) {
+        (Some(base), Some(tokens)) => {
+            let tokens: HashMap<String, String> = serde_json::from_str(&tokens)?;
+            let publisher =
+                adam_runs::observations::ObservationPublisher::new(&base, tokens, local)?;
+            tokio::spawn(publisher.run_forever(store.clone()));
+        }
+        (None, None) => {}
+        _ => return Err("both observation settings must be configured together".into()),
+    }
+    let mut app = router(api.clone());
     if let Some(identity) = local_identity {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(4)
@@ -143,7 +156,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             pool,
         )
         .await?;
-        app = app.merge(adam_runs::local_auth::router(browser));
+        let browser = match env::var("ADAM_LOCAL_SESSION_TTL_SECONDS") {
+            Ok(value) => browser.with_session_ttl(value.parse()?)?,
+            Err(_) => browser,
+        };
+        app = app
+            .merge(adam_runs::local_auth::router(browser.clone()))
+            .merge(adam_runs::browser_delivery::router(
+                api.clone(),
+                browser.into(),
+            ));
     } else {
         let browser_settings = [
             "ADAM_BROWSER_PUBLIC_ORIGIN",
@@ -173,7 +195,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     required("ADAM_RUNS_AGENT_TOKEN")?,
                 )
                 .await?;
-                app = app.merge(adam_runs::browser_auth::router(browser));
+                app = app
+                    .merge(adam_runs::browser_auth::router(browser.clone()))
+                    .merge(adam_runs::browser_delivery::router(
+                        api.clone(),
+                        browser.into(),
+                    ));
             }
             [None, None, None] => {}
             _ => return Err("all browser login settings must be configured together".into()),

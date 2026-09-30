@@ -117,12 +117,12 @@ pub struct ProjectRepository {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct UserSubmission {
-    tenant_id: String,
-    project_id: String,
-    thread_id: String,
-    brief_id: String,
-    objective: String,
+pub(crate) struct UserSubmission {
+    pub(crate) tenant_id: String,
+    pub(crate) project_id: String,
+    pub(crate) thread_id: String,
+    pub(crate) brief_id: String,
+    pub(crate) objective: String,
 }
 
 #[derive(Deserialize)]
@@ -183,7 +183,8 @@ fn default_event_limit() -> i64 {
     100
 }
 
-enum ApiError {
+#[derive(Debug)]
+pub(crate) enum ApiError {
     Auth(AuthError),
     Run(RunError),
     Bridge(HordeError),
@@ -191,6 +192,7 @@ enum ApiError {
     Releases(ReconcileError),
     PromotionUnavailable,
     Mismatch,
+    Uncertain(Box<ApiError>),
 }
 
 impl From<AuthError> for ApiError {
@@ -219,10 +221,14 @@ impl From<ReconcileError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let Self::Uncertain(error) = self {
+            return error.into_response();
+        }
         let outcome_unknown = matches!(&self, Self::Bridge(HordeError::OutcomeUnknown));
         let bridge_rejected = matches!(&self, Self::Bridge(HordeError::Rejected));
         let releases_error = matches!(&self, Self::Releases(_));
         let (status, message) = match self {
+            Self::Uncertain(_) => unreachable!("uncertain response unwrapped"),
             Self::Auth(AuthError::Unauthenticated) => {
                 (StatusCode::UNAUTHORIZED, "authentication required")
             }
@@ -444,15 +450,21 @@ async fn add_feedback(
             Action::Feedback,
         )
         .await?;
+    feedback_for(&api, &principal.actor_id, run_id, input).await
+}
+
+pub(crate) async fn feedback_for(
+    api: &RunApi,
+    actor: &str,
+    run_id: String,
+    input: FeedbackInput,
+) -> Result<Json<Run>, ApiError> {
     let scope = RunScope {
         tenant_id: input.tenant_id.clone(),
         project_id: input.project_id.clone(),
         run_id,
     };
-    let run = api
-        .store
-        .add_feedback(&scope, &principal.actor_id, &input)
-        .await?;
+    let run = api.store.add_feedback(&scope, actor, &input).await?;
     let Some(horde) = &api.horde else {
         return Ok(Json(run));
     };
@@ -504,12 +516,12 @@ async fn accept(
 }
 
 #[derive(Deserialize)]
-struct PromotionInput {
-    tenant_id: String,
-    project_id: String,
-    acceptance_idempotency_key: String,
-    idempotency_key: String,
-    expected_main_head: String,
+pub(crate) struct PromotionInput {
+    pub(crate) tenant_id: String,
+    pub(crate) project_id: String,
+    pub(crate) acceptance_idempotency_key: String,
+    pub(crate) idempotency_key: String,
+    pub(crate) expected_main_head: String,
 }
 
 async fn promote(
@@ -526,6 +538,14 @@ async fn promote(
             Action::Release,
         )
         .await?;
+    promote_for(&api, run_id, input).await
+}
+
+pub(crate) async fn promote_for(
+    api: &RunApi,
+    run_id: String,
+    input: PromotionInput,
+) -> Result<Json<Value>, ApiError> {
     if !valid_key(&input.idempotency_key) || !valid_sha(&input.expected_main_head) {
         return Err(ApiError::Run(RunError::Invalid("promotion request")));
     }
@@ -552,17 +572,18 @@ async fn promote(
         .await?
     {
         if !release_identity_matches(&run, &acceptance, &input.idempotency_key, &existing) {
-            return Err(ApiError::Mismatch);
+            return Err(ApiError::Uncertain(Box::new(ApiError::Mismatch)));
         }
         close_if_succeeded(
-            &api,
+            api,
             &scope,
             &run,
             &acceptance,
             &input.idempotency_key,
             &existing,
         )
-        .await?;
+        .await
+        .map_err(|e| ApiError::Uncertain(Box::new(e)))?;
         return Ok(Json(existing));
     }
     if run.state == "released" {
@@ -607,6 +628,9 @@ async fn promote(
     {
         return Err(ApiError::Mismatch);
     }
+    api.store
+        .begin_promotion(&scope, &input.idempotency_key, &acceptance)
+        .await?;
     let response = releases
         .promote(json!({
             "idempotency_key": input.idempotency_key,
@@ -620,17 +644,18 @@ async fn promote(
         }))
         .await?;
     if !release_identity_matches(&run, &acceptance, &input.idempotency_key, &response) {
-        return Err(ApiError::Mismatch);
+        return Err(ApiError::Uncertain(Box::new(ApiError::Mismatch)));
     }
     close_if_succeeded(
-        &api,
+        api,
         &scope,
         &run,
         &acceptance,
         &input.idempotency_key,
         &response,
     )
-    .await?;
+    .await
+    .map_err(|e| ApiError::Uncertain(Box::new(e)))?;
     Ok(Json(response))
 }
 
@@ -699,7 +724,7 @@ async fn agent_submission(
     .await
 }
 
-async fn submit_for_user(
+pub(crate) async fn submit_for_user(
     api: &RunApi,
     actor: &str,
     key: &str,
@@ -951,7 +976,7 @@ fn acceptance_matches_run(
         && run.feedback.iter().all(|f| f.delivery_state == "delivered")
 }
 
-fn release_identity_matches(
+pub(crate) fn release_identity_matches(
     run: &Run,
     acceptance: &crate::store::AcceptanceRecord,
     idempotency_key: &str,
@@ -975,7 +1000,7 @@ fn release_identity_matches(
     .all(|(field, expected)| response.get(*field).and_then(Value::as_str) == Some(*expected))
 }
 
-async fn close_if_succeeded(
+pub(crate) async fn close_if_succeeded(
     api: &RunApi,
     scope: &RunScope,
     run: &Run,
@@ -983,6 +1008,13 @@ async fn close_if_succeeded(
     idempotency_key: &str,
     response: &Value,
 ) -> Result<(), ApiError> {
+    if matches!(
+        response.get("state").and_then(Value::as_str),
+        Some("failed" | "held")
+    ) && release_identity_matches(run, acceptance, idempotency_key, response)
+    {
+        api.store.clear_promotion(scope, idempotency_key).await?;
+    }
     if response.get("state").and_then(Value::as_str) != Some("succeeded") {
         return Ok(());
     }
@@ -1002,9 +1034,10 @@ async fn close_if_succeeded(
             },
             Some(json!({"built_commit_sha": acceptance.commit_sha, "artifact_digest":acceptance.artifact_digest,
                 "validated_tree_sha":response.get("validated_tree_sha"), "expected_main_head":response.get("expected_main_head"),
-                "merge_commit_sha":response.get("merge_commit_sha")})),
+                "merge_commit_sha":response.get("merge_commit_sha"),"release_id":idempotency_key,"actor_id":acceptance.actor_id,"validation_id":acceptance.validation_id,"preview_id":acceptance.preview_id})),
         )
         .await?;
+    api.store.clear_promotion(scope, idempotency_key).await?;
     Ok(())
 }
 

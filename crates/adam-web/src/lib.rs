@@ -21,6 +21,9 @@ pub mod assets;
 #[cfg(target_arch = "wasm32")]
 pub mod auth_shell;
 pub mod browser_auth;
+pub mod delivery;
+#[cfg(target_arch = "wasm32")]
+pub mod delivery_ui;
 
 #[cfg(target_arch = "wasm32")]
 pub mod app;

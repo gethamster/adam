@@ -420,6 +420,8 @@ pub enum AuthError {
     Unauthenticated(AuthErrorOptions),
     #[error("{}", .0.message.as_deref().unwrap_or("Forbidden."))]
     Forbidden(AuthErrorOptions),
+    #[error("Operation key conflicts with its original request.")]
+    Conflict(AuthErrorOptions),
     #[error(transparent)]
     Other(#[from] BoxError),
 }
@@ -436,6 +438,7 @@ impl AuthError {
         let (opts, status) = match self {
             AuthError::Unauthenticated(opts) => (opts, 401),
             AuthError::Forbidden(opts) => (opts, 403),
+            AuthError::Conflict(opts) => (opts, 409),
             AuthError::Other(_) => return None,
         };
         Some(create_unauthorized_response(UnauthorizedResponseOptions {

@@ -353,6 +353,9 @@ crate::literal_marker!(SubagentAuthorizationEventKind = "subagent-authorization-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendCommand {
+    /// Stable authenticated transport mutation identity, separate from task delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
     /// Absent: unspecified. `null`: accepted with no credentials.
     #[serde(
         default,
@@ -514,6 +517,9 @@ pub struct GetEventStreamOptions {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliverHookPayload {
+    /// Stable authenticated transport mutation identity, separate from task delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(
@@ -543,6 +549,7 @@ impl From<SendCommand> for DeliverHookPayload {
     /// The `send` convenience command normalized into a `deliver` envelope.
     fn from(command: SendCommand) -> Self {
         DeliverHookPayload {
+            delivery_id: command.delivery_id,
             title: command.title,
             auth: command.auth,
             caller: command.caller,

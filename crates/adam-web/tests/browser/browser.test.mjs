@@ -18,6 +18,7 @@ const events=[
 before(async()=>{
  server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname;
+  if(path.startsWith('/browser/'))return json(res,404,{error:'unsupported'});
   if(path==='/auth/session'){
    const status=authStatus;
    await new Promise(resolve=>setTimeout(resolve,authDelay));
@@ -56,9 +57,11 @@ after(async()=>{for(const res of openStreams)res.end();await browser?.close();aw
 async function page(path='/'){
  requests=[];authStatus=200;authSubject="alice";authDelay=0;authRequired=true;forbidden=false;holdStream=false;closedStreams=0;manualStream=false;currentStream=null;
  const context=await browser.newContext();
+ if(process.env.DEBUG_BROWSER)await context.addInitScript(()=>{Error.stackTraceLimit=40;});
  // Catch accidental Google navigation or other network traffic in these tests.
  await context.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort());
  const page=await context.newPage(); const errors=[];page.on('pageerror',error=>errors.push(error.message));
+ if(process.env.DEBUG_BROWSER)page.on('console',message=>console.log(message.text()));
  await page.goto(origin+path);await page.locator("textarea").waitFor();return {page,context,errors};
 }
 async function contains(page,text){await page.getByText(text,{exact:true}).waitFor();}
@@ -202,7 +205,7 @@ test('Stop sends a CSRF-protected cancellation during streaming',async()=>{
  const {page:p,context,errors}=await page();holdStream=true;
  await p.locator('textarea').fill('Hello');await p.getByText('Send',{exact:true}).click();
  await p.getByText('Stop',{exact:true}).click();
- await new Promise(resolve=>setTimeout(resolve,100));
+ for(let attempt=0;!requests.some(r=>r.path.endsWith('/cancel')&&r.csrf===csrf)&&attempt<100;attempt++)await new Promise(resolve=>setTimeout(resolve,50));
  assert.ok(requests.some(r=>r.path.endsWith('/cancel')&&r.csrf===csrf));
  assert.deepEqual(errors,[]);await context.close();
 });

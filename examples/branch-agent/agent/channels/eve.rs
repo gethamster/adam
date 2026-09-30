@@ -35,8 +35,10 @@ pub fn __adam_default() -> adam::Export {
             let identity = adam_runs::local_auth::LocalAuthorizer::new(
                 std::env::var("ADAM_LOCAL_SUBJECT").unwrap_or_default(),
                 std::env::var("ADAM_LOCAL_TOKEN").unwrap_or_default(),
-                serde_json::from_str(&std::env::var("ADAM_RUNS_GRANTS_JSON").unwrap_or_default()).unwrap_or_default(),
-            ).map_err(|_| ChannelAuthError::Other("Local identity unavailable".into()))?;
+                serde_json::from_str(&std::env::var("ADAM_RUNS_GRANTS_JSON").unwrap_or_default())
+                    .unwrap_or_default(),
+            )
+            .map_err(|_| ChannelAuthError::Other("Local identity unavailable".into()))?;
             identity.authenticate(&request.headers)
         } else if request.header("authorization").is_some() {
             verifier()?.authenticate_invited(&request.headers).await
@@ -46,14 +48,103 @@ pub fn __adam_default() -> adam::Export {
                 .map(|actor_id| adam_runs::auth::Principal { actor_id })
         };
         match principal {
-            Ok(principal) => Ok(Some(SessionAuthContext {
-                attributes: BTreeMap::new(),
-                authenticator: if local { "local-compose" } else { "oidc" }.into(),
-                issuer: std::env::var("ADAM_RUNS_OIDC_ISSUER").ok(),
-                principal_id: principal.actor_id.clone(),
-                principal_type: "user".into(),
-                subject: Some(principal.actor_id),
-            })),
+            Ok(principal) => {
+                let mut attributes = BTreeMap::new();
+                match (
+                    request.header("x-adam-tenant"),
+                    request.header("x-adam-project"),
+                ) {
+                    (Some(tenant), Some(project)) => {
+                        let grants: Vec<Grant> = serde_json::from_str(
+                            &std::env::var("ADAM_RUNS_GRANTS_JSON").unwrap_or_default(),
+                        )
+                        .unwrap_or_default();
+                        if !grants.iter().any(|g| {
+                            g.subject == principal.actor_id
+                                && g.tenant_id == tenant
+                                && g.project_id == project
+                                && g.roles.iter().any(|r| {
+                                    if request.method == http::Method::POST
+                                        && branch_agent::browser::chat_operation_field(
+                                            request.path(),
+                                        )
+                                        .is_some()
+                                    {
+                                        matches!(r.as_str(), "contributor" | "operator")
+                                    } else {
+                                        matches!(
+                                            r.as_str(),
+                                            "reader"
+                                                | "contributor"
+                                                | "operator"
+                                                | "release"
+                                                | "approver"
+                                                | "routine-policy"
+                                        )
+                                    }
+                                })
+                        }) {
+                            return Err(ChannelAuthError::forbidden(AuthErrorOptions::default()));
+                        }
+                        attributes.insert(
+                            "browser_tenant_id".into(),
+                            adam_protocol::AuthAttributeValue::One(tenant.into()),
+                        );
+                        attributes.insert(
+                            "browser_project_id".into(),
+                            adam_protocol::AuthAttributeValue::One(project.into()),
+                        );
+                    }
+                    (None, None) => {}
+                    _ => return Err(ChannelAuthError::forbidden(AuthErrorOptions::default())),
+                }
+                if branch_agent::browser::chat_operation_field(request.path()).is_some()
+                    && request.method == http::Method::POST
+                    && request.header("cookie").is_some()
+                {
+                    let input: serde_json::Value = request
+                        .json()
+                        .map_err(|_| ChannelAuthError::forbidden(AuthErrorOptions::default()))?;
+                    let operation = input
+                        .get(
+                            branch_agent::browser::chat_operation_field(request.path())
+                                .unwrap_or("operationId"),
+                        )
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| ChannelAuthError::forbidden(AuthErrorOptions::default()))?;
+                    let mut metadata = branch_agent::browser::session_metadata(&request);
+                    metadata["data"] = serde_json::json!({"idempotency_key":operation,"payload":input,"tenant_id":request.header("x-adam-tenant"),"project_id":request.header("x-adam-project"),"path":request.path()});
+                    let reply = branch_agent::browser::BrowserClient::configured()
+                        .map_err(|_| {
+                            ChannelAuthError::Other("Conversation service unavailable".into())
+                        })?
+                        .delivery("chatclaim", request.header("cookie"), metadata)
+                        .await
+                        .map_err(|_| {
+                            ChannelAuthError::Other("Conversation service unavailable".into())
+                        })?;
+                    if reply.status == 409 {
+                        return Err(ChannelAuthError::Conflict(AuthErrorOptions {
+                            code: Some("operation_conflict".into()),
+                            message: Some(
+                                "Reuse the original operation key and unchanged request.".into(),
+                            ),
+                            ..Default::default()
+                        }));
+                    }
+                    if reply.status != 200 {
+                        return Err(ChannelAuthError::forbidden(AuthErrorOptions::default()));
+                    }
+                }
+                Ok(Some(SessionAuthContext {
+                    attributes,
+                    authenticator: if local { "local-compose" } else { "oidc" }.into(),
+                    issuer: std::env::var("ADAM_RUNS_OIDC_ISSUER").ok(),
+                    principal_id: principal.actor_id.clone(),
+                    principal_type: "user".into(),
+                    subject: Some(principal.actor_id),
+                }))
+            }
             Err(AuthError::Unauthenticated) => Err(ChannelAuthError::unauthenticated(
                 AuthErrorOptions::default(),
             )),

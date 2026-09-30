@@ -153,3 +153,19 @@ body {
   color: var(--muted);
   font-size: 0.85rem;
 }
+
+.delivery-workspace { width: min(100%, 78rem); box-sizing: border-box; padding: 1rem; }
+.workspace-header { display: flex; align-items: center; gap: 2rem; padding: 0 1rem; flex-wrap: wrap; }
+.workspace-header h1 { font-size: 1.25rem; font-weight: 600; }
+.workspace-header select { padding: .45rem; max-width: 20rem; }
+.chat-workspace { display: flex; align-items: flex-start; width: 100%; gap: 1rem; }
+.chat-workspace .agent-chat { flex: 1; min-width: 0; min-height: calc(100dvh - 6rem); }
+.run-panel { width: 19rem; display: flex; flex-direction: column; gap: .75rem; border: 1px solid var(--border); border-radius: .75rem; padding: 1rem; margin-top: 1rem; position: sticky; top: 1rem; }
+.run-panel h2 { font-size: 1.1rem; margin: 0; }
+.run-panel p { margin: 0; line-height: 1.5; }
+.run-panel textarea { min-height: 6rem; resize: vertical; padding: .6rem; font: inherit; }
+.run-panel button, .preview-link { padding: .55rem .75rem; text-align: center; border-radius: .35rem; }
+.run-panel [role="alert"] { color: #b33d36; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+.authenticated-app { width: 100%; }
+@media (max-width: 760px) { .chat-workspace { flex-direction: column; } .run-panel { width: auto; align-self: stretch; position: static; } .chat-workspace .agent-chat { min-height: 60dvh; } }
