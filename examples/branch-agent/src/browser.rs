@@ -323,6 +323,8 @@ impl BrowserClient {
                     | "accept"
                     | "promote"
                     | "chatclaim"
+                    | "sync"
+                    | "sync-retry"
             ),
             "unknown browser operation"
         );

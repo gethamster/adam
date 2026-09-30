@@ -52,6 +52,12 @@ pub fn __adam_default() -> adam::Export {
                 Ok(branch_agent::browser::delivery_route(request, "promote").await)
             },
         ),
+        get("/browser/v1/sessions/:sessionId/sync", |request, _| async move {
+            Ok(branch_agent::browser::delivery_route(request, "sync").await)
+        }),
+        post("/browser/v1/sessions/:sessionId/sync-retry", |request, _| async move {
+            Ok(branch_agent::browser::delivery_route(request, "sync-retry").await)
+        }),
     ]))
     .into_export()
 }
