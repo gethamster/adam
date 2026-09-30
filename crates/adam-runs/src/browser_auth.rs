@@ -144,6 +144,26 @@ impl BrowserAuth {
             token_endpoint: "https://oauth2.googleapis.com/token".into(),
         })
     }
+    pub(crate) async fn browser_subject(
+        &self,
+        headers: &HeaderMap,
+        method: String,
+        origin: Option<String>,
+        csrf_token: Option<String>,
+    ) -> std::result::Result<String, StatusCode> {
+        self.session(
+            headers,
+            &SessionRequest {
+                method,
+                origin,
+                csrf_token,
+            },
+        )
+        .await
+        .map(|v| v.0)
+        .map_err(|e| e.0)
+    }
+
     fn internal(&self, headers: &HeaderMap) -> Result<()> {
         let supplied = headers
             .get(header::AUTHORIZATION)

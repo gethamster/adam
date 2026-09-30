@@ -169,6 +169,12 @@ fn accepted_response(session_id: &str, delivery_id: Option<&str>) -> ChannelResp
         .with_header(EVE_SESSION_ID_HEADER, session_id)
 }
 
+fn accepted_creation_response(session_id: &str, operation_id: Option<&str>) -> ChannelResponse {
+    match operation_id {
+  Some(operation)=>no_store(ChannelResponse::json(StatusCode::ACCEPTED,&serde_json::json!({"ok":true,"sessionId":session_id,"status":"accepted","operationId":operation}))).with_header(EVE_SESSION_ID_HEADER,session_id),
+  None=>accepted_response(session_id,None),
+ }
+}
 fn routes(input: Arc<EveChannelInput>, upload_policy: Arc<UploadPolicy>) -> Vec<RouteDefinition> {
     let legacy_connection_callback =
         format!("{EVE_ROUTE_PREFIX}/connections/:name/callback/:token");
@@ -367,7 +373,10 @@ async fn create_session_route(
         && let Some(owner) = (args.resolve_session)(token).await?
     {
         try_response!(require_session_owner(&input, &args, &owner.id, &auth_result).await);
-        return Ok(accepted_response(&owner.id, None));
+        return Ok(accepted_creation_response(
+            &owner.id,
+            body.operation_id.as_deref(),
+        ));
     }
 
     let forwarded_trace_assertion = match &transport_parent_trace_context {
@@ -478,7 +487,10 @@ async fn create_session_route(
         ..Default::default()
     };
     match create_session.create(run_input).await {
-        Ok(handle) => Ok(accepted_response(&handle.session_id, None)),
+        Ok(handle) => Ok(accepted_creation_response(
+            &handle.session_id,
+            body.operation_id.as_deref(),
+        )),
         Err(error) => Ok(failure(
             "Failed to create the session.",
             &error,
@@ -507,6 +519,12 @@ async fn session_message_route(
         .await
     );
     let body = try_response!(parse_session_message_body(&payload));
+    if body.delivery_id.is_some() && forwarded.auth().principal_type == "anonymous" {
+        return Ok(json_error(
+            StatusCode::BAD_REQUEST,
+            "deliveryId requires an authenticated principal.",
+        ));
+    }
     if let Some(rejection) = check_upload_policy(body.message.as_ref(), &upload_policy) {
         return Ok(rejection);
     }
@@ -532,6 +550,12 @@ async fn session_message_route(
 
     let session = (args.attach_session)(&session_id);
     let delivery = SessionDeliveryOptions {
+        delivery_id: body.delivery_id.as_ref().map(|id| {
+            format!(
+                "eve:browser:{}",
+                crate::request::derive_operation_continuation_token(forwarded.auth(), id)
+            )
+        }),
         activity_observer: body.activity_observer.clone(),
         auth: dispatch_auth,
         callback: body.callback.clone(),
@@ -575,7 +599,10 @@ async fn session_message_route(
         SessionSendCommandResult::Accepted {
             session_id,
             delivery_id,
-        } => Ok(accepted_response(&session_id, delivery_id.as_deref())),
+        } => Ok(accepted_response(
+            &session_id,
+            body.delivery_id.as_deref().or(delivery_id.as_deref()),
+        )),
         SessionSendCommandResult::SessionNotActive { retryable } => {
             let retryable = retryable == Some(true);
             Ok(no_store(ChannelResponse::json(

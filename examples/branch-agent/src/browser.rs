@@ -75,6 +75,7 @@ impl BrowserClient {
             base: base.trim_end_matches('/').into(),
             token,
             client: reqwest::Client::builder()
+                .no_proxy()
                 .timeout(Duration::from_secs(10))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
@@ -98,9 +99,17 @@ impl BrowserClient {
         cookie: Option<&str>,
         body: Value,
     ) -> anyhow::Result<BrowserReply> {
+        self.request_path(operation.path(), cookie, body).await
+    }
+    async fn request_path(
+        &self,
+        path: &str,
+        cookie: Option<&str>,
+        body: Value,
+    ) -> anyhow::Result<BrowserReply> {
         let mut request = self
             .client
-            .post(format!("{}{}", self.base, operation.path()))
+            .post(format!("{}{}", self.base, path))
             .bearer_auth(&self.token)
             .json(&body);
         if let Some(cookie) = cookie {
@@ -136,16 +145,38 @@ pub fn session_metadata(request: &ChannelRequest) -> Value {
         "csrf_token":request.header("x-adam-csrf")})
 }
 
+fn local_login_form() -> ChannelResponse {
+    ChannelResponse::html(http::StatusCode::OK, r#"<!doctype html><title>Local sign in</title><form><label>Installation access token <input type=password id=token autocomplete=off></label><button>Sign in</button></form><p id=error></p><script>document.querySelector('form').onsubmit=async(e)=>{e.preventDefault();let r=await fetch('/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:document.querySelector('#token').value})});if(r.ok)location.href='/';else document.querySelector('#error').textContent='Sign in failed';}</script>"#).with_header("cache-control", "no-store")
+}
+
 #[allow(clippy::disallowed_methods)]
 pub async fn public_route(request: ChannelRequest, operation: BrowserOperation) -> ChannelResponse {
     let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
     if local && matches!(operation, BrowserOperation::Login) && request.method == http::Method::GET
     {
-        return ChannelResponse::html(http::StatusCode::OK, r#"<!doctype html><title>Local sign in</title><form><label>Installation access token <input type=password id=token autocomplete=off></label><button>Sign in</button></form><p id=error></p><script>document.querySelector('form').onsubmit=async(e)=>{e.preventDefault();let r=await fetch('/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:document.querySelector('#token').value})});if(r.ok)location.href='/';else document.querySelector('#error').textContent='Sign in failed';}</script>"#).with_header("cache-control", "no-store");
+        return local_login_form();
+    }
+    match BrowserClient::configured() {
+        Ok(client) => public_route_with_client(request, operation, &client, local).await,
+        Err(_) => ChannelResponse::json(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error":"browser authentication unavailable"}),
+        )
+        .with_header("cache-control", "no-store"),
+    }
+}
+pub async fn public_route_with_client(
+    request: ChannelRequest,
+    operation: BrowserOperation,
+    client: &BrowserClient,
+    local: bool,
+) -> ChannelResponse {
+    if local && matches!(operation, BrowserOperation::Login) && request.method == http::Method::GET
+    {
+        return local_login_form();
     }
 
     let result = async {
-        let client = BrowserClient::configured()?;
         let body = match operation {
             BrowserOperation::Login if local => {
                 let input: Value = request.json::<Value>()?;
@@ -190,11 +221,21 @@ pub async fn public_route(request: ChannelRequest, operation: BrowserOperation) 
 pub async fn session_subject(
     request: &ChannelRequest,
 ) -> Result<String, adam_runs::auth::AuthError> {
+    if request.header("cookie").is_none() {
+        return Err(adam_runs::auth::AuthError::Unauthenticated);
+    }
+    let client =
+        BrowserClient::configured().map_err(|_| adam_runs::auth::AuthError::Unavailable)?;
+    session_subject_with_client(request, &client).await
+}
+pub async fn session_subject_with_client(
+    request: &ChannelRequest,
+    client: &BrowserClient,
+) -> Result<String, adam_runs::auth::AuthError> {
     use adam_runs::auth::AuthError;
     if request.header("cookie").is_none() {
         return Err(AuthError::Unauthenticated);
     }
-    let client = BrowserClient::configured().map_err(|_| AuthError::Unavailable)?;
     let reply = client
         .request(
             BrowserOperation::Session,
@@ -217,5 +258,93 @@ pub async fn session_subject(
         401 => Err(AuthError::Unauthenticated),
         403 => Err(AuthError::Forbidden),
         _ => Err(AuthError::Unavailable),
+    }
+}
+
+/// Fixed operation adapter; no URL or credential comes from the browser body.
+pub async fn delivery_route(request: ChannelRequest, operation: &'static str) -> ChannelResponse {
+    match BrowserClient::configured() {
+        Ok(client) => delivery_route_with_client(request, operation, &client).await,
+        Err(_) => ChannelResponse::json(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error":"browser operation unavailable; reconcile the same operation"}),
+        )
+        .with_header("cache-control", "no-store"),
+    }
+}
+pub async fn delivery_route_with_client(
+    request: ChannelRequest,
+    operation: &'static str,
+    client: &BrowserClient,
+) -> ChannelResponse {
+    let result = async {
+        let data = if request.method == http::Method::GET {
+            json!({"after":request.query("after").and_then(|v|v.parse::<i64>().ok()).unwrap_or(0)})
+        } else {
+            request.json::<Value>()?
+        };
+        let mut body = session_metadata(&request);
+        body["session_id"] = json!(request.path().split('/').nth(4).unwrap_or_default());
+        body["data"] = data;
+        client
+            .delivery(operation, request.header("cookie"), body)
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => ChannelResponse::new(
+            http::StatusCode::from_u16(reply.status).unwrap_or(http::StatusCode::BAD_GATEWAY),
+        )
+        .with_body(reply.body)
+        .with_header("content-type", "application/json")
+        .with_header("cache-control", "no-store"),
+        Err(_) => ChannelResponse::json(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error":"browser operation unavailable; reconcile the same operation"}),
+        )
+        .with_header("cache-control", "no-store"),
+    }
+}
+impl BrowserClient {
+    pub async fn delivery(
+        &self,
+        operation: &str,
+        cookie: Option<&str>,
+        body: Value,
+    ) -> anyhow::Result<BrowserReply> {
+        anyhow::ensure!(
+            matches!(
+                operation,
+                "projects"
+                    | "snapshot"
+                    | "context"
+                    | "events"
+                    | "feedback"
+                    | "accept"
+                    | "promote"
+                    | "chatclaim"
+            ),
+            "unknown browser operation"
+        );
+        self.request_path(
+            &format!("/internal/browser/delivery/{operation}"),
+            cookie,
+            body,
+        )
+        .await
+    }
+}
+
+/// Recognize the fixed Eve create and continuation routes, excluding controls and streams.
+pub fn chat_operation_field(path: &str) -> Option<&'static str> {
+    if path == "/eve/v1/session" {
+        Some("operationId")
+    } else if path
+        .strip_prefix("/eve/v1/session/")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        Some("deliveryId")
+    } else {
+        None
     }
 }

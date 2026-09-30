@@ -62,6 +62,7 @@ async fn creates_once_for_an_operation_id_and_uses_it_as_the_continuation_token(
         .create(json!({ "message": "hi", "operationId": "operation-1" }))
         .await;
     assert_eq!(response.status, StatusCode::ACCEPTED);
+    assert_eq!(body_json(&response)["operationId"], "operation-1");
     let token = harness.created()[0].continuation_token.clone().unwrap();
     assert!(is_op_token(&token), "{token}");
     let resolved = harness.runtime.resolved.lock().clone();
@@ -82,6 +83,7 @@ async fn returns_the_existing_child_for_a_replayed_operation_without_dispatching
         &body_json(&response),
         &json!({ "ok": true, "sessionId": "child-1" }),
     );
+    assert_eq!(body_json(&response)["operationId"], "operation-1");
     assert!(harness.created().is_empty());
 }
 

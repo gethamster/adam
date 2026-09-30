@@ -19,6 +19,39 @@ pub fn __adam_default() -> adam::Export {
         post("/auth/logout", |request, _| async move {
             Ok(public_route(request, BrowserOperation::Logout).await)
         }),
+        get("/browser/v1/projects", |request, _| async move {
+            Ok(branch_agent::browser::delivery_route(request, "projects").await)
+        }),
+        get("/browser/v1/sessions/:sessionId", |request, _| async move {
+            Ok(branch_agent::browser::delivery_route(request, "snapshot").await)
+        }),
+        post("/browser/v1/sessions/:sessionId", |request, _| async move {
+            Ok(branch_agent::browser::delivery_route(request, "context").await)
+        }),
+        get(
+            "/browser/v1/sessions/:sessionId/events",
+            |request, _| async move {
+                Ok(branch_agent::browser::delivery_route(request, "events").await)
+            },
+        ),
+        post(
+            "/browser/v1/sessions/:sessionId/feedback",
+            |request, _| async move {
+                Ok(branch_agent::browser::delivery_route(request, "feedback").await)
+            },
+        ),
+        post(
+            "/browser/v1/sessions/:sessionId/accept",
+            |request, _| async move {
+                Ok(branch_agent::browser::delivery_route(request, "accept").await)
+            },
+        ),
+        post(
+            "/browser/v1/sessions/:sessionId/promote",
+            |request, _| async move {
+                Ok(branch_agent::browser::delivery_route(request, "promote").await)
+            },
+        ),
     ]))
     .into_export()
 }

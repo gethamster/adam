@@ -107,6 +107,7 @@ pub struct SessionInputQueue {
     entries: Vec<QueuedSessionInput>,
     cancelled_task_ids: BTreeSet<String>,
     seen_task_delivery_ids: BTreeSet<String>,
+    seen_delivery_ids: BTreeSet<String>,
     next_sequence: u64,
 }
 
@@ -121,6 +122,12 @@ impl SessionInputQueue {
 
     /// Admits a delivery unless it repeats or belongs to a cancelled task.
     pub fn enqueue_delivery(&mut self, delivery: DeliverHookPayload) -> Option<DeliveryAdmission> {
+        if let Some(id) = &delivery.delivery_id {
+            if self.seen_delivery_ids.contains(id) {
+                return None;
+            }
+            self.seen_delivery_ids.insert(id.clone());
+        }
         if let Some(delivery_id) = task_delivery_id(&delivery) {
             let deduplication_id = match terminal_task_id(&delivery) {
                 Some(terminal) => format!("{terminal}:ready"),
@@ -457,7 +464,9 @@ impl SessionInputQueue {
                     let Some((next, next_sequence)) = self.entries[index].as_delivery() else {
                         break;
                     };
-                    if first.task_delivery_id.is_some()
+                    if first.delivery_id.is_some()
+                        || next.delivery_id.is_some()
+                        || first.task_delivery_id.is_some()
                         || next.task_delivery_id.is_some()
                         || !authenticated
                         || first.auth != next.auth
@@ -1790,5 +1799,27 @@ mod tests {
             SessionInputSelection::AuthorizationResume { .. }
         ));
         assert_eq!(queue.pending_count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod browser_delivery_tests {
+    use super::*;
+    #[test]
+    fn replayed_browser_delivery_starts_one_turn_and_reconstructs_on_replay() {
+        let delivery = DeliverHookPayload {
+            delivery_id: Some("browser:alice:operation1".into()),
+            payloads: vec![DeliverPayload {
+                message: Some(adam_protocol::UserContent::text("change")),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let mut queue = SessionInputQueue::new();
+            assert!(queue.enqueue_delivery(delivery.clone()).is_some());
+            assert!(queue.enqueue_delivery(delivery.clone()).is_none());
+            assert_eq!(queue.pending_count(), 1);
+        }
     }
 }

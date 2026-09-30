@@ -452,3 +452,56 @@ async fn rejects_continuation_tokens_on_the_operation_routes() {
         assert!(harness.runtime.commands().is_empty(), "{operation}");
     }
 }
+
+#[tokio::test]
+async fn authenticated_followup_transports_a_stable_delivery_identity_separate_from_tasks() {
+    let harness = Harness::new(adam_channel_eve::EveChannelInput::new(vec![
+        crate::support::returning(crate::support::accepted_auth()),
+    ]));
+    for _ in 0..2 {
+        let response = harness
+            .continue_session(json!({"message":"same work","deliveryId":"browser-operation-1"}))
+            .await;
+        assert_eq!(body_json(&response)["deliveryId"], "browser-operation-1");
+        assert_eq!(response.status, StatusCode::ACCEPTED)
+    }
+    let commands = harness.runtime.commands();
+    let ids: Vec<_> = commands
+        .iter()
+        .map(|(_, command)| match command {
+            SessionCommand::Send(send) => {
+                assert!(send.task_delivery_id.is_none());
+                send.delivery_id.clone().unwrap()
+            }
+            _ => panic!("expected send"),
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1]);
+    assert!(ids[0].starts_with("eve:browser:eve:op:"));
+}
+#[tokio::test]
+async fn delivery_identity_requires_an_authenticated_principal_and_bounded_key() {
+    let harness = Harness::new(none_input());
+    assert_eq!(
+        harness
+            .continue_session(json!({"message":"hi","deliveryId":"operation-1"}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(harness.runtime.commands().is_empty());
+    let harness = Harness::new(adam_channel_eve::EveChannelInput::new(vec![
+        crate::support::returning(crate::support::accepted_auth()),
+    ]));
+    for value in [json!(""), json!("x".repeat(129)), json!(false)] {
+        assert_eq!(
+            harness
+                .continue_session(json!({"message":"hi","deliveryId":value}))
+                .await
+                .status,
+            StatusCode::BAD_REQUEST
+        )
+    }
+    assert!(harness.runtime.commands().is_empty());
+}

@@ -117,6 +117,7 @@ pub fn parse_create_body(payload: &JsonObject) -> Result<ParsedCreateBody, Chann
 /// Parsed `POST /eve/v1/session/:sessionId` body.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParsedSessionMessageBody {
+    pub delivery_id: Option<String>,
     pub activity_observer: Option<ActivityObserverConfig>,
     pub callback: Option<SessionCallback>,
     pub message: Option<UserContent>,
@@ -156,7 +157,13 @@ pub fn parse_session_message_body(
             "'message' and 'inputResponses' are mutually exclusive.",
         ));
     }
+    let delivery_id = match payload.get("deliveryId") {
+        None => None,
+        Some(JsonValue::String(v)) if !v.is_empty() && v.len() <= 128 => Some(v.clone()),
+        _ => return Err(bad_request("Expected a bounded nonempty deliveryId.")),
+    };
     Ok(ParsedSessionMessageBody {
+        delivery_id,
         activity_observer: activity_observer.map(|observer| observer.config),
         callback,
         message,
