@@ -46,6 +46,8 @@ The API uses canonical branch refs, such as `refs/heads/horde/run-123`:
 | `POST /adam/v1/runs/{run_id}/accept` | Sign acceptance of the current validated preview after an `approver` or `routine-policy` grant authorizes the actor |
 | `POST /adam/v1/runs/{run_id}/promote` | Check current Horde checkpoint and live main, call Releases with signed proof, close only on verified success |
 | `GET /adam/v1/runs/{run_id}/events` | Cursor-replay durable Run events (`after`, `limit`) |
+| `GET /adam/v1/sync?tenant_id=…&project_id=…` | Inspect imported GitHub contributions and release publication status (reader grant) |
+| `POST /adam/v1/sync/{release_id}/retry?tenant_id=…&project_id=…` | Retry publication with a release grant; never rebuild or deploy |
 | `PUT /adam/v1/action-intents/{intent_id}` | Signals policy-gated, idempotent Horde Run request |
 
 All write bodies include `tenant_id` and `project_id`; reads use query parameters.
@@ -184,3 +186,5 @@ This slice provides submission and the agent tool, with mock bridge tests. It
 has not yet been deployed or tested through a signed-in conversation against a
 live worker. Thread and Brief identifiers are carried into Delivery; this API
 does not create or validate independent Thread/Brief records.
+
+GitHub synchronization uses the existing optional Releases connection. Browser review offers a GitHub status panel and publication retries through session-bound, CSRF-protected adapters; scope comes from the authenticated session association. Deployment state remains independent from publication state.

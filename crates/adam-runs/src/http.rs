@@ -312,7 +312,53 @@ pub fn router(api: RunApi) -> Router {
         .route("/internal/v1/run-lookup", post(agent_run_lookup))
         .route("/adam/v1/run-submissions/{key}", post(user_submission))
         .route("/internal/v1/run-submit", post(agent_submission))
+        .route("/adam/v1/sync", get(get_sync))
+        .route("/adam/v1/sync/{release_id}/retry", post(retry_sync))
         .with_state(api)
+}
+
+async fn get_sync(
+    State(api): State<RunApi>,
+    headers: HeaderMap,
+    Query(query): Query<ProjectQuery>,
+) -> Result<Json<Value>, ApiError> {
+    api.authorizer
+        .authorize(&headers, &query.tenant_id, &query.project_id, Action::Read)
+        .await?;
+    let releases = api
+        .releases
+        .as_ref()
+        .ok_or(ApiError::PromotionUnavailable)?;
+    Ok(Json(
+        releases
+            .synchronization(&query.tenant_id, &query.project_id, None)
+            .await?,
+    ))
+}
+
+async fn retry_sync(
+    State(api): State<RunApi>,
+    Path(release_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<ProjectQuery>,
+) -> Result<Json<Value>, ApiError> {
+    api.authorizer
+        .authorize(
+            &headers,
+            &query.tenant_id,
+            &query.project_id,
+            Action::Release,
+        )
+        .await?;
+    let releases = api
+        .releases
+        .as_ref()
+        .ok_or(ApiError::PromotionUnavailable)?;
+    Ok(Json(
+        releases
+            .synchronization(&query.tenant_id, &query.project_id, Some(&release_id))
+            .await?,
+    ))
 }
 
 async fn create(

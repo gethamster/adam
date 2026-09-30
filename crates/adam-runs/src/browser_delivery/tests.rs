@@ -608,3 +608,60 @@ fn operation_success_requires_business_completion_instead_of_http_success() {
 
 #[path = "review_tests.rs"]
 mod review_regressions;
+
+#[tokio::test]
+async fn github_sync_is_session_scoped_and_retry_requires_csrf() {
+    let (_tmp, mut api, _a) = fixture().await;
+    let (s, h, csrf) = browser(&api).await;
+    let read = dispatch_request(
+        &s,
+        "sync",
+        &h,
+        browser_request(
+            "GET",
+            &csrf,
+            json!({"tenant_id":"foreign","project_id":"foreign"}),
+        ),
+    )
+    .await;
+    assert!(matches!(read, Err(ApiError::PromotionUnavailable)));
+    use axum::routing::get;
+    let remote = axum::Router::new().route("/v1/sync", get(|Query(q): Query<std::collections::HashMap<String,String>>| async move {
+        assert_eq!(q["tenant_id"], "tenant");
+        assert_eq!(q["project_id"], "hello");
+        Json(json!({"tenant_id":"tenant","project_id":"hello","observations":[],"publications":[]}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, remote).await.unwrap() });
+    api = api.with_releases(std::sync::Arc::new(
+        crate::reconcile::ReleasesClient::new(format!("http://{address}"), "s".repeat(32)).unwrap(),
+    ));
+    let (s, h, csrf) = browser(&api).await;
+    let read = dispatch_request(
+        &s,
+        "sync",
+        &h,
+        browser_request(
+            "GET",
+            &csrf,
+            json!({"tenant_id":"foreign","project_id":"foreign"}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read.1["project_id"], "hello");
+    server.abort();
+    let mut retry = browser_request("POST", &csrf, json!({"release_id":"release-1"}));
+    retry.csrf_token = None;
+    assert!(matches!(
+        dispatch_request(&s, "sync-retry", &h, retry).await,
+        Err(ApiError::Auth(AuthError::Forbidden))
+    ));
+    let wrong_method = browser_request("GET", &csrf, json!({"release_id":"release-1"}));
+    assert!(
+        dispatch_request(&s, "sync-retry", &h, wrong_method)
+            .await
+            .is_err()
+    );
+}

@@ -341,7 +341,7 @@ async fn dispatch_request(
     })?;
     let write = matches!(
         op,
-        "context" | "feedback" | "accept" | "promote" | "chatclaim"
+        "context" | "feedback" | "accept" | "promote" | "chatclaim" | "sync-retry"
     );
     if r.method != if write { "POST" } else { "GET" } {
         return Err(bad());
@@ -430,6 +430,35 @@ async fn dispatch_request(
         .browser_association(&actor, &r.session_id)
         .await?
         .ok_or(AuthError::Forbidden)?;
+    if matches!(op, "sync" | "sync-retry") {
+        s.api
+            .authorizer
+            .authorize_subject(
+                &actor,
+                &a.tenant_id,
+                &a.project_id,
+                if op == "sync" {
+                    Action::Read
+                } else {
+                    Action::Release
+                },
+            )
+            .await?;
+        let releases = s
+            .api
+            .releases
+            .as_ref()
+            .ok_or(ApiError::PromotionUnavailable)?;
+        let release_id = if op == "sync-retry" {
+            Some(required(&r.data, "release_id")?)
+        } else {
+            None
+        };
+        let result = releases
+            .synchronization(&a.tenant_id, &a.project_id, release_id)
+            .await?;
+        return Ok((StatusCode::OK, result));
+    }
     let scope = RunScope {
         tenant_id: a.tenant_id.clone(),
         project_id: a.project_id.clone(),

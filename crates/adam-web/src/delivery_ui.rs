@@ -223,6 +223,46 @@ pub fn RunPanel(helpers: UseAgentHelpers, context: DeliveryContext) -> impl Into
     let feedback = RwSignal::new(String::new());
     let ctx = StoredValue::new(context);
     let associated = RwSignal::new(None::<String>);
+    let sync_status = RwSignal::new(None::<Value>);
+    let sync_busy = RwSignal::new(false);
+    let synchronization = Callback::new(move |release_id: Option<String>| {
+        let Some(session) = helpers.session().map(|s| s.session_id) else {
+            return;
+        };
+        if sync_busy.get_untracked() {
+            return;
+        }
+        sync_busy.set(true);
+        leptos::task::spawn_local(async move {
+            let suffix = if release_id.is_some() {
+                "sync-retry"
+            } else {
+                "sync"
+            };
+            let body = release_id.map(|id| json!({"release_id":id}));
+            let result = request(
+                &ctx.get_value(),
+                &format!("/browser/v1/sessions/{session}/{suffix}"),
+                body,
+            )
+            .await;
+            if sync_busy.is_disposed() {
+                return;
+            }
+            sync_busy.set(false);
+            if helpers.session().map(|s| s.session_id).as_deref() != Some(&session) {
+                return;
+            }
+            match result {
+                Ok(value) => {
+                    sync_status.set(Some(value));
+                    error.set(None);
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    });
+
     let storage_key =
         move |session: &str| format!("adam.review.{}.{}", ctx.get_value().subject, session);
     let refresh = Callback::new(move |()| {
@@ -238,6 +278,7 @@ pub fn RunPanel(helpers: UseAgentHelpers, context: DeliveryContext) -> impl Into
         leptos::task::spawn_local(async move {
             let context = ctx.get_value();
             if associated.get_untracked().as_deref() != Some(&session) {
+                sync_status.set(None);
                 if let Some(value) =
                     storage_get(&storage_key(&session)).and_then(|s| serde_json::from_str(&s).ok())
                 {
@@ -421,6 +462,23 @@ pub fn RunPanel(helpers: UseAgentHelpers, context: DeliveryContext) -> impl Into
         </Show>
         {move||error.try_get().flatten().map(|e|view!{<p role="alert">{e}</p>})}
         {move||pending.try_get().flatten().map(|op|view!{<p>"A request is awaiting confirmation."</p><button disabled=move||busy.try_get().unwrap_or(true) on:click=move|_|dispatch.run(op.clone())>"Retry request"</button>})}
+        <Show when=has_run>
+            <details class="github-sync"><summary>"GitHub synchronization"</summary>
+                <button type="button" disabled=move||sync_busy.get() on:click=move|_|synchronization.run(None)>"Check GitHub status"</button>
+                {move||sync_status.get().map(|value| {
+                    let observations = value["observations"].as_array().cloned().unwrap_or_default();
+                    let publications = value["publications"].as_array().cloned().unwrap_or_default();
+                    view!{<p>{if value["enabled"]==false { "GitHub synchronization is disabled for this project.".to_string() } else {format!("{} imported contributions",observations.iter().filter(|o|o["present"]==true).count())}}</p>
+                        <ul>{observations.into_iter().filter(|o|o["present"]==true).map(|o|view!{<li>{o["source_ref"].as_str().unwrap_or("Contribution").to_string()}</li>}).collect_view()}</ul>
+                        <ul>{publications.into_iter().map(|p| {
+                            let id=p["release_id"].as_str().unwrap_or_default().to_string();
+                            let label=format!("{}: {}{}",id,p["state"].as_str().unwrap_or("pending"),p["reason"].as_str().map(|reason|format!(" — {reason}")).unwrap_or_default());
+                            let can_retry=matches!(p["state"].as_str(),Some("held"|"retryable_failure")) && snapshot.get().is_some_and(|s|s.value["permissions"]["release"]==true);
+                            view!{<li>{label}{can_retry.then(||view!{<button type="button" disabled=move||sync_busy.get() on:click=move|_|synchronization.run(Some(id.clone()))>"Retry GitHub publication"</button>})}</li>}
+                        }).collect_view()}</ul>}
+                })}
+            </details>
+        </Show>
         <Show when=has_run><button type="button" class="refresh-work" disabled=move||busy.try_get().unwrap_or(true) on:click=move|_|refresh.run(())>"Refresh status"</button></Show>
     </aside>}
 }
