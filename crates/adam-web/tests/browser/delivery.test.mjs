@@ -6,7 +6,7 @@ import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 const dist=fileURLToPath(new URL('../../dist/',import.meta.url));
-let server,browser,origin,requests=[],snapshot,streams=[],dropFeedback=false,dropAfterFeedback=false,dropCreate=false,rejectAccept=false,replyText='Your change is underway.',failReadAfter=null,authStatus=200;
+let server,browser,origin,requests=[],snapshot,streams=[],dropFeedback=false,dropAfterFeedback=false,dropCreate=false,rejectAccept=false,replyText='Your change is underway.',failReadAfter=null,authStatus=200,creationReceiptOperation=undefined;
 const json=(r,s,v)=>{r.writeHead(s,{'content-type':'application/json'});r.end(JSON.stringify(v));};
 const project={tenant_id:'t',project_id:'p',display_name:'Hello',permissions:{submit:true,feedback:true,accept:true,release:true}};
 const fixture=()=>({association:{session_id:'s1',tenant_id:'t',project_id:'p',thread_id:'th1',brief_id:'b1',run_id:'r1'},permissions:project.permissions,main_head:'main1',acceptance:null,operations:[],run:{run_id:'r1',head_commit_sha:'a'.repeat(40),validated_sha:'a'.repeat(40),validation_id:'v1',state:'open',feedback:[],preview:{url:'/preview/r1',access_state:'ready',commit_sha:'a'.repeat(40),preview_id:'p1',artifact_digest:'sha256:123',stale:false}}});
@@ -31,7 +31,7 @@ before(async()=>{
     const headers={'content-type':'application/x-ndjson','x-eve-stream-version':'25'};if(bounded)headers['x-eve-stream-tail-index']=String(events.length-1);
     res.writeHead(200,headers);streams.push(res);
     for(const e of events.slice(Math.max(0,start)))res.write(JSON.stringify({...e,meta:{at:'test',deliveryIds:['d1']}})+'\n');if(bounded)res.end();return;
-   }return json(res,200,{sessionId:'s1',deliveryId:body?.deliveryId??'d1',operationId:body?.operationId});
+   }if(path==='/eve/v1/session'){const operationId=creationReceiptOperation===undefined?body?.operationId:creationReceiptOperation;creationReceiptOperation=undefined;return json(res,202,{ok:true,sessionId:'s1',status:'accepted',operationId});}return json(res,202,{ok:true,sessionId:'s1',status:'accepted',deliveryId:body?.deliveryId??'d1'});
   }
   const asset=path.startsWith('/assets/')?path.slice(8):'index.html';if(asset.includes('/')||asset.includes('..'))return json(res,404,{});
   try{let bytes=await readFile(dist+asset);if(asset==='index.html')bytes=Buffer.from(bytes.toString().replace('</head>','<meta id="adam-browser-auth" content="required"></head>'));res.writeHead(200,{'content-type':asset.endsWith('.wasm')?'application/wasm':asset.endsWith('.js')?'text/javascript':asset.endsWith('.css')?'text/css':'text/html'});res.end(bytes);}catch{return json(res,404,{});}
@@ -39,7 +39,7 @@ before(async()=>{
 });
 after(async()=>{for(const s of streams)s.end();await browser.close();await new Promise(r=>server.close(r));});
 async function open(path='/',options={}){
- snapshot=fixture();requests=[];dropFeedback=false;dropAfterFeedback=false;dropCreate=false;rejectAccept=false;replyText=options.reply??'Your change is underway.';failReadAfter=null;authStatus=200;const context=await browser.newContext({viewport:options.viewport,colorScheme:options.colorScheme??'light'});await context.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
+ snapshot=fixture();requests=[];dropFeedback=false;dropAfterFeedback=false;dropCreate=false;rejectAccept=false;replyText=options.reply??'Your change is underway.';failReadAfter=null;authStatus=200;creationReceiptOperation=undefined;const context=await browser.newContext({viewport:options.viewport,colorScheme:options.colorScheme??'light'});await context.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
  const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(origin+path);await page.locator('.composer textarea').waitFor();if(path.startsWith('/s/'))await healthyConversation(page);return {page,context,errors};
 }
 async function releaseBlocked(p){const button=p.getByRole('button',{name:'Release',exact:true});assert.ok(await button.count()===0||await button.isDisabled());}
@@ -189,6 +189,17 @@ for(const viewport of [{width:843,height:769},{width:390,height:700}]){
    assert.equal(await p.locator('body').evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(17, 21, 28)');
    assert.equal(await p.locator('.agent-chat').evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(25, 31, 41)');
    assert.equal(await p.getByRole('button',{name:'Accept preview'}).count(),0);assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+ });
+}
+
+for(const invalidOperation of ['wrong','',null]){
+ test('an invalid creation operation receipt keeps the original retry identity: '+JSON.stringify(invalidOperation),async()=>{
+  const {page:p,context,errors}=await open();try{
+   creationReceiptOperation=invalidOperation;await p.getByLabel('Message',{exact:true}).fill('Preserve this original request.');await p.getByRole('button',{name:'Send',exact:true}).click();
+   await p.getByRole('button',{name:'Retry message'}).waitFor();await p.getByText('The response could not be verified. Retry the original message.',{exact:true}).waitFor();
+   const first=requests.find(r=>r.path==='/eve/v1/session');assert.ok(first.operation);await p.reload();await p.getByRole('button',{name:'Retry message'}).waitFor();await p.getByRole('button',{name:'Retry message'}).click();await p.getByText('Your change is underway.',{exact:true}).waitFor();
+   const attempts=requests.filter(r=>r.path==='/eve/v1/session');assert.equal(attempts.length,2);assert.deepEqual(attempts[1].body,first.body);assert.equal(attempts[1].operation,first.operation);assert.equal(await p.getByRole('button',{name:'Retry message'}).count(),0);assert.equal(await p.locator('.chat-error').count(),0);assert.deepEqual(errors,[]);
   }finally{await context.close();}
  });
 }

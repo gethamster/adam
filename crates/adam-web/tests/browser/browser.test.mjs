@@ -40,7 +40,8 @@ before(async()=>{
     res.on("close",()=>closedStreams++);openStreams.push(res); return;
    }
    if(path.endsWith('/cancel'))return json(res,200,{ok:true,sessionId:'s1',status:'cancelling'});
-   return json(res,200,{sessionId:'s1',deliveryId:'d1'});
+   if(path==='/eve/v1/session')return json(res,202,{ok:true,sessionId:'s1',status:'accepted'});
+   return json(res,202,{ok:true,sessionId:'s1',status:'accepted',deliveryId:'d1'});
   }
   const asset=path.startsWith('/assets/')?path.slice('/assets/'.length):'index.html';
   if(asset.includes('/')||asset.includes('..')){res.writeHead(404);return res.end();}
