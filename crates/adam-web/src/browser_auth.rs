@@ -192,9 +192,7 @@ impl HttpTransport for BrowserTransport {
                     "The response could not be verified. Retry the original message.".into(),
                 )
             })?;
-            if !["sessionId", "deliveryId"]
-                .iter()
-                .all(|field| receipt[field].as_str().is_some_and(|v| !v.is_empty()))
+            if !receipt["sessionId"].as_str().is_some_and(|v| !v.is_empty())
                 || operation.as_deref().is_none_or(|key| {
                     if is_creation {
                         receipt["operationId"].as_str() != Some(key)

@@ -119,7 +119,11 @@ pub fn operation_key() -> Result<String, String> {
 }
 
 #[component]
-pub fn DeliveryWorkspace(subject: String, observer: AuthObserver) -> impl IntoView {
+pub fn DeliveryWorkspace(
+    subject: String,
+    observer: AuthObserver,
+    #[prop(optional)] on_sign_out: Option<Callback<()>>,
+) -> impl IntoView {
     let projects = RwSignal::new(None::<Vec<Project>>);
     let selected = RwSignal::new(None::<Project>);
     let error = RwSignal::new(None::<String>);
@@ -178,8 +182,8 @@ pub fn DeliveryWorkspace(subject: String, observer: AuthObserver) -> impl IntoVi
         ..Default::default()
     });
     view! {<div class="delivery-workspace">
-        {move || if legacy.get(){view!{<crate::components::AgentChat options=legacy_options.get_value()/>}.into_any()}else{view!{<>
-            <header class="workspace-header"><h1>"Discover"</h1><label>"Project "<select aria-label="Project" disabled=move||locked.get() on:change=move|ev|{
+        {move || if legacy.get(){view!{<header class="workspace-header"><h1>"Adam"</h1>{on_sign_out.map(|logout|view!{<button class="logout-button" on:click=move |_|logout.run(())>"Sign out"</button>})}</header><crate::components::AgentChat options=legacy_options.get_value()/>}.into_any()}else{view!{<>
+            <header class="workspace-header"><h1><span class="workspace-mark" aria-hidden="true">"D"</span>"Discover"</h1><label class="project-field"><span>"Project"</span><select aria-label="Project" disabled=move||locked.get() on:change=move|ev|{
                 let id=event_target_value(&ev);selected.set(projects.get_untracked().and_then(|ps|ps.into_iter().find(|p|format!("{}:{}",p.tenant_id,p.project_id)==id)));
             } prop:value=move||selected.get().map(|p|format!("{}:{}",p.tenant_id,p.project_id)).unwrap_or_default()>
                 <option value="">"Choose a project"</option>
@@ -187,7 +191,7 @@ pub fn DeliveryWorkspace(subject: String, observer: AuthObserver) -> impl IntoVi
                     let id=format!("{}:{}",p.tenant_id,p.project_id);let selected_id=id.clone();
                     view!{<option value=id selected=move||selected.get().is_some_and(|p|format!("{}:{}",p.tenant_id,p.project_id)==selected_id)>{p.display_name}</option>}
                 }).collect_view()}
-            </select></label></header>
+            </select></label>{on_sign_out.map(|logout|view!{<button class="logout-button" on:click=move |_|logout.run(())>"Sign out"</button>})}</header>
             {move||error.get().map(|e|view!{<p role="alert">{e}</p><button on:click=move|_|{let _=window().location().reload();}>"Retry workspace"</button>})}
             {move||selected.get().map(|project|{
                 let mut ctx=context.get_value();ctx.project=project.clone();
@@ -195,6 +199,7 @@ pub fn DeliveryWorkspace(subject: String, observer: AuthObserver) -> impl IntoVi
                 view!{<crate::components::AgentChat options=options delivery=ctx on_session=Callback::new(move|_|locked.set(true))/>}
             })}
             {move||(projects.get().is_none() && error.get().is_none()).then(||view!{<p role="status">"Loading your projects…"</p>})}
+            {move||(projects.get().is_some() && selected.get().is_none() && error.get().is_none()).then(||view!{<main class="project-welcome"><h2>"Choose a project to start"</h2><p>"Select the project you want to change above."</p></main>})}
         </>}.into_any()}}
     </div>}
 }
@@ -392,15 +397,30 @@ pub fn RunPanel(helpers: UseAgentHelpers, context: DeliveryContext) -> impl Into
     });
     let unavailable =
         move || busy.try_get().unwrap_or(true) || pending.try_get().is_none_or(|p| p.is_some());
-    view! {<aside class="run-panel" aria-label="Run review"><h2>"Your change"</h2>
-        <p role="status">{move||snapshot.try_get().flatten().map(|s|s.progress()).unwrap_or_else(||"Describe your change in the conversation.".into())}</p>
+    let has_run = move || {
+        snapshot
+            .try_get()
+            .flatten()
+            .is_some_and(|s| s.value["run"].is_object())
+    };
+    let review_available = move || {
+        snapshot.try_get().flatten().is_some_and(|s| {
+            s.value["run"]["preview"].is_object() && s.value["run"]["state"] == "open"
+        })
+    };
+    view! {<aside class="run-panel" aria-label="Run review" class:run-empty=move||!has_run()><div class="run-panel-header"><h2>"Preview"</h2>{move||(!has_run()).then(||view!{<span class="status-badge">"Not started"</span>})}</div>
+        <p role="status">{move||snapshot.try_get().flatten().map(|s|s.progress()).unwrap_or_else(||"Your preview will appear here after you request a change.".into())}</p>
         {move||snapshot.try_get().flatten().and_then(|s|s.preview_url()).map(|url|view!{<a class="preview-link" href=url target="_blank" rel="noopener noreferrer">"Open preview"</a>})}
-        <label for="run-feedback">"Feedback"</label><textarea id="run-feedback" placeholder="What should change in this preview?" prop:value=move||feedback.try_get().unwrap_or_default() on:input=move|ev|feedback.set(event_target_value(&ev)) disabled=move||unavailable()||!snapshot.try_get().flatten().is_some_and(|s|s.can_feedback())/>
-        <button type="button" on:click=move|_|mutate.run("feedback") disabled=move||unavailable()||feedback.try_get().unwrap_or_default().trim().is_empty()||!snapshot.try_get().flatten().is_some_and(|s|s.can_feedback())>"Send feedback"</button>
-        <button type="button" on:click=move|_|mutate.run("accept") disabled=move||unavailable()||!snapshot.try_get().flatten().is_some_and(|s|s.can_accept())>"Accept preview"</button>
-        <button type="button" on:click=move|_|mutate.run("promote") disabled=move||unavailable()||!snapshot.try_get().flatten().is_some_and(|s|s.can_release())>"Release"</button>
+        <Show when=review_available>
+            <button type="button" class="accept-preview" on:click=move|_|mutate.run("accept") disabled=move||unavailable()||!snapshot.try_get().flatten().is_some_and(|s|s.can_accept())>"Accept preview"</button>
+            <Show when=move||snapshot.try_get().flatten().is_some_and(|s|s.value["acceptance"].is_object())>
+                <button type="button" class="release-preview" on:click=move|_|mutate.run("promote") disabled=move||unavailable()||!snapshot.try_get().flatten().is_some_and(|s|s.can_release())>"Release"</button>
+            </Show>
+            <details class="feedback-section"><summary>"Give feedback"</summary><div class="feedback-form"><label for="run-feedback">"Feedback"</label><textarea id="run-feedback" placeholder="What should change in this preview?" prop:value=move||feedback.try_get().unwrap_or_default() on:input=move|ev|feedback.set(event_target_value(&ev)) disabled=move||unavailable()||!snapshot.try_get().flatten().is_some_and(|s|s.can_feedback())/>
+            <button type="button" on:click=move|_|mutate.run("feedback") disabled=move||unavailable()||feedback.try_get().unwrap_or_default().trim().is_empty()||!snapshot.try_get().flatten().is_some_and(|s|s.can_feedback())>"Send feedback"</button></div></details>
+        </Show>
         {move||error.try_get().flatten().map(|e|view!{<p role="alert">{e}</p>})}
         {move||pending.try_get().flatten().map(|op|view!{<p>"A request is awaiting confirmation."</p><button disabled=move||busy.try_get().unwrap_or(true) on:click=move|_|dispatch.run(op.clone())>"Retry request"</button>})}
-        <button type="button" class="refresh-work" disabled=move||busy.try_get().unwrap_or(true) on:click=move|_|refresh.run(())>"Refresh status"</button>
+        <Show when=has_run><button type="button" class="refresh-work" disabled=move||busy.try_get().unwrap_or(true) on:click=move|_|refresh.run(())>"Refresh status"</button></Show>
     </aside>}
 }
