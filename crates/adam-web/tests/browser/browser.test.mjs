@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const dist=fileURLToPath(new URL('../../dist/',import.meta.url));
-let server,browser,origin,authStatus=200,authSubject="alice",authDelay=0,authRequired=true,requests=[],openStreams=[],forbidden=false,holdStream=false,closedStreams=0,manualStream=false,currentStream;
+let server,browser,origin,authStatus=200,authSubject="alice",authDelay=0,authRequired=true,loginMethod="google-oidc",requests=[],openStreams=[],forbidden=false,holdStream=false,closedStreams=0,manualStream=false,currentStream;
 const csrf='mock-csrf';
 const json=(res,status,value)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
 const events=[
@@ -47,7 +47,7 @@ before(async()=>{
   if(asset.includes('/')||asset.includes('..')){res.writeHead(404);return res.end();}
   try{
    let bytes=await readFile(dist+asset);
-   if(asset==='index.html'&&authRequired)bytes=Buffer.from(bytes.toString().replace('</head>','<meta id="adam-browser-auth" content="required"></head>'));
+   if(asset==='index.html'&&authRequired)bytes=Buffer.from(bytes.toString().replace('</head>',`<meta id="adam-browser-auth" content="required"${loginMethod===null?'':` data-login-method="${loginMethod}"`}></head>`));
    const type=asset.endsWith('.wasm')?'application/wasm':asset.endsWith('.js')?'text/javascript':asset.endsWith('.css')?'text/css':'text/html';
    res.writeHead(200,{'content-type':type});res.end(bytes);
   }catch {res.writeHead(404);res.end();}
@@ -58,7 +58,7 @@ before(async()=>{
 });
 after(async()=>{for(const res of openStreams)res.end();await browser?.close();await new Promise(resolve=>server.close(resolve));});
 async function page(path='/'){
- requests=[];authStatus=200;authSubject="alice";authDelay=0;authRequired=true;forbidden=false;holdStream=false;closedStreams=0;manualStream=false;currentStream=null;
+ requests=[];authStatus=200;authSubject="alice";authDelay=0;authRequired=true;loginMethod="google-oidc";forbidden=false;holdStream=false;closedStreams=0;manualStream=false;currentStream=null;
  const context=await browser.newContext();
  if(process.env.DEBUG_BROWSER)await context.addInitScript(()=>{Error.stackTraceLimit=40;});
  // Catch accidental Google navigation or other network traffic in these tests.
@@ -159,13 +159,34 @@ test('input request drafts survive sibling updates and react to submitted respon
  }finally{await context.close();}
 });
 
-for (const status of [401,403]) test(`loading and signed-out HTTP ${status} states provide the Google login link`,async()=>{
- const {page:p,context,errors}=await page();authStatus=status;authDelay=400;
- await p.reload();await contains(p,'Checking your session…');
- await contains(p,'Sign in with Google');assert.equal(await p.locator('textarea').count(),0);
- assert.equal(await p.getByText('Sign in with Google').getAttribute('href'),'/auth/login');
- assert.deepEqual(errors,[]);await context.close();
-});
+const loginModes=[['local-token','Sign in to this installation'],['google-oidc','Sign in with Google'],['unknown-provider','Sign in'],[null,'Sign in']];
+for (const [method,label] of loginModes) {
+ for (const status of [401,403]) test(`signed-out HTTP ${status} uses ${method??'legacy'} login copy`,async()=>{
+  const {page:p,context,errors}=await page();
+  try{
+   loginMethod=method;authStatus=status;authDelay=400;
+   await p.reload();await contains(p,'Checking your session…');
+   const link=p.getByRole('link',{name:label,exact:true});await link.waitFor({timeout:3000});
+   assert.equal(await link.getAttribute('href'),'/auth/login');assert.equal(await p.locator('textarea').count(),0);
+   assert.equal(requests.filter(r=>r.method==='POST').length,0);assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+ });
+ test(`logout and expiry preserve ${method??'legacy'} login copy and prevent replay`,async()=>{
+  const {page:p,context,errors}=await page();
+  try{
+   loginMethod=method;await p.reload();await p.locator('textarea').waitFor();
+   await p.getByText('Sign out',{exact:true}).click();
+   const link=p.getByRole('link',{name:label,exact:true});await link.waitFor({timeout:3000});
+   assert.equal(await link.getAttribute('href'),'/auth/login');
+   const logout=requests.find(r=>r.path==='/auth/logout');assert.equal(logout.csrf,csrf);assert.equal(logout.origin,origin);
+   authStatus=200;await p.reload();await p.locator('textarea').waitFor();
+   await p.locator('textarea').fill('Do not replay');authStatus=403;
+   const before=requests.length;await p.getByText('Send',{exact:true}).click();await link.waitFor({timeout:3000});
+   assert.equal(await link.getAttribute('href'),'/auth/login');assert.equal(await p.locator('textarea').count(),0);
+   assert.equal(requests.length,before);assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+ });
+}
 test('unavailable session offers retry without claiming sign-out',async()=>{
  const {page:p,context}=await page();authStatus=503;await p.reload();
  await contains(p,'Adam cannot check your session right now.');assert.equal(await p.getByText('Sign in with Google').count(),0);

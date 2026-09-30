@@ -24,6 +24,8 @@ node crates/adam-web/tests/browser/native_host_smoke.mjs
 
 The smoke test starts the real host with an in-memory workflow store and a local Runs mock, checks its root and session pages and embedded assets, and boots chat in Chromium. It supplies a fake HTTPS public-origin setting for configuration validation; it never authenticates with Google.
 
+The `adam-browser-auth` marker may set a public `data-login-method` hint: `local-token` labels the login link “Sign in to this installation”, and `google-oidc` labels it “Sign in with Google”. Unknown or absent hints use “Sign in”. This hint selects fixed display copy only; it does not configure authentication or carry credentials. Branch-agent derives it from the same local-mode setting as its existing login route.
+
 The framework's default HTML opens anonymous chat. The branch-agent host adds the `adam-browser-auth` marker to its embedded shell, which enables login, logout, and session checks. Hosts with the browser delivery API also show authorized project selection and a Run panel alongside chat. Project selection locks to the server-owned conversation association. Hosts without that API retain the existing authenticated chat.
 
 Eve requests, feedback, acceptance, release, and logout remain on the current origin. The browser uses its HttpOnly cookie and fetches the current CSRF token from `/auth/session` before each operation; provider credentials never enter the UI. Private loopback previews open only after the server grants their exact configured origin.

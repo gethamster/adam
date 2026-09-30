@@ -1,5 +1,5 @@
 //! Authentication shell for hosts that explicitly opt in through their HTML bundle.
-use crate::browser_auth::{AuthState, BrowserTransport, load_session};
+use crate::browser_auth::{AuthState, BrowserTransport, LoginMethod, load_session};
 use adam_client::transport::{GlooTransport, HttpTransport, TransportRequest};
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -26,6 +26,10 @@ fn check(state: RwSignal<AuthState>, generation: RwSignal<u64>, logging_out: RwS
 
 #[component]
 pub fn AuthenticatedChat() -> impl IntoView {
+    let method = document()
+        .get_element_by_id("adam-browser-auth")
+        .and_then(|marker| marker.get_attribute("data-login-method"));
+    let login_label = LoginMethod::from_marker(method.as_deref()).label();
     let state = RwSignal::new(AuthState::Loading);
     let generation = RwSignal::new(0_u64);
     let logging_out = RwSignal::new(false);
@@ -76,7 +80,7 @@ pub fn AuthenticatedChat() -> impl IntoView {
     view! { <div class="authenticated-app">
         {move || match state.get() {
             AuthState::Loading=>view!{<main role="status">"Checking your session…"</main>}.into_any(),
-            AuthState::SignedOut=>view!{<main class="auth-page"><h1>"Adam"</h1><p>"Sign in to continue your work."</p><a href="/auth/login">"Sign in with Google"</a></main>}.into_any(),
+            AuthState::SignedOut=>view!{<main class="auth-page"><h1>"Adam"</h1><p>"Sign in to continue your work."</p><a href="/auth/login">{login_label}</a></main>}.into_any(),
             AuthState::Unavailable=>view!{<main class="auth-page"><p role="alert">"Adam cannot check your session right now."</p><button on:click=move |_| check(state,generation,logging_out)>"Try again"</button></main>}.into_any(),
             AuthState::SignedIn{subject,..}=>{
                 let bound_subject=subject.clone();

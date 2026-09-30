@@ -89,7 +89,7 @@ impl BrowserClient {
             &std::env::var("ADAM_RUNS_API_URL")?,
             std::env::var("ADAM_RUNS_AGENT_TOKEN")?,
             &std::env::var("ADAM_BROWSER_PUBLIC_ORIGIN")?,
-            std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose"),
+            local_login_enabled(),
         )
     }
 
@@ -145,13 +145,18 @@ pub fn session_metadata(request: &ChannelRequest) -> Value {
         "csrf_token":request.header("x-adam-csrf")})
 }
 
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn local_login_enabled() -> bool {
+    std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose")
+}
+
 fn local_login_form() -> ChannelResponse {
     ChannelResponse::html(http::StatusCode::OK, r#"<!doctype html><title>Local sign in</title><form><label>Installation access token <input type=password id=token autocomplete=off></label><button>Sign in</button></form><p id=error></p><script>document.querySelector('form').onsubmit=async(e)=>{e.preventDefault();let r=await fetch('/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:document.querySelector('#token').value})});if(r.ok)location.href='/';else document.querySelector('#error').textContent='Sign in failed';}</script>"#).with_header("cache-control", "no-store")
 }
 
 #[allow(clippy::disallowed_methods)]
 pub async fn public_route(request: ChannelRequest, operation: BrowserOperation) -> ChannelResponse {
-    let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
+    let local = local_login_enabled();
     if local && matches!(operation, BrowserOperation::Login) && request.method == http::Method::GET
     {
         return local_login_form();

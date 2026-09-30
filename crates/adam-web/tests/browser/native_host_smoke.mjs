@@ -47,7 +47,7 @@ try{
   await new Promise(resolve=>setTimeout(resolve,250));
  }
  assert.equal(response?.status,200,'native root should be ready');
- const html=await response.text();assert.match(html,/id="adam-browser-auth"/);
+ const html=await response.text();assert.match(html,/id="adam-browser-auth" content="required" data-login-method="google-oidc"/);
  assert.doesNotMatch(html,/Agent is up and accepting messages/);
  const js=html.match(/from '(\/assets\/[^']+\.js)'/)[1];
  const wasm=html.match(/module_or_path: '(\/assets\/[^']+\.wasm)'/)[1];
