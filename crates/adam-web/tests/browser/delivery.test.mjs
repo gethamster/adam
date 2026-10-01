@@ -34,7 +34,7 @@ before(async()=>{
    }if(path==='/eve/v1/session'){const operationId=creationReceiptOperation===undefined?body?.operationId:creationReceiptOperation;creationReceiptOperation=undefined;return json(res,202,{ok:true,sessionId:'s1',status:'accepted',operationId});}return json(res,202,{ok:true,sessionId:'s1',status:'accepted',deliveryId:body?.deliveryId??'d1'});
   }
   const asset=path.startsWith('/assets/')?path.slice(8):'index.html';if(asset.includes('/')||asset.includes('..'))return json(res,404,{});
-  try{let bytes=await readFile(dist+asset);if(asset==='index.html')bytes=Buffer.from(bytes.toString().replace('</head>','<meta id="adam-browser-auth" content="required"></head>'));res.writeHead(200,{'content-type':asset.endsWith('.wasm')?'application/wasm':asset.endsWith('.js')?'text/javascript':asset.endsWith('.css')?'text/css':'text/html'});res.end(bytes);}catch{return json(res,404,{});}
+  try{let bytes=await readFile(dist+asset);if(asset==='index.html')bytes=Buffer.from(bytes.toString().replace('</head>','<meta id="adam-browser-auth" content="required" data-login-method="google-oidc"></head>'));res.writeHead(200,{'content-type':asset.endsWith('.wasm')?'application/wasm':asset.endsWith('.js')?'text/javascript':asset.endsWith('.css')?'text/css':'text/html'});res.end(bytes);}catch{return json(res,404,{});}
  });await new Promise(r=>server.listen(0,'127.0.0.1',r));origin=`http://127.0.0.1:${server.address().port}`;browser=await chromium.launch({headless:true});
 });
 after(async()=>{for(const s of streams)s.end();await browser.close();await new Promise(r=>server.close(r));});

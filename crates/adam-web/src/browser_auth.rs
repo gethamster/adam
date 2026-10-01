@@ -13,6 +13,31 @@ pub enum AuthState {
     Unavailable,
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone, Copy)]
+pub(crate) enum LoginMethod {
+    LocalToken,
+    GoogleOidc,
+    Other,
+}
+#[cfg(any(target_arch = "wasm32", test))]
+impl LoginMethod {
+    pub(crate) fn from_marker(value: Option<&str>) -> Self {
+        match value {
+            Some("local-token") => Self::LocalToken,
+            Some("google-oidc") => Self::GoogleOidc,
+            _ => Self::Other,
+        }
+    }
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::LocalToken => "Sign in to this installation",
+            Self::GoogleOidc => "Sign in with Google",
+            Self::Other => "Sign in",
+        }
+    }
+}
+
 pub type AuthObserver = Arc<dyn Fn(AuthState) + Send + Sync>;
 pub type CommandObserver = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -233,4 +258,35 @@ fn browser_route(path: &str) -> bool {
         && (parts.len() == 1
             || (parts.len() == 2
                 && matches!(parts[1], "feedback" | "accept" | "promote" | "events")))
+}
+
+#[cfg(test)]
+mod login_copy_tests {
+    use super::LoginMethod;
+
+    #[test]
+    fn explicit_methods_use_their_fixed_labels() {
+        assert_eq!(
+            LoginMethod::from_marker(Some("local-token")).label(),
+            "Sign in to this installation"
+        );
+        assert_eq!(
+            LoginMethod::from_marker(Some("google-oidc")).label(),
+            "Sign in with Google"
+        );
+    }
+
+    #[test]
+    fn legacy_or_unrecognized_hints_never_become_display_copy() {
+        for hint in [
+            None,
+            Some(""),
+            Some("unknown-provider"),
+            Some("GOOGLE-OIDC"),
+            Some(" google-oidc"),
+            Some("<script>alert('token')</script>"),
+        ] {
+            assert_eq!(LoginMethod::from_marker(hint).label(), "Sign in");
+        }
+    }
 }
