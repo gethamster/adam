@@ -10,6 +10,7 @@ FROM tools AS build
 ENV RUSTUP_TOOLCHAIN=1.98.1
 ARG TARGETARCH
 ARG SOURCE_DATE_EPOCH
+ARG ADAM_MODEL_PROVIDER=anthropic
 ENV CARGO_TARGET_DIR=/src/target
 WORKDIR /src
 COPY . .
@@ -22,11 +23,11 @@ RUN --mount=type=cache,id=adam-cargo-registry,target=/usr/local/cargo/registry,s
     --mount=type=cache,id=adam-target-1.98.1-${TARGETARCH},target=/src/target,sharing=locked \
     test -f crates/adam-web/dist/index.html \
     && cargo build --locked --release -p branch-agent -p adam-runs --bins \
-    && ./target/release/branch-agent adam-compile /src/examples/branch-agent \
+    && ADAM_MODEL_PROVIDER="$ADAM_MODEL_PROVIDER" ./target/release/branch-agent adam-compile /src/examples/branch-agent \
     && mkdir /out \
     && cp target/release/branch-agent target/release/adam-runs-server /out/
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 

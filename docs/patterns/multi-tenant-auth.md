@@ -381,3 +381,30 @@ the ACL that decides which session IDs that caller may access.
 No framework-native tenant object is involved. The implementation is the
 composition of route auth, `ctx.session()`, tool execution, and async
 connection auth/header resolvers.
+
+## Foundry service sessions in the branch agent
+
+The branch-agent example accepts an `x-foundry-assertion` HS256 JWT signed with
+`ADAM_FOUNDRY_SERVICE_SECRET`. The issuer is `foundry`, the audience defaults to
+`adam-foundry` (`ADAM_FOUNDRY_SERVICE_AUDIENCE`), and its lifetime is at most 90
+seconds. Claims bind the initiating actor, organization, conversation, tenant,
+and project. The tenant and project must match the request headers and an
+explicit contributor entry for subject `foundry` in `ADAM_FOUNDRY_GRANTS_JSON`.
+The assertion cannot be combined with browser cookies or bearer authorization.
+Existing session ownership checks still apply to the conversation principal.
+
+`read_document` and `edit_document` use verified session attributes to call
+`ADAM_FOUNDRY_TOOLS_URL`. They can address only the document attached to that
+conversation. Edits require the current sequence and an operation ID; Foundry
+checks live actor permissions and rejects stale changes. Message history includes
+the verified initiating human as the optional `authorId` field.
+
+For a ChatGPT subscription owned by another service, set
+`ADAM_MODEL_PROVIDER=chatgpt`, optionally `ADAM_MODEL_ID` (default `gpt-6.1-sol`),
+and `ADAM_CHATGPT_ACCESS_FILE` to a private, read-only absolute path. The file
+contains `auth_mode: "chatgpt"` and `tokens.access_token` / `tokens.account_id`;
+expiry is read from the access JWT. Adam rejects expired or rejected access and
+never refreshes or writes the owner's credentials. The owner refreshes its
+account normally; an operator exports only the access fields into this file.
+Compile frozen Docker artifacts with build argument `ADAM_MODEL_PROVIDER=chatgpt`.
+The default provider remains Anthropic. No credential file belongs in Git or the image.

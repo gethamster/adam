@@ -432,6 +432,7 @@ pub mod testing {
 
     pub fn message_received(message: &str) -> StreamEvent {
         event(StreamEventBody::MessageReceived(MessageReceivedData {
+            author_id: None,
             kind: None,
             message: message.to_string(),
             parts: None,

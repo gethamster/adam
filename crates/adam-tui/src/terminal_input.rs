@@ -20,7 +20,7 @@ pub type TerminalEventStream = Pin<Box<dyn Stream<Item = std::io::Result<Event>>
 ///
 /// The caller is expected to hold a [`crate::screen::HostTerminalMode`] for as long as this is
 /// read, so key presses arrive unbuffered.
-#[must_use]
+#[must_use = "Poll the event stream to receive terminal input"]
 pub fn host_event_stream() -> TerminalEventStream {
     Box::pin(crossterm::event::EventStream::new())
 }

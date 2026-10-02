@@ -1,5 +1,6 @@
 //! Stream event emission for one harness step (`harness/emission.ts`).
 
+use adam_context::ContextReaderExt;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -88,17 +89,28 @@ pub async fn emit_turn_preamble(
     }
     if let Some(message) = &input.message {
         let kind = framework_message_kind_for_step_input(Some(input));
-        emit(
-            create_message_received_event(
-                (kind == Some(adam_protocol::UserMessageKind::ExecutionBackgroundTask))
-                    .then_some(adam_protocol::BackgroundTaskInputKind),
-                message,
-                state.sequence,
-                turn_id.clone(),
-            ),
-            None,
-        )
-        .await?;
+        let mut received = create_message_received_event(
+            (kind == Some(adam_protocol::UserMessageKind::ExecutionBackgroundTask))
+                .then_some(adam_protocol::BackgroundTaskInputKind),
+            message,
+            state.sequence,
+            turn_id.clone(),
+        );
+        let author = adam_context::current_context().and_then(|ctx| {
+            let ctx = ctx.lock();
+            let auth = ctx.get(&adam_context::keys::AUTH_KEY)?.as_ref()?;
+            if auth.authenticator != "foundry-service" {
+                return None;
+            }
+            match auth.attributes.get("foundry_actor_id") {
+                Some(adam_protocol::AuthAttributeValue::One(actor)) => Some(actor.clone()),
+                _ => None,
+            }
+        });
+        if let StreamEventBody::MessageReceived(data) = &mut received {
+            data.author_id = author;
+        }
+        emit(received, None).await?;
     }
     Ok(HarnessEmissionState {
         assistant_output_started: (steering && state.assistant_output_started == Some(true))

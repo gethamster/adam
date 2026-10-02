@@ -306,7 +306,7 @@ impl DevRuntimeArtifactsControl for RecordingControl {
         ));
         let reached = self
             .failing_resumes
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_err();
         Box::pin(async move { reached.then(|| "r2".to_string()) })
     }

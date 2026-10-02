@@ -269,6 +269,9 @@ pub struct MessageReceivedData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<BackgroundTaskInputKind>,
     pub message: String,
+    /// Verified initiating human for application-authenticated shared conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parts: Option<Vec<MessageReceivedPart>>,
     pub sequence: u64,
@@ -978,6 +981,7 @@ pub fn create_message_received_event(
     turn_id: impl Into<String>,
 ) -> StreamEventBody {
     StreamEventBody::MessageReceived(MessageReceivedData {
+        author_id: None,
         kind,
         message: summarize_user_content(message),
         parts: Some(project_user_content_parts(message)),

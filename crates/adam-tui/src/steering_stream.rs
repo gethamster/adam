@@ -115,7 +115,7 @@ impl SteeringStream {
     /// sources settling on the same boundary must not each close the stream) until every source
     /// is drained, at which point the last-seen boundary — if any — is yielded to close the
     /// stream. Aborts when the merge completes, matching eve's `finally { this.abort(); }`.
-    #[must_use]
+    #[must_use = "Poll the event stream to receive steering events"]
     pub fn events(&self) -> EventStream {
         let state = DrainState {
             inner: Arc::clone(&self.inner),
