@@ -26,7 +26,6 @@ const LONG_SOURCE_FILE_ALLOWLIST: &[&str] = &[
     "crates/adam-channel-eve/src/channel.rs",
     "crates/adam-channel-eve/src/request.rs",
     "crates/adam-channel-github/src/api.rs",
-    "crates/adam-channel-mcp/src/streamable_http_server.rs",
     "crates/adam-channel-slack/src/activity.rs",
     "crates/adam-channel-slack/src/api.rs",
     "crates/adam-channel-slack/src/defaults.rs",

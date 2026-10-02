@@ -3,7 +3,7 @@
 Generated from the per-file map in [TEST-PARITY.md](TEST-PARITY.md) by `cargo xtask parity-summary`.
 Do not edit or commit this file from a PR: the `parity-summary` workflow regenerates it after every push to `main`.
 
-9650 of 9654 eve cases determined (100.0%): 7997 ported, 1653 eve-only, 4 undecided.
+9650 of 9654 eve cases determined (100.0%): 7991 ported, 1659 eve-only, 4 undecided.
 
 | Area | eve test files | complete | ported | partial | missing | adapted | eve cases | cases matched | eve-only | undecided |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -24,7 +24,7 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/execution | 144 | 126 | 0 | 0 | 0 | 18 | 1099 | 900 | 199 | 0 |
 | eve/harness | 56 | 54 | 0 | 0 | 0 | 2 | 852 | 836 | 16 | 0 |
 | eve/instrumentation | 22 | 16 | 0 | 0 | 0 | 6 | 193 | 142 | 51 | 0 |
-| eve/internal | 142 | 54 | 0 | 0 | 0 | 88 | 1124 | 582 | 542 | 0 |
+| eve/internal | 142 | 53 | 0 | 0 | 0 | 89 | 1124 | 576 | 548 | 0 |
 | eve/models | 1 | 1 | 0 | 0 | 0 | 0 | 7 | 5 | 2 | 0 |
 | eve/protocol | 8 | 8 | 0 | 0 | 0 | 0 | 67 | 67 | 0 | 0 |
 | eve/public | 106 | 92 | 0 | 0 | 0 | 14 | 1291 | 1170 | 121 | 0 |
@@ -42,4 +42,4 @@ Do not edit or commit this file from a PR: the `parity-summary` workflow regener
 | eve/tools | 12 | 10 | 0 | 0 | 0 | 2 | 60 | 34 | 26 | 0 |
 | eve/tracing | 26 | 22 | 0 | 0 | 0 | 4 | 250 | 207 | 43 | 0 |
 | eve/vue | 1 | 0 | 0 | 0 | 0 | 1 | 12 | 0 | 12 | 0 |
-| **all** | 1058 | 863 | 0 | 1 | 0 | 194 | 9654 | 7997 | 1653 | 4 |
+| **all** | 1058 | 862 | 0 | 1 | 0 | 195 | 9654 | 7991 | 1659 | 4 |
