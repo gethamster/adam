@@ -11,7 +11,21 @@ python3 examples/branch-agent/plugin/package.py \
   --output /tmp/system-agent-plugin
 ```
 
-Install that directory with the host's supported local/team plugin mechanism.
+For Claude Code, export its native adapter separately:
+
+```sh
+python3 examples/branch-agent/plugin/package.py \
+  --format claude-code --output /tmp/system-claude-code-plugin
+```
+
+The adapter writes `.claude-plugin/plugin.json` and copies the skills and their
+references. It contains no MCP configuration, instance URL, or credentials.
+Configure the private HTTP MCP connection separately in Claude Code's supported
+private configuration, with transport `type: "http"` and `alwaysLoad: true` where
+required by the installed host. Store a manually supplied project credential in
+private operator configuration; never put it in the exported adapter.
+
+Install the appropriate directory with the host's supported local/team plugin mechanism.
 The generated package contains no credentials. Do not commit a personal token,
 put one in the manifest, or send one in chat. Published directory submission and
 host review are separate from generating this package.
@@ -62,11 +76,25 @@ configuration may use a different transport label or storage mechanism.
 
 These are qualification requirements, not claims that every installed client has
 passed them. Server and package tests do not prove native client interoperability.
-The endpoint offers an optional read-only MCP App view of status, input
-requests, results, and server-returned artifact/preview links. Compatible hosts
-can render it and refresh with agent_get; it has no approval buttons. Other
-hosts use conversational results and authenticated links. Cross-host rendering
-parity is not claimed. Preview links require normal System authorization.
+The native System agent owns the application runtime. The MCP App view includes status,
+input requests, results, artifact/preview links, and approve/request-changes
+controls tied to the exact assigned artifact and version. The server checks the
+user's permissions and assignment when those controls submit a decision.
+`branch-agent` provides a bounded compatibility fixture; installing its plugin
+does not promote it into the native runtime. Other hosts use conversational
+results and authenticated links. Cross-host rendering parity is not claimed.
+Preview links require normal System authorization.
+
+Installed Claude Code 2.1.263 loaded the generated adapter through `--plugin-dir`,
+invoked `system:system-delivery`, read its protocol reference, and read the shared
+document through `system_workflow`. Earlier canaries used an ephemeral native
+manifest wrapper around the portable assets: two separate fixture members edited
+that document, observed each other's revisions, and verified an identical-operation
+retry returned the saved revision. These tests used a separately configured private
+HTTP MCP connection with manual credentials. Direct import of the portable manifest
+remains unqualified, as do OAuth, other clients, a native embedded App view, and a
+build/release workflow. Package tests verify the exported directory; each installed
+host still needs its own lifecycle and permission qualification.
 
 ## Delivery contract
 

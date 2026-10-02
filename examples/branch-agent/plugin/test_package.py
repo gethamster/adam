@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from package import package
 
 
@@ -18,6 +19,48 @@ class PackageTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package("https://other.example", target)
             self.assertEqual(json.loads((target / "mcp.json").read_text()), config)
+
+    def test_claude_adapter_retains_skills_without_connection_or_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "system"
+            source_manifest = {"name": "system", "version": "0.1.0", "description": "test",
+                               "mcpServers": {"private": {"url": "https://private.example",
+                                                        "headers": {"Authorization": "Bearer secret-canary"}}}}
+            with patch("package.json.loads", return_value=source_manifest):
+                package("https://private.example", target, "claude-code")
+            manifest = json.loads((target / ".claude-plugin/plugin.json").read_text())
+            self.assertEqual(set(manifest), {"name", "version", "description"})
+            self.assertEqual(manifest["name"], "system")
+            self.assertTrue((target / "skills/system-delivery/SKILL.md").is_file())
+            self.assertTrue((target / "skills/system-delivery/references/workflow-protocol.md").is_file())
+            self.assertFalse((target / "mcp.json").exists())
+            self.assertFalse((target / ".mcp.json").exists())
+            emitted = "".join(p.read_text() for p in target.rglob("*") if p.is_file())
+            self.assertNotIn("private.example", emitted)
+            self.assertNotIn("Bearer secret-canary", emitted)
+
+    def test_claude_adapter_needs_no_instance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "system"
+            package(None, target, "claude-code")
+            self.assertTrue((target / ".claude-plugin/plugin.json").is_file())
+
+    def test_invalid_manifest_is_rejected_before_output(self):
+        for manifest in [{}, {"name": "system", "version": 12, "description": "test"}]:
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / "system"
+                with patch("package.json.loads", return_value=manifest):
+                    with self.assertRaises(ValueError):
+                        package(None, target, "claude-code")
+                self.assertFalse(target.exists())
+
+    def test_missing_manifest_is_rejected_before_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "system"
+            with patch("package.Path.read_text", side_effect=FileNotFoundError("plugin.json")):
+                with self.assertRaises(FileNotFoundError):
+                    package(None, target, "claude-code")
+            self.assertFalse(target.exists())
 
     def test_invalid_origins_never_create_output(self):
         for origin in ["http://example.com", "https://user:secret@example.com", "https://example.com/path",
