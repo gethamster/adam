@@ -59,6 +59,7 @@ mod tests {
     fn formats_the_conversation_in_turn_order() {
         let events = vec![
             event(StreamEventBody::MessageReceived(MessageReceivedData {
+                author_id: None,
                 kind: None,
                 message: "hi".into(),
                 parts: None,
