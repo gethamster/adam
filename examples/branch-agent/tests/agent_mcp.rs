@@ -125,6 +125,16 @@ async fn dispatcher_lists_and_calls_owner_without_invoking_model_preserving_erro
         let result = &value["result"];
         assert_eq!(result["isError"], status != 200, "{value}");
         assert_eq!(result["structuredContent"]["httpStatus"], status);
+        // Error hosts can discard structuredContent; the text-only view must retain
+        // both the retry class and the owner's unchanged payload.
+        if [403, 409, 503].contains(&status) {
+            let text_only: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                text_only, result["structuredContent"],
+                "text-only host lost status {status}"
+            );
+        }
         if status == 200 {
             assert_eq!(result["structuredContent"]["data"]["runId"], "run-actual");
         }

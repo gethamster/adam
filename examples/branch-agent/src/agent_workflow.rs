@@ -36,9 +36,10 @@ pub fn workflow_tool(client: Option<FoundryAccess>) -> McpServerTool {
             let (status, body) = client.operation(auth, operation, input).await?;
             // Keep the owner's exact JSON and IDs. HTTP status adds an unambiguous retry class
             // without changing the typed domain payload; rejection is never a successful tool.
+            let envelope = json!({"httpStatus":status,"data":body});
             Ok(serde_json::from_value(json!({
-                "content":[{"type":"text","text":serde_json::to_string(&body)?}],
-                "structuredContent":{"httpStatus":status,"data":body},
+                "content":[{"type":"text","text":serde_json::to_string(&envelope)?}],
+                "structuredContent":envelope,
                 "isError":!(200..300).contains(&status)
             }))?)
         }
