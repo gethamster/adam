@@ -242,13 +242,7 @@ async fn publishes_task_mode_durable_invocation_compatibility_tools() {
             "id": "discover",
             "jsonrpc": "2.0",
             "method": "server/discover",
-            "params": {
-                "_meta": {
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                    "io.modelcontextprotocol/clientInfo": { "name": "test-client", "version": "0.0.0" },
-                    "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-                },
-            },
+
         }))
         .with_header("mcp-method", "server/discover")
         .with_header("mcp-protocol-version", MCP_PROTOCOL_VERSION),

@@ -2,37 +2,14 @@
 //! (`internal/mcp/streamable-http-server.ts`: `createMcpStreamableHttpServer`, `defineMcpTool`,
 //! `McpToolOperationError`, `callTool`).
 //!
-//! eve wraps the official TypeScript SDK's `createMcpHandler` in its dual-era mode: MCP
-//! 2026-07-28 clients send a per-request envelope (`params._meta` carrying the protocol
-//! version, client info and client capabilities, plus the `MCP-Protocol-Version` header), and
-//! older clients fall back to the SDK's stateless 2025 Streamable HTTP handling. adam has no SDK
-//! underneath, so this module implements the SDK validation rungs eve relies on directly, in the
-//! same order eve observes them:
+//! Implements connection-oriented MCP revisions through 2025-11-25 with stateless HTTP.
+//! Authentication runs before transport validation. Request bodies and media types are
+//! validated before dispatch; unsupported revisions and per-request protocol envelopes fail
+//! closed rather than receiving a response under an unimplemented wire contract.
 //!
-//! 1. authenticate (a [`ChannelResponse`] short-circuits every method);
-//! 2. non-POST: GET and DELETE (2025 session operations) are 405 `Method not allowed.`, as the
-//!    SDK's `legacy: 'stateless'` fallback answers them: a stateless server never opens a
-//!    process-local SSE session, so there is no session for DELETE to terminate;
-//! 3. the POST body is bounded ([`MCP_REQUEST_BODY_MAX_BYTES`], declared `content-length` first)
-//!    and parsed (`-32700`);
-//! 4. media types: `Accept` must name `application/json` and `text/event-stream` (406),
-//!    `Content-Type` must be `application/json` (415);
-//! 5. envelope: a JSON-RPC object with a string `method` (`-32600`); a modern `_meta` protocol
-//!    version must be supported (`-32022`) and carry client info and capabilities (`-32602`);
-//! 6. eve's own preflight: a modern envelope without the `MCP-Protocol-Version` header, or with
-//!    a different one, is a `-32020` HeaderMismatch;
-//! 7. dispatch: `initialize`, `server/discover`, `ping`, `tools/list`, `tools/call`;
-//!    notifications are acknowledged with an empty 202; anything else is `-32601`.
-//!
-//! Response framing follows the SDK's two eras. A modern (2026-07-28) request is answered with a
-//! single JSON body (the per-request transport's `auto` mode, which only upgrades to SSE when a
-//! handler emits a related message first; adam's tools never do). A request-bearing 2025-era
-//! POST is answered over SSE, as the stateless `WebStandardStreamableHTTPServerTransport` does
-//! with its default `enableJsonResponse: false`: a `200 text/event-stream` whose body is one
-//! `event: message` frame carrying the JSON-RPC response, preceded by `: keepalive` comment
-//! frames every [`MCP_SSE_KEEP_ALIVE`] while the call is pending, and closed once the response is
-//! written. Validation-rung rejections keep their JSON status in both eras. No response carries
-//! an `mcp-session-id`.
+//! Request-bearing POST replies use one SSE message, with keep-alive comments while pending.
+//! Notifications receive an empty 202, validation failures use JSON errors, and GET/DELETE
+//! return 405 because no process-local session is opened. No response carries a session ID.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -49,8 +26,8 @@ use adam_channel::http::{ChannelRequest, ChannelResponse, Outcome};
 use adam_definitions::CancelToken;
 use adam_protocol::SessionAuthContext;
 
-/// The per-request-envelope MCP revision (`MCP_PROTOCOL_VERSION`).
-pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+/// Latest implemented connection-oriented MCP revision.
+pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 /// The connection-oriented revision older clients negotiate through `initialize`
 /// (`MCP_LEGACY_PROTOCOL_VERSION`).
 pub const MCP_LEGACY_PROTOCOL_VERSION: &str = "2025-11-25";
@@ -61,19 +38,15 @@ pub const MCP_REQUEST_BODY_MAX_BYTES: usize = 1024 * 1024;
 /// `DEFAULT_SSE_KEEP_ALIVE_MS`).
 pub const MCP_SSE_KEEP_ALIVE: Duration = Duration::from_millis(15_000);
 
-/// Revisions a 2025-era client may negotiate through `initialize` or name in its
-/// `MCP-Protocol-Version` header (the SDK's `SUPPORTED_PROTOCOL_VERSIONS`).
-const LEGACY_PROTOCOL_VERSIONS: &[&str] = &[
+/// Implemented revisions accepted during initialization and in HTTP protocol headers.
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
     MCP_LEGACY_PROTOCOL_VERSION,
     "2025-06-18",
     "2025-03-26",
     "2024-11-05",
-    "2024-10-07",
 ];
 
 const PROTOCOL_VERSION_META_KEY: &str = "io.modelcontextprotocol/protocolVersion";
-const CLIENT_INFO_META_KEY: &str = "io.modelcontextprotocol/clientInfo";
-const CLIENT_CAPABILITIES_META_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 
 /// A tool's advertised definition (`McpToolDefinition`): name, description, annotations, input
 /// schema and optional output schema, in the official MCP model shape.
@@ -248,7 +221,7 @@ pub enum McpServerError {
     DuplicateToolName(String),
 }
 
-/// A dual-era, stateless MCP HTTP request handler (`createMcpStreamableHttpServer`'s result).
+/// A connection-oriented, stateless MCP HTTP request handler (`createMcpStreamableHttpServer`'s result).
 pub struct McpStreamableHttpServer {
     name: String,
     version: String,
@@ -355,7 +328,7 @@ impl McpStreamableHttpServer {
         let Some(method) = message.get("method").and_then(JsonValue::as_str) else {
             return invalid_request_response(id);
         };
-        if let Some(failure) = validate_envelope(&request, message, method, &id) {
+        if let Some(failure) = validate_envelope(&request, message, &id) {
             return failure;
         }
 
@@ -363,22 +336,12 @@ impl McpStreamableHttpServer {
         if !message.contains_key("id") {
             return ChannelResponse::new(StatusCode::ACCEPTED);
         }
-        let modern = message
-            .get("params")
-            .and_then(JsonValue::as_object)
-            .and_then(|params| params.get("_meta"))
-            .and_then(JsonValue::as_object)
-            .is_some_and(|meta| meta.contains_key(PROTOCOL_VERSION_META_KEY));
         let context = McpToolContext {
             auth,
             signal: request.abort.clone(),
         };
         let reply = self.dispatch(method, id, message.get("params"), context);
-        if modern {
-            ChannelResponse::json(StatusCode::OK, &reply.await)
-        } else {
-            sse_response(reply)
-        }
+        sse_response(reply)
     }
 
     /// Answers one request-bearing JSON-RPC message. Everything past the validation rungs is a
@@ -401,7 +364,7 @@ impl McpStreamableHttpServer {
                     .and_then(|params| params.get("protocolVersion"))
                     .and_then(JsonValue::as_str);
                 let protocol_version = requested
-                    .filter(|version| LEGACY_PROTOCOL_VERSIONS.contains(version))
+                    .filter(|version| SUPPORTED_PROTOCOL_VERSIONS.contains(version))
                     .unwrap_or(MCP_LEGACY_PROTOCOL_VERSION);
                 let mut result = json!({
                     "capabilities": self.capabilities(),
@@ -415,7 +378,7 @@ impl McpStreamableHttpServer {
                 let mut result = json!({
                     "capabilities": self.capabilities(),
                     "serverInfo": self.server_info(),
-                    "supportedVersions": [MCP_PROTOCOL_VERSION],
+                    "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
                 });
                 self.add_instructions(&mut result);
                 ready(json_rpc_success_message(id, result))
@@ -571,88 +534,39 @@ fn capabilities() -> JsonValue {
     json!({ "tools": { "listChanged": false } })
 }
 
-/// The SDK's modern-envelope rungs plus eve's missing-header preflight.
+/// Reject unimplemented protocol contracts before dispatching older-shaped responses.
 fn validate_envelope(
     request: &ChannelRequest,
     message: &JsonObject<String, JsonValue>,
-    method: &str,
     id: &JsonValue,
 ) -> Option<ChannelResponse> {
-    let header_version = request.header("mcp-protocol-version");
-    let meta = message
+    let body_version = message
         .get("params")
         .and_then(JsonValue::as_object)
         .and_then(|params| params.get("_meta"))
-        .and_then(JsonValue::as_object);
-    let Some(body_version) = meta.and_then(|meta| meta.get(PROTOCOL_VERSION_META_KEY)) else {
-        // A 2025-era request: only a named header version has to be one the server speaks.
-        return header_version
-            .filter(|version| {
-                *version != MCP_PROTOCOL_VERSION && !LEGACY_PROTOCOL_VERSIONS.contains(version)
-            })
-            .map(|version| {
-                json_rpc_error(
-                    id.clone(),
-                    StatusCode::BAD_REQUEST,
-                    -32_000,
-                    &format!("Bad Request: Unsupported protocol version: {version}"),
-                    None,
-                )
-            });
-    };
-    let meta = meta?;
-    let Some(body_version) = body_version
-        .as_str()
-        .filter(|version| *version == MCP_PROTOCOL_VERSION)
-    else {
+        .and_then(JsonValue::as_object)
+        .and_then(|meta| meta.get(PROTOCOL_VERSION_META_KEY));
+    if let Some(version) = body_version {
         return Some(json_rpc_error(
             id.clone(),
             StatusCode::BAD_REQUEST,
             -32_022,
-            "Unsupported protocol version",
-            Some(json!({ "requested": body_version, "supported": [MCP_PROTOCOL_VERSION] })),
+            "Per-request protocol envelopes are not supported",
+            Some(json!({ "requested": version, "supported": SUPPORTED_PROTOCOL_VERSIONS })),
         ));
-    };
-    for key in [CLIENT_INFO_META_KEY, CLIENT_CAPABILITIES_META_KEY] {
-        if !meta.get(key).is_some_and(JsonValue::is_object) {
-            return Some(json_rpc_error(
+    }
+    request
+        .header("mcp-protocol-version")
+        .filter(|version| !SUPPORTED_PROTOCOL_VERSIONS.contains(version))
+        .map(|version| {
+            json_rpc_error(
                 id.clone(),
                 StatusCode::BAD_REQUEST,
-                -32_602,
-                &format!("Invalid params: _meta[\"{key}\"] is required"),
-                None,
-            ));
-        }
-    }
-    let mismatch = match header_version {
-        None => Some((
-            "(missing)".to_string(),
-            "the body carries a modern MCP envelope but the required MCP-Protocol-Version header is absent"
-                .to_string(),
-        )),
-        Some(header) if header != body_version => Some((
-            header.to_string(),
-            format!("the body declares protocol version {body_version}"),
-        )),
-        Some(_) => request
-            .header("mcp-method")
-            .filter(|header| *header != method)
-            .map(|header| {
-                (
-                    header.to_string(),
-                    format!("the body declares method {method}"),
-                )
-            }),
-    };
-    mismatch.map(|(header, body)| {
-        json_rpc_error(
-            id.clone(),
-            StatusCode::BAD_REQUEST,
-            -32_020,
-            &format!("Bad Request: the request headers and body disagree: {body}"),
-            Some(json!({ "mismatch": { "body": body, "header": header } })),
-        )
-    })
+                -32_000,
+                &format!("Bad Request: Unsupported protocol version: {version}"),
+                Some(json!({ "requested": version, "supported": SUPPORTED_PROTOCOL_VERSIONS })),
+            )
+        })
 }
 
 fn accepts_streamable_http(request: &ChannelRequest) -> bool {

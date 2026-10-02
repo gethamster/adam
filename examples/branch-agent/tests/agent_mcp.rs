@@ -44,10 +44,7 @@ async fn owner() -> (FoundryAccess, Seen, tokio::task::JoinHandle<()>) {
     )
 }
 
-fn request(method: &str, mut params: Value) -> ChannelRequest {
-    params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":MCP_PROTOCOL_VERSION,
-        "io.modelcontextprotocol/clientInfo":{"name":"direct-test","version":"1"},
-        "io.modelcontextprotocol/clientCapabilities":{}});
+fn request(method: &str, params: Value) -> ChannelRequest {
     ChannelRequest::new(
         http::Method::POST,
         url::Url::parse("https://adam.example/eve/v1/mcp").unwrap(),
@@ -56,6 +53,16 @@ fn request(method: &str, mut params: Value) -> ChannelRequest {
     .with_header("accept", "application/json, text/event-stream")
     .with_header("mcp-protocol-version", MCP_PROTOCOL_VERSION)
     .with_json_body(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+}
+
+async fn rpc_result(response: adam::channel::http::ChannelResponse) -> Value {
+    let bytes = response.collect_body().await.unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let payload = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap_or(text);
+    serde_json::from_str(payload).unwrap()
 }
 
 #[tokio::test]
@@ -110,11 +117,11 @@ async fn dispatcher_lists_and_calls_owner_without_invoking_model_preserving_erro
     })
     .unwrap();
     let listed = server.handle(request("tools/list", json!({}))).await;
-    let listed: Value = serde_json::from_slice(&listed.collect_body().await.unwrap()).unwrap();
+    let listed: Value = rpc_result(listed).await;
     assert_eq!(listed["result"]["tools"][0]["name"], "system_workflow");
     for status in [200, 400, 401, 403, 404, 409, 503] {
         let response = server.handle(request("tools/call", json!({"name":"system_workflow","arguments":{"operation":"threads.command","arguments":{"threadId":"thread-actual","operationId":"stable-operation","action":"build","payload":{},"testStatus":status}}}))).await;
-        let value: Value = serde_json::from_slice(&response.collect_body().await.unwrap()).unwrap();
+        let value: Value = rpc_result(response).await;
         let result = &value["result"];
         assert_eq!(result["isError"], status != 200, "{value}");
         assert_eq!(result["structuredContent"]["httpStatus"], status);
@@ -137,7 +144,7 @@ async fn dispatcher_lists_and_calls_owner_without_invoking_model_preserving_erro
         }
     }
     let invalid = server.handle(request("tools/call", json!({"name":"system_workflow","arguments":{"operation":"admin.erase","arguments":{}}}))).await;
-    let invalid: Value = serde_json::from_slice(&invalid.collect_body().await.unwrap()).unwrap();
+    let invalid: Value = rpc_result(invalid).await;
     assert!(
         invalid["result"]["isError"].as_bool().unwrap_or(false) || invalid["error"].is_object()
     );

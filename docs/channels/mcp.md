@@ -198,9 +198,13 @@ The protected-resource metadata endpoint is intentionally CORS-readable. The MCP
 does not enable cross-origin browser access; place a same-origin backend or authenticated
 server-side proxy in front of it when a browser application needs to connect.
 
-The endpoint serves MCP `2026-07-28` directly and retains stateless `2025-11-25` Streamable HTTP
-compatibility. adam does not keep an MCP transport session in either mode
-(`crates/adam-channel-mcp/src/channel.rs`; built on the `rmcp` crate).
+The endpoint implements stateless Streamable HTTP through MCP `2025-11-25`. Initialization
+preserves a supported requested revision or selects the latest implemented revision when the
+request names a newer one. Clients must use that negotiated revision in subsequent
+`MCP-Protocol-Version` headers. The server rejects newer headers and per-request envelopes
+whose response shapes it does not implement; it does not advertise `2026-07-28` support.
+Adam does not keep an MCP transport session (`crates/adam-channel-mcp/src/channel.rs`; built
+on the `rmcp` crate).
 
 ## Invoke the agent
 
