@@ -18,6 +18,7 @@
 //! that starts the invocation's session.
 
 pub mod agent_invocation;
+pub mod idempotency;
 pub mod metadata;
 pub mod workflow_execution;
 
@@ -25,5 +26,6 @@ pub mod workflow_execution;
 mod workflow_execution_tests;
 
 pub use agent_invocation::*;
+pub use idempotency::*;
 pub use metadata::*;
 pub use workflow_execution::*;

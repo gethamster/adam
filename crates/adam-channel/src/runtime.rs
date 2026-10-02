@@ -36,6 +36,8 @@ pub struct RunInputMessage {
 /// Framework-owned metadata for a protocol-neutral external invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalInvocation {
+    /// Canonical request digest for optional durable submission deduplication.
+    pub request_fingerprint: Option<String>,
     pub continuation_token: String,
     pub owner_key: String,
 }

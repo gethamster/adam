@@ -256,10 +256,10 @@ async fn publishes_task_mode_durable_invocation_compatibility_tools() {
     .await;
     let discovery = json_rpc_response(&discovered);
     let instructions = discovery["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("agent_start is not idempotent"));
+    assert!(instructions.contains("idempotencyKey"));
     assert!(instructions.contains("ask the user before starting again"));
     assert!(instructions.contains("agent_cancel"));
-    assert!(instructions.len() < 800);
+    assert!(instructions.len() < 1000);
 
     let body = json_rpc_response(
         &post_mcp(
@@ -283,7 +283,7 @@ async fn publishes_task_mode_durable_invocation_compatibility_tools() {
     assert_eq!(start["annotations"]["openWorldHint"], true);
     let start_description = start["description"].as_str().unwrap();
     assert!(start_description.contains("Investigates tasks."));
-    assert!(start_description.contains("Not idempotent"));
+    assert!(start_description.contains("idempotencyKey"));
     assert_eq!(start["outputSchema"]["type"], "object");
 
     let get = &tools[1];

@@ -725,6 +725,7 @@ async fn returns_an_mcp_invocation_without_checking_continuation_ownership() {
     let input = RunInput {
         continuation_token: Some("invocation:token".into()),
         external_invocation: Some(ExternalInvocation {
+            request_fingerprint: None,
             continuation_token: "invocation:token".into(),
             owner_key: "owner".into(),
         }),

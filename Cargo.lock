@@ -1469,6 +1469,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
@@ -3417,6 +3418,7 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-channel",
  "adam-compiler",
  "adam-context",
  "adam-harness",

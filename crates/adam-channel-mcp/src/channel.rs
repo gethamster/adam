@@ -41,7 +41,7 @@ const MCP_SERVER_INSTRUCTIONS: &str = concat!(
     "If status is input_required, answer every entry in inputRequests in one agent_update call; repeating accepted answers is safe. ",
     "If status is authorization_required, show the user the authorization url or instructions and keep polling. ",
     "isError on a tool result means your call was rejected; a failed status means the task failed. ",
-    "agent_start is not idempotent and a lost response leaves no invocationId, so ask the user before starting again. ",
+    "Persist a unique idempotencyKey before agent_start; authenticated callers can retry identical arguments with that key after a lost response. Without a key, ask the user before starting again. ",
     "Work continues after your connection drops; agent_cancel stops it, then poll until any terminal status.",
 );
 
