@@ -6,7 +6,9 @@ use adam_definitions::BoxFuture;
 use futures::StreamExt;
 
 use crate::error::{ModelError, ModelResult};
-use crate::types::{FinishReason, GenerateResult, GeneratedPart, ModelRequest, ModelStreamPart};
+use crate::types::{
+    FinishReason, GenerateResult, GeneratedPart, ModelRequest, ModelStreamPart, ModelUsage,
+};
 
 /// A stream of model parts; the stream ends after the `Finish` part.
 pub type ModelStream = futures_core::stream::BoxStream<'static, ModelResult<ModelStreamPart>>;
@@ -22,6 +24,11 @@ pub trait LanguageModel: Send + Sync {
         false
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>>;
+    /// Returns usage only when this adapter validated an actual terminal provider receipt.
+    /// Synthetic finishes, missing usage and unknown transports must remain unverified.
+    fn verified_terminal_usage(&self, _part: &ModelStreamPart) -> Option<ModelUsage> {
+        None
+    }
     /// Whether this transport can count the complete input exactly and enforce a
     /// server-side ceiling on all output tokens (including hidden reasoning).
     fn supports_strict_token_budget(&self) -> bool {

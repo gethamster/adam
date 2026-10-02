@@ -359,6 +359,9 @@ fn unsupported_file() -> ModelError {
 }
 
 impl LanguageModel for OpenAiResponsesModel {
+    fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<ModelUsage> {
+        verified_terminal_usage(part)
+    }
     fn provider(&self) -> &str {
         PROVIDER
     }
@@ -500,6 +503,18 @@ where
         },
     );
     Box::pin(started.chain(parts))
+}
+
+/// This marker is authored by the parser, never copied from provider metadata.
+pub(crate) fn verified_terminal_usage(part: &ModelStreamPart) -> Option<ModelUsage> {
+    match part {
+        ModelStreamPart::Finish {
+            usage,
+            provider_metadata: Some(metadata),
+            ..
+        } if metadata.get("adam.verifiedTerminalUsage") == Some(&json!(true)) => Some(*usage),
+        _ => None,
+    }
 }
 
 fn parse_error(message: impl Into<String>) -> ModelError {
@@ -713,6 +728,16 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
         }
         "response.completed" | "response.incomplete" | "response.failed" => {
             let response = &value["response"];
+            let receipt = &response["usage"];
+            let verified = receipt["input_tokens"]
+                .as_u64()
+                .zip(receipt["output_tokens"].as_u64())
+                .is_some_and(|(input, output)| {
+                    let cached = &receipt["input_tokens_details"]["cached_tokens"];
+                    let reasoning = &receipt["output_tokens_details"]["reasoning_tokens"];
+                    (cached.is_null() || cached.as_u64().is_some_and(|n| n <= input))
+                        && (reasoning.is_null() || reasoning.as_u64().is_some_and(|n| n <= output))
+                });
             if let Some(usage) = response.get("usage").filter(|u| u.is_object()) {
                 let input = usage["input_tokens"].as_u64().unwrap_or(0);
                 let cached = usage["input_tokens_details"]["cached_tokens"]
@@ -751,7 +776,9 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             parts.push(ModelStreamPart::Finish {
                 finish_reason: state.finish_reason.unwrap_or(FinishReason::Unknown),
                 usage: state.usage,
-                provider_metadata: None,
+                provider_metadata: verified.then(|| {
+                    JsonObject::from_iter([("adam.verifiedTerminalUsage".into(), json!(true))])
+                }),
             });
         }
         "error" => {

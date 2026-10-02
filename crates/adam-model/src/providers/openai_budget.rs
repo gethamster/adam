@@ -241,4 +241,41 @@ mod tests {
                 .is_err()
         );
     }
+    #[tokio::test]
+    async fn unknown_or_malformed_terminal_usage_never_becomes_a_receipt() {
+        use futures::StreamExt;
+        let model = OpenAiResponsesModel::new("test", "fixture");
+        let codex = crate::model_auth::chatgpt::CodexModel::new("test").unwrap();
+        for data in [
+            vec![],
+            vec!["[DONE]".to_string()],
+            vec![json!({"type":"response.output_item.added","item":{"type":"function_call","id":"fc1","call_id":"call1","name":"lookup"}}).to_string()],
+            vec![json!({"type":"response.completed","response":{}}).to_string()],
+            vec![json!({"type":"response.completed","response":{"usage":{"input_tokens":8}}}).to_string()],
+            vec![json!({"type":"response.completed","response":{"usage":{"input_tokens":8,"output_tokens":-1}}}).to_string()],
+            vec![json!({"type":"response.completed","response":{"usage":{"input_tokens":8,"output_tokens":2,"input_tokens_details":{"cached_tokens":9}}}}).to_string()],
+        ] {
+            let events = futures::stream::iter(data.into_iter().map(|data| Ok(SseEvent{data,..Default::default()})));
+            let parts: Vec<_> = parse_responses_stream(events, None).collect().await;
+            for part in parts.into_iter().flatten() {
+                assert!(model.verified_terminal_usage(&part).is_none());
+                assert!(codex.verified_terminal_usage(&part).is_none());
+            }
+        }
+        for terminal in ["response.completed", "response.incomplete"] {
+            let event = SseEvent {data:json!({"type":terminal,"response":{"usage":{"input_tokens":8,"output_tokens":2,"input_tokens_details":{"cached_tokens":3}}}}).to_string(),..Default::default()};
+            let parts: Vec<_> = parse_responses_stream(futures::stream::iter([Ok(event)]), None)
+                .collect()
+                .await;
+            let receipts: Vec<_> = parts
+                .into_iter()
+                .flatten()
+                .filter_map(|p| model.verified_terminal_usage(&p))
+                .collect();
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(receipts[0].input_tokens, 5);
+            assert_eq!(receipts[0].cache_read_tokens, 3);
+            assert_eq!(receipts[0].output_tokens, 2);
+        }
+    }
 }
