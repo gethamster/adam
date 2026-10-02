@@ -63,6 +63,27 @@ pub trait LanguageModel: Send + Sync {
     }
 }
 
+/// This marker is authored by the parser, never copied from provider metadata.
+pub(crate) fn verified_terminal_usage(part: &ModelStreamPart) -> Option<ModelUsage> {
+    match part {
+        ModelStreamPart::Finish {
+            usage,
+            provider_metadata: Some(metadata),
+            ..
+        } if metadata.get("adam.verifiedTerminalUsage") == Some(&serde_json::json!(true)) => {
+            Some(*usage)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn terminal_usage_metadata() -> adam_protocol::JsonObject {
+    adam_protocol::JsonObject::from_iter([(
+        "adam.verifiedTerminalUsage".into(),
+        serde_json::json!(true),
+    )])
+}
+
 /// Gateway-style id `provider/model` for a model instance (`formatLanguageModelGatewayId`).
 pub fn format_gateway_id(provider: &str, model_id: &str) -> String {
     let provider = provider.split('.').next().unwrap_or(provider);

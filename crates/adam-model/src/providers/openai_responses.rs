@@ -360,7 +360,7 @@ fn unsupported_file() -> ModelError {
 
 impl LanguageModel for OpenAiResponsesModel {
     fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<ModelUsage> {
-        verified_terminal_usage(part)
+        crate::model::verified_terminal_usage(part)
     }
     fn provider(&self) -> &str {
         PROVIDER
@@ -503,18 +503,6 @@ where
         },
     );
     Box::pin(started.chain(parts))
-}
-
-/// This marker is authored by the parser, never copied from provider metadata.
-pub(crate) fn verified_terminal_usage(part: &ModelStreamPart) -> Option<ModelUsage> {
-    match part {
-        ModelStreamPart::Finish {
-            usage,
-            provider_metadata: Some(metadata),
-            ..
-        } if metadata.get("adam.verifiedTerminalUsage") == Some(&json!(true)) => Some(*usage),
-        _ => None,
-    }
 }
 
 fn parse_error(message: impl Into<String>) -> ModelError {
@@ -776,9 +764,7 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             parts.push(ModelStreamPart::Finish {
                 finish_reason: state.finish_reason.unwrap_or(FinishReason::Unknown),
                 usage: state.usage,
-                provider_metadata: verified.then(|| {
-                    JsonObject::from_iter([("adam.verifiedTerminalUsage".into(), json!(true))])
-                }),
+                provider_metadata: verified.then(crate::model::terminal_usage_metadata),
             });
         }
         "error" => {

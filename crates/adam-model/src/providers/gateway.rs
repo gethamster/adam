@@ -56,6 +56,12 @@ impl GatewayModel {
 }
 
 impl LanguageModel for GatewayModel {
+    fn verified_terminal_usage(
+        &self,
+        part: &crate::types::ModelStreamPart,
+    ) -> Option<crate::types::ModelUsage> {
+        self.inner.verified_terminal_usage(part)
+    }
     fn provider(&self) -> &str {
         "gateway"
     }

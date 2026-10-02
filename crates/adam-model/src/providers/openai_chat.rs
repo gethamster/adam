@@ -295,6 +295,9 @@ fn unsupported_file() -> ModelError {
 }
 
 impl LanguageModel for OpenAiChatModel {
+    fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<ModelUsage> {
+        crate::model::verified_terminal_usage(part)
+    }
     fn provider(&self) -> &str {
         &self.provider
     }
@@ -342,6 +345,9 @@ struct ChatState {
     tool_calls: BTreeMap<u64, PendingCall>,
     finish_reason: Option<FinishReason>,
     usage: Option<ModelUsage>,
+    usage_verified: bool,
+    usage_invalid: bool,
+    terminal_received: bool,
     metadata_sent: bool,
     finished: bool,
     provider: String,
@@ -445,7 +451,11 @@ fn finish_parts(state: &mut ChatState) -> Vec<ModelStreamPart> {
     parts.push(ModelStreamPart::Finish {
         finish_reason,
         usage: state.usage.unwrap_or_default(),
-        provider_metadata: None,
+        provider_metadata: (state.terminal_received
+            && state.finish_reason.is_some()
+            && state.usage_verified
+            && !state.usage_invalid)
+            .then(crate::model::terminal_usage_metadata),
     });
     parts
 }
@@ -456,6 +466,7 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         return Ok(vec![]);
     }
     if data == "[DONE]" {
+        state.terminal_received = true;
         state.finished = true;
         return Ok(finish_parts(state));
     }
@@ -476,7 +487,18 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
             timestamp: chunk["created"].as_u64().map(|created| created.to_string()),
         }));
     }
-    if let Some(usage) = chunk.get("usage").filter(|usage| usage.is_object()) {
+    if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
+        let valid = usage["prompt_tokens"]
+            .as_u64()
+            .zip(usage["completion_tokens"].as_u64())
+            .is_some_and(|(input, output)| {
+                let cached = &usage["prompt_tokens_details"]["cached_tokens"];
+                let reasoning = &usage["completion_tokens_details"]["reasoning_tokens"];
+                (cached.is_null() || cached.as_u64().is_some_and(|n| n <= input))
+                    && (reasoning.is_null() || reasoning.as_u64().is_some_and(|n| n <= output))
+            });
+        state.usage_invalid |= !valid;
+        state.usage_verified = valid;
         state.usage = Some(read_usage(usage));
     }
     let Some(choice) = chunk["choices"]

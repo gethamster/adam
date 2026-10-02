@@ -126,7 +126,7 @@ impl LanguageModel for CodexModel {
         &self,
         part: &crate::types::ModelStreamPart,
     ) -> Option<crate::types::ModelUsage> {
-        crate::providers::openai_responses::verified_terminal_usage(part)
+        crate::model::verified_terminal_usage(part)
     }
     fn provider(&self) -> &str {
         PROVIDER
