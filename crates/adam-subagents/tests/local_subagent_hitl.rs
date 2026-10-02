@@ -293,6 +293,7 @@ fn parent_context(session_id: &str) -> JsonObject {
     serde_json::json!({
         "eve.bundle": { "nodeId": adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID, "source": {"kind": "bundled"} },
         "eve.sessionId": session_id,
+        "eve.auth": null,
         "eve.continuationToken": PARENT_HOOK_TOKEN,
         "eve.mode": "conversation",
         "eve.channel": { "kind": "http" },
