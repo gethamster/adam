@@ -3,7 +3,7 @@ title: "Execution Model and Durability"
 description: "How an adam session runs. Durable conversations, turns that checkpoint at steps, and parked work that resumes later."
 ---
 
-An adam session is a durable conversation. It can run for days and survives process restarts and redeploys without any work on your part. You write the capabilities (tools, instructions, channels) and adam runs the loop.
+An adam session is a durable conversation. It can run for days and survives process restarts. Across changed deployments, retain a worker for the original build or explicitly admit reviewed compatible builds. You write the capabilities (tools, instructions, channels) and adam runs the loop.
 
 ## Sessions, turns, and steps
 
@@ -38,7 +38,17 @@ adam::agent! {
 
 Keep secrets and deployment-specific options (connection strings, credentials) in runtime environment variables, not in `agent.rs`.
 
-adam is designed to be self-hosted: a single static binary plus SQLite or Postgres, with no dependency on a specific hosting platform, and it drops eve's deployment-handoff machinery outright rather than reimplementing it: `adam-workflow`'s streams outlive the run that wrote them, so a session never has to move its event stream to a successor the way eve moves a session between Vercel deployments. A worker process owns a session for as long as it runs; on restart, durability comes from the selected `WorldStore` (`sqlite` or `postgres`), and the session simply resumes wherever a process picks its journal back up. With the `postgres` world backing several `adam-worker` processes, any worker can pick up a session whose lease has lapsed — but that is ordinary lease contention over a shared durable store, not a handoff protocol with its own configuration or events.
+adam is designed to be self-hosted: a single static binary plus SQLite or Postgres, with no dependency on a specific hosting platform. `adam-workflow`'s streams outlive the run that wrote them, so a session keeps its original event stream. A worker process owns a session through a native store lease. After that lease lapses, another worker admitted for the run's deployment can resume its journal.
+
+## Production deployment compatibility
+
+Production workers claim their own exact deployment by default. A deployment ID combines the compiled source graph hash and the executable's SHA-256 content digest. Moving or copying an identical immutable executable with the same compiled snapshot preserves its deployment ID. The change from earlier path/mtime fingerprints requires retaining an old worker or admitting the prior deployment explicitly once.
+
+When the native workflow and application contracts are compatible, set `ADAM_COMPATIBLE_DEPLOYMENTS_JSON='["build:previous-deployment-id"]'` on the replacement worker. This operator-owned array admits at most 32 distinct exact deployment IDs, each at most 128 ASCII identifier bytes. Invalid configuration fails startup. Workers rotate among their current deployment and the listed deployments through the same native lease checks, preserving the original run IDs, deployment IDs, inputs, and event history. Unlisted deployments remain with their original workers. Production authentication stays enabled; `--dev` is not a production migration mechanism.
+
+Review durable workflow operation order, step and hook identities, serialized state, tool behavior, channel adapters, and live authorization before admitting a prior deployment. Admission does not verify compatibility automatically. Bundled references resolve the new binary's constructors, so a compiled manifest alone cannot restore old Rust tool implementations. If compatibility is uncertain or fails, keep the original immutable binary and compiled snapshot running until its sessions finish.
+
+Package the executable with its `.adam/compile` snapshot and use `ADAM_FROZEN_ARTIFACTS=1` to serve that snapshot even when the binary's original authored tree still exists. Frozen startup requires a successful compile with matching manifest, module-map, and metadata digests, and resolves required module bindings against the binary's linked constructors. Missing, invalid, or mixed artifacts fail startup; it does not fall back to compiling changed live sources. Without this option, startup retains its normal behavior of compiling when the authored tree is present. Keep the packaged snapshot immutable and retain it with the executable for restarts.
 
 ## Agent loop and sandbox
 

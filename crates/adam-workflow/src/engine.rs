@@ -25,6 +25,9 @@ pub struct EngineConfig {
     pub deployment_id: String,
     /// Claim any run regardless of its deployment id (development, single-binary upgrades).
     pub claim_any_deployment: bool,
+    /// Exact older deployments whose workflow and application contracts the operator reviewed
+    /// as compatible with this binary. Production defaults to none; run identities are retained.
+    pub compatible_deployments: Vec<String>,
     pub lease_ms: i64,
     /// How often the worker looks for due runs when no notification arrives.
     pub poll_interval: Duration,
@@ -41,6 +44,7 @@ impl Default for EngineConfig {
         Self {
             deployment_id: "dev:0".into(),
             claim_any_deployment: false,
+            compatible_deployments: Vec::new(),
             lease_ms: 30_000,
             poll_interval: Duration::from_millis(250),
             park_after: Duration::from_secs(30),
