@@ -1,4 +1,5 @@
 [
+  "delivery.rejected",
   "action.input.appended",
   "approval.candidate",
   "approval.settled",

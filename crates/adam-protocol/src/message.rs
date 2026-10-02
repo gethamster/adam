@@ -680,10 +680,21 @@ pub struct SessionFailedData {
     pub session_id: String,
 }
 
+/// A delivery declined without failing the admitted turn or revealing its authority.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryRejectedData {
+    pub delivery_ids: Vec<String>,
+    pub reason: String,
+    pub turn_id: String,
+}
+
 /// Serializable event before eve stamps the durable stream envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum StreamEventBody {
+    #[serde(rename = "delivery.rejected")]
+    DeliveryRejected(DeliveryRejectedData),
     #[serde(rename = "action.input.appended")]
     ActionInputAppended(ActionInputAppendedData),
     #[serde(rename = "approval.candidate")]
@@ -755,7 +766,8 @@ pub enum StreamEventBody {
 }
 
 /// Every event type string, in declaration order.
-pub const STREAM_EVENT_TYPES: [&str; 34] = [
+pub const STREAM_EVENT_TYPES: [&str; 35] = [
+    "delivery.rejected",
     "action.input.appended",
     "approval.candidate",
     "approval.settled",
@@ -796,6 +808,7 @@ impl StreamEventBody {
     /// The `type` discriminator.
     pub fn event_type(&self) -> &'static str {
         match self {
+            StreamEventBody::DeliveryRejected(_) => "delivery.rejected",
             StreamEventBody::ActionInputAppended(_) => "action.input.appended",
             StreamEventBody::ApprovalCandidate(_) => "approval.candidate",
             StreamEventBody::ApprovalSettled(_) => "approval.settled",

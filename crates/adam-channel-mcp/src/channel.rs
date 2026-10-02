@@ -72,6 +72,30 @@ pub fn mcp_channel_with_ui(
     input: McpChannelInput,
     ui_resource: Option<crate::McpUiResource>,
 ) -> Result<Channel, crate::BoxError> {
+    mcp_channel_with_tools(input, ui_resource, Vec::new())
+}
+
+/// Publish owner-service capabilities beside the four durable invocation tools.
+/// Additional tools receive the same verified authentication context on every request.
+pub fn mcp_channel_with_tools(
+    input: McpChannelInput,
+    ui_resource: Option<crate::McpUiResource>,
+    additional_tools: Vec<crate::McpServerTool>,
+) -> Result<Channel, crate::BoxError> {
+    let mut names = std::collections::HashSet::new();
+    for tool in &additional_tools {
+        let name = tool.name();
+        if matches!(
+            name,
+            "agent_start" | "agent_get" | "agent_update" | "agent_cancel"
+        ) || !names.insert(name)
+        {
+            return Err(
+                "Additional MCP tool names must be unique and cannot shadow invocation tools."
+                    .into(),
+            );
+        }
+    }
     if input.auth.is_empty() {
         return Err("mcpChannel requires auth. Use none() for explicit public access.".into());
     }
@@ -104,6 +128,7 @@ pub fn mcp_channel_with_ui(
         let server_version = server_version.clone();
         let oauth = oauth.clone();
         let ui_resource = ui_resource.clone();
+        let additional_tools = additional_tools.clone();
         routes.push(method_route(
             path.clone(),
             move |request: ChannelRequest, args: RouteHandlerArgs| {
@@ -113,6 +138,7 @@ pub fn mcp_channel_with_ui(
                 let server_version = server_version.clone();
                 let oauth = oauth.clone();
                 let ui_resource = ui_resource.clone();
+                let additional_tools = additional_tools.clone();
                 async move {
                     Ok(authenticate_mcp_request(
                         request,
@@ -123,6 +149,7 @@ pub fn mcp_channel_with_ui(
                         agent_description.as_deref(),
                         &server_version,
                         ui_resource,
+                        additional_tools,
                     )
                     .await)
                 }
@@ -143,6 +170,7 @@ async fn authenticate_mcp_request(
     agent_description: Option<&str>,
     server_version: &str,
     ui_resource: Option<crate::McpUiResource>,
+    additional_tools: Vec<crate::McpServerTool>,
 ) -> ChannelResponse {
     if let Some(failure) = validate_mcp_http_request(&request) {
         return failure;
@@ -196,11 +224,13 @@ async fn authenticate_mcp_request(
         runs: runs.0.clone(),
     });
     let public_access = auth.authenticator == "none" && auth.principal_type == "anonymous";
+    let mut tools = invocation_server_tools(&execution, agent_description, public_access);
+    tools.extend(additional_tools);
     let server = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
         name: agent_name.to_string(),
         version: server_version.to_string(),
         instructions: Some(MCP_SERVER_INSTRUCTIONS.to_string()),
-        tools: invocation_server_tools(&execution, agent_description, public_access),
+        tools,
         authenticate: Arc::new(move |_request| {
             let auth = auth.clone();
             Box::pin(async move { adam_channel::http::Outcome::Value(Some(auth)) })

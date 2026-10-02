@@ -21,18 +21,24 @@ pub async fn request(
     let org = value("foundry_organization_id")?;
     let conversation = value("foundry_conversation_id")?;
     let actor = value("foundry_actor_id")?;
-    let token = adam_runs::service_auth::sign_tool_assertion(
+    let external_grant_id = match auth.attributes.get("foundry_external_grant_id") {
+        Some(AuthAttributeValue::One(value)) => Some(value.as_str()),
+        None => None,
+        _ => anyhow::bail!("Verified external grant scope is unavailable"),
+    };
+    let token = adam_runs::service_auth::sign_tool_assertion_with_grant(
         &std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?,
         &org,
         &conversation,
         &actor,
         session_id,
+        external_grant_id,
     )?;
     let base = url::Url::parse(&std::env::var("ADAM_FOUNDRY_TOOLS_URL")?)?;
     let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
     let private = base.scheme() == "http"
         && base.host_str().is_some_and(|h| {
-            matches!(h, "localhost" | "127.0.0.1" | "::1")
+            matches!(h, "localhost" | "127.0.0.1" | "[::1]")
                 || (local && h == "host.docker.internal")
                 || h.ends_with(".svc.cluster.local")
         });

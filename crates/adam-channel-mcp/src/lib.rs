@@ -7,11 +7,12 @@
 //! `/.well-known/oauth-protected-resource` metadata route (GET/HEAD/OPTIONS) plus
 //! `WWW-Authenticate` challenge augmentation on 401/403 responses.
 //!
-//! Every MCP tool call maps to one of four durable-invocation operations
+//! The default channel maps MCP tool calls to four durable-invocation operations
 //! (`agent_start`/`agent_get`/`agent_update`/`agent_cancel`, [`tools`]) backed by
 //! [`adam_channel::invocation::WorkflowAgentInvocationExecution`] (eve's
 //! `internal/invocation/*`), built per request from the route's session creator, `from`, and the
 //! host-installed [`adam_channel::route_context::RouteInvocationRuns`].
+//! [`mcp_channel_with_tools`] can add owner-service capabilities under the same verified auth.
 
 pub mod channel;
 pub mod http_security;

@@ -71,6 +71,12 @@ pub fn __adam_default() -> adam::Export {
             ] {
                 attributes.insert(key.into(), adam_protocol::AuthAttributeValue::One(value));
             }
+            if let Some(grant_id) = claims.external_grant_id {
+                attributes.insert(
+                    "foundry_external_grant_id".into(),
+                    adam_protocol::AuthAttributeValue::One(grant_id),
+                );
+            }
             return Ok(Some(SessionAuthContext {
                 attributes,
                 authenticator: "foundry-service".into(),

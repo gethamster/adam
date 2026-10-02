@@ -1,0 +1,46 @@
+//! Direct MCP capabilities reuse Foundry's existing workspace API and authorization.
+use crate::agent_access::{FoundryAccess, OPERATIONS};
+use adam::channels::mcp::{McpServerTool, define_mcp_tool};
+use serde_json::json;
+
+/// `client` is injected by owner-boundary tests; production resolves configuration per call.
+pub fn workflow_tool(client: Option<FoundryAccess>) -> McpServerTool {
+    let definition = serde_json::from_value(json!({
+        "name":"system_workflow",
+        "description":"Work directly with your authorized System project through Foundry. Discover shared threads and documents, edit with expectedSequence, and submit revision-bound commands. Mutations require a stable operationId; retry uncertain results with the identical arguments. Read current thread/document state before changing it. threads.command takes threadId, operationId, action, payload, expectedVersion; Foundry enforces allowed actions and current policy. Approval/release require an explicit user decision on the exact revision. No model invocation is needed for these operations.",
+        "inputSchema":{"type":"object","properties":{
+            "operation":{"type":"string","enum":OPERATIONS},
+            "arguments":{"type":"object","description":"projects.list, threads.list, documents.list: {}. threads.get: {threadId}. threads.create: {operationId,idea,threadKind?,parentThreadIds?}. threads.command: {threadId,operationId,action,payload,expectedVersion?}. documents.get and documents.checkpoints: {documentId}. documents.edit: {documentId,operationId,expectedSequence,find,replacement}. documents.checkpoint: {documentId,checkpointId} to read, or {documentId,operationId} to create. conversations.get: {conversationId}. conversations.create: {operationId,threadId?}. conversations.message: {conversationId,operationId,text}. Use authoritative IDs and current versions from prior results. threads.command actions and their payloads follow the Foundry workspace contract; build and release return durable command receipts."}
+        },"required":["operation","arguments"],"additionalProperties":false},
+        "annotations":{"title":"System workspace","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}
+    })).expect("static System workflow tool schema");
+    define_mcp_tool(definition, move |arguments, context| {
+        let configured = client.clone();
+        async move {
+            let client = match configured {
+                Some(client) => client,
+                None => FoundryAccess::configured()?,
+            };
+            let auth = context
+                .auth
+                .as_ref()
+                .ok_or("Verified agent authorization required")?;
+            let operation = arguments
+                .get("operation")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("Missing operation")?;
+            let input = arguments
+                .get("arguments")
+                .cloned()
+                .ok_or("Missing arguments")?;
+            let (status, body) = client.operation(auth, operation, input).await?;
+            // Keep the owner's exact JSON and IDs. HTTP status adds an unambiguous retry class
+            // without changing the typed domain payload; rejection is never a successful tool.
+            Ok(serde_json::from_value(json!({
+                "content":[{"type":"text","text":serde_json::to_string(&body)?}],
+                "structuredContent":{"httpStatus":status,"data":body},
+                "isError":!(200..300).contains(&status)
+            }))?)
+        }
+    })
+}

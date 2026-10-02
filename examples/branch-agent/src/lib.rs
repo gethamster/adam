@@ -4,3 +4,6 @@ pub mod browser;
 
 pub mod foundry_tools;
 pub mod web;
+
+pub mod agent_access;
+pub mod agent_workflow;

@@ -13,6 +13,7 @@ adam-web.workspace = true
 adam-runs.workspace = true
 reqwest.workspace = true
 url.workspace = true
+uuid = "1"
 adam-protocol.workspace = true
 anyhow = "1"
 schemars.workspace = true

@@ -3418,7 +3418,6 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
- "adam-channel",
  "adam-compiler",
  "adam-context",
  "adam-harness",
@@ -3435,6 +3434,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]

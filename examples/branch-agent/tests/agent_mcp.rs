@@ -1,0 +1,248 @@
+//! Exercise authenticated MCP dispatch against a real HTTP owner stub, without a model.
+use adam::channel::http::{ChannelRequest, Outcome};
+use adam::channels::mcp::{
+    MCP_PROTOCOL_VERSION, McpStreamableHttpServerOptions, create_mcp_streamable_http_server,
+};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    routing::post,
+};
+use branch_agent::{agent_access::FoundryAccess, agent_workflow::workflow_tool};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+const ACTOR: &str = "10000000-0000-4000-8000-000000000001";
+const GRANT: &str = "10000000-0000-4000-8000-000000000002";
+const ORG: &str = "10000000-0000-4000-8000-000000000003";
+const PROJECT: &str = "10000000-0000-4000-8000-000000000004";
+const TOKEN: &str = "test-external-token-opaque-do-not-persist";
+type Seen = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
+
+async fn owner() -> (FoundryAccess, Seen, tokio::task::JoinHandle<()>) {
+    let seen: Seen = Arc::default();
+    let router = Router::new()
+        .route("/internal/agent-access/authenticate", post(|State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<Value>| async move {
+            seen.lock().unwrap().push((headers, body.clone()));
+            if body["token"] != TOKEN { return (StatusCode::UNAUTHORIZED, Json(json!({"error":"revoked"}))); }
+            (StatusCode::OK, Json(json!({"id":GRANT,"actor_id":ACTOR,"org_id":ORG,"project_id":PROJECT,"client_id":"claude"})))
+        }))
+        .route("/internal/agent-access/operations", post(|State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<Value>| async move {
+            seen.lock().unwrap().push((headers, body.clone()));
+            let status = body["arguments"]["testStatus"].as_u64().unwrap_or(200) as u16;
+            if status != 200 { return (StatusCode::from_u16(status).unwrap(), Json(json!({"error":"owner-rejected","code":"stale_revision"}))); }
+            (StatusCode::OK, Json(json!({"threadId":"thread-actual","runId":"run-actual","version":7,"grant":body["grant_id"]})))
+        })).with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (
+        FoundryAccess::new(&format!("http://{address}"), &"s".repeat(32), false).unwrap(),
+        seen,
+        task,
+    )
+}
+
+fn request(method: &str, mut params: Value) -> ChannelRequest {
+    params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":MCP_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientInfo":{"name":"direct-test","version":"1"},
+        "io.modelcontextprotocol/clientCapabilities":{}});
+    ChannelRequest::new(
+        http::Method::POST,
+        url::Url::parse("https://adam.example/eve/v1/mcp").unwrap(),
+    )
+    .with_header("authorization", &format!("Bearer {TOKEN}"))
+    .with_header("accept", "application/json, text/event-stream")
+    .with_header("mcp-protocol-version", MCP_PROTOCOL_VERSION)
+    .with_json_body(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+}
+
+#[tokio::test]
+async fn owner_identity_is_live_and_tokens_do_not_enter_session_context() {
+    let (owner, seen, task) = owner().await;
+    let req = request("tools/list", json!({}));
+    let auth = owner.authenticate(&req).await.unwrap().unwrap();
+    assert_eq!(auth.principal_id, ACTOR);
+    assert_eq!(auth.authenticator, "external-agent");
+    let serialized = serde_json::to_value(&auth).unwrap();
+    assert_eq!(serialized["attributes"]["browser_tenant_id"], ORG);
+    assert_eq!(serialized["attributes"]["browser_project_id"], PROJECT);
+    assert!(!serialized.to_string().contains(TOKEN));
+    assert!(
+        owner
+            .authenticate(&req.with_header("authorization", "Bearer revoked-long-test-token"))
+            .await
+            .is_err()
+    );
+    let captured = seen.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert!(
+        captured
+            .iter()
+            .all(|(headers, _)| headers["authorization"] == format!("Bearer {}", "s".repeat(32)))
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn dispatcher_lists_and_calls_owner_without_invoking_model_preserving_errors_and_ids() {
+    let (owner, seen, task) = owner().await;
+    let auth_owner = owner.clone();
+    let server = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
+        name: "System".into(),
+        version: "test".into(),
+        instructions: None,
+        tools: vec![workflow_tool(Some(owner))],
+        authenticate: Arc::new(move |request| {
+            let owner = auth_owner.clone();
+            let request = request.clone();
+            Box::pin(async move {
+                match owner.authenticate(&request).await {
+                    Ok(auth) => Outcome::Value(auth),
+                    Err(_) => Outcome::Response(adam::channel::http::ChannelResponse::json(
+                        StatusCode::UNAUTHORIZED,
+                        &json!({"error":"denied"}),
+                    )),
+                }
+            })
+        }),
+    })
+    .unwrap();
+    let listed = server.handle(request("tools/list", json!({}))).await;
+    let listed: Value = serde_json::from_slice(&listed.collect_body().await.unwrap()).unwrap();
+    assert_eq!(listed["result"]["tools"][0]["name"], "system_workflow");
+    for status in [200, 400, 401, 403, 404, 409, 503] {
+        let response = server.handle(request("tools/call", json!({"name":"system_workflow","arguments":{"operation":"threads.command","arguments":{"threadId":"thread-actual","operationId":"stable-operation","action":"build","payload":{},"testStatus":status}}}))).await;
+        let value: Value = serde_json::from_slice(&response.collect_body().await.unwrap()).unwrap();
+        let result = &value["result"];
+        assert_eq!(result["isError"], status != 200, "{value}");
+        assert_eq!(result["structuredContent"]["httpStatus"], status);
+        if status == 200 {
+            assert_eq!(result["structuredContent"]["data"]["runId"], "run-actual");
+        }
+        if status == 409 {
+            assert_eq!(
+                result["structuredContent"]["data"]["code"],
+                "stale_revision"
+            );
+        }
+        if status == 503 {
+            assert!(
+                result["structuredContent"]["data"]["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("original operationId")
+            );
+        }
+    }
+    let invalid = server.handle(request("tools/call", json!({"name":"system_workflow","arguments":{"operation":"admin.erase","arguments":{}}}))).await;
+    let invalid: Value = serde_json::from_slice(&invalid.collect_body().await.unwrap()).unwrap();
+    assert!(
+        invalid["result"]["isError"].as_bool().unwrap_or(false) || invalid["error"].is_object()
+    );
+    let captured = seen.lock().unwrap();
+    let ops: Vec<_> = captured
+        .iter()
+        .filter(|(_, body)| body.get("operation").is_some())
+        .collect();
+    assert_eq!(ops.len(), 7);
+    for (headers, body) in ops {
+        assert_eq!(body["grant_id"], GRANT);
+        assert_eq!(body["arguments"]["operationId"], "stable-operation");
+        assert!(!body.to_string().contains(TOKEN));
+        assert_eq!(
+            headers["authorization"],
+            format!("Bearer {}", "s".repeat(32))
+        );
+    }
+    task.abort();
+}
+
+#[test]
+fn transport_rejects_unsafe_origins_and_secrets() {
+    for origin in [
+        "http://evil.example",
+        "https://user:pass@example.com",
+        "https://example.com/path",
+        "https://example.com/?token=x",
+    ] {
+        assert!(FoundryAccess::new(origin, &"s".repeat(32), false).is_err());
+    }
+    assert!(FoundryAccess::new("https://foundry.example", "short", false).is_err());
+    assert!(FoundryAccess::new("http://host.docker.internal", &"s".repeat(32), false).is_err());
+    assert!(FoundryAccess::new("http://host.docker.internal", &"s".repeat(32), true).is_ok());
+}
+
+#[test]
+fn metadata_uses_the_foundry_authorization_scope_and_explicit_adam_resource() {
+    use adam::channels::auth::{AuthFn, read_oauth_resource_options};
+    let auth = branch_agent::agent_access::with_resource_metadata(
+        AuthFn::new(|_| async { Ok(None) }),
+        "https://adam.example/eve/v1/mcp",
+        "https://foundry.example",
+    )
+    .unwrap();
+    let policy = [auth];
+    let metadata = read_oauth_resource_options(&policy).unwrap();
+    assert_eq!(metadata.scopes.as_ref().unwrap(), &["system:access"]);
+    assert_eq!(
+        metadata.resource.as_deref(),
+        Some("https://adam.example/eve/v1/mcp")
+    );
+    assert_eq!(metadata.authorization_servers, ["https://foundry.example"]);
+    assert!(
+        branch_agent::agent_access::with_resource_metadata(
+            AuthFn::new(|_| async { Ok(None) }),
+            "http://public.example/eve/v1/mcp",
+            "https://foundry.example"
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn nested_workflow_preserves_signed_grant_and_rejects_missing_delegation() {
+    use adam_protocol::AuthAttributeValue;
+    let (owner, seen, task) = owner().await;
+    let authenticated = owner
+        .authenticate(&request("tools/list", json!({})))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut nested = authenticated.clone();
+    nested.authenticator = "foundry-service".into();
+    nested.principal_type = "service".into();
+    nested.attributes.remove("agent_connection_id");
+    assert!(
+        owner
+            .operation(&nested, "projects.list", json!({}))
+            .await
+            .is_err()
+    );
+    nested.attributes.insert(
+        "foundry_external_grant_id".into(),
+        AuthAttributeValue::One(GRANT.into()),
+    );
+    assert_eq!(
+        owner
+            .operation(&nested, "projects.list", json!({}))
+            .await
+            .unwrap()
+            .0,
+        200
+    );
+    assert_eq!(seen.lock().unwrap().last().unwrap().1["grant_id"], GRANT);
+    nested.attributes.insert(
+        "foundry_external_grant_id".into(),
+        AuthAttributeValue::One("invalid/grant".into()),
+    );
+    assert!(
+        owner
+            .operation(&nested, "projects.list", json!({}))
+            .await
+            .is_err()
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    task.abort();
+}

@@ -2439,3 +2439,300 @@ async fn keeps_one_task_stream_open_while_hiding_a_scheduled_fallback_from_deliv
         json!({ "report": "Final report" })
     );
 }
+
+fn external_turn_identity(actor: &str, grant: Option<&str>) -> SessionAuthContext {
+    let mut attributes = json!({"browser_tenant_id":"org","browser_project_id":"narrow-project","foundry_actor_id":actor});
+    if let Some(grant) = grant {
+        attributes["foundry_external_grant_id"] = json!(grant);
+    }
+    serde_json::from_value(json!({"attributes":attributes,"authenticator":"foundry-service","principalId":"foundry:org:conversation","principalType":"service"})).unwrap()
+}
+
+/// External authority is a durable turn boundary, not a mutable latest-sender identity.
+#[tokio::test]
+async fn external_grant_authority_survives_steering_checkpoint_and_resume() {
+    let external = external_turn_identity("person", Some("grant-one"));
+    let human = external_turn_identity("person", None);
+    let reconnected = external_turn_identity("person", Some("grant-two"));
+    let mut context = serialized_context(RunMode::Conversation).await;
+    context.insert("eve.auth".into(), serde_json::to_value(&external).unwrap());
+    let active =
+        set_harness_emission_state(&stub_session(), &emission(0, true, 1, "external-turn"));
+    let mut state = durable_state(&active);
+    for incoming in [human.clone(), reconnected, human.clone()] {
+        let expected = external.clone();
+        let mut step = Step::new(
+            context,
+            state,
+            script(move |session, _| {
+                assert_eq!(
+                    live(|ctx| ctx.get(&AUTH_KEY).cloned().flatten()),
+                    Some(expected.clone())
+                );
+                Ok(StepResult::new(StepNext::Park, session))
+            }),
+        );
+        step.input = Some(deliver(
+            json!({"auth":incoming,"payloads":[{"message":"continue the current work"}]}),
+        ));
+        let result = turn_step(step).await.expect("external step");
+        assert_eq!(
+            result.fields.serialized_context["eve.auth"],
+            serde_json::to_value(&external).unwrap()
+        );
+        context = result.fields.serialized_context;
+        state = result.fields.session_state;
+    }
+    // A completed turn releases the restriction: a new human turn has its own authority.
+    let expected = human.clone();
+    let mut next = Step::new(
+        context,
+        durable_state(&stub_session()),
+        script(move |session, _| {
+            assert_eq!(
+                live(|ctx| ctx.get(&AUTH_KEY).cloned().flatten()),
+                Some(expected.clone())
+            );
+            Ok(StepResult::new(StepNext::Park, session))
+        }),
+    );
+    next.input = Some(deliver(
+        json!({"auth":human,"payloads":[{"message":"start separate human work"}]}),
+    ));
+    turn_step(next).await.expect("separate human turn");
+}
+
+#[tokio::test]
+async fn external_steering_narrows_a_human_turn_and_stays_narrowed() {
+    let external = external_turn_identity("person", Some("grant-one"));
+    let human = external_turn_identity("person", None);
+    let mut context = serialized_context(RunMode::Conversation).await;
+    context.insert("eve.auth".into(), serde_json::to_value(&human).unwrap());
+    let active = set_harness_emission_state(&stub_session(), &emission(0, true, 1, "human-turn"));
+    let mut state = durable_state(&active);
+    for incoming in [external.clone(), human] {
+        let expected = external.clone();
+        let mut step = Step::new(
+            context,
+            state,
+            script(move |session, _| {
+                assert_eq!(
+                    live(|ctx| ctx.get(&AUTH_KEY).cloned().flatten()),
+                    Some(expected.clone())
+                );
+                Ok(StepResult::new(StepNext::Park, session))
+            }),
+        );
+        step.input = Some(deliver(
+            json!({"auth":incoming,"payloads":[{"message":"continue"}]}),
+        ));
+        let result = turn_step(step).await.expect("narrowed turn");
+        context = result.fields.serialized_context;
+        state = result.fields.session_state;
+    }
+}
+
+#[tokio::test]
+async fn external_turn_discards_foreign_steering_and_preserves_admitted_turn() {
+    let external = external_turn_identity("actor-a", Some("grant-a"));
+    let mut foreign_scope = external.clone();
+    foreign_scope.attributes.insert(
+        "browser_project_id".into(),
+        adam_protocol::AuthAttributeValue::One("foreign-project".into()),
+    );
+    for incoming in [
+        Some(external_turn_identity("actor-b", None)),
+        Some(external_turn_identity("actor-b", Some("grant-b"))),
+        Some(foreign_scope),
+        None,
+    ] {
+        let mut context = serialized_context(RunMode::Conversation).await;
+        context.insert("eve.auth".into(), serde_json::to_value(&external).unwrap());
+        let active =
+            set_harness_emission_state(&stub_session(), &emission(0, true, 1, "external-turn"));
+        let called = Arc::new(AtomicUsize::new(0));
+        let counter = called.clone();
+        let expected = external.clone();
+        let mut step = Step::new(
+            context,
+            durable_state(&active),
+            script(move |session, input| {
+                assert!(input.is_none(), "foreign payload never reaches the model");
+                assert_eq!(
+                    live(|ctx| ctx.get(&AUTH_KEY).cloned().flatten()),
+                    Some(expected.clone())
+                );
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(StepResult::new(StepNext::Park, session))
+            }),
+        );
+        step.input = Some(deliver(
+            json!({"auth":incoming,"payloads":[{"message":"do privileged work for actor-b"}],
+                "deliveryMetadata":[{"channelKind":"test","channelName":"test","deliveryId":"actor-b:operation","payloadIndex":0}]}),
+        ));
+        let (result, events) = turn_step_with_events(step).await;
+        let result = result.expect("rejection is nonterminal");
+        let rejection = events
+            .iter()
+            .find(|event| event["type"] == "delivery.rejected")
+            .expect("durable rejection receipt");
+        assert_eq!(
+            rejection["data"],
+            json!({"deliveryIds":["actor-b:operation"],"reason":"actor_scope_conflict","turnId":"external-turn"})
+        );
+        assert!(!events.iter().any(|event| event["type"] == "session.failed"));
+        assert_eq!(
+            result.fields.serialized_context["eve.auth"],
+            serde_json::to_value(&external).unwrap()
+        );
+        assert_eq!(called.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn admitted_external_turn_completes_through_owner_loop_after_foreign_steering() {
+    let external = external_turn_identity("actor-a", Some("grant-a"));
+    let mut context = serialized_context(RunMode::Conversation).await;
+    context.insert("eve.auth".into(), serde_json::to_value(&external).unwrap());
+    let active =
+        set_harness_emission_state(&stub_session(), &emission(0, true, 1, "external-turn"));
+    let state = durable_state(&active);
+    let payload = deliver(
+        json!({"auth": external_turn_identity("actor-b", Some("grant-b")),
+        "payloads": [{"message": "unauthorized privileged instructions"}]}),
+    );
+    let (_, outcome) = support::run_ctx("external-admission-owner-loop", move |ctx| {
+        let context = context.clone();
+        let state = state.clone();
+        let payload = payload.clone();
+        let expected = external.clone();
+        async move {
+            let inbox = adam_session::session_inbox::SessionInbox::new(ctx.clone(), "session-1");
+            inbox
+                .claim_session_hook("external-admission-token")
+                .await
+                .unwrap();
+            let mut deps = TurnStepDependencies::new(ctx.writable(None));
+            let admitted = expected.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counter = calls.clone();
+            deps.harness_step = Some(script(move |session, input| {
+                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    assert!(input.is_none());
+                } else {
+                    assert!(
+                        input.is_some(),
+                        "subsequent authorized turn receives its input"
+                    );
+                }
+                assert!(
+                    !serde_json::to_string(&session.history)
+                        .unwrap()
+                        .contains("unauthorized privileged")
+                );
+                assert_eq!(
+                    live(|ctx| ctx.get(&AUTH_KEY).cloned().flatten()),
+                    Some(expected.clone())
+                );
+                Ok(StepResult::new(
+                    StepNext::Done(StepDone::output("admitted work completed")),
+                    session,
+                ))
+            }));
+            let execution = adam_session::session::turn::SessionExecution {
+                capabilities: None,
+                ctx: ctx.clone(),
+                inbox: inbox.clone(),
+                mode: RunMode::Conversation,
+                session_id: "session-1".into(),
+                children: Arc::new(
+                    adam_session::child_session_runtime::RootOnlyChildSessionRuntime,
+                ),
+                deps,
+            };
+            let mut cursor = adam_session::session::state_cursor::SessionStateCursor::new(
+                inbox.clone(),
+                ctx.writable(None),
+                context,
+                state,
+            );
+            let mut queue = adam_session::session::input_queue::SessionInputQueue::new();
+            let result = inbox
+                .with_pump(execution.run_turn(&mut cursor, &mut queue, Some(payload)))
+                .await
+                .unwrap();
+            assert!(matches!(
+                result,
+                adam_session::session::turn_step_types::TurnOutcome::Done { .. }
+            ));
+            assert_eq!(
+                cursor.serialized_context()["eve.auth"]["attributes"]["foundry_actor_id"],
+                json!("actor-a")
+            );
+            let follow_up = deliver(
+                json!({"auth": admitted, "payloads": [{"message": "legitimate follow-up"}]}),
+            );
+            let follow_up = inbox
+                .with_pump(execution.run_turn(&mut cursor, &mut queue, Some(follow_up)))
+                .await
+                .unwrap();
+            assert!(matches!(
+                follow_up,
+                adam_session::session::turn_step_types::TurnOutcome::Done { .. }
+            ));
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            Ok(JsonValue::Null)
+        }
+    })
+    .await;
+    outcome.expect("unauthorized steering does not fail the owner loop");
+}
+
+#[tokio::test]
+async fn rejected_external_steering_preserves_trusted_runtime_action_results() {
+    let external = external_turn_identity("actor-a", Some("grant-a"));
+    let mut context = serialized_context(RunMode::Conversation).await;
+    context.insert("eve.auth".into(), serde_json::to_value(&external).unwrap());
+    let active =
+        set_harness_emission_state(&stub_session(), &emission(0, true, 1, "external-turn"));
+    let trusted =
+        adam_protocol::RuntimeActionResult::LoadSkillResult(adam_protocol::LoadSkillActionResult {
+            call_id: "admitted-action".into(),
+            is_error: None,
+            output: json!("trusted output"),
+            name: None,
+        });
+    let expected = trusted.clone();
+    let mut step = Step::new(
+        context,
+        durable_state(&active),
+        script(move |session, input| {
+            let input = input.expect("trusted runtime result remains model input");
+            assert_eq!(input.runtime_action_results, Some(vec![expected.clone()]));
+            assert!(
+                !serde_json::to_string(&input)
+                    .unwrap()
+                    .contains("foreign privileged text")
+            );
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("completed")),
+                session,
+            ))
+        }),
+    );
+    let mut payload = deliver(
+        json!({"auth": external_turn_identity("actor-b", Some("grant-b")),
+        "payloads": [{"message": "foreign privileged text"}]}),
+    );
+    payload.runtime_results = Some(
+        adam_session::session::turn_step_types::RuntimeActionResultStepInput {
+            accepted_at_ms_by_call_id: None,
+            results: vec![trusted],
+        },
+    );
+    step.input = Some(payload);
+    let result = turn_step(step)
+        .await
+        .expect("legitimate action output survives rejection");
+    assert_eq!(done_output(&result), Some(json!("completed")));
+}

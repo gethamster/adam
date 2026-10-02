@@ -87,8 +87,8 @@ fn protocol_event_union_matches_inventory() {
 
     assert_eq!(
         adam_protocol::STREAM_EVENT_TYPES.len(),
-        34,
-        "the protocol event union (`StreamEventBody`) is documented as having exactly 34 \
+        35,
+        "the protocol event union (`StreamEventBody`) is documented as having exactly 35 \
          variants (plan decision 14); update this test deliberately if that count changes"
     );
     assert_eq!(
