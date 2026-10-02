@@ -115,7 +115,7 @@ impl AdapterClientSession for FakeClientSession {
         self.resets.fetch_add(1, Ordering::SeqCst);
         let fail = self
             .failing_resets
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
                 remaining.checked_sub(1)
             })
             .is_ok();
