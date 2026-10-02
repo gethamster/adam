@@ -22,6 +22,31 @@ pub trait LanguageModel: Send + Sync {
         false
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>>;
+    /// Whether this transport can count the complete input exactly and enforce a
+    /// server-side ceiling on all output tokens (including hidden reasoning).
+    fn supports_strict_token_budget(&self) -> bool {
+        false
+    }
+    fn count_input_tokens(&self, _request: ModelRequest) -> BoxFuture<'_, ModelResult<u64>> {
+        Box::pin(async {
+            Err(ModelError::config(
+                "Exact input token counting is unsupported",
+            ))
+        })
+    }
+    /// A separate entry point deliberately fails closed for transports which
+    /// cannot honor a ceiling. Ordinary provider options cannot override it.
+    fn stream_with_output_token_ceiling(
+        &self,
+        _request: ModelRequest,
+        _ceiling: u64,
+    ) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        Box::pin(async {
+            Err(ModelError::config(
+                "Strict output token ceilings are unsupported",
+            ))
+        })
+    }
     /// Runs the stream to completion and collects the parts.
     fn generate(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<GenerateResult>> {
         Box::pin(async move {

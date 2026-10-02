@@ -25,6 +25,8 @@ use crate::types::{
 };
 
 const PROVIDER: &str = "openai.responses";
+#[path = "openai_budget.rs"]
+mod budget;
 
 /// A direct OpenAI model on the Responses API.
 #[derive(Clone)]
@@ -363,29 +365,50 @@ impl LanguageModel for OpenAiResponsesModel {
     fn model_id(&self) -> &str {
         &self.model_id
     }
+    fn supports_strict_token_budget(&self) -> bool {
+        self.base_url == "https://api.openai.com/v1"
+    }
+    fn count_input_tokens(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<u64>> {
+        Box::pin(budget::count(self, request))
+    }
+    fn stream_with_output_token_ceiling(
+        &self,
+        request: ModelRequest,
+        ceiling: u64,
+    ) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        Box::pin(async move {
+            let body = budget::strict_body(self, &request, ceiling)?;
+            self.send_body(request, body).await
+        })
+    }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
-            if request.is_aborted() {
-                return Err(ModelError::Aborted);
-            }
             let body = self.build_body(&request)?;
-            let response =
-                send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
-                    let mut builder = apply_bearer(
-                        http::client().post(format!("{}/responses", self.base_url)),
-                        credential,
-                    )
-                    .header("accept", "text/event-stream")
-                    .json(&body);
-                    for (name, value) in self.headers.iter().chain(request.headers.iter()) {
-                        builder = builder.header(name, value);
-                    }
-                    builder
-                })
-                .await?;
-            let events = sse_events(http::body_stream(PROVIDER, response));
-            Ok(parse_responses_stream(events, request.abort.clone()))
+            self.send_body(request, body).await
         })
+    }
+}
+impl OpenAiResponsesModel {
+    async fn send_body(&self, request: ModelRequest, body: JsonObject) -> ModelResult<ModelStream> {
+        if request.is_aborted() {
+            return Err(ModelError::Aborted);
+        }
+        let response =
+            send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
+                let mut builder = apply_bearer(
+                    http::client().post(format!("{}/responses", self.base_url)),
+                    credential,
+                )
+                .header("accept", "text/event-stream")
+                .json(&body);
+                for (name, value) in self.headers.iter().chain(request.headers.iter()) {
+                    builder = builder.header(name, value);
+                }
+                builder
+            })
+            .await?;
+        let events = sse_events(http::body_stream(PROVIDER, response));
+        Ok(parse_responses_stream(events, request.abort.clone()))
     }
 }
 
