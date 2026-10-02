@@ -787,3 +787,97 @@ async fn answers_authenticated_delete_as_a_stateless_method_not_allowed() {
         })
     );
 }
+
+#[tokio::test]
+async fn ui_resources_are_opt_in_and_read_only_by_exact_uri() {
+    let plain = server().handle;
+    let resource =
+        crate::McpUiResource::new("ui://system/work.html", "System work", "<html></html>").unwrap();
+    let enabled = server().handle.with_ui_resource(resource);
+    let call = |method: &str, params: JsonValue| {
+        modern_request(
+            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}),
+            &[],
+        )
+    };
+    let disabled = json_rpc_response(
+        &plain
+            .handle_buffered(call("resources/list", json!({})))
+            .await,
+    );
+    assert_eq!(disabled["error"]["code"], -32601);
+    let discovery = json_rpc_response(
+        &enabled
+            .handle_buffered(call("server/discover", json!({})))
+            .await,
+    );
+    assert_eq!(
+        discovery["result"]["capabilities"]["resources"]["listChanged"],
+        false
+    );
+    let listed = json_rpc_response(
+        &enabled
+            .handle_buffered(call("resources/list", json!({})))
+            .await,
+    );
+    assert_eq!(
+        listed["result"]["resources"][0]["uri"],
+        "ui://system/work.html"
+    );
+    let read = json_rpc_response(
+        &enabled
+            .handle_buffered(call(
+                "resources/read",
+                json!({"uri":"ui://system/work.html"}),
+            ))
+            .await,
+    );
+    assert_eq!(read["result"]["contents"][0]["text"], "<html></html>");
+    assert_eq!(
+        read["result"]["contents"][0]["mimeType"],
+        "text/html;profile=mcp-app"
+    );
+    for uri in [
+        "ui://system/other.html",
+        "file:///etc/passwd",
+        "https://example.com",
+    ] {
+        let failed = json_rpc_response(
+            &enabled
+                .handle_buffered(call("resources/read", json!({"uri":uri})))
+                .await,
+        );
+        assert_eq!(failed["error"]["code"], -32002);
+    }
+    let tools = json_rpc_response(&enabled.handle_buffered(call("tools/list", json!({}))).await);
+    assert_eq!(
+        tools["result"]["tools"][0]["_meta"]["ui"]["resourceUri"],
+        "ui://system/work.html"
+    );
+    assert_eq!(
+        tools["result"]["tools"][0]["_meta"]["openai/outputTemplate"],
+        "ui://system/work.html"
+    );
+}
+
+#[tokio::test]
+async fn ui_resources_require_the_same_authentication_as_tools() {
+    let resource =
+        crate::McpUiResource::new("ui://system/work.html", "System work", "<html></html>").unwrap();
+    let server = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
+        name: "System".into(),
+        version: "1".into(),
+        instructions: None,
+        tools: vec![],
+        authenticate: Arc::new(|_| {
+            Box::pin(async { Outcome::Response(ChannelResponse::new(StatusCode::UNAUTHORIZED)) })
+        }),
+    })
+    .unwrap()
+    .with_ui_resource(resource);
+    for method in ["resources/list", "resources/read", "tools/list"] {
+        let response = server.handle_buffered(modern_request(json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"uri":"ui://system/work.html"}}), &[])).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+        assert!(response.body_bytes().is_empty());
+    }
+}

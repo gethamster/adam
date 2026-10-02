@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System work</title>
+<style>
+:root { color-scheme: light dark; font-family: var(--font-sans, system-ui, sans-serif); color: var(--color-text-primary, CanvasText); background: var(--color-background-primary, Canvas); }
+body { margin: 0; padding: 20px; line-height: 1.5; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+h1 { font-size: 18px; margin: 0; } h2 { font-size: 15px; margin: 20px 0 8px; }
+button { font: inherit; background: transparent; color: inherit; border: 1px solid GrayText; border-radius: 6px; padding: 7px 12px; }
+button:disabled { opacity: .5; } a { color: LinkText; } [hidden] { display: none; }
+pre, p, dd, a { overflow-wrap: anywhere; white-space: pre-wrap; } pre { font: inherit; margin: 0; }
+dt { font-weight: 600; } dd { margin: 0 0 10px; } dl { margin: 10px 0; }
+#identity { color: GrayText; font-size: 12px; } #error { color: var(--color-text-danger, #b43d32); }
+</style>
+</head>
+<body>
+<header><h1 id="status">Connecting to System</h1><button id="refresh" disabled>Refresh</button></header>
+<p id="identity" hidden></p><p id="error" role="alert" hidden></p>
+<section id="requests" hidden><h2>Needs your response</h2><div id="requests-content"></div></section>
+<section id="result" hidden><h2>Work</h2><div id="result-content"></div></section>
+<script>
+'use strict';
+// MCP Apps 2026-01-26: the host proxies tools; this view never receives credentials.
+const statusNode = document.getElementById('status');
+const refresh = document.getElementById('refresh');
+const pending = new Map();
+let nextId = 1, initialized = false, canCallTools = false, invocationId = null, nextRefresh = 0;
+function send(message) { window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*'); }
+function request(method, params) {
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('System did not respond. Try again.')); }, 30000);
+    pending.set(id, { resolve, reject, timer }); send({ id, method, params });
+  });
+}
+function error(message) {
+  const node = document.getElementById('error'); node.textContent = message || ''; node.hidden = !message;
+}
+function safeUrl(value) {
+  try {
+    const url = new URL(value);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    return !url.username && !url.password && (url.protocol === 'https:' || (url.protocol === 'http:' && local)) ? url.href : null;
+  } catch { return null; }
+}
+function display(value, depth = 0, path = []) {
+  const node = document.createElement('div');
+  if (value === null || value === undefined) return node;
+  if (typeof value === 'object' && depth < 8) {
+    const list = document.createElement('dl');
+    for (const [key, item] of Object.entries(value).slice(0, 100)) {
+      if (['payload_b64', 'signature_hex', 'access_token', 'refresh_token', 'authorization_header'].includes(key)) continue;
+      const term = document.createElement('dt');
+      const labels = { run_id: 'Run', head_commit_sha: 'Commit', thread_id: 'Thread', artifact_id: 'Artifact', schema_version: 'Schema version' };
+      term.textContent = labels[key] || key.replace(/[_-]/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2');
+      const detail = document.createElement('dd'); detail.append(display(item, depth + 1, [...path, key])); if (!Array.isArray(value)) list.append(term); list.append(detail);
+    }
+    node.append(list); return node;
+  }
+  const text = (typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 12000);
+  const key = path[path.length - 1] || '';
+  const reference = ['previewUrl', 'preview_url', 'artifactUrl', 'artifact_url'].includes(key) ||
+    (['url', 'uri'].includes(key) && path.some(part => ['preview', 'artifact', 'artifacts'].includes(part)));
+  const url = reference && typeof value === 'string' ? safeUrl(value) : null;
+  if (url) {
+    const link = document.createElement('a'); link.href = url; link.textContent = text; link.target = '_blank'; link.rel = 'noopener noreferrer'; node.append(link);
+  } else { node.textContent = text; }
+  return node;
+}
+function section(id, value) {
+  const visible = value !== undefined && value !== null && (typeof value !== 'object' || Object.keys(value).length > 0);
+  document.getElementById(id).hidden = !visible;
+  document.getElementById(id + '-content').replaceChildren(...(visible ? [display(value)] : []));
+}
+function render(result) {
+  error('');
+  if (result?.isError) { error(result.content?.filter(c => c.type === 'text').map(c => c.text).join('\n') || 'System could not complete this request.'); return; }
+  let value = result?.structuredContent;
+  if (!value) {
+    try { value = JSON.parse(result?.content?.find(c => c.type === 'text')?.text || ''); }
+    catch { error('No structured work status was returned. Ask your agent for the result.'); return; }
+  }
+  if (!value || typeof value !== 'object' || typeof value.invocationId !== 'string' || typeof value.status !== 'string') {
+    error('No structured work status was returned. Ask your agent for the result.'); return;
+  }
+  invocationId = value.invocationId;
+  const labels = { working: 'Working', input_required: 'Needs your response', authorization_required: 'Authorization required', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled' };
+  statusNode.textContent = labels[value.status] || value.status;
+  const identity = document.getElementById('identity'); identity.hidden = false; identity.textContent = invocationId;
+  section('requests', value.inputRequests || value.authorizations);
+  section('result', value.result);
+  if (value.error) error(value.error.message || 'This work failed.');
+  nextRefresh = Date.now() + (Number.isFinite(value.pollAfterMs) ? Math.max(0, value.pollAfterMs) : 0);
+  refresh.disabled = !canCallTools;
+}
+refresh.addEventListener('click', async () => {
+  if (!initialized || !canCallTools || !invocationId) return;
+  if (Date.now() < nextRefresh) { error('Work is still running. Wait a moment before refreshing.'); return; }
+  refresh.disabled = true;
+  try { render(await request('tools/call', { name: 'agent_get', arguments: { invocationId } })); }
+  catch (failure) { error(failure.message); }
+  finally { refresh.disabled = !canCallTools; }
+});
+window.addEventListener('message', event => {
+  if (event.source !== window.parent || !event.data || event.data.jsonrpc !== '2.0') return;
+  const message = event.data;
+  if (pending.has(message.id) && !message.method) {
+    const entry = pending.get(message.id); clearTimeout(entry.timer); pending.delete(message.id);
+    if (message.error) entry.reject(new Error(message.error.message || 'System request failed.'));
+    else entry.resolve(message.result);
+    return;
+  }
+  if (!initialized) return;
+  if (message.method === 'ui/notifications/tool-result') render(message.params);
+  if (message.method === 'ui/notifications/tool-cancelled') { statusNode.textContent = 'Request cancelled'; }
+  if (message.method === 'ui/resource-teardown') {
+    canCallTools = false; refresh.disabled = true;
+    for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(new Error('View closed.')); }
+    pending.clear(); send({ id: message.id, result: {} });
+  }
+});
+request('ui/initialize', { appInfo: { name: 'System work', version: '1.0.0' }, appCapabilities: { availableDisplayModes: ['inline'] }, protocolVersion: '2026-01-26' })
+  .then(result => {
+    if (result?.protocolVersion !== '2026-01-26') throw new Error('This host uses an unsupported app protocol. Use your agent to follow this work.');
+    initialized = true; canCallTools = !!result.hostCapabilities?.serverTools;
+    statusNode.textContent = 'Waiting for work status';
+    send({ method: 'ui/notifications/initialized', params: {} });
+  }).catch(failure => error(failure.message));
+</script>
+</body>
+</html>

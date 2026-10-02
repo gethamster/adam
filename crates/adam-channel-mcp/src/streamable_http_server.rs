@@ -255,6 +255,7 @@ pub struct McpStreamableHttpServer {
     instructions: Option<String>,
     tools: Vec<McpServerTool>,
     by_name: HashMap<String, usize>,
+    ui_resource: Option<crate::McpUiResource>,
     authenticate: McpAuthenticateFn,
 }
 
@@ -274,11 +275,30 @@ pub fn create_mcp_streamable_http_server(
         instructions: options.instructions,
         tools: options.tools,
         by_name,
+        ui_resource: None,
         authenticate: options.authenticate,
     })
 }
 
 impl McpStreamableHttpServer {
+    /// Adds a packaged MCP App to this server without changing default tool-only servers.
+    pub fn with_ui_resource(self, resource: crate::McpUiResource) -> Self {
+        Self {
+            ui_resource: Some(resource),
+            ..self
+        }
+    }
+
+    fn capabilities(&self) -> JsonValue {
+        match &self.ui_resource {
+            None => capabilities(),
+            Some(_) => {
+                json!({"tools":{"listChanged":false}, "resources":{"listChanged":false,"subscribe":false},
+                "extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}})
+            }
+        }
+    }
+
     /// Handles one MCP HTTP request.
     pub async fn handle(&self, request: ChannelRequest) -> ChannelResponse {
         let auth = match (self.authenticate)(&request).await {
@@ -384,7 +404,7 @@ impl McpStreamableHttpServer {
                     .filter(|version| LEGACY_PROTOCOL_VERSIONS.contains(version))
                     .unwrap_or(MCP_LEGACY_PROTOCOL_VERSION);
                 let mut result = json!({
-                    "capabilities": capabilities(),
+                    "capabilities": self.capabilities(),
                     "protocolVersion": protocol_version,
                     "serverInfo": self.server_info(),
                 });
@@ -393,7 +413,7 @@ impl McpStreamableHttpServer {
             }
             "server/discover" => {
                 let mut result = json!({
-                    "capabilities": capabilities(),
+                    "capabilities": self.capabilities(),
                     "serverInfo": self.server_info(),
                     "supportedVersions": [MCP_PROTOCOL_VERSION],
                 });
@@ -402,8 +422,31 @@ impl McpStreamableHttpServer {
             }
             "ping" => ready(json_rpc_success_message(id, json!({}))),
             "tools/list" => {
-                let tools: Vec<&Tool> = self.tools.iter().map(McpServerTool::definition).collect();
+                let definitions = self.tools.iter().map(|tool| tool.definition().clone());
+                let tools = match &self.ui_resource {
+                    Some(resource) => resource.tools(definitions),
+                    None => definitions.collect(),
+                };
                 ready(json_rpc_success_message(id, json!({ "tools": tools })))
+            }
+            "resources/list" if self.ui_resource.is_some() => ready(json_rpc_success_message(
+                id,
+                json!({"resources":[self.ui_resource.as_ref().unwrap().descriptor()]}),
+            )),
+            "resources/read" if self.ui_resource.is_some() => {
+                let uri = params
+                    .and_then(|p| p.get("uri"))
+                    .and_then(JsonValue::as_str);
+                let result = uri.and_then(|uri| self.ui_resource.as_ref().unwrap().read(uri));
+                ready(match result {
+                    Some(result) => json_rpc_success_message(id, result),
+                    None => json_rpc_error_message(
+                        id,
+                        if uri.is_some() { -32_002 } else { -32_602 },
+                        "Resource not found or URI missing",
+                        None,
+                    ),
+                })
             }
             "tools/call" => {
                 let Some(name) = params

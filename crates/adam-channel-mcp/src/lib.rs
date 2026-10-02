@@ -18,6 +18,8 @@ pub mod http_security;
 pub mod protected_resource;
 pub mod streamable_http_server;
 pub mod tools;
+pub mod ui_resource;
+pub use ui_resource::McpUiResource;
 
 pub use channel::*;
 pub use streamable_http_server::*;

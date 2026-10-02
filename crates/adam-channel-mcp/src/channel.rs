@@ -64,6 +64,14 @@ pub struct McpChannelInput {
 /// protected-resource metadata route's own binding. Fails closed when `auth` is empty: public
 /// access must be explicit (`none()`).
 pub fn mcp_channel(input: McpChannelInput) -> Result<Channel, crate::BoxError> {
+    mcp_channel_with_ui(input, None)
+}
+
+/// Opt-in MCP Apps presentation for an otherwise unchanged durable-invocation channel.
+pub fn mcp_channel_with_ui(
+    input: McpChannelInput,
+    ui_resource: Option<crate::McpUiResource>,
+) -> Result<Channel, crate::BoxError> {
     if input.auth.is_empty() {
         return Err("mcpChannel requires auth. Use none() for explicit public access.".into());
     }
@@ -95,6 +103,7 @@ pub fn mcp_channel(input: McpChannelInput) -> Result<Channel, crate::BoxError> {
         let agent_description = agent_description.clone();
         let server_version = server_version.clone();
         let oauth = oauth.clone();
+        let ui_resource = ui_resource.clone();
         routes.push(method_route(
             path.clone(),
             move |request: ChannelRequest, args: RouteHandlerArgs| {
@@ -103,6 +112,7 @@ pub fn mcp_channel(input: McpChannelInput) -> Result<Channel, crate::BoxError> {
                 let agent_description = agent_description.clone();
                 let server_version = server_version.clone();
                 let oauth = oauth.clone();
+                let ui_resource = ui_resource.clone();
                 async move {
                     Ok(authenticate_mcp_request(
                         request,
@@ -112,6 +122,7 @@ pub fn mcp_channel(input: McpChannelInput) -> Result<Channel, crate::BoxError> {
                         &agent_name,
                         agent_description.as_deref(),
                         &server_version,
+                        ui_resource,
                     )
                     .await)
                 }
@@ -131,6 +142,7 @@ async fn authenticate_mcp_request(
     agent_name: &str,
     agent_description: Option<&str>,
     server_version: &str,
+    ui_resource: Option<crate::McpUiResource>,
 ) -> ChannelResponse {
     if let Some(failure) = validate_mcp_http_request(&request) {
         return failure;
@@ -195,7 +207,10 @@ async fn authenticate_mcp_request(
         }),
     });
     match server {
-        Ok(server) => server.handle(request).await,
+        Ok(server) => match ui_resource {
+            Some(resource) => server.with_ui_resource(resource).handle(request).await,
+            None => server.handle(request).await,
+        },
         Err(error) => ChannelResponse::json(
             StatusCode::INTERNAL_SERVER_ERROR,
             &serde_json::json!({ "error": error.to_string() }),
