@@ -1,0 +1,208 @@
+//! Durable agent submission identity is enforced by the workflow store, not a process cache.
+#![allow(clippy::disallowed_methods)]
+
+mod support;
+
+use std::sync::Arc;
+
+use adam_channel::http_adapter::http_adapter;
+use adam_channel::invocation::prepare_invocation_metadata;
+use adam_channel::route_context::RouteSessionInput;
+use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
+use adam_protocol::{RunMode, SessionAuthContext, UserContent};
+use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
+use adam_workflow::{Engine, EngineConfig, MemoryStore, SqliteStore, WorkflowRegistry};
+use serde_json::json;
+use support::bundle::install_bundle;
+
+fn input(principal: &str, channel: &str, message: &str, key: Option<&str>) -> RunInput {
+    let auth = SessionAuthContext {
+        authenticator: "oidc".into(),
+        issuer: Some("https://identity.example".into()),
+        principal_id: principal.into(),
+        principal_type: "user".into(),
+        subject: Some(principal.into()),
+        attributes: Default::default(),
+    };
+    let message = UserContent::text(message);
+    let metadata = prepare_invocation_metadata(Some(&auth), &message, None, key).unwrap();
+    RouteSessionInput {
+        auth: Some(auth),
+        continuation_token: Some(metadata.continuation_token.clone()),
+        external_invocation: Some(metadata),
+        mode: RunMode::Task,
+        input: RunInputMessage {
+            message: Some(message),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+    .into_run_input(http_adapter(), Some(channel.into()), None)
+}
+
+fn runtime(store: adam_workflow::store::SharedStore) -> Arc<SessionRuntime> {
+    let engine = Engine::new(
+        store,
+        WorkflowRegistry::new(),
+        EngineConfig::for_deployment("test"),
+    );
+    SessionRuntime::new(engine, SessionRuntimeConfig::default())
+}
+
+#[tokio::test]
+async fn concurrent_starts_commit_one_run_and_recover_the_same_handle() {
+    install_bundle().await;
+    let store = Arc::new(MemoryStore::new());
+    let first = runtime(store.clone());
+    let second = runtime(store.clone());
+    let request = input("alice", "mcp", "build", Some("delivery-1"));
+    let (a, b) = tokio::join!(
+        first.create_session(request.clone()),
+        second.create_session(request)
+    );
+    assert_eq!(a.unwrap().session_id, b.unwrap().session_id);
+    assert_eq!(store.event_count(), 1);
+}
+
+#[tokio::test]
+async fn changed_arguments_conflict_without_creating_another_run() {
+    install_bundle().await;
+    let store = Arc::new(MemoryStore::new());
+    let runtime = runtime(store.clone());
+    runtime
+        .create_session(input("alice", "mcp", "build", Some("delivery-1")))
+        .await
+        .unwrap();
+    let error = runtime
+        .create_session(input("alice", "mcp", "delete", Some("delivery-1")))
+        .await
+        .expect_err("changed message must conflict");
+    assert!(error.to_string().contains("different arguments"), "{error}");
+    assert!(
+        error
+            .downcast_ref::<adam_channel::invocation::InvocationStartError>()
+            .is_some(),
+        "MCP must receive a typed conflict rather than a sanitized internal error"
+    );
+    assert_eq!(store.event_count(), 1);
+}
+
+#[tokio::test]
+async fn keys_are_scoped_to_principal_and_channel_and_unkeyed_calls_remain_distinct() {
+    install_bundle().await;
+    let store = Arc::new(MemoryStore::new());
+    let runtime = runtime(store.clone());
+    let mut ids = std::collections::BTreeSet::new();
+    for (principal, channel, key) in [
+        ("alice", "mcp", Some("delivery-1")),
+        ("bob", "mcp", Some("delivery-1")),
+        ("alice", "other", Some("delivery-1")),
+        ("alice", "mcp", None),
+        ("alice", "mcp", None),
+    ] {
+        ids.insert(
+            runtime
+                .create_session(input(principal, channel, "build", key))
+                .await
+                .unwrap()
+                .session_id,
+        );
+    }
+    assert_eq!(ids.len(), 5);
+    assert_eq!(store.event_count(), 5);
+}
+
+#[tokio::test]
+async fn sqlite_reopen_recovers_a_lost_response_including_a_completed_run() {
+    install_bundle().await;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("world.sqlite");
+    let request = input("alice", "mcp", "build", Some("delivery-1"));
+    let id = {
+        let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+        let engine = Engine::new(
+            store.clone(),
+            WorkflowRegistry::new(),
+            EngineConfig::for_deployment("first"),
+        );
+        engine.registry().register_fn(
+            adam_protocol::stable_workflow_names::workflow_entry_workflow_id(),
+            |_, _| Box::pin(async { Ok(json!({"output": "built"})) }),
+        );
+        let runtime = SessionRuntime::new(engine.clone(), SessionRuntimeConfig::default());
+        let id = runtime
+            .create_session(request.clone())
+            .await
+            .unwrap()
+            .session_id;
+        engine.drive(&id).await.unwrap();
+        store.pool().close().await;
+        id
+    };
+    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let replay = runtime(store.clone())
+        .create_session(request)
+        .await
+        .unwrap();
+    assert_eq!(replay.session_id, id);
+    use adam_workflow::store::WorldStore;
+    assert_eq!(
+        store.get_run(&id).await.unwrap().status,
+        adam_workflow::RunStatus::Completed
+    );
+    store.pool().close().await;
+}
+
+#[tokio::test]
+async fn expired_submission_remains_a_tombstone_and_never_restarts() {
+    use adam_workflow::store::WorldStore;
+    install_bundle().await;
+    let store = Arc::new(MemoryStore::new());
+    let runtime = runtime(store.clone());
+    let request = input("alice", "mcp", "build", Some("delivery-1"));
+    let id = runtime
+        .create_session(request.clone())
+        .await
+        .unwrap()
+        .session_id;
+    store.purge_run(&id, chrono::Utc::now()).await.unwrap();
+    let error = runtime
+        .create_session(request)
+        .await
+        .expect_err("expired key must fail");
+    assert!(error.to_string().contains("expired invocation"), "{error}");
+    assert_eq!(store.event_count(), 0, "no replacement run was created");
+}
+
+#[tokio::test]
+async fn sqlite_connections_arbitrate_concurrent_submissions_with_changed_arguments() {
+    use adam_workflow::store::WorldStore;
+    install_bundle().await;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("world.sqlite");
+    let store_a = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let store_b = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let first = runtime(store_a.clone());
+    let second = runtime(store_b.clone());
+    let (a, b) = tokio::join!(
+        first.create_session(input("alice", "mcp", "build", Some("key"))),
+        second.create_session(input("alice", "mcp", "different", Some("key")))
+    );
+    assert_ne!(a.is_ok(), b.is_ok(), "exactly one conflicting request wins");
+    let error = a.err().or_else(|| b.err()).unwrap();
+    assert!(error.to_string().contains("different arguments"), "{error}");
+    assert_eq!(
+        store_a
+            .list_runs(adam_workflow::store::ListRunsParams {
+                limit: 100,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .data
+            .len(),
+        1
+    );
+    store_a.pool().close().await;
+    store_b.pool().close().await;
+}

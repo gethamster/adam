@@ -4,17 +4,16 @@
 //! (`adam::channels::mcp`) with header-named principals and a mock model that asks one
 //! `ask_question`, completes with `MCP-LIFECYCLE-COMPLETE`, and fails on `MCP-FAILURE-PROBE`.
 //! The test starts `mcp-agent-channel-agent serve --dev` (eve: `eve dev`) and drives it over real
-//! HTTP in both MCP eras: the 2026-07-28 per-request envelope (`params._meta` plus the
-//! `mcp-method`/`mcp-protocol-version`/`mcp-name` headers) and the legacy stateless transport
-//! after an `initialize`. It covers the durable input lifecycle, principal isolation, cancelling
+//! HTTP with the implemented 2025-11-25 protocol and stateless legacy requests.
+//! Requests carry the negotiated revision header or use legacy initialization. It covers the durable input lifecycle, principal isolation, cancelling
 //! a pending invocation, the failure probe's sanitized error, and the rejected lookups.
 //!
 //! `crates/adam/tests/mcp_invocation_lifecycle.rs` runs the lifecycle half in process against a
 //! programmatic bundle; this one runs the whole scenario against the real binary.
 //!
 //! eve's current reference file (`internal/invocation/mcp-agent-channel.scenario.test.ts`) has a
-//! single case, "runs a durable input lifecycle through modern and legacy Nitro requests", fully
-//! covered end to end by `runs_a_durable_input_lifecycle_through_modern_and_legacy_requests` below
+//! single case, "runs a durable input lifecycle through modern and legacy Nitro requests", is
+//! adapted to implemented protocol revisions by `runs_a_durable_input_lifecycle_through_negotiated_and_legacy_requests` below
 //! and by the in-process half in `crates/adam/tests/mcp_invocation_lifecycle.rs`. An earlier
 //! revision of this file tracked a second eve case, "returns a background subagent result from a
 //! durable MCP invocation", as adapted; that case is no longer present in eve's reference clone.
@@ -32,7 +31,7 @@ use serde_json::{Map, Value, json};
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
-const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 
 /// A port nothing is listening on right now.
 fn free_port() -> u16 {
@@ -114,7 +113,7 @@ async fn start_server(client: &reqwest::Client, db: &Path) -> Server {
 #[derive(Clone, Copy)]
 enum Era {
     Legacy,
-    Modern,
+    Negotiated,
 }
 
 /// eve's `mcpRequest`: one JSON-RPC request to `/eve/v1/mcp` in `era`'s framing.
@@ -124,28 +123,15 @@ async fn mcp_request(
     principal: &str,
     era: Era,
     method: &str,
-    mut params: Map<String, Value>,
+    params: Map<String, Value>,
 ) -> reqwest::Response {
     let mut request = client
         .post(format!("{}/eve/v1/mcp", server.url))
         .header("accept", "application/json, text/event-stream")
         .header("content-type", "application/json")
         .header("x-test-principal", principal);
-    if let Era::Modern = era {
-        request = request
-            .header("mcp-method", method)
-            .header("mcp-protocol-version", MCP_PROTOCOL_VERSION);
-        if let Some(name) = params.get("name").and_then(Value::as_str) {
-            request = request.header("mcp-name", name);
-        }
-        params.insert(
-            "_meta".to_string(),
-            json!({
-                "io.modelcontextprotocol/clientCapabilities": {},
-                "io.modelcontextprotocol/clientInfo": { "name": "eve-scenario", "version": "0.0.0" },
-                "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-            }),
-        );
+    if let Era::Negotiated = era {
+        request = request.header("mcp-protocol-version", MCP_PROTOCOL_VERSION);
     }
     let body = json!({
         "id": uuid::Uuid::new_v4().to_string(),
@@ -285,18 +271,30 @@ fn required_string(map: &Map<String, Value>, key: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runs_a_durable_input_lifecycle_through_modern_and_legacy_requests() {
+async fn runs_a_durable_input_lifecycle_through_negotiated_and_legacy_requests() {
     let dir = tempfile::tempdir().expect("tempdir");
     let client = reqwest::Client::new();
     let server = start_server(&client, &dir.path().join("adam.db")).await;
     let (client, server) = (&client, &server);
 
-    // Modern era: the durable input lifecycle.
+    let future = client
+        .post(format!("{}/eve/v1/mcp", server.url))
+        .header("accept", "application/json, text/event-stream")
+        .header("content-type", "application/json")
+        .header("x-test-principal", "alice")
+        .header("mcp-protocol-version", "2026-07-28")
+        .body(json!({"id": "future", "jsonrpc": "2.0", "method": "tools/list"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(future.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Explicit negotiated revision: the durable input lifecycle.
     let started = call_tool(
         client,
         server,
         "alice",
-        Era::Modern,
+        Era::Negotiated,
         "agent_start",
         json!({ "message": "Run the lifecycle." }),
     )
@@ -306,7 +304,7 @@ async fn runs_a_durable_input_lifecycle_through_modern_and_legacy_requests() {
         client,
         server,
         "alice",
-        Era::Modern,
+        Era::Negotiated,
         &invocation_id,
         &["input_required"],
     )
@@ -323,7 +321,7 @@ async fn runs_a_durable_input_lifecycle_through_modern_and_legacy_requests() {
         client,
         server,
         "bob",
-        Era::Modern,
+        Era::Negotiated,
         "agent_get",
         json!({ "invocationId": invocation_id }),
     )
@@ -339,7 +337,7 @@ async fn runs_a_durable_input_lifecycle_through_modern_and_legacy_requests() {
         client,
         server,
         "alice",
-        Era::Modern,
+        Era::Negotiated,
         "agent_update",
         json!({ "invocationId": invocation_id, "responses": responses }),
     )
@@ -350,7 +348,7 @@ async fn runs_a_durable_input_lifecycle_through_modern_and_legacy_requests() {
         client,
         server,
         "alice",
-        Era::Modern,
+        Era::Negotiated,
         &invocation_id,
         &["completed"],
     )
@@ -411,7 +409,7 @@ async fn runs_a_durable_input_lifecycle_through_modern_and_legacy_requests() {
         client,
         server,
         "alice",
-        Era::Modern,
+        Era::Negotiated,
         "agent_start",
         json!({ "message": "Trigger MCP-FAILURE-PROBE." }),
     )
@@ -421,7 +419,7 @@ async fn runs_a_durable_input_lifecycle_through_modern_and_legacy_requests() {
         client,
         server,
         "alice",
-        Era::Modern,
+        Era::Negotiated,
         &failing_invocation_id,
         &["failed"],
     )
@@ -457,7 +455,7 @@ async fn runs_a_durable_input_lifecycle_through_modern_and_legacy_requests() {
         client,
         server,
         "alice",
-        Era::Modern,
+        Era::Negotiated,
         "agent_get",
         json!({ "invocationId": "does-not-exist" }),
     )
@@ -471,7 +469,7 @@ async fn runs_a_durable_input_lifecycle_through_modern_and_legacy_requests() {
         client,
         server,
         "alice",
-        Era::Modern,
+        Era::Negotiated,
         "agent_update",
         json!({
             "invocationId": invocation_id,

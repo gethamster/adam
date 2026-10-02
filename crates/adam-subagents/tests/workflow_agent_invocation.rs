@@ -116,6 +116,42 @@ fn model_reference() -> CompiledRuntimeModelReference {
     }
 }
 
+static LIFECYCLE_HOOK_CALLS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn lifecycle_hook(label: &'static str) -> adam_definitions::hook::HookHandler {
+    Arc::new(move |event, hook_ctx| {
+        Box::pin(async move {
+            if hook_ctx.session.session().id == OWNER_SESSION_ID
+                && matches!(event.event_type(), "subagent.called" | "subagent.completed")
+            {
+                let ctx = adam_context::load_context().expect("hook context");
+                let guard = ctx.lock();
+                let session = adam_context::ContextReaderExt::require(
+                    &*guard,
+                    &adam_context::keys::SESSION_KEY,
+                )?;
+                assert_eq!(
+                    session.auth.current.as_ref().unwrap().principal_id,
+                    "receiver"
+                );
+                assert_eq!(session.session_id, OWNER_SESSION_ID);
+                assert_eq!(
+                    session.auth.initiator.as_ref().unwrap().principal_id,
+                    "initiator"
+                );
+                assert_eq!(session.parent.as_ref().unwrap().session_id, "ancestor");
+                assert_eq!(session.turn.id, "receiving-turn");
+                assert_eq!(session.turn.sequence, 7);
+                LIFECYCLE_HOOK_CALLS
+                    .lock()
+                    .unwrap()
+                    .push((label.into(), event.event_type().into()));
+            }
+            Ok(())
+        })
+    })
+}
+
 fn install_bundle() {
     let config = CompiledAgentDefinition {
         build: None,
@@ -153,6 +189,7 @@ fn install_bundle() {
     let mut bindings = indexmap::IndexMap::new();
     bindings.insert("agent".to_string(), binding("agent.rs", false));
     bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
+    bindings.insert("lifecycle".to_string(), binding("lifecycle.rs", true));
     let manifest = create_compiled_agent_manifest(
         CreateCompiledAgentResourcesInput {
             agent_root: "/app/agent".into(),
@@ -169,6 +206,18 @@ fn install_bundle() {
                 source_id: "sandbox".into(),
                 source_kind: Default::default(),
             }),
+            hooks: vec![adam_compiler::manifest::CompiledHookDefinition {
+                event_names: vec![
+                    "subagent.called".into(),
+                    "subagent.completed".into(),
+                    "*".into(),
+                ],
+                export_name: None,
+                logical_path: "lifecycle.rs".into(),
+                slug: "lifecycle".into(),
+                source_id: "lifecycle".into(),
+                source_kind: Default::default(),
+            }],
             tools: Vec::new(),
             ..Default::default()
         },
@@ -193,6 +242,26 @@ fn install_bundle() {
                 ),
             )),
         ),
+    );
+    let events = std::collections::BTreeMap::from([
+        (
+            adam_definitions::hook::HookEventKey::Event("subagent.called"),
+            lifecycle_hook("typed"),
+        ),
+        (
+            adam_definitions::hook::HookEventKey::Event("subagent.completed"),
+            lifecycle_hook("typed"),
+        ),
+        (
+            adam_definitions::hook::HookEventKey::Wildcard,
+            lifecycle_hook("wildcard"),
+        ),
+    ]);
+    modules.insert(
+        "lifecycle".into(),
+        adam_compiler::namespace::ModuleNamespace::default_export(adam_definitions::Export::Hook(
+            Arc::new(adam_definitions::hook::HookDefinition { events }),
+        )),
     );
     let mut nodes = indexmap::IndexMap::new();
     nodes.insert(
@@ -257,6 +326,11 @@ fn owner_session_state() -> DurableSessionState {
     create_durable_session_state(&adam_harness::types::HarnessSession {
         continuation_token: OWNER_CONTINUATION_TOKEN.into(),
         session_id: OWNER_SESSION_ID.into(),
+        state: serde_json::json!({ "eve.harness.emission": {
+            "sessionStarted": true, "sequence": 7, "stepIndex": 2, "turnId": "receiving-turn"
+        }})
+        .as_object()
+        .cloned(),
         ..Default::default()
     })
 }
@@ -280,7 +354,13 @@ fn owner_context() -> JsonObject {
         "eve.mode": "conversation",
         "eve.channel": { "kind": "http" },
         "eve.auth": receiver,
-        "eve.initiatorAuth": receiver,
+        "eve.initiatorAuth": {
+            "attributes": {}, "authenticator": "test-idp", "principalId": "initiator", "principalType": "user"
+        },
+        "eve.parentSession": {
+            "callId": "ancestor-call", "rootSessionId": "root", "sessionId": "ancestor",
+            "turn": { "id": "ancestor-turn", "sequence": 3 }
+        },
     })
     .as_object()
     .cloned()
@@ -412,6 +492,7 @@ fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
 async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_back() {
     let _test_order = TEST_ORDER.lock().await;
     install_bundle();
+    LIFECYCLE_HOOK_CALLS.lock().unwrap().clear();
     REPLY_PAYLOADS.lock().expect("not poisoned").clear();
 
     let model = MockModel::respond(|_request| MockModelResponse::from("the note is drafted"));
@@ -497,6 +578,14 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
         owner_context().get("eve.initiatorAuth"),
         "the dispatch step must not drop the receiving turn's initiator auth context"
     );
+    assert!(!dispatched_context.contains_key("eve.session"));
+    assert_eq!(
+        *LIFECYCLE_HOOK_CALLS.lock().unwrap(),
+        vec![
+            ("typed".into(), "subagent.called".into()),
+            ("wildcard".into(), "subagent.called".into()),
+        ]
+    );
     owner_state = transition
         .session_state
         .expect("dispatch records the claimed handle");
@@ -556,6 +645,22 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
         )
         .await
         .expect("apply the settlement");
+    assert!(
+        !transition
+            .serialized_context
+            .as_ref()
+            .unwrap()
+            .contains_key("eve.session")
+    );
+    assert_eq!(
+        *LIFECYCLE_HOOK_CALLS.lock().unwrap(),
+        vec![
+            ("typed".into(), "subagent.called".into()),
+            ("wildcard".into(), "subagent.called".into()),
+            ("typed".into(), "subagent.completed".into()),
+            ("wildcard".into(), "subagent.completed".into()),
+        ]
+    );
     let owner_state = transition
         .session_state
         .expect("settlement releases the claimed handle");

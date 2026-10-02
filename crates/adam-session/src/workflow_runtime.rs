@@ -184,6 +184,13 @@ impl SessionRuntime {
     }
 
     async fn start_session(&self, input: RunInput) -> SessionResult<String> {
+        let submission_id = crate::invocation_start::submission_run_id(&input);
+        if let (Some(run_id), Some(metadata)) = (&submission_id, &input.external_invocation)
+            && let Some(existing) =
+                crate::invocation_start::recover_submission(&self.engine, run_id, metadata).await?
+        {
+            return Ok(existing);
+        }
         let bundle = get_compiled_runtime_agent_bundle(
             &self.config.compiled_artifacts_source,
             self.config.node_id.as_deref(),
@@ -219,7 +226,9 @@ impl SessionRuntime {
             .await?;
         let serialized_context = serialize_context(&ctx)?;
         let lineage = read_parent_lineage(&serialized_context);
-        let run_id = adam_workflow::create_run_id();
+        let run_id = submission_id
+            .clone()
+            .unwrap_or_else(adam_workflow::create_run_id);
         let mut attributes = match &lineage.session_id {
             None => build_session_attributes(&serialized_context),
             Some(parent_session_id) => {
@@ -286,6 +295,15 @@ impl SessionRuntime {
             Err(error) => {
                 self.cancel_activity_collector(collector_run_id.as_deref())
                     .await;
+                // A concurrent request may have won the unique insert, or the store may
+                // have committed before the response was lost. Both recover the same run.
+                if let (Some(run_id), Some(metadata)) = (&submission_id, &input.external_invocation)
+                    && let Some(existing) =
+                        crate::invocation_start::recover_submission(&self.engine, run_id, metadata)
+                            .await?
+                {
+                    return Ok(existing);
+                }
                 Err(error.into())
             }
         }
@@ -467,7 +485,18 @@ fn inactive_command_result(command: &SessionCommand) -> SessionCommandResult {
 #[async_trait::async_trait]
 impl Runtime for SessionRuntime {
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
-        let session_id = self.start_session(input).await?;
+        let session_id = self.start_session(input).await.map_err(|error| {
+            // Preserve the channel-layer error at the runtime seam. The transparent session
+            // wrapper otherwise hides its type from MCP's structured error classification.
+            match error {
+                SessionError::Other(error)
+                    if error.is::<adam_channel::invocation::InvocationStartError>() =>
+                {
+                    error
+                }
+                other => Box::new(other) as BoxError,
+            }
+        })?;
         let events = parse_ndjson_event_stream(
             self.engine
                 .readable(&session_id, RunReadableOptions::default()),
@@ -596,6 +625,7 @@ mod invocation_attribute_tests {
         };
         let owner_key = invocation_owner_key(Some(&long_auth));
         let attributes = build_invocation_attributes(&ExternalInvocation {
+            request_fingerprint: None,
             continuation_token: "invocation:token".to_string(),
             owner_key: owner_key.clone(),
         })

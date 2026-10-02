@@ -198,9 +198,13 @@ The protected-resource metadata endpoint is intentionally CORS-readable. The MCP
 does not enable cross-origin browser access; place a same-origin backend or authenticated
 server-side proxy in front of it when a browser application needs to connect.
 
-The endpoint serves MCP `2026-07-28` directly and retains stateless `2025-11-25` Streamable HTTP
-compatibility. adam does not keep an MCP transport session in either mode
-(`crates/adam-channel-mcp/src/channel.rs`; built on the `rmcp` crate).
+The endpoint implements stateless Streamable HTTP through MCP `2025-11-25`. Initialization
+preserves a supported requested revision or selects the latest implemented revision when the
+request names a newer one. Clients must use that negotiated revision in subsequent
+`MCP-Protocol-Version` headers. The server rejects newer headers and per-request envelopes
+whose response shapes it does not implement; it does not advertise `2026-07-28` support.
+Adam does not keep an MCP transport session (`crates/adam-channel-mcp/src/channel.rs`; built
+on the `rmcp` crate).
 
 ## Invoke the agent
 
@@ -208,7 +212,7 @@ MCP clients receive four tools:
 
 | Tool | Input | Purpose |
 | --- | --- | --- |
-| `agent_start` | `{ message, outputSchema? }` | Start durable work and immediately return an invocation ID. |
+| `agent_start` | `{ message, outputSchema?, idempotencyKey? }` | Start durable work and immediately return an invocation ID. |
 | `agent_get` | `{ invocationId }` | Read the invocation's complete current state. |
 | `agent_update` | `{ invocationId, responses }` | Answer the complete pending human-input batch. |
 | `agent_cancel` | `{ invocationId }` | Request cooperative cancellation of non-terminal work. |
@@ -243,7 +247,7 @@ stable `code`, a short `message`, and `retryable`:
 | --- | --- | --- |
 | `invalid_input` | An argument was rejected, for example an oversized or external `outputSchema`. | `false` |
 | `not_found` | The invocation does not exist, has expired, or belongs to another caller. | `false` |
-| `conflict` | The invocation is not in the expected state; read it with `agent_get` first. | `true` |
+| `conflict` | State changed, or a submission key was reused with different arguments. Read `agent_get` for state conflicts; replay the original arguments for submission conflicts. | `true` |
 | `internal` | adam failed; `errorId` correlates with server logs. No details are exposed. | `false` |
 
 Cancellation is cooperative, so call `agent_get` after `agent_cancel` until the state becomes
@@ -259,9 +263,19 @@ oversized fields fail input validation before any work starts.
 
 - Once `agent_start` returns, the work is durable. A dropped HTTP connection, a client restart, or
   a closed MCP session does not cancel it. Only `agent_cancel` stops work.
-- `agent_start` is not idempotent. If its response is lost, the client has no `invocationId` to
-  check, and a second call starts a second task. Ask the user before starting again rather than
-  retrying blindly.
+- Authenticated callers can persist a unique `idempotencyKey` before `agent_start`. Repeating
+  the same key, `message`, and `outputSchema` returns the current state of the original invocation,
+  even after a lost response, concurrent calls, or a server restart. JSON object key order does
+  not matter. Keys are scoped to the initiating principal and channel; refreshed credentials
+  do not create another task. Keys contain 1–128 ASCII letters, digits, `.`, `_`, `:`, or `-`.
+- Reusing a key with different arguments returns `conflict` without starting work. To recover
+  the original handle, retry the original arguments and key; use a new key only for a new task.
+  Retention expiry returns `not_found` and does not permit the old key to start a replacement.
+  The workflow store retains the expired record as a deduplication tombstone.
+- Without `idempotencyKey`, `agent_start` retains its original non-idempotent behavior. A lost
+  response leaves no handle to check, so ask the user before starting again. Public anonymous
+  callers cannot use keyed submissions. Deleting the instance's workflow database removes its
+  durable submission history and deduplication guarantees.
 - `agent_update` answers one pending batch. Re-sending the same answers after adam has accepted
   them returns the current invocation state; sending different answers for an already-answered
   batch is a conflict.

@@ -1,9 +1,9 @@
-//! Cases ported 1:1 from eve `internal/mcp/streamable-http-server.test.ts`.
+//! Cases adapted from eve `internal/mcp/streamable-http-server.test.ts`.
 //!
 //! eve's echo tool uses `z.strictObject({ value: z.number() })`; here it is the equivalent JSON
 //! Schema. eve's `vi.fn` call spy is a recorded argument list. eve's `jsonRpcResponse` reads a
 //! JSON body or the first SSE `data:` event, as here: 2025-era request-bearing POSTs are
-//! answered over SSE, modern ones with JSON. The three trailing cases are adam-only: they pin
+//! answered over SSE. The three trailing cases are adam-only: they pin
 //! the SDK behavior eve inherits from `createMcpHandler({ legacy: "stateless" })` (SSE framing
 //! and the `405` for DELETE), which eve's own suite exercises only through `jsonRpcResponse`.
 
@@ -19,8 +19,6 @@ use url::Url;
 use super::*;
 
 const MCP_PROTOCOL_VERSION_META_KEY: &str = "io.modelcontextprotocol/protocolVersion";
-const MCP_CLIENT_INFO_META_KEY: &str = "io.modelcontextprotocol/clientInfo";
-const MCP_CLIENT_CAPABILITIES_META_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 
 fn auth() -> SessionAuthContext {
     SessionAuthContext {
@@ -51,34 +49,8 @@ fn request(body: &JsonValue, headers: &[(&'static str, &str)]) -> ChannelRequest
     request_with(serde_json::to_vec(body).unwrap(), headers)
 }
 
-fn modern_request(body: JsonValue, headers: &[(&'static str, &str)]) -> ChannelRequest {
-    let method = body["method"].as_str().unwrap().to_string();
-    let mut body = body;
-    let mut params = body
-        .get("params")
-        .and_then(JsonValue::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let tool_name = params
-        .get("name")
-        .and_then(JsonValue::as_str)
-        .map(str::to_string);
-    params.insert(
-        "_meta".into(),
-        json!({
-            MCP_CLIENT_CAPABILITIES_META_KEY: {},
-            MCP_CLIENT_INFO_META_KEY: { "name": "eve-test-client", "version": "0.0.0" },
-            MCP_PROTOCOL_VERSION_META_KEY: MCP_PROTOCOL_VERSION,
-        }),
-    );
-    body["params"] = JsonValue::Object(params);
-    let mut standard: Vec<(&'static str, &str)> = vec![
-        ("mcp-method", method.as_str()),
-        ("mcp-protocol-version", MCP_PROTOCOL_VERSION),
-    ];
-    if let Some(name) = tool_name.as_deref() {
-        standard.push(("mcp-name", name));
-    }
+fn negotiated_request(body: JsonValue, headers: &[(&'static str, &str)]) -> ChannelRequest {
+    let mut standard = vec![("mcp-protocol-version", MCP_PROTOCOL_VERSION)];
     standard.extend_from_slice(headers);
     request(&body, &standard)
 }
@@ -234,21 +206,21 @@ fn initialize_body(protocol_version: &str) -> JsonValue {
 }
 
 #[tokio::test]
-async fn serves_mcp_2026_07_28_discovery_and_tools_without_initialize() {
+async fn advertises_only_implemented_revisions_and_lists_tools() {
     let TestServer { handle, .. } = server();
     let discovered = handle
-        .handle_buffered(modern_request(
+        .handle_buffered(negotiated_request(
             json!({ "id": 1, "jsonrpc": "2.0", "method": "server/discover" }),
             &[],
         ))
         .await;
     assert_match(
         &json_rpc_response(&discovered),
-        &json!({ "id": 1, "result": { "supportedVersions": [MCP_PROTOCOL_VERSION] } }),
+        &json!({ "id": 1, "result": { "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS } }),
     );
 
     let listed = handle
-        .handle_buffered(modern_request(
+        .handle_buffered(negotiated_request(
             json!({ "id": 2, "jsonrpc": "2.0", "method": "tools/list" }),
             &[],
         ))
@@ -260,82 +232,92 @@ async fn serves_mcp_2026_07_28_discovery_and_tools_without_initialize() {
 }
 
 #[tokio::test]
-async fn rejects_a_modern_post_without_mcp_protocol_version_as_header_mismatch() {
-    let TestServer { handle, .. } = server();
-    let response = handle
-        .handle_buffered(request(
-            &json!({
-                "id": "missing-version",
-                "jsonrpc": "2.0",
-                "method": "server/discover",
-                "params": {
-                    "_meta": {
-                        MCP_CLIENT_CAPABILITIES_META_KEY: {},
-                        MCP_CLIENT_INFO_META_KEY: { "name": "eve-test-client", "version": "0.0.0" },
-                        MCP_PROTOCOL_VERSION_META_KEY: MCP_PROTOCOL_VERSION,
-                    },
-                },
-            }),
-            &[("mcp-method", "server/discover")],
-        ))
-        .await;
-
-    assert_eq!(response.status, StatusCode::BAD_REQUEST);
-    let body = json_rpc_response(&response);
-    assert_match(
-        &body,
-        &json!({ "error": { "code": -32_020 }, "id": "missing-version", "jsonrpc": "2.0" }),
-    );
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("MCP-Protocol-Version header is absent")
-    );
+async fn rejects_future_protocol_envelopes_with_supported_revision_details() {
+    let handle = server().handle;
+    for method in ["server/discover", "tools/list", "resources/list"] {
+        let response = handle
+            .handle_buffered(request(
+                &json!({"id": 1, "jsonrpc": "2.0", "method": method,
+                "params": {"_meta": {MCP_PROTOCOL_VERSION_META_KEY: "2026-07-28"}}}),
+                &[("mcp-protocol-version", "2026-07-28")],
+            ))
+            .await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        let body = json_rpc_response(&response);
+        assert_eq!(body["error"]["code"], -32_022);
+        assert_eq!(
+            body["error"]["data"]["supported"],
+            json!(SUPPORTED_PROTOCOL_VERSIONS)
+        );
+    }
 }
 
 #[tokio::test]
-async fn leaves_malformed_and_unsupported_modern_envelopes_to_earlier_sdk_validation_rungs() {
-    let TestServer { handle, .. } = server();
-    let malformed = handle
+async fn newer_native_client_negotiates_implemented_revision_before_listing() {
+    let resource =
+        crate::McpUiResource::new("ui://system/work.html", "System work", "<html></html>").unwrap();
+    let handle = server().handle.with_ui_resource(resource);
+    let initialized = handle
+        .handle_buffered(request(&initialize_body("2026-07-28"), &[]))
+        .await;
+    let result = json_rpc_response(&initialized);
+    assert_eq!(result["result"]["protocolVersion"], "2025-11-25");
+    for (method, field) in [("tools/list", "tools"), ("resources/list", "resources")] {
+        let listed = handle
+            .handle_buffered(request(
+                &json!({"jsonrpc": "2.0", "id": 2, "method": method}),
+                &[("mcp-protocol-version", "2025-11-25")],
+            ))
+            .await;
+        assert_eq!(listed.status, StatusCode::OK);
+        let body = json_rpc_response(&listed);
+        assert!(
+            body["result"][field]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        );
+        assert!(body["result"].get("resultType").is_none());
+    }
+    let called = handle
         .handle_buffered(request(
-            &json!({
-                "id": "malformed-envelope",
-                "jsonrpc": "2.0",
-                "method": "server/discover",
-                "params": { "_meta": { MCP_PROTOCOL_VERSION_META_KEY: MCP_PROTOCOL_VERSION } },
-            }),
-            &[("mcp-method", "server/discover")],
+            &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "echo", "arguments": {"value": 42}}}),
+            &[("mcp-protocol-version", "2025-11-25")],
         ))
         .await;
-    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
-    assert_match(
-        &json_rpc_response(&malformed),
-        &json!({ "error": { "code": -32_602 }, "id": "malformed-envelope" }),
-    );
+    assert_eq!(called.status, StatusCode::OK);
+    assert!(json_rpc_response(&called)["result"]["content"].is_array());
+}
 
-    let unsupported = handle
-        .handle_buffered(request(
-            &json!({
-                "id": "unsupported-version",
-                "jsonrpc": "2.0",
-                "method": "server/discover",
-                "params": {
-                    "_meta": {
-                        MCP_CLIENT_CAPABILITIES_META_KEY: {},
-                        MCP_CLIENT_INFO_META_KEY: { "name": "eve-test-client", "version": "0.0.0" },
-                        MCP_PROTOCOL_VERSION_META_KEY: "2027-01-01",
-                    },
-                },
-            }),
-            &[("mcp-method", "server/discover")],
-        ))
-        .await;
-    assert_eq!(unsupported.status, StatusCode::BAD_REQUEST);
-    assert_match(
-        &json_rpc_response(&unsupported),
-        &json!({ "error": { "code": -32_022 }, "id": "unsupported-version" }),
-    );
+#[tokio::test]
+async fn preserves_each_supported_requested_revision() {
+    let handle = server().handle;
+    for version in SUPPORTED_PROTOCOL_VERSIONS {
+        let response = handle
+            .handle_buffered(request(&initialize_body(version), &[]))
+            .await;
+        assert_eq!(
+            json_rpc_response(&response)["result"]["protocolVersion"],
+            *version
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejects_newer_native_list_version_without_modern_envelope() {
+    let resource =
+        crate::McpUiResource::new("ui://system/work.html", "System work", "<html></html>").unwrap();
+    let handle = server().handle.with_ui_resource(resource);
+    for method in ["tools/list", "resources/list"] {
+        let response = handle
+            .handle_buffered(request(
+                &json!({"jsonrpc": "2.0", "id": 2, "method": method}),
+                &[("mcp-protocol-version", "2026-07-28")],
+            ))
+            .await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        assert_eq!(json_rpc_response(&response)["error"]["code"], -32_000);
+    }
 }
 
 #[tokio::test]
@@ -370,10 +352,10 @@ async fn keeps_stateless_compatibility_with_2025_clients() {
 }
 
 #[tokio::test]
-async fn calls_modern_tools_with_authenticated_context_and_sdk_cancellation() {
+async fn calls_negotiated_tools_with_authenticated_context_and_cancellation() {
     let TestServer { calls, handle } = server();
     let response = handle
-        .handle_buffered(modern_request(
+        .handle_buffered(negotiated_request(
             json!({
                 "id": "call-1",
                 "jsonrpc": "2.0",
@@ -402,7 +384,7 @@ async fn calls_modern_tools_with_authenticated_context_and_sdk_cancellation() {
 async fn enforces_the_advertised_tool_input_schema_before_dispatch() {
     let TestServer { calls, handle } = server();
     let response = handle
-        .handle_buffered(modern_request(
+        .handle_buffered(negotiated_request(
             json!({
                 "id": "invalid-call",
                 "jsonrpc": "2.0",
@@ -434,9 +416,9 @@ async fn returns_structured_operation_errors_for_expected_tool_failures() {
     });
 
     for request_ in [
-        modern_request(
+        negotiated_request(
             json!({
-                "id": "modern",
+                "id": "negotiated",
                 "jsonrpc": "2.0",
                 "method": "tools/call",
                 "params": { "arguments": {}, "name": "conflicting" },
@@ -480,7 +462,7 @@ async fn sanitizes_unexpected_tool_failures_behind_an_error_id() {
 
     let body = json_rpc_response(
         &handle
-            .handle_buffered(modern_request(
+            .handle_buffered(negotiated_request(
                 json!({
                     "id": "boom",
                     "jsonrpc": "2.0",
@@ -515,7 +497,7 @@ async fn sanitizes_unexpected_tool_failures_behind_an_error_id() {
 async fn returns_json_rpc_errors_and_acknowledges_notifications() {
     let TestServer { handle, .. } = server();
     let unknown = handle
-        .handle_buffered(modern_request(
+        .handle_buffered(negotiated_request(
             json!({ "id": 3, "jsonrpc": "2.0", "method": "unknown" }),
             &[],
         ))
@@ -637,7 +619,7 @@ async fn bounds_every_post_body_before_the_transport_reads_it() {
             &[("mcp-protocol-version", MCP_LEGACY_PROTOCOL_VERSION)],
         ),
         // Modern-era request with a complete envelope and header.
-        modern_request(
+        negotiated_request(
             json!({
                 "id": 3,
                 "jsonrpc": "2.0",
@@ -749,19 +731,19 @@ async fn answers_request_bearing_2025_posts_over_a_single_sse_message_event() {
 }
 
 #[tokio::test]
-async fn answers_modern_posts_with_a_single_json_body() {
+async fn answers_negotiated_posts_with_implemented_sse_contract() {
     let TestServer { handle, .. } = server();
     let listed = handle
-        .handle_buffered(modern_request(
+        .handle_buffered(negotiated_request(
             json!({ "id": 2, "jsonrpc": "2.0", "method": "tools/list" }),
             &[],
         ))
         .await;
 
     assert_eq!(listed.status, StatusCode::OK);
-    assert_eq!(listed.header("content-type"), Some("application/json"));
+    assert_eq!(listed.header("content-type"), Some("text/event-stream"));
     assert_match(
-        &listed.body_json().unwrap(),
+        &json_rpc_response(&listed),
         &json!({ "id": 2, "result": { "tools": [{ "name": "echo" }] } }),
     );
 }
@@ -786,4 +768,98 @@ async fn answers_authenticated_delete_as_a_stateless_method_not_allowed() {
             "jsonrpc": "2.0",
         })
     );
+}
+
+#[tokio::test]
+async fn ui_resources_are_opt_in_and_read_only_by_exact_uri() {
+    let plain = server().handle;
+    let resource =
+        crate::McpUiResource::new("ui://system/work.html", "System work", "<html></html>").unwrap();
+    let enabled = server().handle.with_ui_resource(resource);
+    let call = |method: &str, params: JsonValue| {
+        negotiated_request(
+            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}),
+            &[],
+        )
+    };
+    let disabled = json_rpc_response(
+        &plain
+            .handle_buffered(call("resources/list", json!({})))
+            .await,
+    );
+    assert_eq!(disabled["error"]["code"], -32601);
+    let discovery = json_rpc_response(
+        &enabled
+            .handle_buffered(call("server/discover", json!({})))
+            .await,
+    );
+    assert_eq!(
+        discovery["result"]["capabilities"]["resources"]["listChanged"],
+        false
+    );
+    let listed = json_rpc_response(
+        &enabled
+            .handle_buffered(call("resources/list", json!({})))
+            .await,
+    );
+    assert_eq!(
+        listed["result"]["resources"][0]["uri"],
+        "ui://system/work.html"
+    );
+    let read = json_rpc_response(
+        &enabled
+            .handle_buffered(call(
+                "resources/read",
+                json!({"uri":"ui://system/work.html"}),
+            ))
+            .await,
+    );
+    assert_eq!(read["result"]["contents"][0]["text"], "<html></html>");
+    assert_eq!(
+        read["result"]["contents"][0]["mimeType"],
+        "text/html;profile=mcp-app"
+    );
+    for uri in [
+        "ui://system/other.html",
+        "file:///etc/passwd",
+        "https://example.com",
+    ] {
+        let failed = json_rpc_response(
+            &enabled
+                .handle_buffered(call("resources/read", json!({"uri":uri})))
+                .await,
+        );
+        assert_eq!(failed["error"]["code"], -32002);
+    }
+    let tools = json_rpc_response(&enabled.handle_buffered(call("tools/list", json!({}))).await);
+    assert_eq!(
+        tools["result"]["tools"][0]["_meta"]["ui"]["resourceUri"],
+        "ui://system/work.html"
+    );
+    assert_eq!(
+        tools["result"]["tools"][0]["_meta"]["openai/outputTemplate"],
+        "ui://system/work.html"
+    );
+}
+
+#[tokio::test]
+async fn ui_resources_require_the_same_authentication_as_tools() {
+    let resource =
+        crate::McpUiResource::new("ui://system/work.html", "System work", "<html></html>").unwrap();
+    let server = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
+        name: "System".into(),
+        version: "1".into(),
+        instructions: None,
+        tools: vec![],
+        authenticate: Arc::new(|_| {
+            Box::pin(async { Outcome::Response(ChannelResponse::new(StatusCode::UNAUTHORIZED)) })
+        }),
+    })
+    .unwrap()
+    .with_ui_resource(resource);
+    for method in ["resources/list", "resources/read", "tools/list"] {
+        let response = server.handle_buffered(negotiated_request(json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"uri":"ui://system/work.html"}}), &[])).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+        assert!(response.body_bytes().is_empty());
+    }
 }

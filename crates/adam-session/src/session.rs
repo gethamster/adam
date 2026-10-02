@@ -11,6 +11,7 @@ pub mod admission;
 pub mod entry;
 pub mod entry_input;
 pub mod event_sink;
+mod external_turn_auth;
 pub mod finalization;
 pub mod hook_tokens;
 pub mod input_queue;

@@ -242,13 +242,7 @@ async fn publishes_task_mode_durable_invocation_compatibility_tools() {
             "id": "discover",
             "jsonrpc": "2.0",
             "method": "server/discover",
-            "params": {
-                "_meta": {
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                    "io.modelcontextprotocol/clientInfo": { "name": "test-client", "version": "0.0.0" },
-                    "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-                },
-            },
+
         }))
         .with_header("mcp-method", "server/discover")
         .with_header("mcp-protocol-version", MCP_PROTOCOL_VERSION),
@@ -256,10 +250,10 @@ async fn publishes_task_mode_durable_invocation_compatibility_tools() {
     .await;
     let discovery = json_rpc_response(&discovered);
     let instructions = discovery["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("agent_start is not idempotent"));
+    assert!(instructions.contains("idempotencyKey"));
     assert!(instructions.contains("ask the user before starting again"));
     assert!(instructions.contains("agent_cancel"));
-    assert!(instructions.len() < 800);
+    assert!(instructions.len() < 1000);
 
     let body = json_rpc_response(
         &post_mcp(
@@ -283,7 +277,7 @@ async fn publishes_task_mode_durable_invocation_compatibility_tools() {
     assert_eq!(start["annotations"]["openWorldHint"], true);
     let start_description = start["description"].as_str().unwrap();
     assert!(start_description.contains("Investigates tasks."));
-    assert!(start_description.contains("Not idempotent"));
+    assert!(start_description.contains("idempotencyKey"));
     assert_eq!(start["outputSchema"]["type"], "object");
 
     let get = &tools[1];
@@ -774,5 +768,69 @@ async fn serves_protected_resource_metadata_to_cross_origin_browser_clients() {
     assert_eq!(
         options.header("vary"),
         Some("Access-Control-Request-Headers")
+    );
+}
+
+#[tokio::test]
+async fn additional_tools_share_verified_auth_and_do_not_create_model_sessions() {
+    let tool = crate::define_mcp_tool(
+        serde_json::from_value(json!({
+            "name":"owner_read", "inputSchema":{"type":"object","properties":{}}
+        }))
+        .unwrap(),
+        |_args, context| async move {
+            Ok(serde_json::from_value(
+                json!({"content":[{"type":"text","text":context.auth.unwrap().principal_id}]}),
+            )
+            .unwrap())
+        },
+    );
+    let channel = super::mcp_channel_with_tools(
+        input(vec![AuthFn::new(|_| async { Ok(Some(principal())) })]),
+        None,
+        vec![tool],
+    )
+    .unwrap();
+    let counter = SessionCreations::default();
+    let args = mcp_route_args(&channel, Arc::new(RecordingRuntime::default()), &counter);
+    let response = call(&channel, 1, mcp_request(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"owner_read","arguments":{}}})), args).await;
+    assert_eq!(tool_text(&json_rpc_response(&response)), "user-1");
+    assert_eq!(counter.count(), 0);
+    let response = post_mcp(
+        &channel,
+        mcp_request(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})),
+    )
+    .await;
+    assert_eq!(
+        json_rpc_response(&response)["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+}
+
+#[test]
+fn additional_tools_cannot_shadow_invocations_or_each_other() {
+    let tool = |name: &str| {
+        crate::define_mcp_tool(
+            serde_json::from_value(json!({
+                "name":name, "inputSchema":{"type":"object","properties":{}}
+            }))
+            .unwrap(),
+            |_, _| async { Ok(serde_json::from_value(json!({"content":[]})).unwrap()) },
+        )
+    };
+    assert!(
+        super::mcp_channel_with_tools(input(vec![skip()]), None, vec![tool("agent_start")])
+            .is_err()
+    );
+    assert!(
+        super::mcp_channel_with_tools(
+            input(vec![skip()]),
+            None,
+            vec![tool("owner_read"), tool("owner_read")]
+        )
+        .is_err()
     );
 }

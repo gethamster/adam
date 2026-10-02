@@ -112,3 +112,30 @@ fn compiled_branch_agent_injects_anthropic_search_into_the_model_tool_set() {
         matches!(&tools["web_search"].spec, ToolSpec::Provider { id, .. } if id == "anthropic.web_search_20250305")
     );
 }
+
+#[test]
+fn compiled_branch_agent_has_no_ambient_tools() {
+    let manifest = compiled_manifest();
+    let tools = manifest["tools"].as_array().expect("compiled tools");
+    let mut names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "connection_search",
+            "edit_document",
+            "get_run",
+            "read_document",
+            "submit_run",
+            "system_workflow"
+        ]
+    );
+    let connection = tools
+        .iter()
+        .find(|tool| tool["name"] == "connection_search")
+        .unwrap();
+    assert!(connection["behavior"]["handling"]["provider"].is_null());
+}

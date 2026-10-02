@@ -131,7 +131,7 @@ pub async fn run_session_step(
     workflow_ctx: &adam_workflow::WorkflowCtx,
 ) -> SessionResult<DurableStepResult> {
     // The delivery as accepted, before authorization callbacks are matched out of it.
-    let raw_delivery = input
+    let mut raw_delivery = input
         .input
         .as_ref()
         .and_then(|input| input.delivery.clone());
@@ -161,6 +161,56 @@ pub async fn run_session_step(
         .copied()
         .unwrap_or(RunMode::Conversation);
     let capabilities = container.get(&CAPABILITIES_KEY).copied();
+    let admission_session = hydrate(&durable_session, &effective_agent)?;
+    let previous_auth = container.get(&AUTH_KEY).cloned();
+    // Apply deliver-time auth ferried through the resume hook; the initial turn's auth was
+    // seeded by `build_run_context`.
+    if let Some(auth) = delivery.as_ref().and_then(|delivery| delivery.auth.clone()) {
+        let auth = super::external_turn_auth::delivery_auth(
+            previous_auth.as_ref().and_then(Option::as_ref),
+            auth,
+            is_harness_between_turns(&admission_session),
+        );
+        match auth {
+            Err(error) => {
+                tracing::warn!(%error, "rejected unauthorized steering delivery; continuing admitted turn");
+                let delivery_ids = delivery
+                    .as_ref()
+                    .map(|delivery| {
+                        delivery
+                            .delivery_metadata
+                            .iter()
+                            .flatten()
+                            .map(|metadata| metadata.metadata.delivery_id.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let rejection = adam_protocol::StreamEventBody::DeliveryRejected(
+                    adam_protocol::message::DeliveryRejectedData {
+                        delivery_ids: delivery_ids.clone(),
+                        reason: "actor_scope_conflict".into(),
+                        turn_id: input.session_state.emission_state.turn_id.clone(),
+                    },
+                );
+                // Persist rejection directly: rejected input must never reach adapter hooks.
+                let stamped =
+                    adam_protocol::stamp_message_stream_event(rejection, Some(&delivery_ids));
+                deps.session_writable
+                    .write(adam_protocol::encode_message_stream_event(&stamped))
+                    .await
+                    .map_err(|error| SessionError::message(error.to_string()))?;
+                raw_delivery = None;
+                delivery = None;
+            }
+            Ok(auth) => {
+                container.set(&AUTH_KEY, auth.clone());
+                if !container.has(&INITIATOR_AUTH_KEY) {
+                    container.set(&INITIATOR_AUTH_KEY, auth);
+                }
+            }
+        }
+    }
+
     // A delivery's explicit policy replaces the session's; the inbox reads the persisted value
     // when it selects the next input (`TaskDeliveryPolicyKey`).
     let task_delivery_policy = raw_delivery
@@ -185,17 +235,8 @@ pub async fn run_session_step(
         .as_ref()
         .and_then(|delivery| delivery.task_delivery_id.clone());
 
-    let previous_auth = container.get(&AUTH_KEY).cloned();
-    // Apply deliver-time auth ferried through the resume hook; the initial turn's auth was
-    // seeded by `build_run_context`.
-    if let Some(auth) = delivery.as_ref().and_then(|delivery| delivery.auth.clone()) {
-        container.set(&AUTH_KEY, auth.clone());
-        if !container.has(&INITIATOR_AUTH_KEY) {
-            container.set(&INITIATOR_AUTH_KEY, auth);
-        }
-    }
-
     let mut initial_session = hydrate(&durable_session, &effective_agent)?;
+
     #[cfg(feature = "test-seams")]
     let identity_stage = deps.history_identity_stage.clone();
     #[cfg(not(feature = "test-seams"))]

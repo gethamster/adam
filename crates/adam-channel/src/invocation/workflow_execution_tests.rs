@@ -399,6 +399,7 @@ async fn preserves_principal_ownership_through_workflow_attribute_normalization(
     };
     let owner_key = invocation_owner_key(Some(&long_auth));
     let attributes = build_invocation_attributes(&ExternalInvocation {
+        request_fingerprint: None,
         continuation_token: "invocation:token".to_string(),
         owner_key: owner_key.clone(),
     });
@@ -1065,4 +1066,106 @@ async fn terminally_cancels_the_workflow_run() {
         .unwrap();
     assert_eq!(invocation.status(), AgentInvocationStatus::Cancelled);
     assert_eq!(*harness.runs.cancels.lock(), 1);
+}
+
+#[tokio::test]
+async fn keyed_create_returns_current_completed_state_when_recovering() {
+    let h = Harness::new();
+    h.runs.resolve_run(run(InvocationRunStatus::Completed));
+    *h.runs.return_value.lock() =
+        Some(json!({"output": {"artifactId": "artifact-1", "version": "v1"}}));
+    let result = h
+        .execution()
+        .create_with_key(
+            Some(&auth()),
+            UserContent::text("build"),
+            None,
+            Some("key-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status(), AgentInvocationStatus::Completed);
+    assert_eq!(
+        result.result(),
+        Some(&json!({"artifactId": "artifact-1", "version": "v1"}))
+    );
+    let metadata = h.created.lock()[0].external_invocation.clone().unwrap();
+    assert!(metadata.request_fingerprint.is_some());
+}
+
+#[tokio::test]
+async fn external_agent_owner_is_scoped_to_project_but_survives_reconnection() {
+    let h = Harness::new();
+    let original = SessionAuthContext {
+        authenticator: "external-agent".into(),
+        attributes: serde_json::from_value(json!({
+            "browser_tenant_id": "tenant-1",
+            "browser_project_id": "project-1",
+            "agent_connection_id": "connection-1",
+        }))
+        .unwrap(),
+        ..auth()
+    };
+    h.runs.resolve_run(run_with(
+        InvocationRunStatus::Running,
+        Some(invocation_owner_key(Some(&original))),
+    ));
+    let mut reconnected = original.clone();
+    reconnected.attributes.insert(
+        "agent_connection_id".into(),
+        adam_protocol::AuthAttributeValue::One("connection-2".into()),
+    );
+    assert!(
+        h.execution()
+            .read(Some(&reconnected), "wrun_invocation")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    for field in ["browser_project_id", "browser_tenant_id"] {
+        let mut foreign = original.clone();
+        foreign.attributes.insert(
+            field.into(),
+            adam_protocol::AuthAttributeValue::One("elsewhere".into()),
+        );
+        assert!(
+            h.execution()
+                .read(Some(&foreign), "wrun_invocation")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            h.execution()
+                .cancel(Some(&foreign), "wrun_invocation")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            h.execution()
+                .update(Some(&foreign), "wrun_invocation", &[])
+                .await
+                .unwrap(),
+            AgentInvocationMutationResult::NotFound
+        ));
+        assert_ne!(
+            super::prepare_invocation_metadata(
+                Some(&foreign),
+                &UserContent::text("build"),
+                None,
+                Some("key")
+            )
+            .unwrap()
+            .continuation_token,
+            super::prepare_invocation_metadata(
+                Some(&original),
+                &UserContent::text("build"),
+                None,
+                Some("key")
+            )
+            .unwrap()
+            .continuation_token
+        );
+    }
 }

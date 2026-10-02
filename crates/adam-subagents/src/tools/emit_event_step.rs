@@ -73,7 +73,7 @@ mod tests {
     use adam_context::keys::{SESSION_KEY, SESSION_TITLE_KEY, Session};
     use adam_definitions::hook::{HookDefinition, HookEventKey, HookHandler};
     use adam_definitions::source_ref::ModuleSourceRef;
-    use adam_protocol::{JsonObject, SessionAuth, SessionTurn, SubagentCompletedData};
+    use adam_protocol::{JsonObject, SessionTurn, SubagentCompletedData};
     use adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle;
     use adam_runtime::graph::ResolvedRuntimeAgentNode;
     use adam_runtime::hook_registry::{RuntimeHookRegistry, create_runtime_hook_registry};
@@ -136,12 +136,18 @@ mod tests {
 
     fn session() -> Session {
         Session {
-            auth: SessionAuth::default(),
-            parent: None,
+            auth: serde_json::from_value(serde_json::json!({
+                "current": {"principalId":"receiver", "principalType":"user", "authenticator":"test", "attributes":{}},
+                "initiator": {"principalId":"initiator", "principalType":"user", "authenticator":"test", "attributes":{}}
+            })).unwrap(),
+            parent: Some(adam_protocol::SessionParent {
+                call_id: "parent-call".into(), root_session_id: "root".into(),
+                session_id: "ancestor".into(), turn: SessionTurn { id: "ancestor-turn".into(), sequence: 3 },
+            }),
             session_id: "parent".into(),
             turn: SessionTurn {
-                id: "turn-1".into(),
-                sequence: 0,
+                id: "receiver-turn".into(),
+                sequence: 7,
             },
         }
     }
@@ -158,6 +164,8 @@ mod tests {
             Box::pin(async move {
                 assert_eq!(hook_ctx.session.session().id, "parent");
                 assert_eq!(event.event_type(), "subagent.completed");
+                let ctx = adam_context::load_context().expect("scoped hook context");
+                assert_eq!(ctx.lock().require(&SESSION_KEY).unwrap(), &session());
                 calls.lock().expect("not poisoned").push(label.to_string());
                 if fails {
                     return Err("subagent subscriber failed".into());
@@ -217,9 +225,28 @@ mod tests {
                 let bundle = bundle_with_hook_registry(registry).await;
 
                 let mut container = ContextContainer::new();
-                // `SessionKey` is virtual in eve's own test too: the caller that wraps this
-                // step in `with_context_scope` derives it from provider state, not the test.
-                container.set_virtual_context(&SESSION_KEY, session());
+                // Rehydrate the transient projection after the durable context round trip.
+                container.set(&adam_context::keys::AUTH_KEY, session().auth.current);
+                container.set(&adam_context::keys::SESSION_ID_KEY, "parent".to_string());
+                container.set(
+                    &adam_context::keys::INITIATOR_AUTH_KEY,
+                    session().auth.initiator,
+                );
+                container.set(
+                    &adam_context::keys::PARENT_SESSION_KEY,
+                    session().parent.unwrap(),
+                );
+                let serialized = serialize_context(&container).unwrap();
+                assert!(!serialized.contains_key(SESSION_KEY.name()));
+                let container = adam_context::deserialize_context(serialized).await.unwrap();
+                let state = serde_json::json!({ "eve.harness.emission": {
+                    "sessionStarted": true, "sequence": 7, "stepIndex": 2, "turnId": "receiver-turn"
+                }})
+                .as_object()
+                .unwrap()
+                .clone();
+                let mut container = crate::runtime::hydrate_event_context(container, Some(&state))
+                    .expect("durable session seeds hydrate");
                 container.set(
                     &CHANNEL_KEY,
                     ChannelAdapter::new(
@@ -258,6 +285,10 @@ mod tests {
                     );
                 } else {
                     let context = result.expect(&label);
+                    assert!(
+                        !context.contains_key(SESSION_KEY.name()),
+                        "session projection stays transient"
+                    );
                     assert_eq!(
                         context.get(SESSION_TITLE_KEY.name()),
                         Some(&serde_json::json!("Research event received")),

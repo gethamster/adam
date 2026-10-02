@@ -41,7 +41,7 @@ const MCP_SERVER_INSTRUCTIONS: &str = concat!(
     "If status is input_required, answer every entry in inputRequests in one agent_update call; repeating accepted answers is safe. ",
     "If status is authorization_required, show the user the authorization url or instructions and keep polling. ",
     "isError on a tool result means your call was rejected; a failed status means the task failed. ",
-    "agent_start is not idempotent and a lost response leaves no invocationId, so ask the user before starting again. ",
+    "Persist a unique idempotencyKey before agent_start; authenticated callers can retry identical arguments with that key after a lost response. Without a key, ask the user before starting again. ",
     "Work continues after your connection drops; agent_cancel stops it, then poll until any terminal status.",
 );
 
@@ -64,6 +64,38 @@ pub struct McpChannelInput {
 /// protected-resource metadata route's own binding. Fails closed when `auth` is empty: public
 /// access must be explicit (`none()`).
 pub fn mcp_channel(input: McpChannelInput) -> Result<Channel, crate::BoxError> {
+    mcp_channel_with_ui(input, None)
+}
+
+/// Opt-in MCP Apps presentation for an otherwise unchanged durable-invocation channel.
+pub fn mcp_channel_with_ui(
+    input: McpChannelInput,
+    ui_resource: Option<crate::McpUiResource>,
+) -> Result<Channel, crate::BoxError> {
+    mcp_channel_with_tools(input, ui_resource, Vec::new())
+}
+
+/// Publish owner-service capabilities beside the four durable invocation tools.
+/// Additional tools receive the same verified authentication context on every request.
+pub fn mcp_channel_with_tools(
+    input: McpChannelInput,
+    ui_resource: Option<crate::McpUiResource>,
+    additional_tools: Vec<crate::McpServerTool>,
+) -> Result<Channel, crate::BoxError> {
+    let mut names = std::collections::HashSet::new();
+    for tool in &additional_tools {
+        let name = tool.name();
+        if matches!(
+            name,
+            "agent_start" | "agent_get" | "agent_update" | "agent_cancel"
+        ) || !names.insert(name)
+        {
+            return Err(
+                "Additional MCP tool names must be unique and cannot shadow invocation tools."
+                    .into(),
+            );
+        }
+    }
     if input.auth.is_empty() {
         return Err("mcpChannel requires auth. Use none() for explicit public access.".into());
     }
@@ -95,6 +127,8 @@ pub fn mcp_channel(input: McpChannelInput) -> Result<Channel, crate::BoxError> {
         let agent_description = agent_description.clone();
         let server_version = server_version.clone();
         let oauth = oauth.clone();
+        let ui_resource = ui_resource.clone();
+        let additional_tools = additional_tools.clone();
         routes.push(method_route(
             path.clone(),
             move |request: ChannelRequest, args: RouteHandlerArgs| {
@@ -103,6 +137,8 @@ pub fn mcp_channel(input: McpChannelInput) -> Result<Channel, crate::BoxError> {
                 let agent_description = agent_description.clone();
                 let server_version = server_version.clone();
                 let oauth = oauth.clone();
+                let ui_resource = ui_resource.clone();
+                let additional_tools = additional_tools.clone();
                 async move {
                     Ok(authenticate_mcp_request(
                         request,
@@ -112,6 +148,8 @@ pub fn mcp_channel(input: McpChannelInput) -> Result<Channel, crate::BoxError> {
                         &agent_name,
                         agent_description.as_deref(),
                         &server_version,
+                        ui_resource,
+                        additional_tools,
                     )
                     .await)
                 }
@@ -131,6 +169,8 @@ async fn authenticate_mcp_request(
     agent_name: &str,
     agent_description: Option<&str>,
     server_version: &str,
+    ui_resource: Option<crate::McpUiResource>,
+    additional_tools: Vec<crate::McpServerTool>,
 ) -> ChannelResponse {
     if let Some(failure) = validate_mcp_http_request(&request) {
         return failure;
@@ -184,18 +224,23 @@ async fn authenticate_mcp_request(
         runs: runs.0.clone(),
     });
     let public_access = auth.authenticator == "none" && auth.principal_type == "anonymous";
+    let mut tools = invocation_server_tools(&execution, agent_description, public_access);
+    tools.extend(additional_tools);
     let server = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
         name: agent_name.to_string(),
         version: server_version.to_string(),
         instructions: Some(MCP_SERVER_INSTRUCTIONS.to_string()),
-        tools: invocation_server_tools(&execution, agent_description, public_access),
+        tools,
         authenticate: Arc::new(move |_request| {
             let auth = auth.clone();
             Box::pin(async move { adam_channel::http::Outcome::Value(Some(auth)) })
         }),
     });
     match server {
-        Ok(server) => server.handle(request).await,
+        Ok(server) => match ui_resource {
+            Some(resource) => server.with_ui_resource(resource).handle(request).await,
+            None => server.handle(request).await,
+        },
         Err(error) => ChannelResponse::json(
             StatusCode::INTERNAL_SERVER_ERROR,
             &serde_json::json!({ "error": error.to_string() }),

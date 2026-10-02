@@ -30,7 +30,7 @@ pub fn invocation_input_request_id(pending_batch_id: &str, request_id: &str) -> 
 /// Fixed-width fingerprint used to bind an invocation to its initiating principal
 /// (`invocationOwnerKey`).
 pub fn invocation_owner_key(auth: Option<&SessionAuthContext>) -> String {
-    let identity: Vec<&str> = match auth {
+    let principal: Vec<&str> = match auth {
         None => vec!["anonymous"],
         Some(auth) => vec![
             auth.authenticator.as_str(),
@@ -40,13 +40,23 @@ pub fn invocation_owner_key(auth: Option<&SessionAuthContext>) -> String {
             auth.subject.as_deref().unwrap_or(""),
         ],
     };
-    let encoded = serde_json::to_string(&identity).expect("a string list always serializes");
+    // Project-scoped external-agent credentials must not read the same member's private
+    // invocation in another project. Connection IDs rotate; they are not part of ownership.
+    let encoded = match auth.filter(|auth| auth.authenticator == "external-agent") {
+        Some(auth) => serde_json::to_string(&(
+            principal,
+            auth.attributes.get("browser_tenant_id"),
+            auth.attributes.get("browser_project_id"),
+        )),
+        None => serde_json::to_string(&principal),
+    }
+    .expect("principal and scope attributes always serialize");
     sha256_hex(&encoded)
 }
 
 /// The reserved workflow attributes for an external invocation (`buildInvocationAttributes`).
 pub fn build_invocation_attributes(metadata: &ExternalInvocation) -> BTreeMap<String, String> {
-    BTreeMap::from([
+    let mut attributes = BTreeMap::from([
         (
             INVOCATION_OWNER_ATTRIBUTE.to_string(),
             metadata.owner_key.clone(),
@@ -55,5 +65,12 @@ pub fn build_invocation_attributes(metadata: &ExternalInvocation) -> BTreeMap<St
             INVOCATION_TOKEN_ATTRIBUTE.to_string(),
             metadata.continuation_token.clone(),
         ),
-    ])
+    ]);
+    if let Some(fingerprint) = &metadata.request_fingerprint {
+        attributes.insert(
+            super::INVOCATION_REQUEST_ATTRIBUTE.into(),
+            fingerprint.clone(),
+        );
+    }
+    attributes
 }

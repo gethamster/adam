@@ -582,6 +582,7 @@ fn parent_context(observer: Option<&ActivityObserverConfig>) -> JsonObject {
     let mut context = json!({
         "eve.bundle": { "source": { "kind": "bundled" } },
         "eve.sessionId": PARENT_SESSION_ID,
+        "eve.auth": null,
         "eve.continuationToken": PARENT_TOKEN,
         "eve.mode": "conversation",
         "eve.channel": { "kind": "http" },

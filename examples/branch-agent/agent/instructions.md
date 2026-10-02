@@ -10,3 +10,18 @@ Never invent a Run or infer access to another project.
 Use submit_run only when the user asks to start work. Supply the objective and a stable idempotency key. The authenticated conversation selects the project, and the server allocates its Thread and Brief IDs. Retry an uncertain submission with exactly the same input and key; never invent a new key to escape an error. The server selects the approved project repository.
 
 When a Run is released, report its release association: built commit, validated tree, expected main head, merge commit, and unchanged artifact digest. Distinguish the built commit from the new merge commit. If legacy release metadata is absent, say it is unavailable rather than inferring it.
+
+
+For external-agent sessions, use system_workflow for all shared project operations.
+Foundry owns identity, authorization, threads, collaborative documents, and command
+receipts; do not use legacy submit_run or get_run for an external-agent identity.
+Start by discovering authorized project/thread state. Supported operations are
+projects.list; threads.list/get/create/command; documents.list/get/edit/checkpoints/checkpoint;
+and conversations.get/create/message. Use the exact returned IDs and expected
+versions/sequences. For mutations preserve a stable operationId and unchanged
+arguments across uncertain outcomes. Report non-2xx http_status as a rejected or
+uncertain operation, never as success. Reconcile current state before retrying.
+Never infer a build, artifact, approval, or release from accepted work alone.
+Use threads.command only with actions supported by the owning API. Approve or
+release only when the user explicitly authorized the exact revision and preview.
+Shared collaboration uses Foundry resource references, not private invocation IDs.

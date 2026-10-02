@@ -130,6 +130,21 @@ fn context_session_id(serialized_context: &JsonObject) -> String {
         .to_string()
 }
 
+/// Rebuilds the transient session projection from the receiving context and durable turn.
+pub(crate) fn hydrate_event_context(
+    container: adam_context::ContextContainer,
+    state: Option<&JsonObject>,
+) -> SessionResult<adam_context::ContextContainer> {
+    let ctx = Arc::new(parking_lot::Mutex::new(container));
+    let session = adam_context::session_provider::derive_session(&ctx, state)
+        .map_err(|error| SessionError::message(error.to_string()))?;
+    let mut container = Arc::try_unwrap(ctx)
+        .expect("session hydration does not retain the context")
+        .into_inner();
+    container.set_virtual_context(&adam_context::keys::SESSION_KEY, session);
+    Ok(container)
+}
+
 fn durable_state_map(state: &DurableSessionState) -> Option<SessionStateMap> {
     read_durable_session(state)
         .ok()
@@ -581,6 +596,8 @@ impl ChildSessionRuntime for SubagentChildRuntime {
             let container = deserialize_context(serialized_context.clone())
                 .await
                 .map_err(SessionError::from)?;
+            let durable = read_durable_session(session_state)?;
+            let container = hydrate_event_context(container, durable.state.as_ref())?;
             let session_id = context_session_id(serialized_context);
             let writable = self.engine().writable(&session_id, None);
             // The routes were committed by `recordTaskInputRequestStep`; emitting must not
@@ -868,6 +885,8 @@ impl SubagentChildRuntime {
         let container = deserialize_context(serialized_context.clone())
             .await
             .map_err(SessionError::from)?;
+        let durable = read_durable_session(session_state)?;
+        let container = hydrate_event_context(container, durable.state.as_ref())?;
         let session_id = context_session_id(serialized_context);
         let writable = self.engine().writable(&session_id, None);
         proxy_subagent_event(
@@ -964,9 +983,12 @@ impl SubagentChildRuntime {
                     activity_work_identity,
                 } => (planning_context, activity_work_identity),
             };
-        let receiving = deserialize_context(serialized_context.clone())
-            .await
-            .map_err(SessionError::from)?;
+        let receiving = hydrate_event_context(
+            deserialize_context(serialized_context.clone())
+                .await
+                .map_err(SessionError::from)?,
+            session.state.as_ref(),
+        )?;
         let container = match planning_context {
             Some(planning_context) => deserialize_context(planning_context)
                 .await
@@ -1243,9 +1265,12 @@ impl SubagentChildRuntime {
         let session_id = context_session_id(serialized_context);
         let merged_context = match completion {
             Some(event) => {
-                let container = deserialize_context(serialized_context.clone())
-                    .await
-                    .map_err(SessionError::from)?;
+                let container = hydrate_event_context(
+                    deserialize_context(serialized_context.clone())
+                        .await
+                        .map_err(SessionError::from)?,
+                    session.state.as_ref(),
+                )?;
                 Some(
                     emit_subagent_event(container, &session_id, session_writable.clone(), event)
                         .await

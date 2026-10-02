@@ -30,6 +30,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::Value as JsonValue;
 
+use super::prepare_invocation_metadata;
 use crate::BoxError;
 use crate::channel_address::ChannelAddressDeliveryOptions;
 use crate::channel_operations::ChannelFrom;
@@ -42,7 +43,7 @@ use crate::invocation::metadata::{
     invocation_owner_key,
 };
 use crate::route_context::{RouteSessionCreator, RouteSessionInput};
-use crate::runtime::{ExternalInvocation, RunInputMessage};
+use crate::runtime::RunInputMessage;
 use crate::send_input::SendPayload;
 
 /// How many trailing persisted events a read folds (`INVOCATION_EVENT_WINDOW_SIZE`).
@@ -178,7 +179,21 @@ impl WorkflowAgentInvocationExecution {
         message: UserContent,
         output_schema: Option<adam_protocol::JsonObject>,
     ) -> Result<AgentInvocation, BoxError> {
-        let continuation_token = format!("invocation:{}", uuid::Uuid::new_v4());
+        self.create_with_key(auth, message, output_schema, None)
+            .await
+    }
+
+    /// Starts or recovers one principal-scoped submission. A key may be retried unchanged
+    /// after a lost response; reusing it with different arguments is a conflict.
+    pub async fn create_with_key(
+        &self,
+        auth: Option<&SessionAuthContext>,
+        message: UserContent,
+        output_schema: Option<adam_protocol::JsonObject>,
+        idempotency_key: Option<&str>,
+    ) -> Result<AgentInvocation, BoxError> {
+        let metadata =
+            prepare_invocation_metadata(auth, &message, output_schema.as_ref(), idempotency_key)?;
         let handle = self
             .create_session
             .create(RouteSessionInput {
@@ -186,11 +201,8 @@ impl WorkflowAgentInvocationExecution {
                 capabilities: Some(SessionCapabilities {
                     request_input: Some(true),
                 }),
-                continuation_token: Some(continuation_token.clone()),
-                external_invocation: Some(ExternalInvocation {
-                    continuation_token,
-                    owner_key: invocation_owner_key(auth),
-                }),
+                continuation_token: Some(metadata.continuation_token.clone()),
+                external_invocation: Some(metadata),
                 input: RunInputMessage {
                     message: Some(message),
                     output_schema,
@@ -201,6 +213,12 @@ impl WorkflowAgentInvocationExecution {
             })
             .await?;
 
+        if idempotency_key.is_some() {
+            return self
+                .read(auth, &handle.session_id)
+                .await?
+                .ok_or_else(|| "Invocation run was unavailable after durable creation.".into());
+        }
         let Some(run) = self.read_invocation_run(&handle.session_id, auth).await? else {
             return Err("Invocation run was unavailable after durable creation.".into());
         };

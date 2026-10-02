@@ -11,7 +11,8 @@ use serde_json::{Map as JsonObject, Value as JsonValue, json};
 
 use crate::streamable_http_server::{McpServerTool, McpToolContext, define_mcp_tool};
 use adam_channel::invocation::{
-    AgentInvocation, AgentInvocationMutationResult, WorkflowAgentInvocationExecution,
+    AgentInvocation, AgentInvocationMutationResult, InvocationStartError,
+    WorkflowAgentInvocationExecution, validate_idempotency_key,
 };
 use adam_protocol::input::InputResponse;
 use adam_protocol::{JsonObject as AdamJsonObject, SessionAuthContext, UserContent};
@@ -208,8 +209,9 @@ pub fn invocation_tools(agent_description: Option<&str>, public_access: bool) ->
     };
     let start_description = format!(
         "Starts durable work and returns an invocation handle immediately. \
-        Call once per task; keep invocationId and poll agent_get. Not idempotent: if the response is lost, \
-        ask the user before starting again rather than retrying.{public_handle_description}"
+        Keep invocationId and poll agent_get. Authenticated callers should persist a unique idempotencyKey \
+        before starting and reuse it with identical arguments to recover a lost response. Different arguments conflict. \
+        Without a key, ask the user before retrying a lost response.{public_handle_description}"
     );
     let description = match agent_description {
         Some(agent_description) => format!("{agent_description} {start_description}"),
@@ -226,6 +228,7 @@ pub fn invocation_tools(agent_description: Option<&str>, public_access: bool) ->
                     json!({
                         "message": { "type": "string", "minLength": 1 },
                         "outputSchema": { "type": "object", "additionalProperties": {} },
+                        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]+$" },
                     }),
                     &["message"],
                 ),
@@ -323,7 +326,7 @@ fn validate_tool_arguments(
     arguments: &JsonObject<String, JsonValue>,
 ) -> Result<(), String> {
     let allowed: &[&str] = match name {
-        "agent_start" => &["message", "outputSchema"],
+        "agent_start" => &["message", "outputSchema", "idempotencyKey"],
         "agent_get" | "agent_cancel" => &["invocationId"],
         "agent_update" => &["invocationId", "responses"],
         _ => return Ok(()),
@@ -336,6 +339,10 @@ fn validate_tool_arguments(
     }
     match name {
         "agent_start" => {
+            if arguments.contains_key("idempotencyKey") {
+                let key = required_string(arguments, "idempotencyKey")?;
+                validate_idempotency_key(key).map_err(|error| error.to_string())?;
+            }
             let message = required_string(arguments, "message")?;
             if message.is_empty() {
                 return Err("message: Too small: expected string to have >=1 characters".into());
@@ -553,8 +560,32 @@ async fn call_agent_start(
             .map_err(|message| operation_error(McpToolOperationErrorCode::InvalidInput, message))?;
     }
     execution
-        .create(auth, UserContent::text(message), output_schema)
+        .create_with_key(
+            auth,
+            UserContent::text(message),
+            output_schema,
+            arguments.get("idempotencyKey").and_then(JsonValue::as_str),
+        )
         .await
+        .map_err(invocation_start_error)
+}
+
+fn invocation_start_error(error: crate::BoxError) -> crate::BoxError {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
+    while let Some(current) = cause {
+        if let Some(start) = current.downcast_ref::<InvocationStartError>() {
+            let code = match start {
+                InvocationStartError::InvalidKey | InvocationStartError::AuthenticationRequired => {
+                    McpToolOperationErrorCode::InvalidInput
+                }
+                InvocationStartError::Conflict => McpToolOperationErrorCode::Conflict,
+                InvocationStartError::Expired => McpToolOperationErrorCode::NotFound,
+            };
+            return operation_error(code, start.to_string());
+        }
+        cause = current.source();
+    }
+    error
 }
 
 async fn call_agent_get(
@@ -639,6 +670,21 @@ mod tests {
             );
             assert!(tool.annotations.is_some());
         }
+    }
+
+    #[test]
+    fn agent_start_accepts_a_bounded_idempotency_key() {
+        let args = json!({"message": "build it", "idempotencyKey": "task-123"});
+        assert!(validate_tool_arguments("agent_start", args.as_object().unwrap()).is_ok());
+        for key in ["", "a b", "a/b", &"a".repeat(129)] {
+            let args = json!({"message": "build it", "idempotencyKey": key});
+            assert!(validate_tool_arguments("agent_start", args.as_object().unwrap()).is_err());
+        }
+        let tool = invocation_tools(None, false).remove(0);
+        assert_eq!(
+            tool.input_schema["properties"]["idempotencyKey"]["maxLength"],
+            128
+        );
     }
 
     #[test]

@@ -722,3 +722,135 @@ async fn dispatches_the_parent_input_hook_once_after_proxied_channel_delivery() 
     .expect("proxied");
     assert_eq!(*parity.order.lock(), vec!["channel", "hook"]);
 }
+
+/// Durable proxy receivers rebuild authored callback metadata from their own seeds; child
+/// correlation stays on the forwarded event and the parent's epilogue keeps its original turn.
+#[tokio::test]
+async fn hydrated_proxy_hooks_preserve_receiving_session_and_epilogue_context() {
+    for subscription in ["typed", "wildcard"] {
+        for fails in [false, true] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let expected_auth: SessionAuth = serde_json::from_value(json!({
+                "current": { "attributes": {}, "authenticator": "oidc",
+                    "principalId": "receiver", "principalType": "user" },
+                "initiator": { "attributes": {}, "authenticator": "oidc",
+                    "principalId": "initiator", "principalType": "user" }
+            }))
+            .expect("auth seeds");
+            let expected_parent: adam_protocol::SessionParent = serde_json::from_value(json!({
+                "callId": "ancestor-call", "rootSessionId": "root-session",
+                "sessionId": "ancestor-session", "turn": { "id": "ancestor-turn", "sequence": 3 }
+            }))
+            .expect("parent seed");
+            let hook: HookHandler = {
+                let calls = calls.clone();
+                let auth = expected_auth.clone();
+                let parent = expected_parent.clone();
+                Arc::new(move |event, hook_ctx| {
+                    let calls = calls.clone();
+                    let auth = auth.clone();
+                    let parent = parent.clone();
+                    Box::pin(async move {
+                        let session = hook_ctx.session.session();
+                        assert_eq!(session.id, "parent-session");
+                        assert_eq!(session.auth, auth);
+                        assert_eq!(session.parent.as_ref(), Some(&parent));
+                        assert_eq!(session.turn.id, "receiving-turn");
+                        assert_eq!(session.turn.sequence, 7);
+                        let value = serde_json::to_value(&event.body)?;
+                        let event_type = value["type"].as_str().expect("event type").to_owned();
+                        match &event.body {
+                            StreamEventBody::InputRequested(data) => {
+                                assert_eq!(data.turn_id, "child-turn");
+                                assert_eq!(data.sequence, 0);
+                            }
+                            StreamEventBody::TurnCompleted(data) => {
+                                assert_eq!(data.turn_id, "receiving-turn");
+                                assert_eq!(data.sequence, 7);
+                            }
+                            StreamEventBody::SessionWaiting(data) => {
+                                assert_eq!(data.continuation_token, "proxy-test");
+                            }
+                            other => panic!("unexpected proxy event: {other:?}"),
+                        }
+                        calls.lock().push(event_type);
+                        if fails {
+                            return Err(std::io::Error::other("proxy subscriber failed").into());
+                        }
+                        Ok(())
+                    })
+                })
+            };
+            let events = if subscription == "typed" {
+                BTreeMap::from([
+                    (HookEventKey::Event("input.requested"), hook.clone()),
+                    (HookEventKey::Event("turn.completed"), hook.clone()),
+                    (HookEventKey::Event("session.waiting"), hook),
+                ])
+            } else {
+                BTreeMap::from([(HookEventKey::Wildcard, hook)])
+            };
+            let registry = create_runtime_hook_registry(&[ResolvedHookDefinition {
+                slug: "proxy-session-audit".into(),
+                definition: Arc::new(HookDefinition { events }),
+                source: ModuleSourceRef::new("hooks/proxy.ts", "hooks/proxy.ts"),
+            }]);
+            let mut container = context_for(Arc::new(Caching), false).await;
+            container.set(&BUNDLE_KEY, bundle_with_hook_registry(registry).await);
+            container.set(&AUTH_KEY, expected_auth.current);
+            container.set(
+                &adam_context::keys::INITIATOR_AUTH_KEY,
+                expected_auth.initiator,
+            );
+            container.set(&adam_context::keys::PARENT_SESSION_KEY, expected_parent);
+            let emission = adam_context::emission_state::HarnessEmissionState {
+                session_started: true,
+                sequence: 7,
+                step_index: 2,
+                turn_id: "receiving-turn".into(),
+                ..Default::default()
+            };
+            let state = set_harness_emission_state(
+                &HarnessSession {
+                    continuation_token: "http:proxy-test".into(),
+                    session_id: "parent-session".into(),
+                    ..Default::default()
+                },
+                &emission,
+            );
+            assert!(container.get(&SESSION_KEY).is_none());
+            let container = crate::runtime::hydrate_event_context(container, state.state.as_ref())
+                .expect("receiving seeds hydrate");
+            let store = Arc::new(MemoryStore::new());
+            let result = proxy_subagent_event(
+                container,
+                &create_durable_session_state(&state),
+                RunWritable::new(store.clone(), "parent-session".into(), None),
+                &hook_payload(),
+                None,
+                None,
+                true,
+            )
+            .await;
+            if fails {
+                let error = result.expect_err("authored error propagates");
+                assert!(error.contains("proxy subscriber failed"), "{error}");
+                assert_eq!(*calls.lock(), vec!["input.requested"]);
+                assert_eq!(written_events(&store).await, 1);
+            } else {
+                let transition = result.expect("proxy succeeds");
+                assert!(
+                    !transition
+                        .serialized_context
+                        .expect("serialized context")
+                        .contains_key(SESSION_KEY.name())
+                );
+                assert_eq!(
+                    *calls.lock(),
+                    vec!["input.requested", "turn.completed", "session.waiting"]
+                );
+                assert_eq!(written_events(&store).await, 3);
+            }
+        }
+    }
+}
