@@ -18,6 +18,30 @@ mod support;
 
 use support::*;
 
+#[tokio::test]
+async fn supplies_the_resolved_channel_name_to_each_route_handler() {
+    let route = |path| {
+        post_channel(path, |_, args| async move {
+            let name = args
+                .extensions
+                .get::<adam_channel::route_context::RouteChannelName>()
+                .ok_or("host route channel name is missing")?;
+            Ok(ChannelResponse::text(StatusCode::OK, name.0.clone()))
+        })
+    };
+    let mut channels = resolve("native_routines", route("/routine-dispatch"));
+    channels.extend(resolve("browser", route("/browser-dispatch")));
+    let state = test_state(Arc::default(), channels);
+    for (path, expected) in [
+        ("/routine-dispatch", "native_routines"),
+        ("/browser-dispatch", "browser"),
+    ] {
+        let (status, body) = post_to(state.clone(), path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, expected.as_bytes());
+    }
+}
+
 /// "returns the response before background work settles when Nitro provides waitUntil"
 #[tokio::test]
 async fn returns_the_response_before_background_work_settles_when_nitro_provides_waituntil() {

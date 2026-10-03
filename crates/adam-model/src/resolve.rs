@@ -57,6 +57,20 @@ pub trait ModelResolver: Send + Sync {
     fn resolve_id(&self, id: &str) -> BoxFuture<'_, ModelResult<SharedModel>>;
 }
 
+/// Host-owned interception of every model resolved by the default resolver,
+/// including compaction models. Install at startup; absent means unchanged behavior.
+pub type ModelWrapper = Arc<dyn Fn(SharedModel) -> SharedModel + Send + Sync>;
+static MODEL_WRAPPER: RwLock<Option<ModelWrapper>> = RwLock::new(None);
+
+pub fn install_model_wrapper(wrapper: Option<ModelWrapper>) {
+    *MODEL_WRAPPER.write() = wrapper;
+}
+
+fn wrap_model(model: SharedModel) -> SharedModel {
+    let wrapper = MODEL_WRAPPER.read().clone();
+    wrapper.map_or_else(|| model.clone(), |wrap| wrap(model.clone()))
+}
+
 /// Reads a gateway-style reference for a plain id.
 pub fn reference_for_id(id: &str) -> RuntimeModelReference {
     RuntimeModelReference {
@@ -370,9 +384,9 @@ impl ModelResolver for DefaultModelResolver {
         let instance = instance.cloned();
         Box::pin(async move {
             if let Some(instance) = &instance {
-                return self.resolve_instance(instance);
+                return self.resolve_instance(instance).map(wrap_model);
             }
-            match &reference.model.routing {
+            let model = match &reference.model.routing {
                 ModelRouting::Gateway { .. } => self.resolve_gateway_id(reference.id()),
                 ModelRouting::External { provider } => {
                     if reference.model.source.is_some() {
@@ -395,13 +409,14 @@ impl ModelResolver for DefaultModelResolver {
                         provider_options: None,
                     })
                 }
-            }
+            }?;
+            Ok(wrap_model(model))
         })
     }
 
     fn resolve_id(&self, id: &str) -> BoxFuture<'_, ModelResult<SharedModel>> {
         let id = id.to_string();
-        Box::pin(async move { self.resolve_gateway_id(&id) })
+        Box::pin(async move { self.resolve_gateway_id(&id).map(wrap_model) })
     }
 }
 
@@ -413,6 +428,34 @@ mod tests {
         DefaultModelResolver::new(credentials)
     }
 
+    #[tokio::test]
+    async fn default_resolver_applies_optional_host_wrapper() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        install_model_wrapper(Some(Arc::new(move |model| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            model
+        })));
+        let resolver = resolver(EnvCredentials {
+            openai_api_key: Some("fixture".into()),
+            ..Default::default()
+        });
+        let instance = ModelInstance {
+            provider: "openai".into(),
+            model_id: "test".into(),
+            base_url: None,
+            api_key_env: None,
+            api: None,
+            provider_options: None,
+        };
+        let resolved = resolver
+            .resolve(&reference_for_id("openai/test"), Some(&instance))
+            .await;
+        install_model_wrapper(None);
+        assert!(resolved.is_ok());
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+    }
     #[test]
     fn prefers_gateway_when_keyed() {
         let model = resolver(EnvCredentials {

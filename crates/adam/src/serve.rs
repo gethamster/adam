@@ -32,7 +32,10 @@ use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
 use adam_workflow::{
     Engine, EngineConfig, MemoryStore, SharedStore, SqliteStore, WorkflowRegistry,
 };
-use sha2::{Digest, Sha256};
+
+#[path = "serve_deployments.rs"]
+mod deployments;
+pub use deployments::{COMPATIBLE_DEPLOYMENTS_ENV, FROZEN_ARTIFACTS_ENV};
 
 use crate::channels::framework_channel_export;
 use crate::compile::{compile_linked, linked_grammar};
@@ -173,11 +176,23 @@ pub fn prepare_artifacts(
     manifest: &LinkedManifest,
     app_root: &str,
 ) -> Result<PreparedArtifacts, BoxError> {
+    prepare_artifacts_with_mode(
+        manifest,
+        app_root,
+        deployments::frozen_artifacts_from_environment()?,
+    )
+}
+
+fn prepare_artifacts_with_mode(
+    manifest: &LinkedManifest,
+    app_root: &str,
+    frozen: bool,
+) -> Result<PreparedArtifacts, BoxError> {
     let authored_tree_present = manifest
         .root()
         .map(|node| Path::new(node.root).is_dir())
         .unwrap_or(false);
-    let (compiled, metadata) = if authored_tree_present {
+    let (compiled, metadata) = if authored_tree_present && !frozen {
         let result = compile_linked(manifest, app_root)
             .map_err(|error| -> BoxError { format!("{error}").into() })?;
         for line in adam_compiler::compile_agent::format_discover_warnings(&result.diagnostics) {
@@ -193,9 +208,16 @@ pub fn prepare_artifacts(
                     "{error}\nRun `<agent> adam-compile <app root>` (or `adam build`) before serving from a tree without authored sources."
                 ).into()
             })?;
-        let metadata = adam_runtime::loaders::load_compile_metadata(&session, &source)
-            .ok()
-            .flatten();
+        let metadata = if frozen {
+            let metadata = adam_runtime::loaders::load_compile_metadata(&session, &source)?
+                .ok_or("Frozen artifacts require packaged compile metadata.")?;
+            deployments::validate_frozen_snapshot(app_root, &compiled, &metadata)?;
+            Some(metadata)
+        } else {
+            adam_runtime::loaders::load_compile_metadata(&session, &source)
+                .ok()
+                .flatten()
+        };
         (compiled, metadata)
     };
     let module_map = Arc::new(build_module_map(manifest, &compiled)?);
@@ -234,16 +256,19 @@ pub fn install_artifacts(artifacts: &PreparedArtifacts) -> RuntimeCompiledArtifa
 
 /// The deployment id runs are pinned to (decision 5).
 ///
-/// Production: `build:<sha256(compiled manifest hash + binary identity)>` — a rebuilt binary with
-/// an unchanged manifest gets a *different* id, and `claim_any_deployment` (set in development)
-/// decides whether it may adopt the previous one's runs. Development: `dev:<generation>`.
-pub fn deployment_id(artifacts: &PreparedArtifacts, options: &ServeOptions) -> String {
+/// Production: `build:<sha256(compiled manifest hash + executable content digest)>`. Identical
+/// immutable binaries retain the same id when moved. Changed binaries require explicit reviewed
+/// compatibility admission before claiming prior runs. Development: `dev:<generation>`.
+pub fn deployment_id(
+    artifacts: &PreparedArtifacts,
+    options: &ServeOptions,
+) -> Result<String, BoxError> {
     if options.development {
         let generation = std::env::var(GENERATION_ENV)
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "0".to_string());
-        return format!("dev:{generation}");
+        return Ok(format!("dev:{generation}"));
     }
     let manifest_hash = artifacts
         .metadata
@@ -255,31 +280,10 @@ pub fn deployment_id(artifacts: &PreparedArtifacts, options: &ServeOptions) -> S
                 &adam_compiler::artifacts::serialize_artifact_json(&*artifacts.manifest),
             )
         });
-    let binary_identity = binary_identity();
-    let mut hasher = Sha256::new();
-    hasher.update(manifest_hash.as_bytes());
-    hasher.update(b":");
-    hasher.update(binary_identity.as_bytes());
-    format!("build:{}", &hex::encode(hasher.finalize())[..32])
-}
-
-/// A cheap, stable fingerprint of the running executable (path + size + mtime).
-fn binary_identity() -> String {
-    let Ok(path) = std::env::current_exe() else {
-        return "unknown-binary".to_string();
-    };
-    let mut identity = path.to_string_lossy().into_owned();
-    if let Ok(metadata) = std::fs::metadata(&path) {
-        identity.push(':');
-        identity.push_str(&metadata.len().to_string());
-        if let Ok(modified) = metadata.modified()
-            && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
-        {
-            identity.push(':');
-            identity.push_str(&duration.as_millis().to_string());
-        }
-    }
-    identity
+    Ok(deployments::build_deployment_id(
+        &manifest_hash,
+        &deployments::binary_identity()?,
+    ))
 }
 
 /// The run-level lease [`EngineConfig::lease_ms`] a worker claims a due run under. adam has no
@@ -547,13 +551,14 @@ pub async fn build_deployment(
     manifest: &'static LinkedManifest,
     options: &ServeOptions,
 ) -> Result<Deployment, BoxError> {
+    let compatible_deployments = deployments::compatible_deployments_from_environment()?;
     crate::channels::set_development_mode(options.development);
     let app_root = resolve_app_root(manifest, options);
     // Generated channel modules read their stored credentials from this agent's vault.
     crate::channels::set_credential_root(&app_root);
     let artifacts = prepare_artifacts(manifest, &app_root)?;
     let source = install_artifacts(&artifacts);
-    let deployment_id = deployment_id(&artifacts, options);
+    let deployment_id = deployment_id(&artifacts, options)?;
     let sandbox_backend = install_sandbox_access(options.development);
     let instrumentation = install_instrumentation(&artifacts, &app_root, options);
 
@@ -567,6 +572,7 @@ pub async fn build_deployment(
             // A development binary is rebuilt constantly; adopting the previous generation's runs
             // is the whole point of `dev:<generation>` (decision 5).
             claim_any_deployment: options.development,
+            compatible_deployments,
             lease_ms: inline_ownership_lease_ms(),
             ..EngineConfig::for_deployment(deployment_id.clone())
         },
