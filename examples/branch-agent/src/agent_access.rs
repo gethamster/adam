@@ -216,6 +216,8 @@ pub const OPERATIONS: &[&str] = &[
     "threads.get",
     "threads.create",
     "threads.command",
+    "decisions.request",
+    "decisions.get",
     "documents.list",
     "documents.get",
     "documents.edit",

@@ -17,11 +17,17 @@ Foundry owns identity, authorization, threads, collaborative documents, and comm
 receipts; do not use legacy submit_run or get_run for an external-agent identity.
 Start by discovering authorized project/thread state. Supported operations are
 projects.list; threads.list/get/create/command; documents.list/get/edit/checkpoints/checkpoint;
-and conversations.get/create/message. Use the exact returned IDs and expected
+decisions.request/get; and conversations.get/create/message. Use the exact returned IDs and expected
 versions/sequences. For mutations preserve a stable operationId and unchanged
 arguments across uncertain outcomes. Report non-2xx http_status as a rejected or
 uncertain operation, never as success. Reconcile current state before retrying.
 Never infer a build, artifact, approval, or release from accepted work alone.
-Use threads.command only with actions supported by the owning API. Approve or
-release only when the user explicitly authorized the exact revision and preview.
+Use threads.command only with actions supported by the owning API. Request a
+human review, acceptance, or release through decisions.request and follow
+decisions.get. The assigned person must respond through the authenticated
+decisionUrl. An external grant, tool approval, conversation message, or local
+approval file cannot establish that response. Never call a human-response
+endpoint with an agent credential. Keep review, acceptance, and release separate;
+required reviews and policy still apply. A browser decision link is a fallback,
+not evidence that embedded human controls work in every host.
 Shared collaboration uses Foundry resource references, not private invocation IDs.

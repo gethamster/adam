@@ -93,6 +93,54 @@ async fn owner_identity_is_live_and_tokens_do_not_enter_session_context() {
 }
 
 #[tokio::test]
+async fn decision_requests_preserve_scope_and_cannot_submit_a_human_response() {
+    let (owner, seen, task) = owner().await;
+    let auth = owner
+        .authenticate(&request("tools/list", json!({})))
+        .await
+        .unwrap()
+        .unwrap();
+    let proposal = json!({"operationId":"decision-create-1","threadId":PROJECT,"expectedVersion":7,"respondentId":ACTOR,"expiresInSeconds":900,"action":"review","payload":{"artifactId":PROJECT,"version":3,"decision":"approved","comment":""}});
+    for (operation, arguments) in [
+        ("decisions.request", proposal),
+        (
+            "decisions.get",
+            json!({"decisionId":GRANT,"testStatus":409}),
+        ),
+    ] {
+        let (status, _) = owner
+            .operation(&auth, operation, arguments.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            if operation == "decisions.get" {
+                409
+            } else {
+                200
+            }
+        );
+        let captured = seen.lock().unwrap();
+        let (_, forwarded) = captured.last().unwrap();
+        assert_eq!(forwarded["operation"], operation);
+        assert_eq!(forwarded["grant_id"], GRANT);
+        assert_eq!(forwarded["arguments"], arguments);
+        assert!(!forwarded.to_string().contains(TOKEN));
+    }
+    let before = seen.lock().unwrap().len();
+    for operation in ["decisions.respond", "decisions.approve", "decisions.cancel"] {
+        assert!(
+            owner
+                .operation(&auth, operation, json!({"decisionId":GRANT,"human":true}))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(seen.lock().unwrap().len(), before);
+    task.abort();
+}
+
+#[tokio::test]
 async fn dispatcher_lists_and_calls_owner_without_invoking_model_preserving_errors_and_ids() {
     let (owner, seen, task) = owner().await;
     let auth_owner = owner.clone();
@@ -119,6 +167,12 @@ async fn dispatcher_lists_and_calls_owner_without_invoking_model_preserving_erro
     let listed = server.handle(request("tools/list", json!({}))).await;
     let listed: Value = rpc_result(listed).await;
     assert_eq!(listed["result"]["tools"][0]["name"], "system_workflow");
+    let operations = listed["result"]["tools"][0]["inputSchema"]["properties"]["operation"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(operations.contains(&json!("decisions.request")));
+    assert!(operations.contains(&json!("decisions.get")));
+    assert!(!operations.contains(&json!("decisions.respond")));
     for status in [200, 400, 401, 403, 404, 409, 503] {
         let response = server.handle(request("tools/call", json!({"name":"system_workflow","arguments":{"operation":"threads.command","arguments":{"threadId":"thread-actual","operationId":"stable-operation","action":"build","payload":{},"testStatus":status}}}))).await;
         let value: Value = rpc_result(response).await;
@@ -153,6 +207,23 @@ async fn dispatcher_lists_and_calls_owner_without_invoking_model_preserving_erro
             );
         }
     }
+    for operation in ["decisions.request", "decisions.get"] {
+        let arguments = if operation == "decisions.request" {
+            json!({"operationId":"stable-operation","threadId":PROJECT,"expectedVersion":7,"respondentId":ACTOR,"action":"release","payload":{"acceptanceOperationId":"accepted-1"},"testStatus":409})
+        } else {
+            json!({"decisionId":GRANT,"testStatus":503})
+        };
+        let response = server.handle(request("tools/call", json!({"name":"system_workflow","arguments":{"operation":operation,"arguments":arguments}}))).await;
+        let value = rpc_result(response).await;
+        assert_eq!(value["result"]["isError"], true);
+        assert_eq!(
+            value["result"]["structuredContent"]["httpStatus"],
+            arguments["testStatus"]
+        );
+        let forwarded = seen.lock().unwrap().last().unwrap().1.clone();
+        assert_eq!(forwarded["arguments"], arguments);
+        assert_eq!(forwarded["grant_id"], GRANT);
+    }
     let invalid = server.handle(request("tools/call", json!({"name":"system_workflow","arguments":{"operation":"admin.erase","arguments":{}}}))).await;
     let invalid: Value = rpc_result(invalid).await;
     assert!(
@@ -163,10 +234,12 @@ async fn dispatcher_lists_and_calls_owner_without_invoking_model_preserving_erro
         .iter()
         .filter(|(_, body)| body.get("operation").is_some())
         .collect();
-    assert_eq!(ops.len(), 7);
+    assert_eq!(ops.len(), 9);
     for (headers, body) in ops {
         assert_eq!(body["grant_id"], GRANT);
-        assert_eq!(body["arguments"]["operationId"], "stable-operation");
+        if body["operation"] != "decisions.get" {
+            assert_eq!(body["arguments"]["operationId"], "stable-operation");
+        }
         assert!(!body.to_string().contains(TOKEN));
         assert_eq!(
             headers["authorization"],

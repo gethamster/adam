@@ -37,15 +37,18 @@ const request = {
 
 Foundry verifies the requester's document-edit permission and the reviewer's approval permission, then creates an immutable checkpoint. Read the returned thread's `records.artifacts` entry and its `reviews` again to identify the assigned document version and reviewer. Do not infer eligibility from a display name or submit a review on another person's behalf.
 
-After the assigned person explicitly approves the current document version, submit through that person's authorized connection:
+Request the assigned person's decision on the current document version. The
+external credential proposes the action; it cannot submit the human response:
 
 ```js
 const request = {
-  operation: "threads.command",
+  operation: "decisions.request",
   arguments: {
     threadId: thread.id,
     operationId: "review-20261002-01",
     expectedVersion: thread.version,
+    respondentId: reviewerId,
+    expiresInSeconds: 900,
     action: "review",
     payload: {
       artifactId: document.id,
@@ -57,7 +60,24 @@ const request = {
 };
 ```
 
-Use `decision: "changes_requested"` and a nonempty `comment` of at most 4,000 bytes to request changes. The API takes the reviewer from the authenticated actor; it does not accept a caller-selected reviewer for an approval. An edit makes an old review insufficient for the new document version. Before acceptance, the current primary Brief/Criteria/Plan documents need approvals, and required reviews must be complete. A preview acceptance is a separate decision from a document approval.
+Use `decision: "changes_requested"` and a nonempty `comment` of at most 4,000
+bytes to propose requested changes. The assigned person must approve or decline
+that exact proposal through the returned authenticated `decisionUrl`; only that
+human response can apply their review. Host tool approval, model prose, and local
+files do not establish it. Poll `{operation: "decisions.get", arguments:
+{decisionId: result.id}}` for the owning receipt. An edit makes an old review
+insufficient for the new version. Required document reviews remain separate from
+preview acceptance and release; requesting a decision cannot create missing
+reviews or alter release policy.
+
+`decisions.request/get` require a Foundry version implementing standalone external
+challenges. A gateway advertisement alone does not establish server availability.
+Report unsupported operations honestly. Expiry accepts 60–3,600 seconds, default
+900. Persist and retry the identical proposal to recover the original challenge
+across a lost response or replacement connection. Changed inputs conflict with
+the original operation. Never call a browser human-response endpoint with an
+agent credential. A Foundry browser link remains partial host qualification;
+embedded authenticated human controls must be demonstrated separately.
 
 ## Start a build and inspect its artifact
 
@@ -120,15 +140,19 @@ Wait for the feedback acknowledgment and a fresh validated checkpoint. While `ba
 
 ## Accept the exact preview and release it
 
-Present the current commit, validation, preview, artifact digest, and source versions to the user. Submit acceptance only after the user explicitly accepts that revision, and after current document review requirements are met:
+Present the current commit, validation, preview, artifact digest, and source
+versions. Request acceptance from the selected authorized person after current
+document review requirements are met:
 
 ```js
 const request = {
-  operation: "threads.command",
+  operation: "decisions.request",
   arguments: {
     threadId: thread.id,
     operationId: "accept-20261002-01",
     expectedVersion: thread.version,
+    respondentId: reviewerId,
+    expiresInSeconds: 900,
     action: "accept",
     payload: {
       commit: thread.backend.checkpoint.payload.commit_sha,
@@ -140,17 +164,26 @@ const request = {
 };
 ```
 
-Foundry requires all four values to match the current ready preview. It rechecks source versions, reviewer authority, and project policy, and signs the acceptance itself. The caller never creates or signs checkpoint or acceptance evidence. A changed revision requires a fresh user decision. An automatic release policy may initiate release as part of acceptance when the actor has release permission; check the returned state before issuing a separate release.
+Open the returned decision URL and poll its ID through `decisions.get`. Foundry
+requires all four values to match the current ready preview and rechecks source
+versions, human authority, and project policy at admission. It signs acceptance
+itself; the caller never creates or signs checkpoint or acceptance evidence. A
+changed revision requires a fresh human decision. Automatic release policy may
+initiate promotion after acceptance when the human has release permission; check
+the canonical receipt and current thread before requesting a separate release.
 
-For an explicit release, reread the accepted thread, confirm the user's release decision and current policy, and use the returned acceptance operation:
+For an explicit release, reread the accepted thread and current policy, then
+request the assigned person's release decision using the returned acceptance:
 
 ```js
 const request = {
-  operation: "threads.command",
+  operation: "decisions.request",
   arguments: {
     threadId: thread.id,
     operationId: "release-20261002-01",
     expectedVersion: thread.version,
+    respondentId: reviewerId,
+    expiresInSeconds: 900,
     action: "release",
     payload: {
       acceptanceOperationId: thread.backend.acceptance.operationId
@@ -159,7 +192,15 @@ const request = {
 };
 ```
 
-The acceptance reference comes from `backend.acceptance.operationId` (also projected as `acceptanceOperationId`); it is not a validation ID, signature, or release operation ID. Foundry rechecks the exact acceptance, current source versions and reviews, current authorization revision, and expected main head. A changed main head or policy requires reconciliation and fresh acceptance, not a retry with weakened checks.
+The acceptance reference comes from `backend.acceptance.operationId` (also
+projected as `acceptanceOperationId`); it is not a validation ID, signature, or
+release operation ID. The assigned human responds through the authenticated
+decision URL; the agent observes its canonical receipt. Foundry rechecks exact
+acceptance, current source versions and reviews, authorization revision, and
+expected main head. Changed main or policy requires reconciliation and fresh
+acceptance, not weakened checks. `approved` or `admitted` means the action is still
+being completed; a challenge's `completed` receipt does not by itself establish a
+successful release.
 
 Follow `threads.get` for `backend.release`, which preserves the canonical Releases receipt. A verified release needs `backend.release.state === "succeeded"` and its `commit_sha`, `validation_id`, and `artifact_digest` bound to the accepted revision. The frontend derives `lifecycle.release.status === "verified"` from matching evidence. Preserve returned release/merge identities and deployment details; do not invent a universal deployment URL field. `backend.mergeCheckpoint` may describe a separately validated merge commit, and Foundry reconciles that lineage with the accepted artifact. Keep accepted, merged, and deployed references distinct when reporting them.
 

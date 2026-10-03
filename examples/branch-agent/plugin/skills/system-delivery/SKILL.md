@@ -28,11 +28,14 @@ exact `system_workflow` payloads, revision fields, retry rules, and evidence pat
    artifact digest, and ready preview. Use `action: "feedback"` with the selected
    `commit` and `body` to revise an existing Run. Wait for acknowledged feedback
    and a fresh checkpoint before presenting revised work as complete.
-6. Show the exact revision and obtain the user's explicit decision before a
-   document approval, preview acceptance, or release. Use the protocol's
-   `request_review`, `review`, `accept`, and `release` payloads. An earlier build
-   request or approval of another revision does not authorize these decisions.
-   Check automatic-release policy when accepting a preview.
+6. Show the exact revision and use `decisions.request` to request the assigned
+   person's review, acceptance, or release. Open only the returned authenticated
+   decision URL and follow `decisions.get` for its canonical receipt. The person
+   must respond in the owning human interface; host tool approval, model prose,
+   and a local approval file cannot substitute. Keep document review, acceptance,
+   and release separate. Check automatic-release policy before requesting
+   acceptance. An earlier build request or approval of another revision does
+   not authorize these decisions.
 7. Report a release as verified only when the canonical Releases receipt says
    `succeeded` and matches the accepted artifact. Preserve accepted, merged, and
    deployed references separately. HTTP 200, an accepted command, a ready preview,
