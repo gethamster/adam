@@ -1,11 +1,10 @@
 //! The ChatGPT subscription model over the Codex backend (`public/models/openai/chatgpt/model.ts`
 //! and `transport.ts`).
 //!
-//! Port note (`model.test.ts`): the AI SDK's `LanguageModelV4CallOptions` carries a `topP`
-//! sampling field that `adam_model::types::ModelRequest` has no equivalent for, so the eve
-//! assertion that Codex drops `top_p` for reasoning models is **adapted** — there is nothing to
-//! drop. `temperature` is dropped the same way eve drops it (see
-//! [`crate::providers::openai_responses::OpenAiResponsesModel::build_body`]).
+//! The Codex endpoint rejects `temperature` and `top_p` regardless of whether the request
+//! configures reasoning. Normalize after the Responses body merges provider options so neither
+//! explicit sampling fields nor provider overrides can reach the wire. This also applies to
+//! implicit compaction requests, which set temperature without configuring reasoning.
 
 use std::sync::Arc;
 
@@ -39,9 +38,9 @@ pub fn rewrite_codex_endpoint(input: &str, codex_api_endpoint: &str) -> String {
 }
 
 /// Normalizes a Responses body for the Codex backend (`normalizeCodexCallOptions` plus the
-/// transport's `stripInputItemIds`): system/developer input messages are hoisted into
-/// `instructions`, `max_output_tokens` is dropped, `store` is `false`, and top-level input item
-/// ids are removed (ids inside tool inputs/outputs belong to the conversation and stay).
+/// transport's `stripInputItemIds`). Hoists system/developer input messages into `instructions`,
+/// drops `max_output_tokens`, `temperature`, and `top_p`, sets `store` to `false`, and removes
+/// top-level input item ids (ids inside tool inputs/outputs belong to the conversation and stay).
 pub fn normalize_codex_body(body: &mut JsonObject) {
     let mut hoisted = Vec::new();
     if let Some(JsonValue::Array(input)) = body.get_mut("input") {
@@ -72,6 +71,8 @@ pub fn normalize_codex_body(body: &mut JsonObject) {
         body.insert("instructions".into(), json!(instructions.join("\n\n")));
     }
     body.remove("max_output_tokens");
+    body.remove("temperature");
+    body.remove("top_p");
     body.insert("store".into(), json!(false));
 }
 
@@ -178,7 +179,7 @@ mod tests {
 
     use adam_protocol::ModelMessage;
     use futures::StreamExt;
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
     use super::*;
@@ -247,6 +248,47 @@ mod tests {
         let mut stream = model.stream(request()).await?;
         while stream.next().await.is_some() {}
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn compaction_sampling_is_removed_from_the_codex_wire_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(CODEX_ENDPOINT_PATH))
+            .and(body_json(json!({
+                "model": "gpt-6.1-sol",
+                "instructions": "Summarize the older context.",
+                "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "Older context." }] }],
+                "store": false,
+                "stream": true,
+            })))
+            .respond_with(sse())
+            .expect(2)
+            .mount(&server)
+            .await;
+        let model = CodexModel::new("gpt-6.1-sol")
+            .unwrap()
+            .with_endpoint(format!("{}{CODEX_ENDPOINT_PATH}", server.uri()))
+            .with_auth(ModelAuth::ApiKey("fixture-token".into()));
+        for options in [
+            None,
+            Some(
+                json!({ "temperature": 0.9, "top_p": 0.8, "store": true, "max_output_tokens": 8 }),
+            ),
+        ] {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("Older context.")]);
+            request.system = vec![crate::types::SystemMessage::new(
+                "Summarize the older context.",
+            )];
+            request.temperature = Some(0.0);
+            request.max_output_tokens = Some(1024);
+            request.provider_options =
+                options.map(|options| json!({ "openai": options }).as_object().cloned().unwrap());
+            assert!(request.reasoning.is_none());
+            let result = model.generate(request).await.unwrap();
+            assert_eq!(result.usage.input_tokens, 1);
+            assert_eq!(result.usage.output_tokens, 1);
+        }
     }
 
     /// "routes Responses requests through the Codex backend with brokered ChatGPT auth"
@@ -446,8 +488,6 @@ mod model_test_ports {
         request.max_output_tokens = Some(1024);
         request.temperature = Some(0.7);
         request.reasoning = Some(adam_definitions::agent::Reasoning::Medium);
-        // The AI SDK's `topP` has no field on `ModelRequest` at all, so eve's assertion that it
-        // is dropped for reasoning models is adapted: there is nothing to insert or drop.
 
         let body = CodexModel::new("gpt-5.2-codex")
             .unwrap()
@@ -461,13 +501,67 @@ mod model_test_ports {
             body["input"],
             json!([{ "role": "user", "content": [{ "type": "input_text", "text": "hello" }] }])
         );
-        // The Codex backend rejects response storage and max_output_tokens, and never accepts
-        // sampling parameters for reasoning models.
+        // The Codex backend rejects response storage, max_output_tokens and sampling parameters.
         assert_eq!(body["store"], json!(false));
         assert!(body.get("max_output_tokens").is_none());
         assert!(body.get("temperature").is_none());
         // Stateless reasoning requires the encrypted reasoning payload to be echoed back.
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    }
+
+    #[test]
+    fn codex_sampling_normalization_is_independent_of_reasoning_and_provider_options() {
+        let options = openai_options(json!({
+            "temperature": 0.9,
+            "top_p": 0.8,
+            "store": true,
+            "max_output_tokens": 8,
+        }));
+        for (reasoning, options) in [
+            (None, None),
+            (None, Some(options.clone())),
+            (
+                Some(adam_definitions::agent::Reasoning::Medium),
+                Some(options),
+            ),
+        ] {
+            let request = ModelRequest {
+                messages: vec![
+                    ModelMessage::system("Summarize."),
+                    ModelMessage::user_text("Older context."),
+                ],
+                temperature: Some(0.0),
+                reasoning,
+                max_output_tokens: Some(1024),
+                provider_options: options,
+                ..ModelRequest::default()
+            };
+            let openai = OpenAiResponsesModel::new("gpt-6.1-sol", "fixture")
+                .build_body(&request)
+                .unwrap();
+            if request.provider_options.is_some() {
+                assert_eq!(openai["temperature"], json!(0.9));
+                assert_eq!(openai["top_p"], json!(0.8));
+            } else {
+                assert_eq!(openai["temperature"], json!(0.0));
+            }
+            let mut expected = json!({
+                "model": "gpt-6.1-sol",
+                "instructions": "Summarize.",
+                "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "Older context." }] }],
+                "store": false,
+                "stream": true,
+            });
+            if reasoning.is_some() {
+                expected["reasoning"] = json!({ "effort": "medium", "summary": "auto" });
+                expected["include"] = json!(["reasoning.encrypted_content"]);
+            }
+            let body = CodexModel::new("gpt-6.1-sol")
+                .unwrap()
+                .build_body(&request)
+                .unwrap();
+            assert_eq!(JsonValue::Object(body), expected);
+        }
     }
 
     #[test]
