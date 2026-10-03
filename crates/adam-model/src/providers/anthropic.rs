@@ -462,6 +462,9 @@ fn convert_tool_result(tool_call_id: &str, output: &ToolResultOutput) -> JsonVal
 }
 
 impl LanguageModel for AnthropicModel {
+    fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<ModelUsage> {
+        crate::model::verified_terminal_usage(part)
+    }
     fn provider(&self) -> &str {
         PROVIDER
     }
@@ -498,6 +501,9 @@ impl LanguageModel for AnthropicModel {
 struct StreamState {
     blocks: BTreeMap<u64, Block>,
     usage: ModelUsage,
+    input_received: bool,
+    output_received: bool,
+    usage_invalid: bool,
     finish_reason: FinishReason,
     finished: bool,
 }
@@ -602,6 +608,20 @@ fn handle_event(
         "message_start" => {
             let message = &data["message"];
             let usage = &message["usage"];
+            state.usage_invalid |= state.input_received
+                || usage["input_tokens"].as_u64().is_none()
+                || [
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                    "output_tokens",
+                ]
+                .iter()
+                .any(|key| {
+                    usage
+                        .get(*key)
+                        .is_some_and(|value| value.as_u64().is_none())
+                });
+            state.input_received = true;
             state.usage.input_tokens = usage["input_tokens"].as_u64().unwrap_or(0);
             state.usage.cache_read_tokens = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
             state.usage.cache_write_tokens =
@@ -758,6 +778,17 @@ fn handle_event(
             }
         }
         "message_delta" => {
+            for key in [
+                "input_tokens",
+                "output_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ] {
+                if let Some(value) = data["usage"].get(key) {
+                    state.usage_invalid |= value.as_u64().is_none();
+                }
+            }
+            state.output_received |= data["usage"]["output_tokens"].as_u64().is_some();
             if let Some(reason) = data["delta"]["stop_reason"].as_str() {
                 state.finish_reason = anthropic_finish_reason(Some(reason));
             }
@@ -767,16 +798,32 @@ fn handle_event(
             if let Some(input) = data["usage"]["input_tokens"].as_u64() {
                 state.usage.input_tokens = input;
             }
+            if let Some(cached) = data["usage"]["cache_read_input_tokens"].as_u64() {
+                state.usage.cache_read_tokens = cached;
+            }
+            if let Some(cached) = data["usage"]["cache_creation_input_tokens"].as_u64() {
+                state.usage.cache_write_tokens = cached;
+            }
         }
         "message_stop" => {
             state.finished = true;
+            let valid = state.input_received
+                && state.output_received
+                && !state.usage_invalid
+                && state
+                    .usage
+                    .input_tokens
+                    .checked_add(state.usage.cache_read_tokens)
+                    .and_then(|n| n.checked_add(state.usage.cache_write_tokens))
+                    .is_some();
             parts.push(ModelStreamPart::Finish {
                 finish_reason: state.finish_reason,
                 usage: state.usage,
-                provider_metadata: None,
+                provider_metadata: valid.then(crate::model::terminal_usage_metadata),
             });
         }
         "error" => {
+            state.usage_invalid = true;
             // The AI SDK surfaces Anthropic's `error` event as a stream error part carrying the
             // provider's `{ type, message }`; the harness classifies it by `type`
             // (`overloaded_error` retries), so the type must survive.

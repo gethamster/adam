@@ -25,6 +25,8 @@ use crate::types::{
 };
 
 const PROVIDER: &str = "openai.responses";
+#[path = "openai_budget.rs"]
+mod budget;
 
 /// A direct OpenAI model on the Responses API.
 #[derive(Clone)]
@@ -357,35 +359,59 @@ fn unsupported_file() -> ModelError {
 }
 
 impl LanguageModel for OpenAiResponsesModel {
+    fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<ModelUsage> {
+        crate::model::verified_terminal_usage(part)
+    }
     fn provider(&self) -> &str {
         PROVIDER
     }
     fn model_id(&self) -> &str {
         &self.model_id
     }
+    fn supports_strict_token_budget(&self) -> bool {
+        self.base_url == "https://api.openai.com/v1"
+    }
+    fn count_input_tokens(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<u64>> {
+        Box::pin(budget::count(self, request))
+    }
+    fn stream_with_output_token_ceiling(
+        &self,
+        request: ModelRequest,
+        ceiling: u64,
+    ) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        Box::pin(async move {
+            let body = budget::strict_body(self, &request, ceiling)?;
+            self.send_body(request, body).await
+        })
+    }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
-            if request.is_aborted() {
-                return Err(ModelError::Aborted);
-            }
             let body = self.build_body(&request)?;
-            let response =
-                send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
-                    let mut builder = apply_bearer(
-                        http::client().post(format!("{}/responses", self.base_url)),
-                        credential,
-                    )
-                    .header("accept", "text/event-stream")
-                    .json(&body);
-                    for (name, value) in self.headers.iter().chain(request.headers.iter()) {
-                        builder = builder.header(name, value);
-                    }
-                    builder
-                })
-                .await?;
-            let events = sse_events(http::body_stream(PROVIDER, response));
-            Ok(parse_responses_stream(events, request.abort.clone()))
+            self.send_body(request, body).await
         })
+    }
+}
+impl OpenAiResponsesModel {
+    async fn send_body(&self, request: ModelRequest, body: JsonObject) -> ModelResult<ModelStream> {
+        if request.is_aborted() {
+            return Err(ModelError::Aborted);
+        }
+        let response =
+            send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
+                let mut builder = apply_bearer(
+                    http::client().post(format!("{}/responses", self.base_url)),
+                    credential,
+                )
+                .header("accept", "text/event-stream")
+                .json(&body);
+                for (name, value) in self.headers.iter().chain(request.headers.iter()) {
+                    builder = builder.header(name, value);
+                }
+                builder
+            })
+            .await?;
+        let events = sse_events(http::body_stream(PROVIDER, response));
+        Ok(parse_responses_stream(events, request.abort.clone()))
     }
 }
 
@@ -690,6 +716,16 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
         }
         "response.completed" | "response.incomplete" | "response.failed" => {
             let response = &value["response"];
+            let receipt = &response["usage"];
+            let verified = receipt["input_tokens"]
+                .as_u64()
+                .zip(receipt["output_tokens"].as_u64())
+                .is_some_and(|(input, output)| {
+                    let cached = &receipt["input_tokens_details"]["cached_tokens"];
+                    let reasoning = &receipt["output_tokens_details"]["reasoning_tokens"];
+                    (cached.is_null() || cached.as_u64().is_some_and(|n| n <= input))
+                        && (reasoning.is_null() || reasoning.as_u64().is_some_and(|n| n <= output))
+                });
             if let Some(usage) = response.get("usage").filter(|u| u.is_object()) {
                 let input = usage["input_tokens"].as_u64().unwrap_or(0);
                 let cached = usage["input_tokens_details"]["cached_tokens"]
@@ -728,7 +764,7 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             parts.push(ModelStreamPart::Finish {
                 finish_reason: state.finish_reason.unwrap_or(FinishReason::Unknown),
                 usage: state.usage,
-                provider_metadata: None,
+                provider_metadata: verified.then(crate::model::terminal_usage_metadata),
             });
         }
         "error" => {

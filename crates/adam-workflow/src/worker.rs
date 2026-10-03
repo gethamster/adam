@@ -53,6 +53,12 @@ impl Worker {
             // so nothing is lost by not executing it again.
             let mut in_flight: HashSet<String> = HashSet::new();
             let mut task_run_ids: HashMap<TaskId, String> = HashMap::new();
+            // Rotate exact deployment selectors so continuously due current work cannot starve
+            // compatible retained runs. Each claim still uses the store's ordinary lease CAS.
+            let deployments: Vec<&str> = std::iter::once(config.deployment_id.as_str())
+                .chain(config.compatible_deployments.iter().map(String::as_str))
+                .collect();
+            let mut deployment_cursor = 0;
             loop {
                 if *stopped.borrow() {
                     break;
@@ -65,7 +71,9 @@ impl Worker {
                     let deployment = if config.claim_any_deployment {
                         None
                     } else {
-                        Some(config.deployment_id.as_str())
+                        let selected = deployments[deployment_cursor];
+                        deployment_cursor = (deployment_cursor + 1) % deployments.len();
+                        Some(selected)
                     };
                     match store
                         .claim_due_runs(

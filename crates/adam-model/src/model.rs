@@ -6,7 +6,9 @@ use adam_definitions::BoxFuture;
 use futures::StreamExt;
 
 use crate::error::{ModelError, ModelResult};
-use crate::types::{FinishReason, GenerateResult, GeneratedPart, ModelRequest, ModelStreamPart};
+use crate::types::{
+    FinishReason, GenerateResult, GeneratedPart, ModelRequest, ModelStreamPart, ModelUsage,
+};
 
 /// A stream of model parts; the stream ends after the `Finish` part.
 pub type ModelStream = futures_core::stream::BoxStream<'static, ModelResult<ModelStreamPart>>;
@@ -22,6 +24,36 @@ pub trait LanguageModel: Send + Sync {
         false
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>>;
+    /// Returns usage only when this adapter validated an actual terminal provider receipt.
+    /// Synthetic finishes, missing usage and unknown transports must remain unverified.
+    fn verified_terminal_usage(&self, _part: &ModelStreamPart) -> Option<ModelUsage> {
+        None
+    }
+    /// Whether this transport can count the complete input exactly and enforce a
+    /// server-side ceiling on all output tokens (including hidden reasoning).
+    fn supports_strict_token_budget(&self) -> bool {
+        false
+    }
+    fn count_input_tokens(&self, _request: ModelRequest) -> BoxFuture<'_, ModelResult<u64>> {
+        Box::pin(async {
+            Err(ModelError::config(
+                "Exact input token counting is unsupported",
+            ))
+        })
+    }
+    /// A separate entry point deliberately fails closed for transports which
+    /// cannot honor a ceiling. Ordinary provider options cannot override it.
+    fn stream_with_output_token_ceiling(
+        &self,
+        _request: ModelRequest,
+        _ceiling: u64,
+    ) -> BoxFuture<'_, ModelResult<ModelStream>> {
+        Box::pin(async {
+            Err(ModelError::config(
+                "Strict output token ceilings are unsupported",
+            ))
+        })
+    }
     /// Runs the stream to completion and collects the parts.
     fn generate(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<GenerateResult>> {
         Box::pin(async move {
@@ -29,6 +61,27 @@ pub trait LanguageModel: Send + Sync {
             collect_stream(stream).await
         })
     }
+}
+
+/// This marker is authored by the parser, never copied from provider metadata.
+pub(crate) fn verified_terminal_usage(part: &ModelStreamPart) -> Option<ModelUsage> {
+    match part {
+        ModelStreamPart::Finish {
+            usage,
+            provider_metadata: Some(metadata),
+            ..
+        } if metadata.get("adam.verifiedTerminalUsage") == Some(&serde_json::json!(true)) => {
+            Some(*usage)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn terminal_usage_metadata() -> adam_protocol::JsonObject {
+    adam_protocol::JsonObject::from_iter([(
+        "adam.verifiedTerminalUsage".into(),
+        serde_json::json!(true),
+    )])
 }
 
 /// Gateway-style id `provider/model` for a model instance (`formatLanguageModelGatewayId`).

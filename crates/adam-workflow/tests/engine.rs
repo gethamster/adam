@@ -920,6 +920,226 @@ async fn worker_only_claims_runs_pinned_to_its_deployment() {
 }
 
 #[tokio::test]
+async fn compatible_worker_resumes_original_hooks_without_claiming_unlisted_or_leased_runs() {
+    for fixture in fixtures().await {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let registry = WorkflowRegistry::new();
+        let body_calls = calls.clone();
+        registry.register_fn(workflow_id("adam", "compatible"), move |ctx, _input| {
+            let calls = body_calls.clone();
+            Box::pin(async move {
+                ctx.step("prepare", json!({}), move |_step, _input| {
+                    let calls = calls.clone();
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(json!("prepared"))
+                    }
+                })
+                .await?;
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some(format!("compatible:{}", ctx.run_id())),
+                    ..Default::default()
+                });
+                hook.get_conflict().await?;
+                let first = hook.next().await?;
+                ctx.step("answered", first.clone(), |_step, input| async move {
+                    Ok(input)
+                })
+                .await?;
+                let second = hook.next().await?;
+                Ok(json!([first, second]))
+            })
+        });
+        let old = Engine::new(
+            fixture.store.clone(),
+            registry.clone(),
+            EngineConfig {
+                deployment_id: "build:old".into(),
+                ..config()
+            },
+        );
+        let retained = old
+            .start(
+                &workflow_id("adam", "compatible"),
+                json!({}),
+                StartOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            old.execute_once(retained.run_id()).await.unwrap(),
+            ExecutionOutcome::Parked { .. }
+        ));
+        let before = fixture
+            .store
+            .list_events(retained.run_id(), 0, 100)
+            .await
+            .unwrap();
+        let unlisted = old
+            .start(
+                &workflow_id("adam", "compatible"),
+                json!({}),
+                StartOptions {
+                    deployment_id: Some("build:unlisted".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let leased = old
+            .start(
+                &workflow_id("adam", "compatible"),
+                json!({}),
+                StartOptions::default(),
+            )
+            .await
+            .unwrap();
+        fixture
+            .store
+            .claim_run(leased.run_id(), "foreign-worker", old.now(), 60_000)
+            .await
+            .unwrap()
+            .unwrap();
+        let upgraded = Engine::new(
+            fixture.store.clone(),
+            registry,
+            EngineConfig {
+                compatible_deployments: vec!["build:old".into()],
+                ..config()
+            },
+        );
+        assert!(!upgraded.config().claim_any_deployment);
+        let current = upgraded
+            .start(
+                &workflow_id("adam", "compatible"),
+                json!({}),
+                StartOptions::default(),
+            )
+            .await
+            .unwrap();
+        let worker = upgraded.spawn_worker();
+        let token = format!("compatible:{}", retained.run_id());
+        upgraded.resume_hook(&token, json!("answer")).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let events = fixture
+                    .store
+                    .list_events(retained.run_id(), 0, 100)
+                    .await
+                    .unwrap();
+                if events
+                    .iter()
+                    .filter(|e| e.event_type() == EventType::StepCompleted)
+                    .count()
+                    == 2
+                    && calls.load(Ordering::SeqCst) == 2
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        worker.shutdown().await;
+        upgraded
+            .resume_hook(&token, json!("later answer"))
+            .await
+            .unwrap();
+        let worker = upgraded.spawn_worker();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if retained.status().await.unwrap() == RunStatus::Completed {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        worker.shutdown().await;
+        assert_eq!(
+            retained.return_value().await.unwrap(),
+            json!(["answer", "later answer"])
+        );
+        let run = fixture.store.get_run(retained.run_id()).await.unwrap();
+        assert_eq!(run.deployment_id, "build:old");
+        let after = fixture
+            .store
+            .list_events(retained.run_id(), 0, 100)
+            .await
+            .unwrap();
+        assert_eq!(&after[..before.len()], before.as_slice());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "completed prepare must stay memoized"
+        );
+        assert_eq!(unlisted.status().await.unwrap(), RunStatus::Pending);
+        assert_eq!(leased.status().await.unwrap(), RunStatus::Pending);
+        assert_eq!(current.status().await.unwrap(), RunStatus::Running);
+    }
+}
+
+#[tokio::test]
+async fn deployment_claim_is_not_starved_by_an_unlisted_backlog() {
+    for fixture in fixtures().await {
+        let engine = engine(fixture.store.clone(), WorkflowRegistry::new());
+        let mut unlisted = Vec::new();
+        for _ in 0..8 {
+            unlisted.push(
+                engine
+                    .start(
+                        "workflow//adam//backlog",
+                        json!({}),
+                        StartOptions {
+                            deployment_id: Some("build:unlisted".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
+        let admitted = engine
+            .start(
+                "workflow//adam//backlog",
+                json!({}),
+                StartOptions {
+                    deployment_id: Some("build:admitted".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let leases = fixture
+            .store
+            .claim_due_runs(
+                "compatible-worker",
+                Some("build:admitted"),
+                engine.now(),
+                5_000,
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(leases.len(), 1, "{}", fixture.name);
+        assert_eq!(leases[0].run_id, admitted.run_id());
+        for run in unlisted {
+            assert_eq!(run.status().await.unwrap(), RunStatus::Pending);
+            assert!(
+                fixture
+                    .store
+                    .claim_run(run.run_id(), "original-worker", engine.now(), 5_000)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn crash_injection_at_every_append_yields_exactly_one_terminal_outcome() {
     for fixture in fixtures().await {
         let step_runs = Arc::new(AtomicUsize::new(0));

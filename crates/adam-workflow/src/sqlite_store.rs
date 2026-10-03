@@ -1044,10 +1044,11 @@ impl WorldStore for SqliteStore {
             let (mut tx, _write_permit) = self.write_transaction().await?;
             let now_text = ts(now);
             let rows = sqlx::query(
-                "SELECT run_id, deployment_id FROM runs WHERE expired_at IS NULL AND status IN ('pending', 'running') AND (lease_expires_at IS NULL OR lease_expires_at <= ?1) AND ((wake_at IS NOT NULL AND wake_at <= ?1) OR lease_expires_at IS NOT NULL) ORDER BY wake_at LIMIT ?2",
+                "SELECT run_id FROM runs WHERE expired_at IS NULL AND status IN ('pending', 'running') AND (lease_expires_at IS NULL OR lease_expires_at <= ?1) AND ((wake_at IS NOT NULL AND wake_at <= ?1) OR lease_expires_at IS NOT NULL) AND (?2 IS NULL OR deployment_id = ?2) ORDER BY wake_at LIMIT ?3",
             )
             .bind(&now_text)
-            .bind((limit * 4) as i64)
+            .bind(deployment_id)
+            .bind(limit as i64)
             .fetch_all(&mut *tx)
             .await
             .map_err(storage)?;
@@ -1058,10 +1059,6 @@ impl WorldStore for SqliteStore {
                     break;
                 }
                 let run_id: String = row.try_get("run_id").map_err(storage)?;
-                let run_deployment: String = row.try_get("deployment_id").map_err(storage)?;
-                if deployment_id.is_some_and(|id| run_deployment != id) {
-                    continue;
-                }
                 sqlx::query("UPDATE runs SET lease_worker = ?, lease_expires_at = ?, wake_at = NULL WHERE run_id = ?")
                     .bind(worker_id)
                     .bind(ts(expires_at))

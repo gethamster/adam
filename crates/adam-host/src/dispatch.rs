@@ -29,7 +29,8 @@ use adam_channel::http_adapter::http_adapter;
 use adam_channel::resolved::ResolvedChannelDefinition;
 use adam_channel::route_context::TypeMap;
 use adam_channel::route_context::{
-    AgentInfoRouteResponse, RouteInvocationRuns, RouteSessionCreator, RouteSessionInput,
+    AgentInfoRouteResponse, RouteChannelName, RouteInvocationRuns, RouteSessionCreator,
+    RouteSessionInput,
 };
 use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn};
 use adam_channel::session::{SessionHandleMetadata, create_attach_session_fn};
@@ -477,6 +478,7 @@ fn build_route_handler_args(
     );
 
     let mut extensions = TypeMap::default();
+    extensions.insert(RouteChannelName(channel.name.clone()));
     extensions.insert(state.config.framework_route_handlers.clone());
     if let Some(resolver) = state.config.remote_agent_stream_headers_resolver.clone() {
         extensions.insert(resolver);
