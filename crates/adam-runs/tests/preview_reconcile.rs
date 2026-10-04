@@ -49,12 +49,34 @@ fn summary() -> Value {
     }})
 }
 
+fn native_summary() -> Value {
+    let mut summary = summary();
+    let attestation = &mut summary["run"]["checkpoint"]["attestation"];
+    let mut payload: Value = serde_json::from_slice(
+        &STANDARD
+            .decode(attestation["payload_b64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    payload["artifact_protocol_version"] = json!(1);
+    payload["tree_sha"] = json!(A);
+    payload["build_id"] = json!("build-a");
+    payload["artifact_digest"] = json!(format!("sha256:{}", "d".repeat(64)));
+    payload["artifact"] = json!({"kind":"native-archive", "digest":payload["artifact_digest"], "bytes":10240,
+        "platform":{"os":"darwin","architecture":"arm64"}, "entrypoint":["bin/app"], "build_id":"build-a",
+        "source":{"commit":B,"tree":A,"recipe_digest":"e".repeat(64)}});
+    attestation["domain"] = json!("horde-native-checkpoint-v1");
+    attestation["payload_b64"] = json!(STANDARD.encode(serde_json::to_vec(&payload).unwrap()));
+    summary
+}
+
 async fn mock_server(state: MockState) -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new()
         .route(
             "/v1/projects/{project}/operations/{method}",
             post(horde_summary),
         )
+        .route("/v1/capabilities", get(|| async { Json(json!({"native_artifact_protocol_version":1,"native_checkpoint_domain":"horde-native-checkpoint-v1"})) }))
         .route("/v1/previews", post(release_preview))
         .route("/v1/releases/{key}", get(release_status))
         .with_state(state);
@@ -117,7 +139,7 @@ async fn release_preview(
         "project_id":"project-a", "thread_id":"thread-a", "brief_id":"brief-a",
         "run_id":"run-a", "branch_ref":"refs/heads/horde/run-a",
         "commit_sha":if state.wrong_commit.load(Ordering::SeqCst) { A } else { B },
-        "validation_id":"validation-b", "artifact_digest":DIGEST,
+        "validation_id":"validation-b", "artifact_digest":checkpoint["artifact_digest"].as_str().unwrap_or(DIGEST), "build_id":checkpoint["build_id"],
         "url":"https://preview-run-a.example.invalid"
     })))
 }
@@ -255,28 +277,37 @@ async fn reconciler(
 
 #[tokio::test]
 async fn verified_checkpoint_becomes_ready_preview_once() {
-    let (_dir, store, scope) = fixture().await;
-    let state = MockState {
-        available: Arc::new(AtomicBool::new(true)),
-        wrong_commit: Arc::new(AtomicBool::new(false)),
-        preview_calls: Arc::new(AtomicUsize::new(0)),
-        summary: summary(),
-    };
-    let (reconciler, server) = reconciler(state.clone(), store.clone()).await;
+    for native in [false, true] {
+        let (_dir, store, scope) = fixture().await;
+        let state = MockState {
+            available: Arc::new(AtomicBool::new(true)),
+            wrong_commit: Arc::new(AtomicBool::new(false)),
+            preview_calls: Arc::new(AtomicUsize::new(0)),
+            summary: if native { native_summary() } else { summary() },
+        };
+        let (reconciler, server) = reconciler(state.clone(), store.clone()).await;
 
-    reconciler.reconcile_once().await.unwrap();
-    let run = store.get(&scope).await.unwrap();
-    assert_eq!(run.commit_sha, B);
-    assert_eq!(run.validated_sha.as_deref(), Some(B));
-    assert_eq!(run.validation_id.as_deref(), Some("validation-b"));
-    let preview = run.preview.unwrap();
-    assert_eq!(preview.commit_sha, B);
-    assert_eq!(preview.artifact_digest, DIGEST);
-    assert_eq!(preview.url, "https://preview-run-a.example.invalid");
-    assert!(!preview.stale);
-    reconciler.reconcile_once().await.unwrap();
-    assert_eq!(state.preview_calls.load(Ordering::SeqCst), 1);
-    server.abort();
+        reconciler.reconcile_once().await.unwrap();
+        let run = store.get(&scope).await.unwrap();
+        assert_eq!(run.commit_sha, B);
+        assert_eq!(run.validated_sha.as_deref(), Some(B));
+        assert_eq!(run.validation_id.as_deref(), Some("validation-b"));
+        let preview = run.preview.unwrap();
+        assert_eq!(preview.commit_sha, B);
+        assert_eq!(
+            preview.artifact_digest,
+            if native {
+                format!("sha256:{}", "d".repeat(64))
+            } else {
+                DIGEST.into()
+            }
+        );
+        assert_eq!(preview.url, "https://preview-run-a.example.invalid");
+        assert!(!preview.stale);
+        reconciler.reconcile_once().await.unwrap();
+        assert_eq!(state.preview_calls.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
 }
 
 #[tokio::test]

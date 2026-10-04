@@ -22,6 +22,7 @@ use crate::{
     },
 };
 
+mod native;
 #[path = "reconcile/synchronization.rs"]
 mod synchronization;
 
@@ -76,6 +77,8 @@ pub struct PreviewResponse {
     pub commit_sha: String,
     pub validation_id: String,
     pub artifact_digest: Option<String>,
+    #[serde(default)]
+    pub build_id: Option<String>,
     pub url: Option<String>,
     pub state: String,
 }
@@ -150,6 +153,33 @@ impl ReleasesClient {
             .json()
             .await
             .map_err(|_| ReconcileError::ReleasesInvalidResponse)
+    }
+
+    async fn require_native_capability(&self) -> Result<(), ReconcileError> {
+        let response = self
+            .client
+            .get(
+                self.base
+                    .join("v1/capabilities")
+                    .map_err(|_| ReconcileError::InvalidReleasesConfig)?,
+            )
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|_| ReconcileError::ReleasesUnavailable)?;
+        if !response.status().is_success() {
+            return Err(ReconcileError::ReleasesRejected);
+        }
+        let capability: Value = response
+            .json()
+            .await
+            .map_err(|_| ReconcileError::ReleasesInvalidResponse)?;
+        if capability["native_artifact_protocol_version"] != 1
+            || capability["native_checkpoint_domain"] != "horde-native-checkpoint-v1"
+        {
+            return Err(ReconcileError::ReleasesRejected);
+        }
+        Ok(())
     }
 
     pub async fn preview(
@@ -330,6 +360,9 @@ impl PreviewReconciler {
             return Ok(ReconcileOutcome::Skipped);
         }
 
+        if checkpoint.native {
+            self.releases.require_native_capability().await?;
+        }
         let response = match self
             .releases
             .preview(&checkpoint.payload_b64, &checkpoint.signature_hex)
@@ -366,7 +399,7 @@ impl PreviewReconciler {
                 .await?;
             return Err(ReconcileError::ReleasesInvalidResponse);
         };
-        if !valid_digest(&digest)
+        if !(valid_digest(&digest) || (checkpoint.native && native::digest(&digest)))
             || !(valid_https_url(&url)
                 || (self.releases.local_transport
                     && url::Url::parse(&url).is_ok_and(|u| {
@@ -462,9 +495,22 @@ struct CheckpointPayload {
     commit_sha: String,
     validation_id: String,
     passed_checks: Vec<Vec<String>>,
+    #[serde(default)]
+    artifact_protocol_version: Option<u32>,
+    #[serde(default)]
+    artifact: Option<Value>,
+    #[serde(default)]
+    artifact_digest: Option<String>,
+    #[serde(default)]
+    build_id: Option<String>,
+    #[serde(default)]
+    tree_sha: Option<String>,
 }
 
 struct SignedCheckpoint {
+    native: bool,
+    artifact_digest: Option<String>,
+    build_id: Option<String>,
     commit_sha: String,
     validation_id: String,
     preview_id: String,
@@ -534,8 +580,12 @@ impl SignedCheckpoint {
         {
             return Err(ReconcileError::InvalidCheckpoint);
         }
+        let native = native::validate(&payload, &attestation["domain"])?;
         let preview_id = preview_id_for(&payload);
         Ok(Some(Self {
+            native,
+            artifact_digest: payload.artifact_digest,
+            build_id: payload.build_id,
             commit_sha: payload.commit_sha,
             validation_id: payload.validation_id,
             preview_id,
@@ -547,7 +597,10 @@ impl SignedCheckpoint {
 
 impl PreviewResponse {
     fn matches_checkpoint(&self, run: &Run, checkpoint: &SignedCheckpoint) -> bool {
-        self.preview_id == checkpoint.preview_id
+        (!checkpoint.native
+            || (self.artifact_digest == checkpoint.artifact_digest
+                && self.build_id == checkpoint.build_id))
+            && self.preview_id == checkpoint.preview_id
             && self.tenant_id == run.tenant_id
             && self.project_id == run.project_id
             && self.thread_id == run.thread_id
