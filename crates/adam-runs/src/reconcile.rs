@@ -155,33 +155,6 @@ impl ReleasesClient {
             .map_err(|_| ReconcileError::ReleasesInvalidResponse)
     }
 
-    async fn require_native_capability(&self) -> Result<(), ReconcileError> {
-        let response = self
-            .client
-            .get(
-                self.base
-                    .join("v1/capabilities")
-                    .map_err(|_| ReconcileError::InvalidReleasesConfig)?,
-            )
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .map_err(|_| ReconcileError::ReleasesUnavailable)?;
-        if !response.status().is_success() {
-            return Err(ReconcileError::ReleasesRejected);
-        }
-        let capability: Value = response
-            .json()
-            .await
-            .map_err(|_| ReconcileError::ReleasesInvalidResponse)?;
-        if capability["native_artifact_protocol_version"] != 1
-            || capability["native_checkpoint_domain"] != "horde-native-checkpoint-v1"
-        {
-            return Err(ReconcileError::ReleasesRejected);
-        }
-        Ok(())
-    }
-
     pub async fn preview(
         &self,
         payload_b64: &str,
