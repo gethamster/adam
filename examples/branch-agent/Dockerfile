@@ -41,6 +41,12 @@ CMD ["/usr/local/bin/adam-runs-server"]
 
 FROM runtime AS branch-agent
 COPY --from=build /out/branch-agent /usr/local/bin/branch-agent
+# Runtime discovery resolves the actual authored Cargo project at ADAM_APP_ROOT.
+# Keep this explicit allowlist aligned with the source linked into the binary;
+# do not synthesize a marker or include tests, plugins, or the workspace checkout.
+COPY --from=build /src/examples/branch-agent/Cargo.toml /src/examples/branch-agent/build.rs /app/
+COPY --from=build /src/examples/branch-agent/src /app/src
+COPY --from=build /src/examples/branch-agent/ui /app/ui
 COPY --from=build /src/examples/branch-agent/agent /app/agent
 COPY --from=build /src/examples/branch-agent/.adam /app/.adam
 RUN mkdir -p /data && chown -R 10001:10001 /data /app
