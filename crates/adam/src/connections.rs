@@ -8,7 +8,7 @@
 //! `.adam/`), and the two HTTP routes the connections/OAuth tiers cannot mount themselves because
 //! they sit below the session tier that resumes their hooks.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,6 +34,8 @@ type BoxError = adam_definitions::BoxError;
 /// Environment variable carrying the OAuth vault's encryption secret. Unset generates one and
 /// persists it under `.adam/oauth.secret` so restarts keep decrypting the same vault.
 pub const OAUTH_SECRET_ENV: &str = "ADAM_OAUTH_SECRET";
+/// Optional private state directory outside the immutable application tree.
+pub const OAUTH_STATE_DIR_ENV: &str = "ADAM_OAUTH_STATE_DIR";
 
 /// The broker's opened stores, held for the deployment's lifetime.
 pub struct OAuthState {
@@ -42,16 +44,83 @@ pub struct OAuthState {
 }
 
 /// Opens the broker's SQLite database at `<app_root>/.adam/oauth.db`, deriving the vault key from
-/// [`OAUTH_SECRET_ENV`] or a generated, persisted key alongside it.
+/// [`OAUTH_SECRET_ENV`] or a generated, persisted key alongside it. Set
+/// [`OAUTH_STATE_DIR_ENV`] to place both files in private installation state instead.
 pub async fn open_oauth_store(app_root: &str) -> Result<OAuthState, BoxError> {
-    let dir = Path::new(app_root).join(".adam");
-    std::fs::create_dir_all(&dir)?;
+    let configured = std::env::var_os(OAUTH_STATE_DIR_ENV).map(PathBuf::from);
+    open_oauth_store_at(app_root, configured.as_deref()).await
+}
+
+async fn open_oauth_store_at(
+    app_root: &str,
+    configured: Option<&Path>,
+) -> Result<OAuthState, BoxError> {
+    let dir = if let Some(dir) = configured {
+        private_oauth_directory(app_root, dir)?
+    } else {
+        let dir = Path::new(app_root).join(".adam");
+        std::fs::create_dir_all(&dir)?;
+        dir
+    };
     let db_path = dir.join("oauth.db");
     let pool = open_database(&db_path.to_string_lossy()).await?;
     let secret = resolve_oauth_secret(&dir)?;
     let vault = Arc::new(TokenVault::new(pool.clone(), VaultKey::derive(&secret)));
     let pending = Arc::new(PendingStore::new(pool));
     Ok(OAuthState { vault, pending })
+}
+
+fn private_oauth_directory(app_root: &str, dir: &Path) -> Result<PathBuf, BoxError> {
+    if !dir.is_absolute()
+        || dir.parent().is_none()
+        || dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || dir.starts_with(Path::new(app_root).canonicalize()?)
+    {
+        return Err(
+            "OAuth state directory must be absolute and outside the application tree".into(),
+        );
+    }
+    for ancestor in dir.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err("OAuth state directory cannot traverse a symlink or file".into());
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let metadata = std::fs::metadata(dir)?;
+        if metadata.permissions().mode() & 0o077 != 0
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
+            return Err("OAuth state directory must be private to its owner".into());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        return Err("external OAuth state directories require a Unix deployment".into());
+    }
+    for name in ["oauth.db", "oauth.secret"] {
+        match std::fs::symlink_metadata(dir.join(name)) {
+            Ok(meta) if !meta.is_file() => {
+                return Err("OAuth state must use regular owned files".into());
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(dir.to_path_buf())
 }
 
 /// The ChatGPT sign-in slot of the deployment's credential vault, where `/login` records it.
@@ -369,15 +438,39 @@ mod chatgpt_vault_tests {
     /// refresh writes the rotated session back to it.
     #[tokio::test]
     async fn reads_and_rewrites_the_sign_in_login_stored() {
-        let pool = adam_oauth::open_in_memory().await.unwrap();
-        let vault = Arc::new(TokenVault::new(
-            pool.clone(),
-            VaultKey::derive("test-secret"),
-        ));
-        let state = OAuthState {
-            vault: vault.clone(),
-            pending: Arc::new(PendingStore::new(pool)),
-        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let app = root.join("immutable-app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("snapshot"), "immutable artifact").unwrap();
+        let private = root.join("private-oauth");
+        for invalid in [Path::new("relative"), Path::new("/"), app.as_path()] {
+            assert!(
+                open_oauth_store_at(app.to_str().unwrap(), Some(invalid))
+                    .await
+                    .is_err()
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let shared = root.join("shared-oauth");
+            std::fs::create_dir(&shared).unwrap();
+            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(private_oauth_directory(app.to_str().unwrap(), &shared).is_err());
+            let link = root.join("linked-oauth");
+            symlink(&shared, &link).unwrap();
+            assert!(private_oauth_directory(app.to_str().unwrap(), &link).is_err());
+            private_oauth_directory(app.to_str().unwrap(), &private).unwrap();
+            let secret_link = private.join("oauth.secret");
+            symlink(app.join("snapshot"), &secret_link).unwrap();
+            assert!(private_oauth_directory(app.to_str().unwrap(), &private).is_err());
+            std::fs::remove_file(secret_link).unwrap();
+        }
+        let state = open_oauth_store_at(app.to_str().unwrap(), Some(&private))
+            .await
+            .unwrap();
+        let vault = state.vault.clone();
         let now = adam_model::model_auth::vercel::now_ms();
         vault
             .put(
@@ -417,5 +510,30 @@ mod chatgpt_vault_tests {
             .unwrap();
         assert_eq!(stored.refresh_token.as_deref(), Some("rotated"));
         assert_eq!(stored.access_token, "next");
+        let secret = std::fs::read(private.join("oauth.secret")).unwrap();
+        let reopened = open_oauth_store_at(app.to_str().unwrap(), Some(&private))
+            .await
+            .unwrap();
+        let retained = reopened
+            .vault
+            .get(CHATGPT_VAULT_SCOPE, CHATGPT_VAULT_PRINCIPAL)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.access_token, "next");
+        assert_eq!(retained.refresh_token.as_deref(), Some("rotated"));
+        assert_eq!(std::fs::read(private.join("oauth.secret")).unwrap(), secret);
+        assert_eq!(
+            std::fs::read_to_string(app.join("snapshot")).unwrap(),
+            "immutable artifact"
+        );
+        assert_eq!(std::fs::read_dir(&app).unwrap().count(), 1);
+        let legacy = root.join("legacy-app");
+        std::fs::create_dir(&legacy).unwrap();
+        let _legacy = open_oauth_store_at(legacy.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        assert!(legacy.join(".adam/oauth.db").is_file());
+        assert!(legacy.join(".adam/oauth.secret").is_file());
     }
 }

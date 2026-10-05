@@ -190,7 +190,12 @@ The managed channel setups (`discord`, `teams`, `github`, `linq` and `photon` ma
 managed) end with an authorize step where eve provisions a Vercel Connect connector. adam
 validates the credentials against the provider where eve does (Discord's bot token, a Linq partner
 token, a Photon project), then stores them in the agent's encrypted vault (`.adam/oauth.db`, keyed
-by `ADAM_OAUTH_SECRET` or the generated `.adam/oauth.secret`). The generated
+by `ADAM_OAUTH_SECRET` or the generated `.adam/oauth.secret`). For an immutable application
+package, set `ADAM_OAUTH_STATE_DIR` to an absolute private directory outside the application tree.
+The deployment stores `oauth.db` and `oauth.secret` there, reusing the same encryption key on
+restart. The directory must have no group/other permissions and must not traverse symlinks;
+relative paths, application-tree paths, and symlinked database/key files are rejected. Unset
+retains the existing `.adam/` location; changing the setting does not migrate existing credentials. The generated
 `agent/channels/<provider>.rs` reads each value with
 `adam::channels::credential("<provider>").value("<ENV_VAR>")`, which falls back to the environment
 variable of the same name, so a deployment without the vault can set `DISCORD_BOT_TOKEN` and

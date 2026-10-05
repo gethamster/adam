@@ -1160,6 +1160,14 @@ fn valid_sha(sha: &str) -> Result<(), RunError> {
 }
 
 fn valid_digest(digest: &str) -> Result<(), RunError> {
+    if digest.strip_prefix("sha256:").is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) {
+        return Ok(());
+    }
     let Some((image, hex)) = digest.rsplit_once("@sha256:") else {
         return Err(RunError::Invalid("artifact_digest"));
     };
