@@ -193,7 +193,10 @@ fn collect_workspace_root_entries(
     source: &dyn ProjectSource,
     workspace_path: &str,
 ) -> DiscoverResult<Vec<String>> {
-    let entries = read_sorted_directory_entries(source, workspace_path)?;
+    let entries = crate::named_source_directory::read_sorted_resource_directory_entries(
+        source,
+        workspace_path,
+    )?;
     let mut rendered = Vec::new();
     for entry in entries {
         if entry.is_directory() {

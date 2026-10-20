@@ -5,7 +5,7 @@ use crate::context::DiscoverContext;
 use crate::diagnostics::{DiscoverDiagnostic, create_discover_error_diagnostic};
 use crate::error::DiscoverResult;
 use crate::filesystem::{
-    get_directory_entry_type, get_supported_module_base_name, is_authored_test_module_file_name,
+    get_directory_entry_type, get_supported_module_base_name, is_authored_test_path,
     is_typescript_declaration_file_name, normalize_logical_path,
 };
 use crate::grammar::{create_module_slot_collision_diagnostic, create_slot_collision_diagnostic};
@@ -14,8 +14,19 @@ use crate::markdown::{MarkdownLowerer, discover_markdown_source};
 use crate::path;
 use crate::project_source::{DirectoryEntryType, ProjectSource, ProjectSourceEntry};
 
-/// Reads one directory through `source` and returns its entries sorted by name.
+/// Reads authored source entries sorted by name, excluding colocated tests.
 pub fn read_sorted_directory_entries(
+    source: &dyn ProjectSource,
+    directory_path: &str,
+) -> DiscoverResult<Vec<ProjectSourceEntry>> {
+    let mut entries = read_sorted_resource_directory_entries(source, directory_path)?;
+    entries.retain(|entry| !is_authored_test_path(&entry.name));
+    Ok(entries)
+}
+
+/// Reads every resource entry, including tests, sorted by name.
+/// Resource consumers opt into this so authored definition filtering cannot hide workspace files.
+pub fn read_sorted_resource_directory_entries(
     source: &dyn ProjectSource,
     directory_path: &str,
 ) -> DiscoverResult<Vec<ProjectSourceEntry>> {
@@ -156,16 +167,6 @@ impl<T> Walk<'_, '_, T> {
             path::join2(&self.root_directory_path, subdirectory_relative)
         };
         let directory_entries = read_sorted_directory_entries(self.cx.source, &absolute_directory)?;
-        // eve's `readSortedDirectoryEntries` excludes colocated test files (`isAuthoredTestPath`)
-        // for every named-source-directory walk; there is no `includeTests` opt-out here (that
-        // only exists for eve's separate sandbox workspace read).
-        let directory_entries: Vec<ProjectSourceEntry> = directory_entries
-            .into_iter()
-            .filter(|entry| {
-                !(entry.is_file()
-                    && is_authored_test_module_file_name(self.cx.grammar, &entry.name))
-            })
-            .collect();
 
         // Recurse into subdirectories first so deeply-nested files appear in a stable, depth-first
         // order. Skipped entirely when `recursive` is false.
