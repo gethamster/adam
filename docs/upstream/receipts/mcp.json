@@ -121,12 +121,16 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Public MCP discovery proceeds without a stored grant. Tool-result mcp/www_authenticate metadata handling remains to be implemented, so this is partial coverage.",
+        "reason": "Transport and registry changes are implemented: public listing/execution without a stored grant; tool-error metadata challenges request authorization, exact actual-call bearer invalidation including refreshed and legacy bearers, no automatic replay of challenged effects, and callback completion reconnects a cached anonymous client to reload private tools. The source E2E/framework journey uses cache-stable connection_search/connection_execute from #4023; full parked-turn parity remains pending that integration, so this receipt stays partial.",
         "evidence": [
           "crates/adam-connections/src/mcp_client_live_tests.rs::lists_public_tools_when_the_authorization_provider_has_no_grant",
-          "docs/upstream-mcp.md"
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/mcp_auth_challenge_tests.rs::public_tool_then_metadata_challenge_reconnects_after_sign_in",
+          "crates/adam-connections/src/mcp_auth_challenge_tests.rs::a_metadata_challenge_invalidates_only_the_actual_tool_request_bearer",
+          "crates/adam-connections/src/mcp_auth_challenge_tests.rs::metadata_challenge_after_401_refresh_invalidates_the_refreshed_bearer",
+          "crates/adam-connections/src/mcp_auth_challenge_tests.rs::completing_sign_in_discards_a_cached_anonymous_tool_catalog"
         ],
-        "adam_commit": "31d4adb57d4c1885c44925ee2eefd958f4548a59",
+        "adam_commit": "b7f60d6d41fbf1564b90a871de0db01a13c8b6f0",
         "release": null
       }
     },
