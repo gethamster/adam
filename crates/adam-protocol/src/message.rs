@@ -625,6 +625,10 @@ pub struct AuthorizationRequiredData {
     /// Stable identity of this exact authorization attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_id: Option<String>,
+    /// Principal that owns the sign-in attempt, supplied by the authenticated runtime scope.
+    /// Old history can omit this; private reveal handlers must deny when it is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<ConnectionAuthorizationChallenge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1573,6 +1577,7 @@ mod tests {
             step_index: 1,
             turn_id: "turn_0".into(),
             attempt_id: None,
+            principal_id: None,
             authorization: None,
             candidate_id: None,
             webhook_url: None,
@@ -1586,6 +1591,7 @@ mod tests {
             create_eve_connection_callback_route_path("linear", "attempt-1", "abc")
         );
         let full = StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
+            principal_id: Some("trusted-principal".into()),
             authorization: Some(ConnectionAuthorizationChallenge {
                 url: Some("https://idp.example.com/authorize".into()),
                 ..Default::default()
@@ -1597,6 +1603,20 @@ mod tests {
             }
         });
         let value = serde_json::to_value(&full).unwrap();
+        assert_eq!(value["data"]["principalId"], "trusted-principal");
+        assert_eq!(
+            serde_json::from_value::<StreamEventBody>(value.clone()).unwrap(),
+            full
+        );
+        let legacy: StreamEventBody =
+            serde_json::from_value(serde_json::to_value(&bare).unwrap()).unwrap();
+        assert!(matches!(
+            legacy,
+            StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
+                principal_id: None,
+                ..
+            })
+        ));
         assert_eq!(
             value["data"]["authorization"],
             json!({"url": "https://idp.example.com/authorize"})

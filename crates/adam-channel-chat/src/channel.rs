@@ -986,6 +986,7 @@ mod tests {
 
         let required = AuthorizationRequiredData {
             attempt_id: None,
+            principal_id: None,
             authorization: Some(adam_protocol::ConnectionAuthorizationChallenge {
                 display_name: Some("Notion Workspace".into()),
                 instructions: Some("Choose a workspace.".into()),
