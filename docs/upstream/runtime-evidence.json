@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "scope": "Bounded native runtime/discovery/CLI ports; not an exhaustive upstream disposition or release qualification.",
+  "base_adam_commit": "cd10189fa71a42e294c66640f6911512f010286d",
+  "source_inventory": "vercel/eve frozen 2026-10-20T22:37:13Z since 2026-09-20 UTC; complete 649 merged PR collection belongs to upstream ledger.",
+  "review_method": "Selected complete upstream PR file patches and regression diffs read with gh api repos/vercel/eve/pulls/<number>/files --paginate. Path filtering chooses work; a path/title match is not evidence of disposition.",
+  "implementation_commits": {
+    "vercel/eve#5056": "6865d096f599d708f31625fe215c98482421a294",
+    "vercel/eve#1798": "82f775d4366cd54c56a4b862368a2d5f35dda2cb",
+    "vercel/eve#3798": "82f775d4366cd54c56a4b862368a2d5f35dda2cb",
+    "vercel/eve#4797": "34df7588615798ffc438eba4a498d0fe4d373dc5",
+    "vercel/eve#4794": "34df7588615798ffc438eba4a498d0fe4d373dc5",
+    "vercel/eve#5119": "08608e6439741da6b267a92b0f064915573f8f86",
+    "vercel/eve#3733": "3953cd822ff2761843129885cf3dccf62950b013"
+  },
+  "test_environment": {
+    "cargo_target_dir": "/Users/andrew/code/adam/target",
+    "storage": "Focused runtime tests use real durable workflow Engine and MemoryStore with ManualClock and repeated workflow replays. SQLite/PostgreSQL qualification remains the integration owner gate.",
+    "models": "MockModel for deterministic session tests; no real-model qualification in this lane."
+  },
+  "checks": [
+    {
+      "command": "cargo test -p adam --lib serves_can_disable_authored_schedules",
+      "result": "passed: 1 test"
+    },
+    {
+      "command": "cargo test -p adam-definitions --lib only_one_and_true_disable_schedules",
+      "result": "passed: 1 test"
+    },
+    {
+      "command": "cargo test -p adam-host --test host disabled_production_schedules_do_not_resolve_or_dispatch_authored_handlers",
+      "result": "passed: 1 test"
+    },
+    {
+      "command": "cargo test -p adam-cli --test cli_scenario passes_schedule_suppression_to_the_production_start_host",
+      "result": "passed: 1 test"
+    },
+    {
+      "command": "cargo test -p adam-discover --lib",
+      "result": "passed: 88 tests after #1798/#3798"
+    },
+    {
+      "command": "cargo test -p adam-discover --test project_integration",
+      "result": "passed: 8 tests after #3798"
+    },
+    {
+      "command": "cargo test -p adam-context --test provider_disposal",
+      "result": "passed: cleanup matrix success/callback/commit/create/rollback"
+    },
+    {
+      "command": "cargo test -p adam-context --test scope_and_providers",
+      "result": "passed: 21 tests"
+    },
+    {
+      "command": "cargo test -p adam-session --lib disposing_the_provider_releases_its_live_clients",
+      "result": "passed: 1 test; real registry cache release without remote MCP network traffic"
+    },
+    {
+      "command": "cargo test -p adam-session --test session_runtime -- --test-threads=1",
+      "result": "passed: 21 tests, including new idle regressions and existing owner replay recovery"
+    },
+    {
+      "command": "cargo test -p adam-session --test session_steps timeout -- --test-threads=1",
+      "result": "passed: 10 tests"
+    },
+    {
+      "command": "cargo test -p adam-session --lib distinguishes_disabled_timeouts_from_legacy_missing_fields",
+      "result": "passed: 1 test"
+    },
+    {
+      "command": "cargo test -p adam-discover --tests -- --test-threads=1",
+      "result": "passed: 216 tests across 13 binaries (89/52/19/2/2/6/7/1/6/8/11/5/8); final clean log /tmp/adam-runtime-discover-final.log"
+    },
+    {
+      "command": "cargo fmt --all",
+      "result": "passed"
+    },
+    {
+      "command": "git diff --check",
+      "result": "passed"
+    }
+  ],
+  "red_regressions": [
+    "#5056 exact pre-change parser rejects --no-schedules; standalone extracted source regression failed before new parser accepted it.",
+    "#1798 structured metadata fails Expected metadata.requires to be a string before lowering adaptation.",
+    "#3798 project named agent resolves to its parent before project-marker guard.",
+    "#4797 new disposal matrix fails before finally cleanup; existing scope tests retained.",
+    "#5119 session expires at creation deadline despite a later settled turn; disabled timeout still creates timer before explicit-null fix.",
+    "#5119 delivery accepted behind elapsed timer is discarded without the native durable boundary; fixed after the first implementation failed this regression.",
+    "#3733 upstream-style matrix fails with unsupported __tests__ directories, connection module collisions and discovered flat skill tests before consistent source filtering."
+  ],
+  "native_adaptations": [
+    "#5056 native ADAM_SCHEDULES_DISABLED replaces upstream EVE_SCHEDULES_DISABLED; production host and CLI own behavior.",
+    "#5119 sessionIdleBoundary durable no-op occurs once per elapsed timer because Adam executor delivers one journal event per workflow-body poll. Awaiting that boundary lets the inbox pump account for already committed input before expiration; activity itself creates no step/timer.",
+    "#5119 explicit-null timeout input distinguishes new disabled sessions from legacy absent-field inputs, retaining the default for historical sessions.",
+    "#3733 .rs test/spec modules are excluded alongside the upstream six JavaScript/TypeScript module extensions; resource reads use an explicit unfiltered reader."
+  ],
+  "remaining_review": [
+    "All upstream items not covered by complete receipts remain pending; candidate path counts are not review progress.",
+    "Modern atomic handoff (#5035), prior history (#4477), keyed delivery idempotency (#5104), per-step model overrides (#5087), persisted-task-before-start publication (#5058) and stable build identity (#5054) need source/behavior audit and regression qualification.",
+    "MCP session network closure/SSE is a separate lane; provider disposal alone makes no MCP wire/package/client interoperability claim.",
+    "No PR, merge, immutable release, System pin, consumer build, schedule occurrence, external-client/Horde journey, or installation-readiness claim is made by this lane."
+  ],
+  "release": null
+}
