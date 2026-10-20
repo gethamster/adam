@@ -177,7 +177,14 @@ impl OpenAiChatModel {
             }
         }
         let warnings = if self.provider == "openai.chat" {
-            super::openai_schema::normalize_body(&mut body)?
+            let mut warnings = super::openai_schema::normalize_body(&mut body)?;
+            if body
+                .remove("reasoningSummary")
+                .is_some_and(|value| !value.is_null())
+            {
+                warnings.push("reasoningSummary is supported only by the Responses API; omitting it from Chat Completions.".into());
+            }
+            warnings
         } else {
             Vec::new()
         };
