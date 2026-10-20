@@ -9,7 +9,7 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 | Source | Disposition | Evidence or remaining work |
 | --- | --- | --- |
 | [#918](https://github.com/vercel/chat/pull/918) | pending | Current-message typing context and native send_twilio_typing_indicator WhatsApp/RCS Messaging v3 JSON calls are implemented. Automatic provider-adapter thread/history resolution remains pending. |
-| [#921](https://github.com/vercel/chat/pull/921) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#921](https://github.com/vercel/chat/pull/921) | inapplicable | Packaging-only source `feafdb6ea5f2569e8885052762f324808c4b375e`: Next 16.2.11→16.3.3 in the Next.js example manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
 | [#923](https://github.com/vercel/chat/pull/923) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#949](https://github.com/vercel/chat/pull/949) | adapted | Native send_twilio_template sends approved Content SIDs and object/serialized-object variables with the existing phone-pair credentials and routing. Invalid variables fail before network; fixtures assert no plain Body field. |
 | [#957](https://github.com/vercel/chat/pull/957) | implemented | Native Slack formatting preserves literal emphasis and code; contact links escape Markdown labels and destinations. Source `b37a550e35010c637c3ec5c845333ea612ccef92`. |
@@ -20,19 +20,19 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 | [#967](https://github.com/vercel/chat/pull/967) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#970](https://github.com/vercel/chat/pull/970) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#972](https://github.com/vercel/chat/pull/972) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#973](https://github.com/vercel/chat/pull/973) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#973](https://github.com/vercel/chat/pull/973) | duplicate/superseded | Source `f690af3c26a3bd7649387cccad12d215463ed22c` changes only changeset files, package manifests and generated changelogs. Functional changes retain their own independent rows and unfinished work remains pending. Adam publishes its own versioned Rust artifacts through native release qualification. |
 | [#974](https://github.com/vercel/chat/pull/974) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#975](https://github.com/vercel/chat/pull/975) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#976](https://github.com/vercel/chat/pull/976) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#977](https://github.com/vercel/chat/pull/977) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#978](https://github.com/vercel/chat/pull/978) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#980](https://github.com/vercel/chat/pull/980) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#981](https://github.com/vercel/chat/pull/981) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#981](https://github.com/vercel/chat/pull/981) | duplicate/superseded | Source `ecc16b457275b2819b694f39491bbd020a395b40` changes only changeset files, package manifests and generated changelogs. Functional changes retain their own independent rows and unfinished work remains pending. Adam publishes its own versioned Rust artifacts through native release qualification. |
 | [#984](https://github.com/vercel/chat/pull/984) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#990](https://github.com/vercel/chat/pull/990) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#990](https://github.com/vercel/chat/pull/990) | inapplicable | Packaging-only source `8f4a30d7ae75b70355856ca4845a9b584684ca90`: Next 16.3.3→16.3.6 in documentation/example manifests and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
 | [#992](https://github.com/vercel/chat/pull/992) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#995](https://github.com/vercel/chat/pull/995) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#996](https://github.com/vercel/chat/pull/996) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#995](https://github.com/vercel/chat/pull/995) | inapplicable | Packaging-only source `018466eccd69eb67e3eae5428e7416e8917f225a`: Geistdocs 1.25.2→1.28.1 and TanStack router/start patch versions in documentation/example manifests. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
+| [#996](https://github.com/vercel/chat/pull/996) | inapplicable | Packaging-only source `9234b3f23daf1a7d978ad3702e511fddd0fdcbd3`: Geistdocs 1.28.1→2.9.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
 | [#997](https://github.com/vercel/chat/pull/997) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#998](https://github.com/vercel/chat/pull/998) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#999](https://github.com/vercel/chat/pull/999) | pending | Source metadata collected; full behavioral reconciliation remains open. |
@@ -46,7 +46,7 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 | [#1012](https://github.com/vercel/chat/pull/1012) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1013](https://github.com/vercel/chat/pull/1013) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1017](https://github.com/vercel/chat/pull/1017) | adapted | Native TeamsActivityBase::is_bot_sender recognizes bot roles case-insensitively, Teams 28: account IDs and self identity. Both default auth classification and dispatch use it; custom hooks still receive bot activity. RED routing fixture reproduced unwanted turn creation; all 91 Teams tests pass. |
-| [#1019](https://github.com/vercel/chat/pull/1019) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1019](https://github.com/vercel/chat/pull/1019) | inapplicable | Packaging-only source `14c812e4498316f253136b572ac16a823b9eb990`: Geistdocs 2.9.2→2.9.3 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
 | [#1020](https://github.com/vercel/chat/pull/1020) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1022](https://github.com/vercel/chat/pull/1022) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1028](https://github.com/vercel/chat/pull/1028) | pending | Source metadata collected; full behavioral reconciliation remains open. |
@@ -54,7 +54,7 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 | [#1031](https://github.com/vercel/chat/pull/1031) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1032](https://github.com/vercel/chat/pull/1032) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1035](https://github.com/vercel/chat/pull/1035) | implemented | `Chat::on_any_new_message`; attachment-only, registration order and higher-priority routing regressions in `upstream_tests.rs`. |
-| [#1037](https://github.com/vercel/chat/pull/1037) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1037](https://github.com/vercel/chat/pull/1037) | inapplicable | Packaging-only source `9dcc3c716ab60e105534a77c38f4018929af68ba`: Geistdocs 2.9.3→2.9.5 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
 | [#1038](https://github.com/vercel/chat/pull/1038) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1039](https://github.com/vercel/chat/pull/1039) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1040](https://github.com/vercel/chat/pull/1040) | pending | Native card text guards implemented with UTF-16 limits, intact mrkdwn tokens and fences; stream message-ID aggregation and rotation task cleanup remain open. |
@@ -65,18 +65,18 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 | [#1046](https://github.com/vercel/chat/pull/1046) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1047](https://github.com/vercel/chat/pull/1047) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1050](https://github.com/vercel/chat/pull/1050) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1051](https://github.com/vercel/chat/pull/1051) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1051](https://github.com/vercel/chat/pull/1051) | inapplicable | Packaging-only source `c59b305a219733a2405142f3e21fde592a9242d8`: Geistdocs 2.9.5→2.9.6 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
 | [#1052](https://github.com/vercel/chat/pull/1052) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1053](https://github.com/vercel/chat/pull/1053) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1054](https://github.com/vercel/chat/pull/1054) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1056](https://github.com/vercel/chat/pull/1056) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1053](https://github.com/vercel/chat/pull/1053) | inapplicable | Packaging-only source `b690d8b0a66ebb73cbe6a03d8a9cc8a916810f1b`: Geistdocs 2.9.6→2.9.7 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
+| [#1054](https://github.com/vercel/chat/pull/1054) | inapplicable | Packaging-only source `a11a17faa77f484d42b7677dcdecfca78f5b829f`: Geistdocs 2.9.7→2.9.8 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
+| [#1056](https://github.com/vercel/chat/pull/1056) | inapplicable | Packaging-only source `ea449a642c087c7a03a4d82751e02a26b2cc0207`: Geistdocs 2.9.8→2.10.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
 | [#1059](https://github.com/vercel/chat/pull/1059) | adapted | Render-aware literal/code mention suppression is wired into native Slack webhook routing; Enterprise Grid tokens outside code still invoke. Legacy Eve payloads lacking tokens and blocks retain their explicit event signal. All 471 Slack tests passed. |
 | [#1060](https://github.com/vercel/chat/pull/1060) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1061](https://github.com/vercel/chat/pull/1061) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1061](https://github.com/vercel/chat/pull/1061) | duplicate/superseded | Source `7c351d2f87377dd9e638c3cbdf71d31519775e84` changes only changeset files, package manifests and generated changelogs. Functional changes retain their own independent rows and unfinished work remains pending. Adam publishes its own versioned Rust artifacts through native release qualification. |
 | [#1062](https://github.com/vercel/chat/pull/1062) | adapted | Native Slack channel prefers supported rendered layout bodies over notification fallback regardless of length, retaining its existing richer actions/image extraction. Unknown blocks retain fallback. Source `48bb9052a37eef462cdd86bf2906dfc1bed2ffc5`. |
-| [#1064](https://github.com/vercel/chat/pull/1064) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1066](https://github.com/vercel/chat/pull/1066) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1067](https://github.com/vercel/chat/pull/1067) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1064](https://github.com/vercel/chat/pull/1064) | inapplicable | Packaging-only source `c5b5816d353c51729e069e78ca3b46b52ab0ca68`: Geistdocs 2.10.0→2.11.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
+| [#1066](https://github.com/vercel/chat/pull/1066) | inapplicable | Packaging-only source `d5e930ceda569f567e865a2ddc44b43c35c65d27`: Next 16.3.6→16.3.8 in documentation/example manifests and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
+| [#1067](https://github.com/vercel/chat/pull/1067) | inapplicable | Packaging-only source `81d4e1e17c6355e2a0781d98f9dad437275c3331`: pnpm-only tsup/postcss and vite/esbuild snapshot repair, without package-version or runtime-source changes. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded. |
 
 ## Native follow-up validation
 
