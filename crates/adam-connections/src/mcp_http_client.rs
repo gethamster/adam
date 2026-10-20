@@ -118,6 +118,7 @@ impl CredentialHttpClient {
             invalidate_rejected_scoped_token(
                 &ScopedAuthorization {
                     bound_responder: None,
+                    principal_binding: Default::default(),
                     instance_id: self.connection.instance_id.clone(),
                     scope: self.connection.connection_name.clone(),
                     authorization,

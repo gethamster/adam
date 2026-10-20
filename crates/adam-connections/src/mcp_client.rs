@@ -593,6 +593,7 @@ async fn resolve_token(
 ) -> Result<adam_definitions::connection::TokenResult, ConnectionAuthError> {
     resolve_scoped_token(&ScopedAuthorization {
         bound_responder: None,
+        principal_binding: Default::default(),
         instance_id: connection.instance_id.clone(),
         scope: connection.connection_name.clone(),
         authorization,

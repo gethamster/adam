@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use adam_context::keys::AUTH_KEY;
+use adam_context::{ContextReaderExt, current_context};
 use adam_definitions::BoxFuture;
 use adam_definitions::connection::{
     Authorization, ConnectionAuthError, ConnectionAuthorizationContext, TokenResult,
@@ -12,7 +14,7 @@ use adam_definitions::tool::{ToolError, ToolOutcome};
 use adam_protocol::SessionAuthContext;
 use parking_lot::Mutex;
 
-use crate::scoped_authorization::{AuthorizationExecution, ScopedAuthorization};
+use crate::scoped_authorization::{AuthorizationExecution, PrincipalBinding, ScopedAuthorization};
 
 /// Remembers which anonymous inline provider a scope already used, so a second unnamed provider
 /// is rejected instead of silently sharing the first one's callback URL.
@@ -31,6 +33,17 @@ pub struct AuthorizationContext {
 
 impl AuthorizationContext {
     pub fn new(scope: impl Into<String>, bound_responder: Option<SessionAuthContext>) -> Self {
+        let snapshot = bound_responder.or_else(|| {
+            current_context().and_then(|ctx| ctx.lock().get(&AUTH_KEY).cloned().flatten())
+        });
+        Self::with_principal_snapshot(scope, snapshot)
+    }
+
+    /// Freezes an explicitly verified identity or its absence; never falls back to later ambient auth.
+    pub fn with_principal_snapshot(
+        scope: impl Into<String>,
+        bound_responder: Option<SessionAuthContext>,
+    ) -> Self {
         Self {
             execution: Arc::new(AuthorizationExecution::default()),
             inline_auth_state: InlineAuthState::default(),
@@ -112,6 +125,7 @@ fn build_inline_scoped_authorization(
     };
     Ok(ScopedAuthorization {
         bound_responder,
+        principal_binding: PrincipalBinding::Frozen,
         instance_id: None,
         scope,
         authorization,
@@ -233,6 +247,13 @@ impl Authorization for DisplayNameOverride {
     }
     fn evict(&self, request: adam_definitions::connection::TokenRequest) -> BoxFuture<'_, ()> {
         self.inner.evict(request)
+    }
+    fn invalidate_rejected_token<'a>(
+        &'a self,
+        request: adam_definitions::connection::TokenRequest,
+        rejected: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        self.inner.invalidate_rejected_token(request, rejected)
     }
     fn interactive(&self) -> Option<&dyn adam_definitions::connection::InteractiveAuthorization> {
         self.inner.interactive()
@@ -380,5 +401,70 @@ mod tests {
             .await
             .expect("a token");
         assert_eq!(token.token, "t");
+    }
+}
+
+#[cfg(test)]
+mod principal_snapshot_tests {
+    use super::*;
+    use adam_context::{ContextContainer, scoped, share, with_context};
+    use adam_definitions::connection::{ConnectionPrincipal, CredentialOwner, StaticAuthorization};
+
+    fn auth(id: &str) -> SessionAuthContext {
+        SessionAuthContext {
+            attributes: Default::default(),
+            authenticator: "custom-a".into(),
+            issuer: Some("tenant".into()),
+            principal_id: id.into(),
+            principal_type: "user".into(),
+            subject: None,
+        }
+    }
+    fn user_provider() -> ToolAuthProvider {
+        Arc::new(StaticAuthorization {
+            credential_owner: CredentialOwner::User,
+            display_name: None,
+            connector: None,
+            evict: None,
+            get_token: Arc::new(|request| {
+                Box::pin(async move {
+                    Ok(TokenResult {
+                        token: match request.principal {
+                            ConnectionPrincipal::User { id, .. } => id,
+                            _ => "app".into(),
+                        },
+                        expires_at: None,
+                        provider_subject: None,
+                    })
+                })
+            }),
+        })
+    }
+    fn container(auth: Option<SessionAuthContext>) -> adam_context::SharedContext {
+        let mut ctx = ContextContainer::new();
+        ctx.set(&AUTH_KEY, auth);
+        share(ctx)
+    }
+
+    #[tokio::test]
+    async fn inline_authorization_freezes_the_verified_constructor_principal() {
+        let alice = container(Some(auth("alice")));
+        let authorization = with_context(&alice, || AuthorizationContext::new("tool", None));
+        let bob = container(Some(auth("bob")));
+        let token = scoped(bob, authorization.get_token(user_provider(), None))
+            .await
+            .unwrap();
+        assert_eq!(token.token, "alice");
+    }
+
+    #[tokio::test]
+    async fn an_explicit_missing_snapshot_never_adopts_a_later_ambient_user() {
+        let authorization = AuthorizationContext::with_principal_snapshot("tool", None);
+        let bob = container(Some(auth("bob")));
+        assert!(
+            scoped(bob, authorization.get_token(user_provider(), None))
+                .await
+                .is_err()
+        );
     }
 }

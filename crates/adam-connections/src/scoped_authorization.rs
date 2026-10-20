@@ -10,7 +10,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use adam_context::current_context;
+use adam_context::keys::AUTH_KEY;
+use adam_context::{ContextReaderExt, current_context};
 use adam_definitions::authorization::{AuthorizationChallenge, AuthorizationSignal};
 use adam_definitions::connection::{
     Authorization, CompleteAuthorizationRequest, ConnectionAuthError,
@@ -22,7 +23,9 @@ use adam_definitions::{BoxError, BoxFuture};
 use adam_harness::authorization::{
     consume_authorization_result, create_authorization_attempt, request_authorization,
 };
-use adam_protocol::{ConnectionAuthorizationChallenge, SessionAuthContext};
+use adam_protocol::{
+    AuthorizationPrincipalIdentity, ConnectionAuthorizationChallenge, SessionAuthContext,
+};
 use parking_lot::Mutex;
 
 use crate::authorization_tokens::{evict_cached_token, read_cached_token, write_cached_token};
@@ -31,17 +34,24 @@ use crate::errors::{
     ConnectionAuthorizationFailedErrorOptions, connection_authorization_failed,
     connection_authorization_required, is_connection_authorization_required_error,
 };
-use crate::principal::{
-    principal_key, resolve_connection_principal, resolve_connection_principal_from_auth,
-};
+use crate::principal::{principal_key, resolve_connection_principal_from_auth};
 
 /// Loopback hosts a connector-marked provider requires to be spelled `localhost`.
 const LOCAL_HTTP_CONNECTOR_HOSTNAMES: [&str; 2] = ["127.0.0.1", "[::1]"];
+
+/// Whether the supplied responder is a construction-time snapshot, including explicit absence.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum PrincipalBinding {
+    #[default]
+    AtMint,
+    Frozen,
+}
 
 /// Everything the scoped authorization helpers need to drive one authorization strategy.
 #[derive(Clone)]
 pub struct ScopedAuthorization {
     pub bound_responder: Option<SessionAuthContext>,
+    pub principal_binding: PrincipalBinding,
     /// Opaque resolved instance identity for connection-hosted authorization.
     pub instance_id: Option<String>,
     pub scope: String,
@@ -63,6 +73,7 @@ impl ScopedAuthorization {
     pub fn new(scope: impl Into<String>, authorization: Arc<dyn Authorization>) -> Self {
         Self {
             bound_responder: None,
+            principal_binding: PrincipalBinding::AtMint,
             instance_id: None,
             scope: scope.into(),
             authorization,
@@ -271,7 +282,7 @@ pub async fn start_scoped_authorization(
         return Ok(None);
     };
 
-    let principal = resolve_scoped_principal(input)?;
+    let (principal, principal_identity) = resolve_scoped_identity(input)?;
     let callback_url = resolve_authorization_callback_url(input.authorization.as_ref(), &hook_url);
     let started = interactive
         .start_authorization(
@@ -291,6 +302,7 @@ pub async fn start_scoped_authorization(
         challenge: stamp_challenge_display_name(started.challenge, input.authorization.as_ref()),
         hook_url: callback_url,
         principal: Some(principal),
+        principal_identity,
         resume: started.resume,
     }])))
 }
@@ -349,15 +361,39 @@ pub fn authorization_callback_unavailable(scope: &str) -> ConnectionAuthError {
 fn resolve_scoped_principal(
     input: &ScopedAuthorization,
 ) -> Result<ConnectionPrincipal, ConnectionAuthError> {
-    match &input.bound_responder {
-        None => resolve_connection_principal(&input.scope, input.authorization.as_ref()),
-        Some(responder) => resolve_connection_principal_from_auth(
-            &input.scope,
-            input.authorization.as_ref(),
-            Some(responder),
-            current_context().is_some(),
-        ),
-    }
+    resolve_scoped_identity(input).map(|(principal, _)| principal)
+}
+
+fn resolve_scoped_identity(
+    input: &ScopedAuthorization,
+) -> Result<(ConnectionPrincipal, Option<AuthorizationPrincipalIdentity>), ConnectionAuthError> {
+    let ctx = current_context();
+    let auth = if matches!(input.principal_binding, PrincipalBinding::Frozen)
+        || input.bound_responder.is_some()
+    {
+        input.bound_responder.clone()
+    } else {
+        ctx.as_ref()
+            .and_then(|ctx| ctx.lock().get(&AUTH_KEY).cloned().flatten())
+    };
+    let principal = resolve_connection_principal_from_auth(
+        &input.scope,
+        input.authorization.as_ref(),
+        auth.as_ref(),
+        ctx.is_some(),
+    )?;
+    let identity = if matches!(&principal, ConnectionPrincipal::User { .. }) {
+        auth.as_ref()
+            .filter(|auth| {
+                auth.principal_type == "user"
+                    && !auth.principal_id.is_empty()
+                    && !auth.authenticator.is_empty()
+            })
+            .map(AuthorizationPrincipalIdentity::from)
+    } else {
+        None
+    };
+    Ok((principal, identity))
 }
 
 /// Normalizes callback URLs for providers with localhost requirements.

@@ -106,6 +106,7 @@ fn turn_context() -> ContextContainer {
 fn scoped(authorization: Arc<dyn Authorization>) -> ScopedAuthorization {
     ScopedAuthorization {
         bound_responder: None,
+        principal_binding: Default::default(),
         instance_id: Some("connection:linear".into()),
         scope: "linear".into(),
         authorization,
@@ -437,6 +438,16 @@ async fn builds_a_challenge_pinned_to_the_resolved_instance() {
         challenge.principal,
         Some(ConnectionPrincipal::User { .. })
     ));
+    let identity = challenge
+        .principal_identity
+        .as_ref()
+        .expect("verified recipient");
+    assert_eq!(identity.principal_id, "u1");
+    assert_eq!(identity.authenticator, "jwt-hmac");
+    assert_eq!(identity.principal_type, "user");
+    assert_eq!(identity.issuer.as_deref(), Some("idp"));
+    let serialized = serde_json::to_value(identity).unwrap();
+    assert!(serialized.get("attributes").is_none());
 }
 
 #[tokio::test]

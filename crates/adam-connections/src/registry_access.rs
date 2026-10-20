@@ -61,6 +61,7 @@ pub fn scoped_for(
 ) -> ScopedAuthorization {
     ScopedAuthorization {
         bound_responder: None,
+        principal_binding: Default::default(),
         instance_id: connection.instance_id.clone(),
         scope: connection.connection_name.clone(),
         authorization,
