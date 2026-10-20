@@ -12,6 +12,7 @@ pub(super) struct Capabilities {
     rejects_disabled: bool,
     rejects_budget: bool,
     between_tools: bool,
+    disabled_above_high: bool,
 }
 
 pub(super) fn capabilities(id: &str) -> Capabilities {
@@ -55,12 +56,17 @@ pub(super) fn capabilities(id: &str) -> Capabilities {
         rejects_disabled: sonnet55 || opus55 || fable,
         rejects_budget: sonnet55 || opus55 || haiku55 || fable,
         between_tools: sonnet55,
+        disabled_above_high: sonnet55 || opus55 || haiku55 || id.contains("claude-opus-5"),
     }
 }
 
 /// The body is owned by the caller; authored request objects are never changed.
 pub(super) fn normalize(body: &mut JsonObject, caps: Capabilities) -> ModelResult<Vec<String>> {
     let mut warnings = Vec::new();
+    let explicit_effort = body.contains_key("effort")
+        || body
+            .get("output_config")
+            .is_some_and(|config| config.get("effort").is_some());
     if let Some(thinking) = body.get_mut("thinking").and_then(JsonValue::as_object_mut) {
         if let Some(budget) = thinking.remove("budgetTokens") {
             thinking
@@ -89,13 +95,32 @@ pub(super) fn normalize(body: &mut JsonObject, caps: Capabilities) -> ModelResul
                 }),
             );
             if !caps.between_tools {
-                output_config(body)?.insert("effort".into(), json!("low"));
-                warnings.push("reasoning 'none' is unsupported by this model; using adaptive thinking with low effort.".into());
+                if !explicit_effort {
+                    output_config(body)?.insert("effort".into(), json!("low"));
+                }
+                warnings.push("Disabled thinking is unsupported by this model; using adaptive thinking. Explicit effort is preserved.".into());
+            } else {
+                warnings.push(
+                    "Disabled thinking is unsupported by this model; using between_tools thinking."
+                        .into(),
+                );
             }
         }
     }
     if let Some(effort) = body.remove("effort") {
         output_config(body)?.insert("effort".into(), effort);
+    }
+    let thinking = body.get("thinking").and_then(|t| t["type"].as_str());
+    if (thinking == Some("disabled") && caps.disabled_above_high)
+        || thinking == Some("between_tools")
+    {
+        let high_effort = body
+            .get("output_config")
+            .is_some_and(|config| matches!(config["effort"].as_str(), Some("xhigh" | "max")));
+        if high_effort {
+            output_config(body)?.insert("effort".into(), json!("high"));
+            warnings.push("Effort above high is unsupported with this thinking configuration; lowering effort to high.".into());
+        }
     }
     let manual = body.get("thinking").is_some_and(|t| t["type"] == "enabled");
     if caps.rejects_sampling || manual {

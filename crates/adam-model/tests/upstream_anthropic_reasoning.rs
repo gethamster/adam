@@ -183,3 +183,34 @@ fn invalid_native_output_config_returns_an_error_instead_of_panicking() {
             .is_err()
     );
 }
+
+#[test]
+fn explicit_effort_is_preserved_when_disabled_thinking_is_unsupported() {
+    let mut request = tools_request();
+    request.provider_options =
+        json!({"anthropic":{"thinking":{"type":"disabled"},"output_config":{"effort":"max"}}})
+            .as_object()
+            .cloned();
+    let body = AnthropicModel::new("claude-opus-5-5", "fixture")
+        .build_body(&request)
+        .unwrap();
+    assert_eq!(body["thinking"]["type"], "adaptive");
+    assert_eq!(body["output_config"]["effort"], "max");
+    let body = AnthropicModel::new("claude-haiku-5-5", "fixture")
+        .build_body(&request)
+        .unwrap();
+    assert_eq!(body["thinking"]["type"], "disabled");
+    assert_eq!(body["output_config"]["effort"], "high");
+    let body = AnthropicModel::new("claude-sonnet-5-5", "fixture")
+        .build_body(&request)
+        .unwrap();
+    assert_eq!(body["thinking"]["type"], "between_tools");
+    assert_eq!(body["output_config"]["effort"], "high");
+    request.provider_options = json!({"anthropic":{"thinking":{"type":"disabled"},"effort":"max"}})
+        .as_object()
+        .cloned();
+    let body = AnthropicModel::new("claude-opus-5-5", "fixture")
+        .build_body(&request)
+        .unwrap();
+    assert_eq!(body["output_config"]["effort"], "max");
+}
