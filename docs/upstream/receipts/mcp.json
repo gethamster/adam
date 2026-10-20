@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/eve#4329",
+      "source_merge_commit": "5919154bf1ef36073bb8646c111a691f2d089ac4",
+      "coverage": "complete",
+      "review": {
+        "status": "implemented",
+        "reason": "Native input-schema enforcement now returns structured invalid_input before dispatch, retaining auth and bounded arguments.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-channel-mcp/src/streamable_http_modern_tests.rs",
+          "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize"
+        ],
+        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3"
+      },
+      "release": null
+    },
+    {
+      "id": "vercel/eve#4334",
+      "source_merge_commit": "58a68ddac7806d35061ccbae45583c855e02f408",
+      "coverage": "complete",
+      "review": {
+        "status": "implemented",
+        "reason": "Regression for a slow modern HTTP discovery now passes without sending initialize; legacy and modern error paths remain covered.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-channel-mcp/src/streamable_http_modern_tests.rs",
+          "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize"
+        ],
+        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3"
+      },
+      "release": null
+    },
+    {
+      "id": "vercel/ai#22042",
+      "source_merge_commit": "060d419bbd9a6fc8bf8ecb2dd9895111039f283c",
+      "coverage": "complete",
+      "review": {
+        "status": "implemented",
+        "reason": "HTTP startup no longer uses rmcp auto-discovery timeout as legacy evidence. The correlated-legacy fallback and legacy SSE discovery behavior are retained; the TypeScript-only optional transport flag is represented by explicit native HTTP lifecycle selection.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-channel-mcp/src/streamable_http_modern_tests.rs",
+          "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize"
+        ],
+        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3"
+      },
+      "release": null
+    }
+  ]
+}
