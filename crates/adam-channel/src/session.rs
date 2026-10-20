@@ -240,6 +240,10 @@ impl Session {
     pub async fn get_stream_tail_index(&self) -> Result<i64, BoxError> {
         self.runtime.get_stream_tail_index(&self.id).await
     }
+
+    pub async fn get_event_snapshot(&self) -> Result<EventStream, BoxError> {
+        self.runtime.get_event_snapshot(&self.id).await
+    }
 }
 
 /// Validates input responses through the wire schema (`parseInputResponses`).
