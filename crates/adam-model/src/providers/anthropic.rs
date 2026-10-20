@@ -191,6 +191,7 @@ impl AnthropicModel {
         }
         let warnings = super::anthropic_reasoning::normalize(&mut body, capabilities)?;
         super::anthropic_compaction::validate(&body)?;
+        super::anthropic_safeguards::normalize(&mut body)?;
         Ok((body, warnings))
     }
 }
@@ -519,6 +520,9 @@ impl LanguageModel for AnthropicModel {
             let betas = super::anthropic_compaction::beta_header(
                 &body,
                 self.headers.iter().chain(request.headers.iter()),
+                request
+                    .provider_namespace("anthropic")
+                    .and_then(|options| options.get("anthropicBeta")),
             );
             let response =
                 send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
@@ -556,6 +560,7 @@ struct StreamState {
     output_received: bool,
     usage_invalid: bool,
     iterations: Option<JsonValue>,
+    safeguard_results: Option<JsonValue>,
     finish_reason: FinishReason,
     finished: bool,
 }
@@ -864,6 +869,12 @@ fn handle_event(
             }
         }
         "message_delta" => {
+            if let Some(verdict) = data["delta"]
+                .get("safeguard_results")
+                .filter(|value| !value.is_null())
+            {
+                state.safeguard_results = Some(verdict.clone());
+            }
             if let Some(iterations) = data["usage"]
                 .get("iterations")
                 .filter(|value| !value.is_null())
@@ -922,6 +933,10 @@ fn handle_event(
             };
             if let Some(iterations) = iterations {
                 metadata.insert("anthropic".into(), json!({"iterations":iterations}));
+            }
+            if let Some(verdict) = &state.safeguard_results {
+                metadata.entry("anthropic").or_insert_with(|| json!({}))["safeguardResults"] =
+                    verdict.clone();
             }
             parts.push(ModelStreamPart::Finish {
                 finish_reason: state.finish_reason,

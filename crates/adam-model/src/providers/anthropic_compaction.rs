@@ -37,6 +37,7 @@ pub(super) fn validate(body: &JsonObject) -> ModelResult<()> {
 pub(super) fn beta_header<'a>(
     body: &JsonObject,
     headers: impl Iterator<Item = (&'a String, &'a String)>,
+    authored_betas: Option<&'a JsonValue>,
 ) -> Option<String> {
     let requested = body.get("compaction").is_some_and(|v| !v.is_null());
     let signed_replay = body
@@ -62,6 +63,24 @@ pub(super) fn beta_header<'a>(
                 betas.push(beta);
             }
         }
+    }
+    for beta in authored_betas
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_str)
+    {
+        if !betas.contains(&beta) {
+            betas.push(beta);
+        }
+    }
+    if body
+        .get("safeguards")
+        .and_then(JsonValue::as_array)
+        .is_some_and(|array| !array.is_empty())
+        && !betas.contains(&"dangerous-tool-use-2026-09-03")
+    {
+        betas.push("dangerous-tool-use-2026-09-03");
     }
     if (requested || signed_replay) && !betas.contains(&BETA) {
         betas.push(BETA);
