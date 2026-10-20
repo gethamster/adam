@@ -136,6 +136,24 @@ impl ConnectionRegistryAccess for RegistryAccess {
         })
     }
 
+    fn projects_model_output(&self, connection_name: &str) -> bool {
+        self.registry
+            .get_connection(connection_name)
+            .is_some_and(|connection| {
+                connection.protocol() == adam_definitions::connection::ConnectionProtocol::Mcp
+            })
+    }
+
+    fn to_model_output(
+        &self,
+        connection_name: &str,
+        _tool_name: &str,
+        output: &JsonValue,
+    ) -> Option<adam_definitions::tool::ToolModelOutput> {
+        self.projects_model_output(connection_name)
+            .then(|| crate::mcp_model_output::mcp_result_model_output(output))
+    }
+
     fn connection_approval(&self, connection_name: &str) -> Option<Approval> {
         self.registry.get_connection_approval(connection_name)
     }

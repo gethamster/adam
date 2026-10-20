@@ -179,9 +179,23 @@ impl StreamableHttpClient for CredentialHttpClient {
         _auth: Option<String>,
         headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        self.send(headers, |auth, headers| {
-            self.inner
-                .post_message(uri.clone(), message.clone(), session.clone(), auth, headers)
+        self.send(headers, |auth, headers| async {
+            if crate::mcp_tool_response::is_tool_call(&message) {
+                crate::mcp_tool_response::post_tool_message(
+                    &self.inner,
+                    uri.clone(),
+                    message.clone(),
+                    session.clone(),
+                    auth,
+                    headers,
+                    16 * 1024 * 1024,
+                )
+                .await
+            } else {
+                self.inner
+                    .post_message(uri.clone(), message.clone(), session.clone(), auth, headers)
+                    .await
+            }
         })
         .await
     }
@@ -194,15 +208,30 @@ impl StreamableHttpClient for CredentialHttpClient {
         headers: HashMap<HeaderName, HeaderValue>,
         max: usize,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        self.send(headers, |auth, headers| {
-            self.inner.post_message_with_max_sse_event_size(
-                uri.clone(),
-                message.clone(),
-                session.clone(),
-                auth,
-                headers,
-                max,
-            )
+        self.send(headers, |auth, headers| async {
+            if crate::mcp_tool_response::is_tool_call(&message) {
+                crate::mcp_tool_response::post_tool_message(
+                    &self.inner,
+                    uri.clone(),
+                    message.clone(),
+                    session.clone(),
+                    auth,
+                    headers,
+                    max,
+                )
+                .await
+            } else {
+                self.inner
+                    .post_message_with_max_sse_event_size(
+                        uri.clone(),
+                        message.clone(),
+                        session.clone(),
+                        auth,
+                        headers,
+                        max,
+                    )
+                    .await
+            }
         })
         .await
     }
@@ -232,6 +261,7 @@ impl StreamableHttpClient for CredentialHttpClient {
                 .get_stream(uri.clone(), session.clone(), last.clone(), auth, headers)
         })
         .await
+        .map(crate::mcp_tool_response::normalize_event_stream)
     }
     async fn get_stream_with_max_sse_event_size(
         &self,
@@ -253,5 +283,6 @@ impl StreamableHttpClient for CredentialHttpClient {
             )
         })
         .await
+        .map(crate::mcp_tool_response::normalize_event_stream)
     }
 }

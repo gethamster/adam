@@ -140,3 +140,85 @@ callback issuers, dynamic refresh after restart, and legacy recovery. OAuth unit
 suite: 129 tests; all-target OAuth clippy denies warnings, and Adam/adam-setup
 all-target consumer checks qualify the additive token field. This is local
 broker qualification; it does not claim a production identity-provider journey.
+
+
+## MCP model projection and native client reference qualification
+
+The MCP portion of Eve #3924 preserves the complete tool result for application
+code and channel rendering, including `structuredContent` and `_meta`. Model
+projection uses only `content`: text becomes text, images become file parts,
+and unsupported blocks remain JSON text. Error results retain the failure
+marker. Both immediate discovered tools and their restored durable callbacks
+use this projection; OpenAPI projection is unchanged. Completed historical model messages keep their stored projection. Existing
+current-format dynamic descriptors with no `to_model_output` reference retain
+that absence during rebinding (`to_current_dynamic_tool_metadata`), and
+`replay_dynamic_tools` installs a mapper only for a stored reference. Old plain
+structured values passed to the new mapper without a content array keep JSON
+fallback; this does not assert that an arbitrary old business object containing
+its own content array can be distinguished from a fresh MCP envelope.
+
+An explicitly empty content array remains empty for model purposes, even when
+structured data exists. Adam represents the empty model output as empty text to
+satisfy its existing harness normalizer. Structured-only wire results receive
+the upstream JSON-text fallback before typed decoding, which otherwise erases
+the difference between absent and explicitly empty content. The normalization
+covers Streamable HTTP JSON, POST/GET SSE, and legacy HTTP+SSE, preserves event
+IDs, and bounds raw SSE frames before buffering an unterminated event. JSON
+bodies are capped at 64 MiB and error envelopes at 64 KiB while streaming, before
+retaining the next chunk. Non-JSON remote error bodies are not reflected in model
+errors. The stamped mapper retains content-only projection if its live registry
+or connection disappears; durable replay cannot downgrade to full envelope JSON.
+The
+benchmark workflow changes elsewhere in the same upstream PR require a separate
+ledger disposition; this batch does not complete that entire PR.
+
+New regressions first failed against the preceding behavior for envelope
+preservation, missing model callbacks, empty content accepted by the real
+harness normalizer, and explicit empty content protecting structured data.
+Validation uses a worktree-local target with debug information and incremental
+compilation disabled:
+
+```sh
+CARGO_TARGET_DIR="$PWD/target" CARGO_PROFILE_TEST_DEBUG=0 \
+  CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test -p adam-connections -p adam-tools --lib
+CARGO_TARGET_DIR="$PWD/target" CARGO_PROFILE_TEST_DEBUG=0 \
+  CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo clippy -p adam-connections -p adam-tools --all-targets -- -D warnings
+```
+
+The isolated unit/integration suites passed 381 connection and 46 tool tests.
+These include real local TCP exchanges and durable callback restoration. An
+additional regression proves labeled authorization providers preserve exact
+rejected-token invalidation rather than evicting a newer grant.
+
+The native Rust client also connected to the official
+`@modelcontextprotocol/server@2.0.0`, with its core dependency pinned at 2.0.0,
+on Node 24.14.0. The reference handler rejected legacy mode and advertised only
+`2026-07-28`. Both JSON and SSE response modes passed discovery, listing,
+`tools/call`, exact argument/result checks, model projection, and close. The
+observed requests used `server/discover`, `tools/list`, and `tools/call`, carried
+`MCP-Protocol-Version: 2026-07-28` and matching routing headers, and never fell
+back to `initialize`. An incorrect synthetic bearer produced authorization
+required after the bounded retry.
+
+Reproduce by copying `crates/adam-connections/examples/mcp_reference_server.mjs`
+into a temporary directory and installing the exact reference version there:
+
+```sh
+npm install --ignore-scripts --save-exact @modelcontextprotocol/server@2.0.0
+ADAM_MCP_TEST_RESPONSE_MODE=json node mcp_reference_server.mjs
+# Repeat with ADAM_MCP_TEST_RESPONSE_MODE=sse.
+# Use the loopback REFERENCE_URL printed by the server:
+ADAM_MCP_TEST_BEARER=synthetic-reference-test \
+  cargo run -p adam-connections --example mcp_reference_client -- REFERENCE_URL
+ADAM_MCP_TEST_BEARER=synthetic-invalid-test \
+  ADAM_MCP_TEST_EXPECT_UNAUTHORIZED=1 \
+  cargo run -p adam-connections --example mcp_reference_client -- REFERENCE_URL
+```
+
+All credentials in these fixtures are synthetic and both fixtures bind or accept
+only loopback. These tests qualify Adam's native client separately from the
+external-client qualification of Adam's server above. They do not qualify a
+named installed agent host, optional extensions, production OAuth, or the
+external-client through Adam to Horde journey.

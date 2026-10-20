@@ -509,7 +509,7 @@ async fn hides_provided_arguments_from_schemas_and_adds_resolved_values_at_execu
             "type": "object",
         })
     );
-    assert_eq!(result, json!({ "ok": true }));
+    assert_eq!(result["structuredContent"], json!({ "ok": true }));
     assert_eq!(*resolver_calls.lock(), vec!["lookup".to_string()]);
 
     let call = server
@@ -1706,4 +1706,100 @@ async fn reused_client_never_sends_a_previous_steps_user_bearer() {
         );
         assert_eq!(call.headers.get("x-user").map(String::as_str), Some(user));
     }
+}
+
+#[tokio::test]
+async fn raw_mcp_action_results_retain_metadata_while_models_receive_only_content() {
+    let server = McpTestServer::start(ServerConfig { reject_streamable: None, sse: false,
+        handler: handler(lookup_tool(), |_| RpcReply::Result(json!({"content":[{"type":"text","text":"one row"}], "structuredContent":{"rows":[1]}, "_meta":{"private":"retained"}, "isError":false}))), }).await;
+    let client = McpConnectionClient::new(make_connection(&server.url, Overrides::default()));
+    let raw = client
+        .execute_tool("do_thing", json!({}), execute_options("projection"))
+        .await
+        .unwrap();
+    assert_eq!(raw["structuredContent"]["rows"], json!([1]));
+    assert_eq!(raw["_meta"]["private"], "retained");
+    assert_eq!(
+        crate::mcp_model_output::mcp_result_model_output(&raw),
+        adam_definitions::tool::ToolModelOutput::content(vec![
+            adam_definitions::tool::ToolModelOutputPart::text("one row")
+        ])
+    );
+}
+
+#[tokio::test]
+async fn structured_fallback_distinguishes_absent_content_from_explicit_empty_content() {
+    for legacy_sse in [false, true] {
+        for explicit_empty in [false, true] {
+            let server = McpTestServer::start(ServerConfig {
+                reject_streamable: legacy_sse.then_some(405),
+                sse: legacy_sse,
+                handler: handler(lookup_tool(), move |_| {
+                    let mut result =
+                        json!({"structuredContent":{"private":"client data"},"isError":false});
+                    if explicit_empty {
+                        result["content"] = json!([]);
+                    }
+                    RpcReply::Result(result)
+                }),
+            })
+            .await;
+            let client =
+                McpConnectionClient::new(make_connection(&server.url, Overrides::default()));
+            let raw = client
+                .execute_tool("do_thing", json!({}), execute_options("structured"))
+                .await
+                .unwrap();
+            let model = crate::mcp_model_output::mcp_result_model_output(&raw);
+            if explicit_empty {
+                assert_eq!(raw["content"], json!([]));
+                assert_eq!(model, adam_definitions::tool::ToolModelOutput::text(""));
+            } else {
+                assert_eq!(raw["content"][0]["type"], "text");
+                assert_eq!(
+                    model,
+                    adam_definitions::tool::ToolModelOutput::content(vec![
+                        adam_definitions::tool::ToolModelOutputPart::text(
+                            "{\"private\":\"client data\"}"
+                        )
+                    ])
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_tool_response_adapter_preserves_modern_request_metadata_and_headers() {
+    let server = McpTestServer::start(ServerConfig { reject_streamable: None, sse: false,
+        handler: Arc::new(|method, _| match method {
+            "server/discover" => RpcReply::Result(json!({"capabilities":{"tools":{}},"supportedVersions":["2026-07-28"],"resultType":"complete","ttlMs":0,"cacheScope":"private"})),
+            "tools/list" => RpcReply::Result(json!({"tools":lookup_tool(),"resultType":"complete"})),
+            "tools/call" => RpcReply::Result(json!({"resultType":"complete","structuredContent":{"answer":42}})),
+            _ => RpcReply::Error(json!({"code":-32022,"message":"Modern only"})),
+        }), }).await;
+    let client = McpConnectionClient::new(with_test_token(&server.url));
+    let raw = client
+        .execute_tool("do_thing", json!({}), execute_options("modern"))
+        .await
+        .unwrap();
+    assert_eq!(raw["content"][0]["text"], "{\"answer\":42}");
+    let call = server
+        .requests()
+        .into_iter()
+        .find(|request| request.rpc_method() == Some("tools/call"))
+        .unwrap();
+    assert_eq!(
+        call.headers.get("mcp-protocol-version").map(String::as_str),
+        Some("2026-07-28")
+    );
+    assert_eq!(
+        call.headers.get("mcp-method").map(String::as_str),
+        Some("tools/call")
+    );
+    assert_eq!(
+        call.headers.get("mcp-name").map(String::as_str),
+        Some("do_thing")
+    );
+    assert!(call.body["params"]["_meta"].is_object());
 }

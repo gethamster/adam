@@ -141,8 +141,12 @@ impl SseClientTransport {
                             }
                         }
                         Some("message") | None => {
-                            match serde_json::from_str::<RxJsonRpcMessage<RoleClient>>(&frame.data)
-                            {
+                            let parsed = serde_json::from_str::<serde_json::Value>(&frame.data)
+                                .and_then(|mut value| {
+                                    crate::mcp_tool_response::normalize_tool_response(&mut value);
+                                    serde_json::from_value::<RxJsonRpcMessage<RoleClient>>(value)
+                                });
+                            match parsed {
                                 Ok(message) => {
                                     if sender.send(message).await.is_err() {
                                         return;

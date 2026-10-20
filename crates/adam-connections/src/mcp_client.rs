@@ -383,14 +383,9 @@ impl ConnectionClient for McpConnectionClient {
     }
 }
 
-/// Projects one `tools/call` result: the structured result when the server returned one, else
-/// the full content envelope.
+/// Preserves the full MCP client result for actions and channels. Model content conversion
+/// is a separate replayable projection, so metadata and structured data remain available here.
 pub fn project_call_tool_result(result: CallToolResult) -> JsonValue {
-    if let Some(structured) = result.structured_content.clone()
-        && result.is_error != Some(true)
-    {
-        return structured;
-    }
     // The MCP result schema defaults `isError` to `false`; rmcp omits an absent flag.
     let is_error = result.is_error.unwrap_or(false);
     let mut projected = serde_json::to_value(result).unwrap_or(JsonValue::Null);
@@ -842,11 +837,14 @@ mod tests {
     // --- tool call results ---
 
     #[test]
-    fn prefers_the_structured_result() {
+    fn retains_structured_data_in_the_full_client_result() {
         let mut result = CallToolResult::success(vec![]);
         result.structured_content = Some(json!({ "issues": [] }));
         result.is_error = None;
-        assert_eq!(project_call_tool_result(result), json!({ "issues": [] }));
+        assert_eq!(
+            project_call_tool_result(result)["structuredContent"],
+            json!({ "issues": [] })
+        );
     }
 
     #[test]
