@@ -15,7 +15,8 @@ use crate::http;
 use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
 use crate::providers::convert::{
-    file_data_url, openai_reasoning_effort, parse_tool_input, provider_option, tool_result_text,
+    file_data_url, openai_reasoning_effort, openai_tool_result_text, parse_tool_input,
+    provider_option,
 };
 use crate::providers::openai_chat::OPENAI_DEFAULT_BASE_URL;
 use crate::sse::{SseEvent, sse_events};
@@ -271,7 +272,7 @@ fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
                         out.push(json!({
                             "type": "function_call_output",
                             "call_id": tool_call_id,
-                            "output": tool_result_text(output),
+                            "output": openai_tool_result_text(output),
                         }));
                     }
                 }
@@ -418,6 +419,7 @@ impl OpenAiResponsesModel {
 #[derive(Default)]
 struct ResponsesState {
     items: BTreeMap<String, Item>,
+    output_started: bool,
     finished: bool,
     finish_reason: Option<FinishReason>,
     usage: ModelUsage,
@@ -536,6 +538,7 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             }
         }
         "response.output_item.added" => {
+            state.output_started = true;
             let item = &value["item"];
             let id = item["id"].as_str().unwrap_or("").to_string();
             match item["type"].as_str().unwrap_or("") {
@@ -754,6 +757,9 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                 _ => FinishReason::Stop,
             });
             if event_type == "response.failed" {
+                if !state.output_started {
+                    return Err(super::openai_stream_error::before_output(PROVIDER, &value));
+                }
                 let message = response["error"]["message"]
                     .as_str()
                     .unwrap_or("OpenAI response failed")
@@ -768,6 +774,9 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             });
         }
         "error" => {
+            if !state.output_started {
+                return Err(super::openai_stream_error::before_output(PROVIDER, &value));
+            }
             let message = value["message"]
                 .as_str()
                 .or_else(|| value["error"]["message"].as_str())

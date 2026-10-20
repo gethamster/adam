@@ -32,6 +32,16 @@ pub fn tool_result_text(output: &ToolResultOutput) -> String {
     }
 }
 
+/// OpenAI has no `is_error` field on function results. Preserve errors in the result body
+/// instead of presenting failures as successful text (vercel/ai#22209).
+pub fn openai_tool_result_text(output: &ToolResultOutput) -> String {
+    match output {
+        ToolResultOutput::ErrorText { value } => serde_json::json!({ "error": value }).to_string(),
+        ToolResultOutput::ErrorJson { value } => serde_json::json!({ "error": value }).to_string(),
+        other => tool_result_text(other),
+    }
+}
+
 /// Whether a tool result denotes a failure.
 pub fn tool_result_is_error(output: &ToolResultOutput) -> bool {
     matches!(

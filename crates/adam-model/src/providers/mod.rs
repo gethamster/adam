@@ -6,6 +6,7 @@ pub mod gateway;
 pub mod gateway_evaluation;
 pub mod openai_chat;
 pub mod openai_responses;
+mod openai_stream_error;
 
 pub use anthropic::AnthropicModel;
 pub use gateway::GatewayModel;

@@ -15,8 +15,8 @@ use crate::http;
 use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
 use crate::providers::convert::{
-    file_data_url, openai_finish_reason, openai_reasoning_effort, parse_tool_input,
-    tool_result_text,
+    file_data_url, openai_finish_reason, openai_reasoning_effort, openai_tool_result_text,
+    parse_tool_input,
 };
 use crate::sse::{SseEvent, sse_events};
 use crate::types::{
@@ -252,7 +252,7 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
                         out.push(json!({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
-                            "content": tool_result_text(output),
+                            "content": openai_tool_result_text(output),
                         }));
                     }
                 }
