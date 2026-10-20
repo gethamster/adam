@@ -24,7 +24,7 @@ use crate::eve_workflow_attributes::{
     SessionIdentitySummary, SubagentRootAttributesInput, build_session_attributes,
     build_subagent_root_attributes, read_parent_lineage,
 };
-use crate::ndjson_stream::parse_ndjson_event_stream;
+use crate::ndjson_stream::{parse_ndjson_event_stream, snapshot_ndjson_events};
 use crate::runtime_context::build_run_context;
 use crate::session::entry_input::{WorkflowEntryInput, WorkflowEntryMessage};
 use crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
@@ -574,6 +574,10 @@ impl Runtime for SessionRuntime {
                 ..Default::default()
             },
         )))
+    }
+
+    async fn get_event_snapshot(&self, session_id: &str) -> Result<EventStream, BoxError> {
+        snapshot_ndjson_events(self.engine.store().clone(), session_id).await
     }
 
     async fn get_stream_tail_index(&self, session_id: &str) -> Result<i64, BoxError> {
