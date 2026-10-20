@@ -26,6 +26,7 @@ pub mod key_names;
 pub mod keys;
 pub mod lifecycles;
 pub mod memory_state;
+pub mod nested_actions;
 pub mod provider;
 pub mod sandbox_access;
 pub mod serialize;
