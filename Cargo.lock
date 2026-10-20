@@ -585,6 +585,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-chat-adapter-gitlab"
+version = "0.1.14"
+dependencies = [
+ "adam-channel",
+ "adam-chat-adapter",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "hmac 0.12.1",
+ "http",
+ "parking_lot",
+ "pulldown-cmark",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.20",
+ "tokio",
+ "url",
+ "wiremock",
+]
+
+[[package]]
 name = "adam-chat-adapter-imessage"
 version = "0.1.14"
 dependencies = [
@@ -8892,6 +8917,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
