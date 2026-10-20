@@ -148,3 +148,39 @@ fn ordinary_generated_text_remains_compatible_with_existing_serialized_results()
     let part: adam_model::GeneratedPart = serde_json::from_value(legacy.clone()).unwrap();
     assert_eq!(serde_json::to_value(part).unwrap(), legacy);
 }
+
+#[tokio::test]
+async fn empty_and_null_compaction_results_are_omitted_from_generated_content() {
+    for content in [json!(null), json!("")] {
+        let events = [
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":content}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_stop"}),
+        ].into_iter().map(|value|Ok(adam_model::sse::SseEvent{data:value.to_string(),..Default::default()}));
+        let stream =
+            adam_model::providers::anthropic::parse_stream(futures::stream::iter(events), None);
+        let result = adam_model::model::collect_stream(stream).await.unwrap();
+        assert!(result.content.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn empty_text_from_other_providers_keeps_its_metadata() {
+    let metadata = json!({"openai":{"itemId":"message"}}).as_object().cloned();
+    let stream: adam_model::ModelStream = Box::pin(futures::stream::iter([
+        Ok(adam_model::ModelStreamPart::TextStart {
+            id: "text".into(),
+            provider_metadata: metadata.clone(),
+        }),
+        Ok(adam_model::ModelStreamPart::TextEnd {
+            id: "text".into(),
+            provider_metadata: None,
+        }),
+    ]));
+    let result = adam_model::model::collect_stream(stream).await.unwrap();
+    assert_eq!(result.content.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&result.content).unwrap()[0]["provider_metadata"],
+        json!(metadata)
+    );
+}

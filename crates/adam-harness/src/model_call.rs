@@ -622,7 +622,14 @@ async fn drive(
         for (kind, id, position) in ordered {
             match kind.as_str() {
                 "text" => {
-                    if let Some((text, metadata)) = blocks.get(id) {
+                    if let Some((text, metadata)) = blocks.get(id)
+                        && !(text.is_empty()
+                            && metadata.as_ref().is_some_and(|metadata| {
+                                metadata
+                                    .get("anthropic")
+                                    .is_some_and(|value| value["type"] == "compaction")
+                            }))
+                    {
                         parts.push((
                             *position,
                             AssistantContentPart::Text {

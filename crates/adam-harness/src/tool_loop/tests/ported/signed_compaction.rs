@@ -54,3 +54,40 @@ async fn signed_compaction_survives_history_serialization_and_next_turn() {
     assert_eq!(assistant["content"][0]["text"], "Summary.");
     assert_eq!(assistant["content"][0]["providerOptions"], json!(expected));
 }
+
+#[tokio::test]
+async fn empty_compaction_does_not_create_an_empty_durable_assistant_block() {
+    let collector = EventCollector::new();
+    let model = ScriptedModel::new(|_, _| {
+        let mut parts = vec![
+            ModelStreamPart::TextStart {
+                id: "empty".into(),
+                provider_metadata: Some(object(json!({"anthropic":{"type":"compaction"}}))),
+            },
+            ModelStreamPart::TextEnd {
+                id: "empty".into(),
+                provider_metadata: None,
+            },
+        ];
+        parts.extend(reply("Done.", FinishReason::Stop));
+        Ok(parts)
+    });
+    let result = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ))
+    .run_step(test_session(), Some(user_input("hi")))
+    .await
+    .unwrap();
+    let history = history_json(&result.session);
+    let assistant = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    assert_eq!(assistant["content"].as_array().unwrap().len(), 1);
+    assert_eq!(assistant["content"][0]["text"], "Done.");
+}
