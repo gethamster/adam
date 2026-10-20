@@ -60,6 +60,12 @@ pub trait FrameworkContextProvider<S: Send + 'static, R: Send + 'static>: Send +
         Box::pin(async { Ok(()) })
     }
 
+    /// Releases step-local resources after commit or rollback, on success and failure alike.
+    /// Disposal must not fail; implementations handle best-effort close errors internally.
+    fn dispose<'a>(&'a self, _ctx: &'a SharedContext) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
     /// Adds provider-owned durable effects to a successfully committed harness step.
     fn decorate_step_result<'a>(
         &'a self,
@@ -143,7 +149,7 @@ where
     }
     .await;
 
-    match outcome {
+    let outcome: Result<ContextScopeResult<T, S>, BoxError> = match outcome {
         Ok(result) => Ok(result),
         Err(error) => {
             let mut rollback_errors = Vec::new();
@@ -161,7 +167,13 @@ where
                 }))
             }
         }
+    };
+    // Every successfully created provider releases resources after commit or rollback,
+    // including when a later provider's creation fails (Eve #4797).
+    for provider in created.iter().rev() {
+        provider.dispose(&ctx).await;
     }
+    outcome
 }
 
 /// Runs one harness step inside the unified context: provider lifecycle through

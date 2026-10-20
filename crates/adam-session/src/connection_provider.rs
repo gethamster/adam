@@ -6,9 +6,8 @@
 //! [`adam_connections::ConnectionRegistry`] per session from the resolved agent's authored
 //! connections, caches it for the session's process lifetime (mirroring how the sandbox handle
 //! cache and the compiled-bundle cache are process-lifetime caches keyed by session/bundle
-//! identity — there is no eviction here yet; a long-running process accumulates one entry per
-//! session it has ever served), installs it and the tool-authorization factory into the step
-//! context every turn step, and adapts it to [`DynamicConnectionRegistry`] so
+//! identity), installs it and the tool-authorization factory into the step
+//! context every turn step, closes its live clients when that step ends, and adapts it to [`DynamicConnectionRegistry`] so
 //! `adam-runtime`'s dynamic-connection lifecycle can replace session/turn-scoped connections.
 
 use std::collections::HashMap;
@@ -128,6 +127,20 @@ impl FrameworkContextProvider<HarnessSession, StepResult> for ConnectionProvider
         adam_tools::connections::CONNECTION_REGISTRY_KEY.name()
     }
 
+    fn dispose<'a>(&'a self, ctx: &'a SharedContext) -> BoxFuture<'a, ()> {
+        // Definitions and dynamic scope state remain session-owned; live client resources are
+        // step-owned and must close after both success and failure (Eve #4797).
+        let registry = ctx
+            .lock()
+            .get(&SESSION_ID_KEY)
+            .and_then(|session_id| registries().lock().get(session_id).cloned());
+        Box::pin(async move {
+            if let Some(registry) = registry {
+                registry.dispose().await;
+            }
+        })
+    }
+
     fn create<'a>(
         &'a self,
         ctx: &'a SharedContext,
@@ -159,6 +172,40 @@ impl FrameworkContextProvider<HarnessSession, StepResult> for ConnectionProvider
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Eve #4797: disposing a step closes clients while preserving dynamic definitions.
+    #[tokio::test]
+    async fn disposing_the_provider_releases_its_live_clients() {
+        use adam_definitions::connection::{ConnectionDefinition, McpClientConnectionDefinition};
+        let connection = ResolvedConnection::new(
+            "test",
+            "MCP",
+            Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
+                url: "https://mcp.example.invalid/mcp".into(),
+                protocol_version_discovery: None,
+                description: "MCP".into(),
+                auth: None,
+                instance_key: None,
+                approval: None,
+                headers: None,
+                tool_call: None,
+                tools: None,
+            })),
+        );
+        let registry = Arc::new(ConnectionRegistry::new(vec![connection]));
+        let before = registry.get_client("test").await.unwrap();
+        registries()
+            .lock()
+            .insert("provider-disposal-test".into(), registry.clone());
+        let mut context = ContextContainer::new();
+        context.set(&SESSION_ID_KEY, "provider-disposal-test".into());
+        let context = adam_context::share(context);
+        ConnectionProvider.dispose(&context).await;
+        let after = registry.get_client("test").await.unwrap();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(registry.get_connection_names(), vec!["test"]);
+        forget_connection_registry("provider-disposal-test");
+    }
 
     #[test]
     fn caches_the_registry_by_session_id() {

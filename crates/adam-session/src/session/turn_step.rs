@@ -327,9 +327,8 @@ pub async fn run_session_step(
             })
             .await?;
     }
-    // The per-session connection registry: built once from the resolved agent's authored
-    // connections and cached for the session's process lifetime (see `connection_provider`), so
-    // its lazily-initialized MCP/OpenAPI clients survive across turn steps.
+    // Definitions and dynamic connection scopes survive across turn steps. Each provider scope
+    // closes its lazily initialized clients when the step ends (see `connection_provider`).
     let connection_registry = crate::connection_provider::connection_registry_for_session(
         &bundle,
         &initial_session.session_id,
