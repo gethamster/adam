@@ -51,6 +51,18 @@ ignore = [
     # affected attribute/namespace parsing path, so it was never exposed.
     { id = "RUSTSEC-2026-0194", reason = "no upgrade without bumping object_store 0.11->0.14 (API migration, out of scope); only reachable parsing object_store's own cloud-provider XML responses, not attacker-supplied documents; adam-evals' direct quick-xml use (bumped to 0.42) never calls the affected API" },
     { id = "RUSTSEC-2026-0195", reason = "same object_store 0.11 transitive pin as RUSTSEC-2026-0194; see that entry" },
+
+    # These advisories announce archival/merging, not a vulnerability. Keep the existing YAML
+    # grammar and persistent Secret Service credential lookup until their replacements have
+    # compatibility tests. Neither current serde_yaml_ng (0.10.0) nor keyring (4.2.0) removes
+    # these dependencies: YAML still uses unsafe-libyaml; keyring's v1 facade uses Secret
+    # Service 5.2/zbus 5.19. Switching parsers or OS credential backends solely to silence an
+    # archival advisory could change authored config or orphan existing credentials. These
+    # exact archival IDs do not suppress any present or future vulnerability advisory.
+    { id = "RUSTSEC-2024-0449", reason = "unmaintained, not a vulnerability; serde_yaml's maintained compatible fork still uses unsafe-libyaml; replace only with qualified YAML grammar compatibility" },
+    { id = "RUSTSEC-2026-0371", reason = "unmaintained standalone zbus_names merged into zbus 6; current keyring v1 Secret Service backend pins zbus 5; persistent credential-backend migration remains required" },
+    { id = "RUSTSEC-2026-0370", reason = "unmaintained standalone zvariant merged into zbus 6; same keyring Secret Service dependency and credential compatibility gate as RUSTSEC-2026-0371" },
+    { id = "RUSTSEC-2026-0372", reason = "unmaintained standalone zvariant_derive merged into zbus 6; same keyring Secret Service dependency and credential compatibility gate as RUSTSEC-2026-0371" },
 ]
 
 [licenses]
