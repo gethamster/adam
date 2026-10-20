@@ -101,7 +101,14 @@ fn parse_wire(raw: &Value) -> ChatResult<Message> {
                 size: part["size_bytes"].as_u64(),
                 url: part["url"]
                     .as_str()
-                    .filter(|url| url.starts_with("https://"))
+                    .filter(|value| {
+                        url::Url::parse(value).is_ok_and(|url| {
+                            url.scheme() == "https"
+                                && url.host_str().is_some()
+                                && url.username().is_empty()
+                                && url.password().is_none()
+                        })
+                    })
                     .map(str::to_owned),
             }
         })

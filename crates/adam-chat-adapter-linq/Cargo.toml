@@ -25,9 +25,10 @@ chrono.workspace = true
 hmac = "0.12"
 parking_lot.workspace = true
 http = "1"
+url.workspace = true
+pulldown-cmark.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
 wiremock.workspace = true
-url = "2"
 bytes.workspace = true

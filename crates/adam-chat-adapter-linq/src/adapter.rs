@@ -11,7 +11,8 @@ use serde_json::Value as JsonValue;
 
 use adam_channel::http::{ChannelRequest, ChannelResponse};
 use adam_chat_adapter::adapter::{
-    ChatAdapter, ChatAdapterError, ChatResult, RawMessage, WebhookOptions,
+    ChatAdapter, ChatAdapterError, ChatResult, FetchMessagesOptions, FetchResult, RawMessage,
+    WebhookOptions,
 };
 use adam_chat_adapter::chat::ChatInstance;
 use adam_chat_adapter::message::{Attachment, AttachmentType, Author, Message, parse_markdown};
@@ -39,7 +40,7 @@ pub struct LinqAdapterConfig {
     pub base_url: Option<String>,
 }
 
-const DEFAULT_BASE_URL: &str = "https://api.linq.app";
+const DEFAULT_BASE_URL: &str = "https://api.linqapp.com/api/partner";
 
 /// The Linq `ChatAdapter`. Handles inbound webhooks (signature-verified), parses provider
 /// payloads into [`Message`], and calls the Linq REST API for outbound posts, edits, and read
@@ -94,6 +95,16 @@ impl LinqWebhookVerifier for CredentialWebhookVerifier {
 }
 
 impl LinqAdapter {
+    /// Linq creates a conversation with the first message; this does not issue an empty-chat API call.
+    pub fn open_dm(&self, handle: &str) -> ChatResult<String> {
+        let handle = handle.trim();
+        if handle.is_empty() || handle.len() > 512 || handle.chars().any(char::is_control) {
+            return Err(ChatAdapterError::Other(
+                "Invalid Linq recipient handle.".into(),
+            ));
+        }
+        Ok(format!("linq:pending:{handle}"))
+    }
     async fn resolve_credentials(&self) -> ChatResult<LinqCredentials> {
         match &self.credentials {
             Some(provider) => provider().await.map_err(ChatAdapterError::Other),
@@ -215,6 +226,10 @@ impl ChatAdapter for LinqAdapter {
         "linq"
     }
 
+    fn streams_with_edits(&self) -> bool {
+        false
+    }
+
     async fn initialize(&self, chat: ChatInstance) -> ChatResult<()> {
         *self.chat.lock() = Some(chat);
         Ok(())
@@ -289,11 +304,102 @@ impl ChatAdapter for LinqAdapter {
         // against `adapter.js`): only a thread this adapter has actually seen `isGroup: false`
         // for is a DM; an unseen thread is not a DM, matching `Chat::process_message`'s own
         // `adapter.isDM?.(threadId) ?? false` fallback.
-        thread_id.is_some_and(|id| self.chat_kinds.lock().get(id) == Some(&false))
+        thread_id.is_some_and(|id| {
+            id.starts_with("linq:pending:")
+                || id.ends_with(":dm")
+                || self.chat_kinds.lock().get(id) == Some(&false)
+        })
     }
 
     fn parse_message(&self, raw: &JsonValue) -> ChatResult<Message> {
         crate::provider::parse(raw).unwrap_or_else(|| Ok(parse_linq_message(raw)))
+    }
+
+    async fn fetch_message(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+    ) -> ChatResult<Option<Message>> {
+        let credentials = self.resolve_credentials().await?;
+        let raw = self
+            .client
+            .fetch_message(&credentials, thread_id, message_id)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        raw.map(|raw| {
+            let mut message = self.parse_message(&raw)?;
+            message.thread_id = thread_id.into();
+            Ok(message)
+        })
+        .transpose()
+    }
+
+    async fn fetch_messages(
+        &self,
+        thread_id: &str,
+        options: FetchMessagesOptions,
+    ) -> ChatResult<FetchResult> {
+        let credentials = self.resolve_credentials().await?;
+        let raw = self
+            .client
+            .fetch_messages(&credentials, thread_id, &options)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        let mut messages = raw["messages"]
+            .as_array()
+            .expect("client validates list")
+            .iter()
+            .map(|raw| {
+                let mut message = self.parse_message(raw)?;
+                message.thread_id = thread_id.into();
+                Ok(message)
+            })
+            .collect::<ChatResult<Vec<_>>>()?;
+        messages.sort_by_key(|message| message.metadata.date_sent);
+        Ok(FetchResult {
+            messages,
+            next_cursor: raw["next_cursor"]
+                .as_str()
+                .filter(|cursor| !cursor.is_empty())
+                .map(str::to_owned),
+        })
+    }
+
+    async fn start_typing(&self, thread_id: &str, _status: Option<&str>) -> ChatResult<()> {
+        if thread_id.ends_with(":group") || self.chat_kinds.lock().get(thread_id) == Some(&true) {
+            return Ok(());
+        }
+        let credentials = self.resolve_credentials().await?;
+        self.client
+            .start_typing(&credentials, thread_id)
+            .await
+            .map_err(ChatAdapterError::Other)
+    }
+
+    async fn add_reaction(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        reaction: &str,
+    ) -> ChatResult<()> {
+        let credentials = self.resolve_credentials().await?;
+        self.client
+            .reaction(&credentials, thread_id, message_id, reaction, "add")
+            .await
+            .map_err(ChatAdapterError::Other)
+    }
+
+    async fn remove_reaction(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        reaction: &str,
+    ) -> ChatResult<()> {
+        let credentials = self.resolve_credentials().await?;
+        self.client
+            .reaction(&credentials, thread_id, message_id, reaction, "remove")
+            .await
+            .map_err(ChatAdapterError::Other)
     }
 
     async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo> {
@@ -340,7 +446,16 @@ impl ChatAdapter for LinqAdapter {
             .map_err(ChatAdapterError::Other)?;
         Ok(RawMessage {
             id,
-            thread_id: thread_id.to_string(),
+            thread_id: if thread_id.starts_with("linq:pending:") {
+                format!(
+                    "linq:{}",
+                    raw["chat_id"]
+                        .as_str()
+                        .expect("client validates chat identity")
+                )
+            } else {
+                thread_id.to_string()
+            },
             raw,
         })
     }
