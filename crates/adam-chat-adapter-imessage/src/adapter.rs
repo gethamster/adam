@@ -39,7 +39,7 @@ pub struct IMessageAdapterConfig {
     pub user_name: Option<String>,
 }
 
-const DEFAULT_BASE_URL: &str = "https://api.photon.ai";
+const DEFAULT_BASE_URL: &str = "https://spectrum.photon.codes";
 
 /// The Photon iMessage `ChatAdapter`.
 pub struct IMessageAdapter {
@@ -271,7 +271,54 @@ impl ChatAdapter for IMessageAdapter {
     }
 
     fn parse_message(&self, raw: &JsonValue) -> ChatResult<Message> {
+        if raw["content"].is_object() && raw["space"].is_object() {
+            return crate::provider::parse(raw, &raw["space"]);
+        }
         Ok(parse_imessage_message(raw))
+    }
+    async fn fetch_message(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+    ) -> ChatResult<Option<Message>> {
+        let credentials = (self.credentials)()
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        self.client
+            .fetch_message(&credentials, thread_id, message_id)
+            .await
+            .map_err(ChatAdapterError::Other)?
+            .map(|raw| {
+                let mut message = self.parse_message(&raw)?;
+                message.thread_id = thread_id.into();
+                Ok(message)
+            })
+            .transpose()
+    }
+    fn streams_with_edits(&self) -> bool {
+        false
+    }
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "Transient provider typing cleanup runs outside durable workflow bodies."
+    )]
+    async fn start_typing(&self, thread_id: &str, _status: Option<&str>) -> ChatResult<()> {
+        let credentials = (self.credentials)()
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        self.client
+            .start_typing(&credentials, thread_id, true)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        let client = self.client.clone();
+        let thread_id = thread_id.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if let Err(error) = client.start_typing(&credentials, &thread_id, false).await {
+                tracing::warn!(error=%error,"Photon typing indicator cleanup failed");
+            }
+        });
+        Ok(())
     }
 
     async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo> {
