@@ -112,6 +112,25 @@
         ]
       },
       "release": null
+    },
+    {
+      "id": "vercel/eve#5087",
+      "source_merge_commit": "8aba0f6a6ee3c719bd4465e5849b9a53011c126a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Local child-session model override is implemented with an additive native WorkflowToolContext::agent_with_options API that preserves existing AgentInput source compatibility. Normalized references persist across turns/replay and retain target tools, limits and compaction. Remote targets and changing existing IDs reject. Provider options/reasoning and explicit context metadata are supported. Broader AgentModelOptions.promptCache policy and newer AgentSession-handle API differences remain to audit; no whole-PR closure or release qualification is claimed.",
+        "evidence": [
+          "crates/adam-definitions/src/agent_session_model.rs::accepts_only_serializable_model_choices",
+          "crates/adam-session/src/effective_agent_config.rs::applies_the_selected_subagent_model_and_runtime_settings",
+          "crates/adam-session/tests/workflow_tool_run_workflow.rs::binds_workflow_only_methods_to_the_run_context",
+          "crates/adam-subagents/src/tools/invoke_preparation.rs::authored_model_choices_are_local_and_bound_at_creation",
+          "crates/adam-subagents/tests/workflow_agent_invocation.rs::a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_back",
+          "crates/adam-subagents/tests/workflow_agent_invocation.rs::continues_one_parked_child_with_its_retained_conversation_and_terminates_it_with_the_parent",
+          "docs/upstream/runtime-evidence.json"
+        ]
+      },
+      "release": null
     }
   ]
 }
