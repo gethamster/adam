@@ -245,3 +245,22 @@ fn rejects_javascript_frontmatter_in_schedule_markdown_instead_of_evaluating_it(
     let malicious = "---js\nglobalThis.__eveScheduleRce = true\n---\nbody";
     assert!(schedule_error(malicious).contains("JavaScript frontmatter is not supported."));
 }
+
+/// Eve #1798: structured metadata from shared skills is ignored as one unmodeled field.
+#[test]
+fn treats_metadata_outside_eves_flat_string_map_as_a_no_op() {
+    for metadata in [
+        "metadata:\n  requires:\n    bins: [lark-cli]\n  enabled: true",
+        "metadata:\n  audience: research\n  retries: 3",
+        "metadata:\n  - research",
+        "metadata: true",
+        "metadata: a scalar",
+    ] {
+        let source =
+            format!("---\ndescription: Research documents.\n{metadata}\n---\nRead the documents.");
+        assert_eq!(
+            lower_skill_markdown(&source, LowerSkillMarkdownInput::default()).unwrap(),
+            skill("Research documents.", "Read the documents.")
+        );
+    }
+}
