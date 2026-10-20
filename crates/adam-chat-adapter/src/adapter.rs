@@ -116,6 +116,12 @@ pub trait ChatAdapter: Send + Sync {
         None
     }
 
+    /// Whether a channel should publish model deltas by editing an anchor message. Adapters
+    /// with buffered-only streams return false, so the canonical completed answer posts once.
+    fn streams_with_edits(&self) -> bool {
+        true
+    }
+
     /// Runs once, before the adapter's webhook can receive traffic. Adapters that need to call
     /// back into the runtime (background delivery, token refresh scheduling, …) stash `chat`
     /// here; most adapters have nothing to do.

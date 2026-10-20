@@ -99,7 +99,12 @@ impl ChatSdkChannelContext {
     }
 
     fn can_stream(&self) -> bool {
-        self.streaming && self.state_snapshot().edit_supported != Some(false)
+        self.streaming
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.adapter.streams_with_edits())
+            && self.state_snapshot().edit_supported != Some(false)
     }
 
     fn clear_stream(&self) {

@@ -241,6 +241,9 @@ impl GitLabAdapter {
 
 #[async_trait]
 impl ChatAdapter for GitLabAdapter {
+    fn streams_with_edits(&self) -> bool {
+        false
+    }
     fn name(&self) -> &str {
         "gitlab"
     }

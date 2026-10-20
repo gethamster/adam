@@ -575,6 +575,41 @@ async fn finalizes_a_retried_stream_from_the_canonical_completed_message() {
 }
 
 #[tokio::test]
+async fn providers_without_edits_publish_only_the_canonical_completed_answer() {
+    let adapter = Arc::new(
+        TestAdapter::new("test")
+            .with_channel(CHANNEL_ID)
+            .with_streaming_edits(false),
+    );
+    let harness = event_harness(adapter.clone(), true, thread_state());
+    for message_delta in ["intermediate", " replacement"] {
+        (harness.events.message_appended.clone().unwrap())(
+            event(
+                json!({"messageDelta":message_delta,"sequence":1,"stepIndex":0,"turnId":"turn-1"}),
+            ),
+            harness.channel.clone(),
+            harness.session.clone(),
+        )
+        .await
+        .unwrap();
+    }
+    assert!(adapter.posted().is_empty());
+    assert!(adapter.edited().is_empty());
+    (harness.events.message_completed.clone().unwrap())(
+        event(json!({"finishReason":"stop","message":"canonical answer","sequence":2,"stepIndex":0,"turnId":"turn-1"})),
+        harness.channel.clone(),harness.session.clone(),
+    ).await.unwrap();
+    assert_eq!(
+        adapter.posted(),
+        vec![PostedMessage {
+            thread_id: THREAD_ID.into(),
+            message: AdapterPostableMessage::markdown("canonical answer")
+        }]
+    );
+    assert!(adapter.edited().is_empty());
+}
+
+#[tokio::test]
 async fn finalizes_the_streamed_anchor_when_a_step_completes_with_tool_calls() {
     let adapter = test_adapter();
     let harness = event_harness(
