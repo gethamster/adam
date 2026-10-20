@@ -62,3 +62,31 @@ dispositions to any of them:
 
 This list prioritizes observed omissions; it does not replace or reduce the
 complete upstream inventory. Every other unreviewed ledger item remains open.
+
+## OpenAI-compatible opaque tool signatures
+
+The native Chat Completions adapter preserves each tool call's entire opaque
+`extra_content` JSON value as `provider_metadata.openaiChat.extraContent`, then
+replays it at the original wire location. Argument-only continuation chunks do
+not erase it. The reserved adapter namespace is independent of the configured
+provider name, so native gateways can retain Google's signatures without
+interpreting, fabricating, or exposing them as tool arguments. Other protocol
+fields cannot be overridden by this metadata.
+
+The primary [Google thought-signature wire documentation](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures)
+requires `tool_calls[i].extra_content.google.thought_signature` to survive tool
+result turns. [Tuara's Chat Completions documentation](https://tuara.com/docs/buy/chat-completions/)
+describes forwarding upstream tool calls and extensions. This is a compatibility
+repair discovered during consumer qualification, not a disposition for an
+unreviewed upstream PR.
+
+`openai_chat_opaque_tool_metadata.rs` first failed on the absent metadata and
+then passed against a two-POST fixture, including parallel unsigned calls,
+opaque unknown fields, later argument chunks, history serialization, and old
+serialized generated-call compatibility. The harness test
+`persists_opaque_chat_tool_signatures_and_replays_them_after_recovery` checks
+stream collection into step tool calls and serialized model-visible response
+messages, then inspects the replay request. `GeneratedPart::ToolCall` gains an
+optional serde-default field; old absent fields retain their existing encoding.
+These local fixtures do not qualify a live Tuara/Argon consumer or database
+recovery journey.

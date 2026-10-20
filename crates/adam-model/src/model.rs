@@ -187,7 +187,7 @@ pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResu
                 raw_input,
                 provider_executed,
                 invalid,
-                ..
+                provider_metadata,
             } => result.content.push(GeneratedPart::ToolCall {
                 tool_call_id,
                 tool_name,
@@ -195,6 +195,7 @@ pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResu
                 raw_input,
                 provider_executed,
                 invalid,
+                provider_metadata,
             }),
             ModelStreamPart::ToolResult {
                 tool_call_id,

@@ -230,16 +230,25 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
                                     tool_name,
                                     input,
                                     provider_executed,
+                                    provider_options,
                                     ..
                                 } if !provider_executed.unwrap_or(false) => {
-                                    tool_calls.push(json!({
+                                    let mut call = json!({
                                         "id": tool_call_id,
                                         "type": "function",
                                         "function": {
                                             "name": tool_name,
                                             "arguments": serde_json::to_string(input).unwrap_or_default(),
                                         }
-                                    }));
+                                    });
+                                    if let Some(extra) = provider_options
+                                        .as_ref()
+                                        .and_then(|options| options.get("openaiChat"))
+                                        .and_then(|options| options.get("extraContent"))
+                                    {
+                                        call["extra_content"] = extra.clone();
+                                    }
+                                    tool_calls.push(call);
                                 }
                                 _ => {}
                             }
@@ -373,6 +382,8 @@ struct PendingCall {
     id: String,
     name: String,
     arguments: String,
+    // Opaque provider wire extension; never interpreted or mixed with tool input.
+    extra_content: Option<JsonValue>,
     started: bool,
 }
 
@@ -459,7 +470,9 @@ fn finish_parts(state: &mut ChatState) -> Vec<ModelStreamPart> {
             raw_input: call.arguments,
             provider_executed: false,
             invalid,
-            provider_metadata: None,
+            provider_metadata: call.extra_content.map(|extra| {
+                JsonObject::from_iter([("openaiChat".into(), json!({"extraContent": extra}))])
+            }),
         });
     }
     let finish_reason = state.finish_reason.unwrap_or(FinishReason::Unknown);
@@ -563,6 +576,9 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         for call in tool_calls {
             let index = call["index"].as_u64().unwrap_or(0);
             let entry = state.tool_calls.entry(index).or_default();
+            if let Some(extra) = call.get("extra_content") {
+                entry.extra_content = Some(extra.clone());
+            }
             if let Some(id) = call["id"].as_str() {
                 entry.id = id.to_string();
             }

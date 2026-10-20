@@ -386,6 +386,8 @@ pub enum GeneratedPart {
         provider_executed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_metadata: Option<JsonObject>,
     },
     ToolResult {
         tool_call_id: String,

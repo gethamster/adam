@@ -1362,6 +1362,66 @@ mod tests {
         })
     }
 
+    #[tokio::test]
+    async fn persists_opaque_chat_tool_signatures_and_replays_them_after_recovery() {
+        struct SignedChat;
+        impl adam_model::LanguageModel for SignedChat {
+            fn provider(&self) -> &str {
+                "tuara"
+            }
+            fn model_id(&self) -> &str {
+                "google/gemini-4-argon"
+            }
+            fn stream(
+                &self,
+                _request: ModelRequest,
+            ) -> BoxFuture<'_, adam_model::ModelResult<adam_model::ModelStream>> {
+                Box::pin(async {
+                    let data = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"signed","extra_content":{"google":{"thought_signature":"opaque+/=","future":[0,false,null]}},"function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}).to_string();
+                    Ok(adam_model::providers::openai_chat::parse_chat_stream(
+                        "tuara",
+                        futures::stream::iter(vec![
+                            Ok(adam_model::sse::SseEvent {
+                                data,
+                                ..Default::default()
+                            }),
+                            Ok(adam_model::sse::SseEvent {
+                                data: "[DONE]".into(),
+                                ..Default::default()
+                            }),
+                        ]),
+                        None,
+                    ))
+                })
+            }
+        }
+        let mut tools = ModelToolSet::new();
+        tools.insert(
+            "lookup".into(),
+            inline_tool("lookup", json!({"found":true})),
+        );
+        let mut config = settings(MockModel::text("unused"), tools);
+        config.model = Arc::new(SignedChat);
+        let (_, result) = run(config, vec![user("lookup")]).await;
+        let result = result.unwrap();
+        let expected = json!({"google":{"thought_signature":"opaque+/=","future":[0,false,null]}});
+        assert_eq!(
+            result.tool_calls[0].provider_metadata.as_ref().unwrap()["openaiChat"]["extraContent"],
+            expected
+        );
+        // response_messages is the durable model-visible projection used on the next step.
+        let saved = serde_json::to_vec(&result.response_messages).unwrap();
+        let restored: Vec<ModelMessage> = serde_json::from_slice(&saved).unwrap();
+        let model = adam_model::providers::OpenAiChatModel::new("google/gemini-4-argon", "fixture");
+        let body = model.build_body(&ModelRequest::new(restored)).unwrap();
+        assert_eq!(
+            body["messages"][0]["tool_calls"][0]["extra_content"],
+            expected
+        );
+        assert_eq!(body["messages"][1]["tool_call_id"], "signed");
+        assert_eq!(body["messages"][1]["content"], "{\"found\":true}");
+    }
+
     /// AI SDK `doParseToolCall` → `NoSuchToolError({ availableTools: Object.keys(tools) })`.
     /// A model call that has not produced its stream yet is abandoned the moment its signal
     /// fires (a steering correction or a cancelled turn), like the AI SDK rejecting `streamText`
