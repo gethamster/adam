@@ -272,3 +272,19 @@ fn empty_stacked_pr_metadata_is_a_blocker_not_a_claim_of_no_changes() {
     assert!(rows[0].source_commits.is_empty());
     assert!(review_valid(&rows[0]).is_ok());
 }
+
+#[test]
+fn recovers_empty_stacked_pr_metadata_from_its_immutable_merge_commit() {
+    let mut source = pr(1, 10);
+    source["commits"] = json!({"totalCount":0,"nodes":[],"pageInfo":{"hasNextPage":false}});
+    let merge = "2222222222222222222222222222222222222222";
+    let commit = json!({"sha":merge,"parents":[{"sha":"3333333333333333333333333333333333333333"}],
+        "files":[{"filename":"src/approval.ts","additions":2,"deletions":1,"status":"modified"}]});
+    let mut api = FakeApi {
+        pages: VecDeque::from([page(1, vec![source], None), commit]),
+    };
+    let rows = collect::pull_requests(&mut api, "vercel/ai", 10, 10).unwrap();
+    assert_eq!(rows[0].source_commits, vec![merge]);
+    assert_eq!(rows[0].files[0].path, "src/approval.ts");
+    assert_eq!(rows[0].review.status, "pending");
+}

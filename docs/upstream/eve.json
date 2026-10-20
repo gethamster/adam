@@ -48590,15 +48590,52 @@
       "base_branch": "ben/conformance-web-driver",
       "head_commit": "9ff266d0e3509010c2d5d53e223828e789a3e3fe",
       "merge_commit": "9ff266d0e3509010c2d5d53e223828e789a3e3fe",
-      "source_commits": [],
-      "files": [],
+      "source_commits": [
+        "9ff266d0e3509010c2d5d53e223828e789a3e3fe"
+      ],
+      "files": [
+        {
+          "path": ".changeset/tui-approval-prompt.md",
+          "additions": 5,
+          "deletions": 0,
+          "change_type": "ADDED"
+        },
+        {
+          "path": "packages/eve/src/cli/dev/tui/runner.ts",
+          "additions": 3,
+          "deletions": 1,
+          "change_type": "MODIFIED"
+        },
+        {
+          "path": "packages/eve/src/cli/dev/tui/terminal-renderer.test.ts",
+          "additions": 8,
+          "deletions": 0,
+          "change_type": "MODIFIED"
+        },
+        {
+          "path": "packages/eve/src/cli/dev/tui/terminal-renderer.ts",
+          "additions": 1,
+          "deletions": 5,
+          "change_type": "MODIFIED"
+        },
+        {
+          "path": "packages/eve/src/internal/testing/channel-conformance/conformance.ts",
+          "additions": 0,
+          "deletions": 10,
+          "change_type": "MODIFIED"
+        },
+        {
+          "path": "packages/eve/test/tui-client/tui-subagents-weather.ts",
+          "additions": 5,
+          "deletions": 10,
+          "change_type": "MODIFIED"
+        }
+      ],
       "associated_prs": [],
       "review": {
-        "status": "blocked",
-        "reason": "GitHub reports zero PR commits/files after a stacked merge; reconstruct the original delta from the immutable merge commit before assigning a disposition.",
-        "evidence": [
-          "https://github.com/vercel/eve/pull/4225"
-        ],
+        "status": "pending",
+        "reason": null,
+        "evidence": [],
         "adam_commit": null,
         "release": null
       }

@@ -115,8 +115,8 @@ pub(super) fn run(output: &Path, since: &str, until: Option<&str>, resume: bool)
             ledger
         };
         for item in &mut ledger.items {
-            if item.source_commits.is_empty() && item.review.status == "pending" {
-                item.review = missing_source_review(&item.source_url);
+            if item.source_commits.is_empty() {
+                recover_stacked_source(&mut api, &snapshot.repository, item);
             }
         }
         snapshot.merged_prs = ledger.merged_prs;
@@ -284,7 +284,7 @@ fn pull_request(api: &mut impl Api, repo: &str, node: &Value) -> Result<Item> {
     } else {
         Review::default()
     };
-    Ok(Item {
+    let mut item = Item {
         id: format!("{repo}#{n}"),
         kind: "pull_request".into(),
         number: Some(n),
@@ -300,7 +300,56 @@ fn pull_request(api: &mut impl Api, repo: &str, node: &Value) -> Result<Item> {
         files,
         associated_prs: vec![],
         review,
-    })
+    };
+    if item.source_commits.is_empty() {
+        recover_stacked_source(api, repo, &mut item);
+    }
+    Ok(item)
+}
+fn recover_stacked_source(api: &mut impl Api, repo: &str, item: &mut Item) {
+    let recovered = (|| -> Result<(String, Vec<Change>)> {
+        let merge = item
+            .merge_commit
+            .as_deref()
+            .context("stacked PR lacks immutable merge")?;
+        let mut files = vec![];
+        for page in 1..=30 {
+            let commit = api.rest(&format!(
+                "repos/{repo}/commits/{merge}?per_page=100&page={page}"
+            ))?;
+            ensure!(
+                string(&commit, "sha")? == merge && !array(&commit, "parents")?.is_empty(),
+                "merge identity or parent missing"
+            );
+            let current = array(&commit, "files")?;
+            for file in current {
+                files.push(Change {
+                    path: string(file, "filename")?.into(),
+                    additions: number(file, "additions")?,
+                    deletions: number(file, "deletions")?,
+                    change_type: string(file, "status")?.to_ascii_uppercase(),
+                });
+            }
+            if current.len() < 100 {
+                return Ok((merge.to_string(), files));
+            }
+        }
+        anyhow::bail!("immutable merge file list reaches GitHub's truncation limit")
+    })();
+    match recovered {
+        Ok((merge, files)) => {
+            item.source_commits = vec![merge];
+            item.files = files;
+            // Recovering source evidence is not a behavioral disposition.
+            item.review = Review::default();
+        }
+        Err(error) => {
+            item.review = missing_source_review(&item.source_url);
+            item.review.reason = Some(format!(
+                "Immutable stacked-merge provenance could not be recovered: {error}"
+            ));
+        }
+    }
 }
 fn missing_source_review(url: &str) -> Review {
     Review{status:"blocked".into(),reason:Some("GitHub reports zero PR commits/files after a stacked merge; reconstruct the original delta from the immutable merge commit before assigning a disposition.".into()),evidence:vec![url.into()],..Review::default()}

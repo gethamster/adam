@@ -105,6 +105,9 @@ jobs:
       - name: xtask parity-summary --check (docs/TEST-PARITY.md per-file rows are valid)
         run: cargo run -p xtask -- parity-summary --check
 
+      - name: Validate frozen upstream inventory and review receipts
+        run: cargo run -p xtask -- upstream check
+
       - name: cargo doc (intra-doc links, -D warnings)
         run: cargo doc --workspace --no-deps
         env:
