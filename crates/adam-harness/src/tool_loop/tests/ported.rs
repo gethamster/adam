@@ -23,6 +23,7 @@ mod open_turn;
 mod provider_search;
 mod recovery;
 mod runtime_context;
+mod signed_compaction;
 mod steering;
 mod stream_ordering;
 mod subagents;

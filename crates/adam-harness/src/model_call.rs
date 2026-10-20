@@ -600,7 +600,7 @@ async fn drive(
         Err(error) => return Err(error.into()),
     };
 
-    let mut text_blocks: IndexMap<String, String> = IndexMap::new();
+    let mut text_blocks: IndexMap<String, (String, Option<JsonObject>)> = IndexMap::new();
     let mut reasoning_blocks: IndexMap<String, (String, Option<JsonObject>)> = IndexMap::new();
     // (kind, id, position): `position` counts the tool parts that preceded the block, so the
     // projected assistant message keeps the stream's text/tool interleaving (the AI SDK's
@@ -614,7 +614,7 @@ async fn drive(
     let mut denied: Vec<(String, StepToolCall, Option<String>)> = Vec::new();
     let mut executed: Vec<Executed> = Vec::new();
 
-    let flush_text = |blocks: &IndexMap<String, String>,
+    let flush_text = |blocks: &IndexMap<String, (String, Option<JsonObject>)>,
                       reasoning: &IndexMap<String, (String, Option<JsonObject>)>,
                       ordered: &[(String, String, usize)],
                       parts: &mut Vec<(usize, AssistantContentPart)>,
@@ -622,12 +622,12 @@ async fn drive(
         for (kind, id, position) in ordered {
             match kind.as_str() {
                 "text" => {
-                    if let Some(text) = blocks.get(id) {
+                    if let Some((text, metadata)) = blocks.get(id) {
                         parts.push((
                             *position,
                             AssistantContentPart::Text {
                                 text: text.clone(),
-                                provider_options: None,
+                                provider_options: metadata.clone(),
                             },
                         ));
                         content.push(StepContentPart::Text { text: text.clone() });
@@ -683,18 +683,32 @@ async fn drive(
             ModelStreamPart::StreamStart { .. }
             | ModelStreamPart::ResponseMetadata(_)
             | ModelStreamPart::Source { .. } => {}
-            ModelStreamPart::TextStart { id, .. } => {
+            ModelStreamPart::TextStart {
+                id,
+                provider_metadata,
+            } => {
                 ordered_ids.push(("text".into(), id.clone(), assistant_parts.len()));
-                text_blocks.entry(id).or_default();
+                text_blocks
+                    .entry(id)
+                    .or_insert((String::new(), provider_metadata));
             }
             ModelStreamPart::TextDelta { id, delta } => {
                 if !text_blocks.contains_key(&id) {
                     ordered_ids.push(("text".into(), id.clone(), assistant_parts.len()));
                 }
-                text_blocks.entry(id).or_default().push_str(&delta);
+                text_blocks.entry(id).or_default().0.push_str(&delta);
                 let _ = part_tx.send(HarnessStreamPart::TextDelta { text: delta });
             }
-            ModelStreamPart::TextEnd { .. } => {}
+            ModelStreamPart::TextEnd {
+                id,
+                provider_metadata,
+            } => {
+                if let Some(block) = text_blocks.get_mut(&id)
+                    && provider_metadata.is_some()
+                {
+                    block.1 = provider_metadata;
+                }
+            }
             ModelStreamPart::ReasoningStart {
                 id,
                 provider_metadata,
@@ -1036,7 +1050,10 @@ async fn drive(
     parts.extend(positioned.map(|(_, block)| block));
     let mut final_content = ordered_content;
     final_content.extend(content);
-    let text: String = text_blocks.values().cloned().collect();
+    let text: String = text_blocks
+        .values()
+        .map(|(text, _)| text.as_str())
+        .collect();
     if !parts.is_empty() {
         response_messages.push(ModelMessage::Assistant {
             content: AssistantMessageContent::Parts(parts),

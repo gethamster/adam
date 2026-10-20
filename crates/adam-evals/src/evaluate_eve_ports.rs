@@ -158,7 +158,10 @@ impl CapturingModel {
             calls: Arc::clone(&calls),
             respond: Arc::new(move || {
                 Ok(GenerateResult {
-                    content: vec![GeneratedPart::Text { text: text.clone() }],
+                    content: vec![GeneratedPart::Text {
+                        text: text.clone(),
+                        provider_metadata: None,
+                    }],
                     ..GenerateResult::default()
                 })
             }),

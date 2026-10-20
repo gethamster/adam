@@ -102,7 +102,7 @@ fn texts(result: &GenerateResult) -> Vec<String> {
         .content
         .iter()
         .filter_map(|part| match part {
-            GeneratedPart::Text { text } => Some(text.clone()),
+            GeneratedPart::Text { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect()

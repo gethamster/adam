@@ -126,19 +126,35 @@ pub fn is_gateway_provider(provider: &str) -> bool {
 pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResult> {
     let mut result = GenerateResult::default();
     let mut text_buffers: Vec<(String, String)> = Vec::new();
+    let mut text_metadata = std::collections::BTreeMap::new();
     let mut reasoning_buffers: Vec<(String, String)> = Vec::new();
     while let Some(part) = stream.next().await {
         match part? {
             ModelStreamPart::StreamStart { warnings } => result.warnings = warnings,
             ModelStreamPart::ResponseMetadata(metadata) => result.response = metadata,
-            ModelStreamPart::TextStart { id, .. } => text_buffers.push((id, String::new())),
+            ModelStreamPart::TextStart {
+                id,
+                provider_metadata,
+            } => {
+                if let Some(metadata) = provider_metadata {
+                    text_metadata.insert(id.clone(), metadata);
+                }
+                text_buffers.push((id, String::new()));
+            }
             ModelStreamPart::TextDelta { id, delta } => {
                 append_delta(&mut text_buffers, &id, &delta);
             }
-            ModelStreamPart::TextEnd { id, .. } => {
+            ModelStreamPart::TextEnd {
+                id,
+                provider_metadata,
+            } => {
                 if let Some(index) = text_buffers.iter().position(|(i, _)| *i == id) {
                     let (_, text) = text_buffers.remove(index);
-                    result.content.push(GeneratedPart::Text { text });
+                    let start_metadata = text_metadata.remove(&id);
+                    result.content.push(GeneratedPart::Text {
+                        text,
+                        provider_metadata: provider_metadata.or(start_metadata),
+                    });
                 }
             }
             ModelStreamPart::ReasoningStart { id, .. } => {
@@ -203,8 +219,11 @@ pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResu
         }
     }
     // Flush unterminated buffers so a provider that omits `*-end` parts still yields content.
-    for (_, text) in text_buffers {
-        result.content.push(GeneratedPart::Text { text });
+    for (id, text) in text_buffers {
+        result.content.push(GeneratedPart::Text {
+            text,
+            provider_metadata: text_metadata.remove(&id),
+        });
     }
     for (_, text) in reasoning_buffers {
         result.content.push(GeneratedPart::Reasoning {

@@ -352,7 +352,7 @@ impl GenerateResult {
         self.content
             .iter()
             .filter_map(|part| match part {
-                GeneratedPart::Text { text } => Some(text.as_str()),
+                GeneratedPart::Text { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -369,6 +369,8 @@ impl GenerateResult {
 pub enum GeneratedPart {
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_metadata: Option<JsonObject>,
     },
     Reasoning {
         text: String,

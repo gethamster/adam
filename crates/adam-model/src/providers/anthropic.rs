@@ -190,6 +190,7 @@ impl AnthropicModel {
             }
         }
         let warnings = super::anthropic_reasoning::normalize(&mut body, capabilities)?;
+        super::anthropic_compaction::validate(&body)?;
         Ok((body, warnings))
     }
 }
@@ -393,9 +394,25 @@ fn unsupported_file() -> ModelError {
 
 fn convert_assistant_part(part: &AssistantContentPart) -> Option<JsonValue> {
     match part {
-        AssistantContentPart::Text { text, .. } => {
+        AssistantContentPart::Text {
+            text,
+            provider_options,
+        } => {
             if text.is_empty() {
                 None
+            } else if provider_option(provider_options.as_ref(), "anthropic", "type")
+                .and_then(JsonValue::as_str)
+                == Some("compaction")
+            {
+                let mut block = json!({"type":"compaction", "content":text});
+                if let Some(signature) =
+                    provider_option(provider_options.as_ref(), "anthropic", "signature")
+                        .and_then(JsonValue::as_str)
+                {
+                    block["signature"] = json!(signature);
+                }
+                attach_cache_control(&mut block, provider_options.as_ref());
+                Some(block)
             } else {
                 Some(json!({ "type": "text", "text": text }))
             }
@@ -499,6 +516,10 @@ impl LanguageModel for AnthropicModel {
                 return Err(ModelError::Aborted);
             }
             let (body, warnings) = self.prepare_body(&request)?;
+            let betas = super::anthropic_compaction::beta_header(
+                &body,
+                self.headers.iter().chain(request.headers.iter()),
+            );
             let response =
                 send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
                     let mut builder = http::client()
@@ -508,7 +529,12 @@ impl LanguageModel for AnthropicModel {
                         .header("accept", "text/event-stream")
                         .json(&body);
                     for (name, value) in self.headers.iter().chain(request.headers.iter()) {
-                        builder = builder.header(name, value);
+                        if !name.eq_ignore_ascii_case("anthropic-beta") {
+                            builder = builder.header(name, value);
+                        }
+                    }
+                    if let Some(betas) = &betas {
+                        builder = builder.header("anthropic-beta", betas);
                     }
                     builder
                 })
@@ -529,12 +555,16 @@ struct StreamState {
     input_received: bool,
     output_received: bool,
     usage_invalid: bool,
+    iterations: Option<JsonValue>,
     finish_reason: FinishReason,
     finished: bool,
 }
 
 enum Block {
     Text {
+        id: String,
+    },
+    Compaction {
         id: String,
     },
     Thinking {
@@ -669,6 +699,29 @@ fn handle_event(
                         provider_metadata: None,
                     });
                 }
+                "compaction" => {
+                    let id = format!("compaction_{index}");
+                    state
+                        .blocks
+                        .insert(index, Block::Compaction { id: id.clone() });
+                    let mut metadata = json!({"anthropic":{"type":"compaction"}});
+                    if let Some(signature) = block["signature"].as_str() {
+                        metadata["anthropic"]["signature"] = json!(signature);
+                    }
+                    parts.push(ModelStreamPart::TextStart {
+                        id: id.clone(),
+                        provider_metadata: metadata.as_object().cloned(),
+                    });
+                    if block["signature"].is_string()
+                        && let Some(content) =
+                            block["content"].as_str().filter(|text| !text.is_empty())
+                    {
+                        parts.push(ModelStreamPart::TextDelta {
+                            id,
+                            delta: content.into(),
+                        });
+                    }
+                }
                 "thinking" | "redacted_thinking" => {
                     let id = format!("reasoning_{index}");
                     state.blocks.insert(
@@ -742,6 +795,12 @@ fn handle_event(
                         delta: delta["text"].as_str().unwrap_or("").to_string(),
                     });
                 }
+                (Some(Block::Compaction { id }), "compaction_delta") => {
+                    parts.push(ModelStreamPart::TextDelta {
+                        id: id.clone(),
+                        delta: delta["content"].as_str().unwrap_or("").to_string(),
+                    });
+                }
                 (Some(Block::Thinking { id, .. }), "thinking_delta") => {
                     parts.push(ModelStreamPart::ReasoningDelta {
                         id: id.clone(),
@@ -766,10 +825,12 @@ fn handle_event(
         "content_block_stop" => {
             let index = data["index"].as_u64().unwrap_or(0);
             match state.blocks.remove(&index) {
-                Some(Block::Text { id }) => parts.push(ModelStreamPart::TextEnd {
-                    id,
-                    provider_metadata: None,
-                }),
+                Some(Block::Text { id } | Block::Compaction { id }) => {
+                    parts.push(ModelStreamPart::TextEnd {
+                        id,
+                        provider_metadata: None,
+                    })
+                }
                 Some(Block::Thinking { id, signature }) => {
                     parts.push(ModelStreamPart::ReasoningEnd {
                         id,
@@ -803,6 +864,12 @@ fn handle_event(
             }
         }
         "message_delta" => {
+            if let Some(iterations) = data["usage"]
+                .get("iterations")
+                .filter(|value| !value.is_null())
+            {
+                state.iterations = Some(iterations.clone());
+            }
             for key in [
                 "input_tokens",
                 "output_tokens",
@@ -832,6 +899,13 @@ fn handle_event(
         }
         "message_stop" => {
             state.finished = true;
+            let iterations = state
+                .iterations
+                .as_ref()
+                .map(|iterations| {
+                    super::anthropic_compaction::apply_iterations(&mut state.usage, iterations)
+                })
+                .transpose()?;
             let valid = state.input_received
                 && state.output_received
                 && !state.usage_invalid
@@ -841,10 +915,18 @@ fn handle_event(
                     .checked_add(state.usage.cache_read_tokens)
                     .and_then(|n| n.checked_add(state.usage.cache_write_tokens))
                     .is_some();
+            let mut metadata = if valid {
+                crate::model::terminal_usage_metadata()
+            } else {
+                JsonObject::new()
+            };
+            if let Some(iterations) = iterations {
+                metadata.insert("anthropic".into(), json!({"iterations":iterations}));
+            }
             parts.push(ModelStreamPart::Finish {
                 finish_reason: state.finish_reason,
                 usage: state.usage,
-                provider_metadata: valid.then(crate::model::terminal_usage_metadata),
+                provider_metadata: (!metadata.is_empty()).then_some(metadata),
             });
         }
         "error" => {

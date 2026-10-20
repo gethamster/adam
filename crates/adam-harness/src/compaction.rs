@@ -643,7 +643,10 @@ mod tests {
             let finish_reason = self.finish_reason;
             Box::pin(async move {
                 Ok(GenerateResult {
-                    content: vec![GeneratedPart::Text { text }],
+                    content: vec![GeneratedPart::Text {
+                        text,
+                        provider_metadata: None,
+                    }],
                     finish_reason: Some(finish_reason),
                     ..Default::default()
                 })
