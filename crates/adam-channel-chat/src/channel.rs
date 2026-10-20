@@ -122,6 +122,7 @@ pub type ChatSdkChannelEvents = ChannelEvents<ChatSdkChannelContext>;
 
 /// Options for `bridge.send(...)`.
 pub struct ChatSdkSendOptions {
+    pub idempotency_key: Option<String>,
     pub auth: Option<SessionAuthContext>,
     pub callback: Option<SessionCallback>,
     /// Durable model context sent with the message (eve's `send({ context, message })`).
@@ -197,6 +198,7 @@ impl ChatSdkChannelBridge {
             .send(
                 input.into(),
                 ChannelSendOptions {
+                    idempotency_key: options.idempotency_key,
                     task_delivery_policy: options.task_delivery_policy,
                     auth: options.auth,
                     callback: options.callback,
@@ -230,6 +232,7 @@ impl ChatSdkChannelBridge {
             .respond(
                 input_responses,
                 adam_channel::channel_operations::ChannelRespondOptions {
+                    idempotency_key: None,
                     auth: options.auth,
                     context: options.context,
                     output_schema: None,

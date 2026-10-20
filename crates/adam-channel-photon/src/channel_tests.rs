@@ -84,6 +84,11 @@ async fn inherits_the_shared_steering_default_for_a_direct_message() {
         "{send}"
     );
     assert_eq!(send["auth"], JsonValue::Null);
+    assert_eq!(send["idempotencyKey"], "message-1");
+    assert_eq!(
+        runtime.created.lock()[0].idempotency_key.as_deref(),
+        Some("message-1")
+    );
     // No per-send override: the delivery inherits the shared steering default.
     assert!(
         send.get("turnPolicy")
@@ -112,6 +117,7 @@ async fn derives_user_auth_for_default_direct_message_dispatch() {
             .contains("Hello Photon")
     );
     assert_eq!(sends[0].1["auth"], user_auth());
+    assert_eq!(sends[0].1["idempotencyKey"], "message-1");
 }
 
 #[tokio::test]

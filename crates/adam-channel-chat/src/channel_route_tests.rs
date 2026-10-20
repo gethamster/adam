@@ -169,6 +169,7 @@ async fn hands_chat_sdk_mentions_to_eve_through_bridge_send() {
                 .send(
                     message.text.clone(),
                     ChatSdkSendOptions {
+                        idempotency_key: None,
                         auth: Some(auth()),
                         callback: None,
                         context: None,
@@ -232,6 +233,7 @@ async fn carries_a_steering_send_on_the_shared_delivery() {
                 .send(
                     message.text.clone(),
                     ChatSdkSendOptions {
+                        idempotency_key: None,
                         task_delivery_policy: None,
                         auth: Some(auth()),
                         callback: None,
@@ -289,6 +291,7 @@ async fn does_not_cancel_for_a_steering_response_without_a_message() {
                         text: None,
                     }],
                     ChatSdkSendOptions {
+                        idempotency_key: None,
                         task_delivery_policy: None,
                         auth: None,
                         callback: None,
@@ -332,6 +335,7 @@ async fn fails_loudly_when_bridge_send_is_called_outside_a_chat_sdk_webhook() {
         .send(
             "hello",
             ChatSdkSendOptions {
+                idempotency_key: None,
                 task_delivery_policy: None,
                 auth: None,
                 callback: None,
