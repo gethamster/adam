@@ -552,6 +552,16 @@ impl ChatAdapter for GitLabAdapter {
             next_cursor: cursor,
         })
     }
+
+    async fn fetch_message(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+    ) -> ChatResult<Option<Message>> {
+        self.fetch_note(thread_id, message_id)
+            .await
+            .map_err(chat_error)
+    }
 }
 
 fn plain_text(body: &str, mentions_only: bool) -> String {

@@ -115,6 +115,26 @@ async fn derives_user_auth_for_default_direct_message_dispatch() {
 }
 
 #[tokio::test]
+async fn quoted_reply_context_reaches_the_model_with_the_original_reply() {
+    let bridge = bridge(
+        Arc::new(TestAdapter::new("test").with_dm(true)),
+        default_on_message(),
+    );
+    let runtime = Arc::new(RecordingRuntime::default());
+    let request=ChannelRequest::new(http::Method::POST,url::Url::parse("https://example.com/eve/v1/test").unwrap())
+        .with_json_body(&json!({"text":"yes","content":{"type":"reply","target":{"id":"earlier","contentPreview":"Meet at seven?","direction":"outbound"}}}));
+    fire_route(&bridge.channel, "photon", request, runtime.clone())
+        .await
+        .unwrap();
+    let sends = runtime.sends();
+    let context = sends[0].1["payload"]["context"].to_string();
+    assert!(context.contains("Meet at seven?"));
+    assert!(context.contains("one of your earlier messages"));
+    assert!(context.contains("earlier"));
+    assert!(sends[0].1["payload"]["message"].to_string().contains("yes"));
+}
+
+#[tokio::test]
 async fn drops_blank_inbound_messages_without_cancelling_or_sending() {
     let adapter = Arc::new(TestAdapter::new("test").with_dm(true));
     let bridge = bridge(adapter, default_on_message());

@@ -77,6 +77,41 @@ async fn dispatches_direct_messages_to_eve() {
 }
 
 #[tokio::test]
+async fn failed_quote_lookup_still_preserves_the_replied_to_message_identity() {
+    let adapter = TestAdapter::new("test");
+    let message = Message {
+        thread_id: THREAD_ID.into(),
+        raw: json!({"reply_to":{"message_id":"earlier"}}),
+        ..Default::default()
+    };
+    let quote = linq_quoted_message(&adapter, &message).await.unwrap();
+    assert_eq!(quote.id, "earlier");
+    assert_eq!(quote.text, None);
+}
+
+#[tokio::test]
+async fn missing_quoted_text_still_reaches_the_model_as_a_reply() {
+    let bridge = bridge(
+        Arc::new(TestAdapter::new("test").with_dm(true)),
+        default_on_message(),
+    );
+    let runtime = Arc::new(RecordingRuntime::default());
+    let request = ChannelRequest::new(
+        http::Method::POST,
+        url::Url::parse("https://example.com/eve/v1/test").unwrap(),
+    )
+    .with_json_body(&json!({"text":"yes","reply_to":{"message_id":"earlier"}}));
+    fire_route(&bridge.channel, "linq", request, runtime.clone())
+        .await
+        .unwrap();
+    let sends = runtime.sends();
+    let context = sends[0].1["payload"]["context"].to_string();
+    assert!(context.contains("earlier"));
+    assert!(context.contains("text is not available"));
+    assert!(sends[0].1["payload"]["message"].to_string().contains("yes"));
+}
+
+#[tokio::test]
 async fn uses_lazy_credentials_and_the_managed_credential_verifier() {
     struct Managed;
     #[async_trait::async_trait]

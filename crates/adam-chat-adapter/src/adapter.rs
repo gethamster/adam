@@ -183,6 +183,17 @@ pub trait ChatAdapter: Send + Sync {
         content.0.clone()
     }
 
+    /// Fetches one message under the supplied thread scope (`fetchMessage`).
+    async fn fetch_message(
+        &self,
+        _thread_id: &str,
+        _message_id: &str,
+    ) -> ChatResult<Option<Message>> {
+        Err(ChatAdapterError::NotImplemented {
+            feature: "fetchMessage",
+        })
+    }
+
     /// Pages through a thread's message history (`fetchMessages`).
     async fn fetch_messages(
         &self,

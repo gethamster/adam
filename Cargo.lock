@@ -220,6 +220,7 @@ dependencies = [
  "adam-context",
  "adam-definitions",
  "adam-protocol",
+ "async-trait",
  "futures",
  "http",
  "parking_lot",

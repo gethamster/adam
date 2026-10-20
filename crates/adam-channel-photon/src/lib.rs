@@ -25,6 +25,8 @@ use adam_chat_adapter_imessage::verify::{HmacWebhookVerifier, IMessageWebhookVer
 use adam_protocol::UserContent;
 use async_trait::async_trait;
 use regex::Regex;
+mod reply_context;
+pub use reply_context::photon_quoted_message;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -328,6 +330,13 @@ async fn dispatch_message(
     let Some(content) = photon_inbound_content(&message) else {
         return Ok(());
     };
+    let mut context = result.context;
+    if let Some(quoted) = photon_quoted_message(&message) {
+        context.push(adam_channel_chat::format_reply_context(
+            &quoted,
+            &message.text,
+        ));
+    }
     bridge
         .send(
             content,
@@ -335,7 +344,7 @@ async fn dispatch_message(
                 task_delivery_policy: None,
                 auth: result.auth,
                 callback: None,
-                context: Some(result.context),
+                context: Some(context),
                 mode: None,
                 thread: thread.to_json(),
                 title: result.title,
@@ -404,6 +413,21 @@ mod tests {
         assert_eq!(
             photon_inbound_content(&message("hello", Vec::new())),
             Some(UserContent::Text("hello".into()))
+        );
+    }
+
+    #[test]
+    fn quoted_reply_keeps_provider_preview_and_gateway_author_direction() {
+        let mut reply = message("yes", Vec::new());
+        reply.raw = serde_json::json!({"content":{"type":"reply","target":{"id":"earlier","contentPreview":"Meet at seven?","direction":"outbound"}}});
+        let quote = photon_quoted_message(&reply).unwrap();
+        assert_eq!(quote.id, "earlier");
+        assert_eq!(quote.text.as_deref(), Some("Meet at seven?"));
+        assert_eq!(quote.from_agent, Some(true));
+        reply.raw = serde_json::json!({"content":{"type":"reply","target":{"id":"earlier","content":{"type":"group","items":[{"content":{"type":"text","text":"first"}},{"content":{"type":"reply","content":{"type":"text","text":"second"}}}]}}}});
+        assert_eq!(
+            photon_quoted_message(&reply).unwrap().text.as_deref(),
+            Some("first\nsecond")
         );
     }
 

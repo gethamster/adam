@@ -12,11 +12,13 @@ pub mod authorization;
 pub mod channel;
 pub mod message_to_user_content;
 pub mod not_implemented;
+pub mod reply_context;
 
 pub use audience::*;
 pub use authorization::*;
 pub use channel::*;
 pub use message_to_user_content::*;
 pub use not_implemented::*;
+pub use reply_context::*;
 
 pub type BoxError = adam_channel::BoxError;
