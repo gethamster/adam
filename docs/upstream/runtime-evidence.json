@@ -17,7 +17,11 @@
       "84db52e507526e80ede32fe6f1f706a6cf063dd0",
       "ba8e5fb52c118344d8e9962c4bafc859ed8fe96a"
     ],
-    "vercel/eve#4846": "8259d7220e17fa20e190edb5cd10a56077fb716f"
+    "vercel/eve#4846": "8259d7220e17fa20e190edb5cd10a56077fb716f",
+    "vercel/eve#5104": [
+      "759216cd55492f2f31b3f7929d32e3bb6da0977a",
+      "029ff8b8eac456c9d2293630416dc6b0d3bb167b"
+    ]
   },
   "test_environment": {
     "cargo_target_dir": "/Users/andrew/code/adam/target",
@@ -163,6 +167,51 @@
       "command": "cargo test -p adam-session --lib legacy_entry_messages_default_to_no_initial_state_patch",
       "result": "passed:1; legacy omitted state compatibility and current serialized state roundtrip",
       "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-session --lib session::input_queue::tests",
+      "result": "passed:39, including 1024 distinct-key retention, duplicate consumption and no duplicate refresh",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-session --test session_runtime -- --test-threads=1",
+      "result": "passed:23; keyed cold-start contenders and alias/direct retries across replay exercised actual MemoryStore+SqliteStore",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-session --test session_runtime keyed_cold_starts_and_followups_run_once_across_aliases_and_replay -- --test-threads=1",
+      "result": "passed:1 again with losing candidate continuation-conflict delivery explicitly forwarding the same initial key; MemoryStore+SqliteStore",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-session --test session_turn -- --test-threads=1",
+      "result": "passed:24 actual journal/pump tests, including duplicate-key generation interrupt suppression while distinct keys still steer",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-protocol -p adam-channel --lib -- --test-threads=1",
+      "result": "passed:127 protocol +256 channel tests; malformed key rejection includes null,empty,too-long UTF16 values; new/existing channel address forwarding retained",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo check -p adam-session -p adam-subagents -p adam-channel -p adam-channel-eve --all-targets",
+      "result": "passed",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo clippy -p adam-session -p adam-subagents -p adam-channel -p adam-channel-eve --all-targets -- -D warnings",
+      "result": "passed on final 394-line implementation batch",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-channel --lib route_dispatch_preserves_the_initial_delivery_key",
+      "result": "passed:1; semantic RED observed initial dispatcher dropping typed route key before forwarding; continuation namespace preserved",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo clippy -p adam-channel -p adam-channel-eve --all-targets -- -D warnings",
+      "result": "passed after custom-route creation forwarding follow-up",
+      "cache": "isolated runtime target"
     }
   ],
   "red_regressions": [
@@ -176,7 +225,8 @@
     "#5087 effective configuration ignores an invocation-bound model before override application; regression fails selected model assertion, then passes after binding. The full child journeys verify the model actually resolved, not merely a similarly named test.",
     "#4004 actual inline producer emitted null recipient before trusted challenge projection; workflow emission helper likewise failed recipient assertion.",
     "#4846 actual-store bounded history tests failed unsupported Runtime::get_event_snapshot before production override.",
-    "#4004 ChannelAddress initially drops the first-turn state patch (None versus expected patch); real SessionRuntime first-turn hook receives no patch (0 observed versus1). Both fail semantically before forwarding all three seams."
+    "#4004 ChannelAddress initially drops the first-turn state patch (None versus expected patch); real SessionRuntime first-turn hook receives no patch (0 observed versus1). Both fail semantically before forwarding all three seams.",
+    "#5104 consumed new-style keyed delivery was admitted again before bounded key window; invalid empty wire key accepted before validation; racing cold starts returned distinct discarded candidate run IDs before winning-owner readiness reconciliation."
   ],
   "native_adaptations": [
     "#5056 native ADAM_SCHEDULES_DISABLED replaces upstream EVE_SCHEDULES_DISABLED; production host and CLI own behavior.",
@@ -186,14 +236,16 @@
     "#5087 WorkflowToolContext::agent_with_options(target, AgentInput, AgentSessionOptions) adds serializable session options without changing existing AgentInput struct literals. Existing child IDs retain their stored model and reject new options. Custom context/delegate/runtime factories fail closed if they cannot implement the option. InternalAgentInput model is serde-default/omitted for old durable messages.",
     "#4004 private authorization identity is the trusted original authenticator/issuer/principalType/principalId tuple, copied from the frozen AuthorizationChallenge snapshot. Workflow authorization resets preserve the original requester, including explicit absence. Model-facing signals strip the tuple and private resume. Challenge dedupe includes tuple equality.",
     "#4846 snapshot captures physical persisted chunk tail before lazy page reads and decodes only those bytes through the existing legacy normalizer. Finite pages validate offsets/counts and fail closed if historical chunks disappear. Event counts never substitute for byte indices; incomplete JSON at captured boundary fails instead of following later bytes.",
-    "#4004 ChannelAddress options.state travels through native RunInputMessage, serde-default WorkflowEntryMessage and initial DeliverPayload.state, so the first deliver hook sees its own patch. External raw Eve request schema is unchanged; route, schedule and subagent constructors default to no patch."
+    "#4004 ChannelAddress options.state travels through native RunInputMessage, serde-default WorkflowEntryMessage and initial DeliverPayload.state, so the first deliver hook sees its own patch. External raw Eve request schema is unchanged; route, schedule and subagent constructors default to no patch.",
+    "#5104 additive idempotencyKey wire/native options preserve older deliveryId and taskDeliveryId semantics. Keys are validated in authored ingress and raw inbox decoder, bounded to 256 UTF-16 units, remembered for 1024 distinct admissions without refreshing duplicates. Native owner history deterministically reconstructs queue keys on replay; initial input keys are remembered before generation. The live steering observer shares the admitted-key tracker so duplicate retries cannot interrupt generation. Keyed cold starts with a continuation wait up to 30 seconds for the winning owner and expose its identity."
   ],
   "remaining_review": [
     "All upstream items not covered by complete receipts remain pending; candidate path counts are not review progress.",
     "Modern atomic handoff (#5035), prior history (#4477), keyed delivery idempotency (#5104), persisted-task-before-start publication (#5058) and stable build identity (#5054) need source/behavior audit and regression qualification.",
     "MCP session network closure/SSE is a separate lane; provider disposal alone makes no MCP wire/package/client interoperability claim.",
     "No PR, merge, immutable release, System pin, consumer build, schedule occurrence, external-client/Horde journey, or installation-readiness claim is made by this lane.",
-    "#4004 Slack recipient mapping/channel behavior remains a separate lane; full route-to-first-turn custom-auth private sign-in journey is not yet qualified. #4846 Teams named-client/conformance and Telegram portions must be reconciled with channel-owned receipts; the runtime snapshot does not close the whole PR."
+    "#4004 Slack recipient mapping/channel behavior remains a separate lane; full route-to-first-turn custom-auth private sign-in journey is not yet qualified. #4846 Teams named-client/conformance and Telegram portions must be reconciled with channel-owned receipts; the runtime snapshot does not close the whole PR.",
+    "#5104 modern deployment handoff/checkpoint import does not exist in this native owner architecture and remains an explicit parity backlog. Photon stable-message-key forwarding, PostgreSQL owner recovery, reset/replacement fresh-window end-to-end and full channel/release qualification still require reconciliation. This bounded implementation is a partial receipt."
   ],
   "release": null,
   "source_audits": [

@@ -169,6 +169,25 @@
         ],
         "release": null
       }
+    },
+    {
+      "id": "vercel/eve#5104",
+      "source_merge_commit": "a9f5065bb1b33cfdaea36af9d4ec59772b8e1194",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native channel/session APIs now accept idempotencyKey, validate wire/typed ingress, suppress duplicate admission and active-turn steering, retain 1024 distinct keys through workflow replay, and return winning session identity for keyed cold contention. Real Memory+SQLite regression covers loser forwarding, aliases, replay and unkeyed deliveries. Modern deployment handoff/checkpoint import is not present in this native owner architecture; Photon forwarding, PostgreSQL and reset/replacement fresh-window journeys plus final assembled channel/release qualification remain pending. No whole-PR closure is claimed.",
+        "evidence": [
+          "crates/adam-protocol/src/session.rs::validates_keyed_delivery_wire_values_before_admission",
+          "crates/adam-session/src/session/input_queue.rs::admits_a_key_once_after_consumption_and_preserves_the_recent_distinct_window",
+          "crates/adam-session/tests/session_runtime.rs::keyed_cold_starts_and_followups_run_once_across_aliases_and_replay",
+          "crates/adam-session/tests/session_turn.rs::a_keyed_retry_does_not_interrupt_generation_but_a_distinct_key_does",
+          "crates/adam-channel/src/channel_address.rs::deliver_preserves_the_first_delivery_state_patch",
+          "docs/upstream/runtime-evidence.json",
+          "crates/adam-channel/src/route_context.rs::route_dispatch_preserves_the_initial_delivery_key"
+        ],
+        "release": null
+      }
     }
   ]
 }
