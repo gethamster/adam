@@ -228,6 +228,9 @@ impl ChatAdapter for LinqAdapter {
         if request.method != Method::POST {
             return Ok(ChannelResponse::new(StatusCode::METHOD_NOT_ALLOWED));
         }
+        if request.body.len() > 1_048_576 {
+            return Ok(ChannelResponse::new(StatusCode::PAYLOAD_TOO_LARGE));
+        }
         let verified = self
             .verifier
             .verify(&request)
@@ -239,15 +242,34 @@ impl ChatAdapter for LinqAdapter {
         let body: JsonValue = request
             .json()
             .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
-        let message = self.parse_message(&body)?;
+        let provider = body.get("event_type").is_some();
+        if provider
+            && (body["event_type"] != "message.received" || body["data"]["direction"] == "outbound")
+        {
+            return Ok(ChannelResponse::new(StatusCode::OK));
+        }
+        let raw = if provider { &body["data"] } else { &body };
+        let parsed = if provider {
+            crate::provider::parse(raw).unwrap_or_else(|| {
+                Err(ChatAdapterError::Other(
+                    "Linq event is missing chat identity.".into(),
+                ))
+            })
+        } else {
+            self.parse_message(raw)
+        };
+        let message = match parsed {
+            Ok(message) => message,
+            Err(_) => return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST)),
+        };
         let thread_id = message.thread_id.clone();
         // Linq's inbound webhooks always carry the chat kind (verified against
         // `@linqapp/chat-sdk-adapter`'s `handleWebhook`, which seeds `chatKinds` from this same
         // field before dispatching), so learn it here rather than requiring a `fetchThread`
         // round-trip before `isDM()` can answer correctly.
-        if let Some(is_group) = body
-            .get("isGroup")
-            .or_else(|| body.get("is_group"))
+        if let Some(is_group) = raw["chat"]
+            .get("is_group")
+            .or_else(|| raw.get("isGroup").or_else(|| raw.get("is_group")))
             .and_then(JsonValue::as_bool)
         {
             self.chat_kinds.lock().insert(thread_id.clone(), is_group);
@@ -271,7 +293,7 @@ impl ChatAdapter for LinqAdapter {
     }
 
     fn parse_message(&self, raw: &JsonValue) -> ChatResult<Message> {
-        Ok(parse_linq_message(raw))
+        crate::provider::parse(raw).unwrap_or_else(|| Ok(parse_linq_message(raw)))
     }
 
     async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo> {

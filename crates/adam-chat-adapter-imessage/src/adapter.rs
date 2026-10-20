@@ -204,6 +204,9 @@ impl ChatAdapter for IMessageAdapter {
         if request.method != Method::POST {
             return Ok(ChannelResponse::new(StatusCode::METHOD_NOT_ALLOWED));
         }
+        if request.body.len() > 1_048_576 {
+            return Ok(ChannelResponse::new(StatusCode::PAYLOAD_TOO_LARGE));
+        }
         let verified = self
             .verifier
             .verify(&request)
@@ -215,7 +218,38 @@ impl ChatAdapter for IMessageAdapter {
         let body: JsonValue = request
             .json()
             .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
-        let message = self.parse_message(&body)?;
+        let message = if body.get("event").is_some() {
+            if body["event"] != "messages"
+                || request
+                    .header("x-spectrum-event")
+                    .is_some_and(|event| event != "messages")
+            {
+                return Ok(ChannelResponse::new(StatusCode::NO_CONTENT));
+            }
+            let raw = &body["message"];
+            if raw["direction"] == "outbound"
+                || matches!(
+                    raw["content"]["type"].as_str(),
+                    Some(
+                        "reaction"
+                            | "addMember"
+                            | "removeMember"
+                            | "leaveSpace"
+                            | "rename"
+                            | "avatar"
+                            | "typing"
+                    )
+                )
+            {
+                return Ok(ChannelResponse::new(StatusCode::OK));
+            }
+            match crate::provider::parse(raw, &body["space"]) {
+                Ok(message) => message,
+                Err(_) => return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST)),
+            }
+        } else {
+            self.parse_message(&body)?
+        };
         let thread_id = message.thread_id.clone();
         let chat = self.chat.lock().clone().ok_or_else(|| {
             ChatAdapterError::Other("iMessage adapter used before initialize().".into())

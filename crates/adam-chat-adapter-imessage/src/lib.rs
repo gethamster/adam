@@ -10,6 +10,7 @@
 
 pub mod adapter;
 pub mod client;
+mod provider;
 pub mod verify;
 
 pub use adapter::*;
@@ -17,3 +18,5 @@ pub use client::*;
 pub use verify::*;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+#[cfg(test)]
+mod wire_tests;
