@@ -13,6 +13,7 @@ pub struct SessionTimeoutControl {
     deadline: DateTime<Utc>,
     session_id: String,
     active: Option<String>,
+    idle_window: Option<chrono::Duration>,
 }
 
 impl SessionTimeoutControl {
@@ -22,7 +23,36 @@ impl SessionTimeoutControl {
             deadline,
             session_id: session_id.into(),
             active: None,
+            idle_window: None,
         }
+    }
+
+    /// An idle timer initially preserves the persisted creation deadline, then extends from
+    /// settled turns using the workflow's replay-stable clock (Eve #5119).
+    pub fn idle(ctx: WorkflowCtx, deadline: DateTime<Utc>, session_id: impl Into<String>) -> Self {
+        let idle_window = deadline - ctx.metadata().started_at;
+        Self {
+            idle_window: Some(idle_window),
+            ..Self::new(ctx, deadline, session_id)
+        }
+    }
+
+    /// Records activity without a durable write or creating another timer.
+    pub fn record_activity(&mut self) {
+        if let Some(window) = self.idle_window {
+            self.deadline = self.ctx.now() + window;
+        }
+    }
+
+    /// Returns true when the entire idle window elapsed. An early timer is replaced only now,
+    /// after the previous timer has fired, rather than on every turn.
+    pub async fn handle_timer_elapsed(&mut self) -> Result<bool, WorkflowError> {
+        self.active = None;
+        if self.ctx.now() >= self.deadline {
+            return Ok(true);
+        }
+        self.start().await?;
+        Ok(false)
     }
 
     /// Arms the timer once.

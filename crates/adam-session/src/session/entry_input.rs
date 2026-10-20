@@ -26,8 +26,12 @@ pub struct WorkflowEntryMessage {
     pub client_context: Option<Vec<String>>,
 }
 
+fn default_session_timeout_ms() -> Option<i64> {
+    Some(crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS)
+}
+
 /// The input of the session entry workflow.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowEntryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,12 +43,28 @@ pub struct WorkflowEntryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<RunSessionLimits>,
     pub owner_deployment_id: String,
-    /// Milliseconds until the session expires; `None` disables the deadline.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Idle window in milliseconds; explicit `null` disables the timer. Missing legacy fields
+    /// retain the historical thirty-day default, so existing workflow inputs remain readable.
+    #[serde(default = "default_session_timeout_ms")]
     pub session_timeout_ms: Option<i64>,
     pub serialized_context: JsonObject,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+}
+
+impl Default for WorkflowEntryInput {
+    fn default() -> Self {
+        Self {
+            activity_collector_run_id: None,
+            continuation_conflict_command: None,
+            input: WorkflowEntryMessage::default(),
+            limits: None,
+            owner_deployment_id: String::new(),
+            session_timeout_ms: default_session_timeout_ms(),
+            serialized_context: JsonObject::new(),
+            task_id: None,
+        }
+    }
 }
 
 /// The result of the session entry workflow.
@@ -58,4 +78,31 @@ pub struct WorkflowEntryResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_delta: Option<TokenUsage>,
     pub output: JsonValue,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distinguishes_disabled_timeouts_from_legacy_missing_fields() {
+        let disabled = WorkflowEntryInput {
+            session_timeout_ms: None,
+            ..Default::default()
+        };
+        let mut input = serde_json::to_value(disabled).unwrap();
+        assert!(input["sessionTimeoutMs"].is_null());
+        assert_eq!(
+            serde_json::from_value::<WorkflowEntryInput>(input.clone())
+                .unwrap()
+                .session_timeout_ms,
+            None
+        );
+        input.as_object_mut().unwrap().remove("sessionTimeoutMs");
+        assert_eq!(
+            serde_json::from_value::<WorkflowEntryInput>(input)
+                .unwrap()
+                .session_timeout_ms,
+            default_session_timeout_ms()
+        );
+    }
 }

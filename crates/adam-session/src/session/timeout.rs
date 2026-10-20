@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 
-/// Default lifetime from session creation.
+/// Default time a session may remain idle after its latest settled turn.
 pub const DEFAULT_SESSION_TIMEOUT_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 
 /// The absolute deadline for a timeout, or `None` when the session never expires.

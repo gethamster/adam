@@ -23,7 +23,7 @@ use crate::eve_workflow_attributes::{read_channel_request_id, read_root_session_
 use crate::session::entry_input::{WorkflowEntryInput, WorkflowEntryResult};
 use crate::session::hook_tokens::session_hook_tokens;
 use crate::session::program::{SessionBoot, fail_session, run_prepared_session};
-use crate::session::timeout::{DEFAULT_SESSION_TIMEOUT_MS, session_timeout_deadline};
+use crate::session::timeout::session_timeout_deadline;
 use crate::session::turn_step::TurnStepDependencies;
 use crate::session_inbox::SessionInbox;
 
@@ -185,9 +185,7 @@ async fn run_session_entry(
     let caller = children
         .resolve_initial_turn_caller(&serialized_context)
         .await?;
-    let timeout_ms = input
-        .session_timeout_ms
-        .or(Some(DEFAULT_SESSION_TIMEOUT_MS));
+    let timeout_ms = input.session_timeout_ms;
     let boot = SessionBoot {
         caller,
         capabilities,

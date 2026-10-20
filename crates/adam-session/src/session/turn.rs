@@ -728,7 +728,10 @@ impl ActiveTurn {
 
 fn cancels_turn_payload(payload: &SessionInboxPayload, expected_turn_id: &str) -> bool {
     match payload_kind(payload) {
-        "reset" | "session-timeout" => true,
+        // Expiration is evaluated by the owner after a turn settles; it never interrupts
+        // model execution, workflow tasks, or a turn waiting for a person (Eve #5119).
+        "session-timeout" => false,
+        "reset" => true,
         _ => cancels_turn(payload, expected_turn_id),
     }
 }

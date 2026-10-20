@@ -557,6 +557,267 @@ async fn a_session_timeout_completes_the_session() {
     assert_eq!(types.last(), Some(&"session.completed"), "{types:?}");
 }
 
+fn harness_with_clock(
+    model: MockModel,
+    clock: Arc<adam_workflow::ManualClock>,
+    timeout: Option<i64>,
+) -> Harness {
+    install_default_model_resolver(Arc::new(MockResolver(model)));
+    let registry = WorkflowRegistry::new();
+    register_session_workflows(&registry);
+    let engine = Engine::with_clock(
+        Arc::new(MemoryStore::with_clock(clock.clone())),
+        registry,
+        EngineConfig {
+            park_after: std::time::Duration::ZERO,
+            ..EngineConfig::for_deployment("build:idle-timeout-test")
+        },
+        clock,
+    );
+    let runtime = SessionRuntime::new(
+        engine.clone(),
+        SessionRuntimeConfig {
+            compiled_artifacts_source: RuntimeCompiledArtifactsSource::bundled(),
+            session_timeout_ms: Some(timeout),
+            ..Default::default()
+        },
+    );
+    Harness { runtime, engine }
+}
+
+/// Eve #5119: explicitly disabled idle timeouts stay disabled.
+#[tokio::test]
+async fn an_explicitly_disabled_session_timeout_arms_no_timer() {
+    install_bundle().await;
+    let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
+    let harness = harness_with_clock(MockModel::respond(|_| "ok".to_string()), clock, None);
+    let handle = harness
+        .runtime
+        .create_session(run_input("hi"))
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let runs = harness
+        .engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        !runs.data.iter().any(|run| run.workflow_name
+            == adam_protocol::stable_workflow_names::session_timeout_workflow_id()),
+        "disabled timeout created a timer"
+    );
+}
+
+/// Eve #5119: a delivery already accepted behind the timer must not be lost to expiration.
+#[tokio::test]
+async fn a_delivery_queued_behind_the_idle_timer_keeps_the_session() {
+    install_bundle().await;
+    let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
+    let harness = harness_with_clock(
+        MockModel::respond(|_| "ok".to_string()),
+        clock.clone(),
+        Some(60_000),
+    );
+    let handle = harness
+        .runtime
+        .create_session(run_input("first"))
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let timer = harness
+        .engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .data
+        .into_iter()
+        .find(|r| {
+            r.workflow_name == adam_protocol::stable_workflow_names::session_timeout_workflow_id()
+        })
+        .unwrap();
+    clock.advance(chrono::Duration::seconds(60));
+    drive(&harness.engine, &timer.run_id).await;
+    harness
+        .runtime
+        .dispatch_session(
+            &handle.session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("second")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let events = recorded_events(&harness.runtime, &handle.session_id).await;
+    let types = event_types(&events);
+    assert_eq!(
+        types.iter().filter(|t| **t == "turn.completed").count(),
+        2,
+        "{types:?}"
+    );
+    assert!(!types.contains(&"session.completed"), "{types:?}");
+}
+
+/// Eve #5119: expiration cannot cancel a model turn that is still open.
+#[tokio::test]
+async fn an_idle_timer_does_not_interrupt_an_active_model_turn() {
+    install_bundle().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let model = MockModel::respond_async({
+        let entered = entered.clone();
+        let release = release.clone();
+        move |_| {
+            let entered = entered.clone();
+            let release = release.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                Ok("finished".into())
+            })
+        }
+    });
+    let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
+    let harness = harness_with_clock(model, clock.clone(), Some(60_000));
+    let handle = harness
+        .runtime
+        .create_session(run_input("first"))
+        .await
+        .unwrap();
+    let owner = tokio::spawn({
+        let engine = harness.engine.clone();
+        let id = handle.session_id.clone();
+        async move { drive(&engine, &id).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let timer = harness
+        .engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .data
+        .into_iter()
+        .find(|r| {
+            r.workflow_name == adam_protocol::stable_workflow_names::session_timeout_workflow_id()
+        })
+        .unwrap();
+    clock.advance(chrono::Duration::seconds(60));
+    drive(&harness.engine, &timer.run_id).await;
+    let types = event_types(&recorded_events(&harness.runtime, &handle.session_id).await);
+    assert!(
+        !types.contains(&"turn.cancelled") && !types.contains(&"session.completed"),
+        "{types:?}"
+    );
+    release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), owner)
+        .await
+        .unwrap()
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let types = event_types(&recorded_events(&harness.runtime, &handle.session_id).await);
+    assert!(types.contains(&"turn.completed"), "{types:?}");
+    assert!(
+        !types.contains(&"turn.cancelled") && !types.contains(&"session.completed"),
+        "{types:?}"
+    );
+}
+
+/// Eve #5119: recent turns extend the idle window without creating a timer per message.
+#[tokio::test]
+async fn session_timeout_restarts_from_the_latest_settled_turn() {
+    install_bundle().await;
+    let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
+    let Harness { runtime, engine } = harness_with_clock(
+        MockModel::respond(|_| "ok".to_string()),
+        clock.clone(),
+        Some(60_000),
+    );
+    let handle = runtime.create_session(run_input("first")).await.unwrap();
+    drive(&engine, &handle.session_id).await;
+    let timer_id = adam_protocol::stable_workflow_names::session_timeout_workflow_id();
+    let timers = engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .data
+        .into_iter()
+        .filter(|r| r.workflow_name == timer_id)
+        .collect::<Vec<_>>();
+    assert_eq!(timers.len(), 1);
+    clock.advance(chrono::Duration::seconds(40));
+    runtime
+        .dispatch_session(
+            &handle.session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("second")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    drive(&engine, &handle.session_id).await;
+    clock.advance(chrono::Duration::seconds(20));
+    drive(&engine, &timers[0].run_id).await;
+    drive(&engine, &handle.session_id).await;
+    let types = event_types(&recorded_events(&runtime, &handle.session_id).await);
+    assert!(
+        !types.contains(&"session.completed"),
+        "active session expired at creation deadline: {types:?}"
+    );
+    let timers = engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .data
+        .into_iter()
+        .filter(|r| r.workflow_name == timer_id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        timers.len(),
+        2,
+        "one replacement only after elapsed timer, not per turn"
+    );
+    clock.advance(chrono::Duration::seconds(40));
+    for timer in &timers {
+        if !timer.status.is_terminal() {
+            drive(&engine, &timer.run_id).await;
+        }
+    }
+    drive(&engine, &handle.session_id).await;
+    let types = event_types(&recorded_events(&runtime, &handle.session_id).await);
+    assert_eq!(types.last(), Some(&"session.completed"), "{types:?}");
+}
+
 #[tokio::test]
 async fn a_worker_crash_inside_the_turn_step_recovers_on_replay() {
     install_bundle().await;

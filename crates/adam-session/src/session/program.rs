@@ -54,6 +54,7 @@ struct SessionProgress {
     terminal_emitted: bool,
     /// Last dispatched turn; a crash between turns is attributed to it.
     turn_id: Option<String>,
+    timeout: Option<SessionTimeoutControl>,
 }
 
 /// Runs one prepared owner against its session's existing stream.
@@ -72,6 +73,9 @@ pub async fn run_prepared_session(
         caller: boot.caller.clone(),
         terminal_emitted: false,
         turn_id: None,
+        timeout: boot
+            .session_timeout_deadline
+            .map(|deadline| SessionTimeoutControl::idle(ctx.clone(), deadline, &boot.session_id)),
     };
     let children = boot.children.clone();
     // eve starts a reader per claimed hook that runs until disposal; running the whole loop
@@ -203,10 +207,7 @@ async fn run_session_loop(
         children: boot.children.clone(),
         deps: boot.deps.clone(),
     };
-    let mut timeout = boot
-        .session_timeout_deadline
-        .map(|deadline| SessionTimeoutControl::new(ctx.clone(), deadline, &boot.session_id));
-    if let Some(timeout) = timeout.as_mut() {
+    if let Some(timeout) = progress.timeout.as_mut() {
         timeout.start().await?;
     }
     let mut turn_index: u64 = 0;
@@ -222,7 +223,7 @@ async fn run_session_loop(
         &mut turn_index,
     )
     .await;
-    if let Some(timeout) = timeout.as_mut() {
+    if let Some(timeout) = progress.timeout.as_mut() {
         timeout.dispose().await?;
     }
     outcome
@@ -292,9 +293,16 @@ async fn run_loop_body(
             } => ids.iter().cloned().collect(),
             _ => Default::default(),
         };
-        let next =
-            next_parked_activity(boot, cursor, queue, execution, inbox, expected_attempt_ids)
-                .await?;
+        let next = next_parked_activity(
+            boot,
+            cursor,
+            queue,
+            execution,
+            inbox,
+            expected_attempt_ids,
+            &mut progress.timeout,
+        )
+        .await?;
         match next {
             NextTurnInstruction::AuthorizationResume { payloads } => {
                 action = run_turn(
@@ -348,6 +356,9 @@ async fn run_loop_body(
                     .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
                     .await?;
                 settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor).await?;
+                if let Some(timeout) = progress.timeout.as_mut() {
+                    timeout.record_activity();
+                }
                 // Re-enter with `settled` cleared: the parked answer was already delivered to its
                 // caller before this wait.
                 action = TurnOutcome::Park {
@@ -389,6 +400,7 @@ async fn run_loop_body(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn next_parked_activity(
     boot: &SessionBoot,
     cursor: &mut SessionStateCursor,
@@ -396,6 +408,7 @@ async fn next_parked_activity(
     execution: &SessionExecution,
     inbox: &SessionInbox,
     expected_attempt_ids: std::collections::BTreeSet<String>,
+    timeout: &mut Option<SessionTimeoutControl>,
 ) -> SessionResult<NextTurnInstruction> {
     let owner_run_id = execution.ctx.run_id();
     loop {
@@ -412,6 +425,40 @@ async fn next_parked_activity(
             },
         )
         .await?;
+        if matches!(next, NextTurnInstruction::Control(SessionControl::Expired))
+            && let Some(timeout) = timeout.as_mut()
+        {
+            // The Rust executor delivers one journal event per body poll. Await a durable
+            // boundary so deliveries committed behind this timer are pumped before deciding
+            // to terminate the owner. This occurs once per elapsed timer, never per turn.
+            execution
+                .ctx
+                .step(
+                    "sessionIdleBoundary",
+                    adam_protocol::JsonValue::Null,
+                    |_, _| async { Ok(adam_protocol::JsonValue::Null) },
+                )
+                .await?;
+            let session = cursor.session_state().session();
+            let pending_input = adam_harness::pending_input_batches::has_pending_input_batch(
+                session.state.as_ref(),
+            );
+            let pending_authorization =
+                adam_harness::authorization::get_pending_authorization(session.state.as_ref())
+                    .is_some();
+            // A delivery admitted behind the timer, or an open human-input turn, is activity.
+            if queue.pending_count() > 0
+                || inbox.has_pending()?
+                || pending_input
+                || pending_authorization
+                || cursor.session_state().has_proxy_input_requests
+            {
+                timeout.record_activity();
+            }
+            if !timeout.handle_timer_elapsed().await? {
+                continue;
+            }
+        }
         match next {
             NextTurnInstruction::Workflow(message) => {
                 if let crate::session_workflow_tool_run::WorkflowMessageOutcome::TaskSettled(
@@ -437,8 +484,16 @@ async fn await_prewarmed_action(
     turn_index: &mut u64,
 ) -> SessionResult<Option<TurnOutcome>> {
     loop {
-        let next =
-            next_parked_activity(boot, cursor, queue, execution, inbox, Default::default()).await?;
+        let next = next_parked_activity(
+            boot,
+            cursor,
+            queue,
+            execution,
+            inbox,
+            Default::default(),
+            &mut progress.timeout,
+        )
+        .await?;
         match next {
             NextTurnInstruction::Control(SessionControl::Expired)
             | NextTurnInstruction::Control(SessionControl::Reset)
@@ -492,7 +547,11 @@ async fn run_turn(
     }
     progress.turn_id = Some(format!("turn_{turn_index}"));
     *turn_index += 1;
-    execution.run_turn(cursor, queue, payload).await
+    let outcome = execution.run_turn(cursor, queue, payload).await?;
+    if let Some(timeout) = progress.timeout.as_mut() {
+        timeout.record_activity();
+    }
+    Ok(outcome)
 }
 
 async fn settle_cancelled_turn_and_apply(
