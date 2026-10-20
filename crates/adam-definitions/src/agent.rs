@@ -26,6 +26,7 @@ pub enum Reasoning {
     Medium,
     High,
     Xhigh,
+    Max,
 }
 
 impl Reasoning {
@@ -38,6 +39,7 @@ impl Reasoning {
             Reasoning::Medium => "medium",
             Reasoning::High => "high",
             Reasoning::Xhigh => "xhigh",
+            Reasoning::Max => "max",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -49,6 +51,7 @@ impl Reasoning {
             "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
             "xhigh" => Some(Self::Xhigh),
+            "max" => Some(Self::Max),
             _ => None,
         }
     }

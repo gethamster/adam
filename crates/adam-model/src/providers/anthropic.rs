@@ -67,19 +67,34 @@ impl AnthropicModel {
 
     /// Builds the Messages API request body.
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
+        self.prepare_body(request).map(|(body, _)| body)
+    }
+
+    fn prepare_body(&self, request: &ModelRequest) -> ModelResult<(JsonObject, Vec<String>)> {
         let mut body = JsonObject::new();
         body.insert("model".into(), json!(self.model_id));
-        // Sonnet 5 rejects manual thinking budgets. Older models keep their existing API shape.
-        let adaptive_thinking =
-            self.model_id == "claude-sonnet-5" || self.model_id.starts_with("claude-sonnet-5-");
+        // Adaptive families reject a manual budget; older families keep their budget shape.
+        let capabilities = super::anthropic_reasoning::capabilities(&self.model_id);
+        let adaptive_thinking = capabilities.adaptive;
         let thinking_budget = if adaptive_thinking {
             None
+        } else if request.reasoning == Some(adam_definitions::agent::Reasoning::Max) {
+            Some(capabilities.max_output.unwrap_or(64_000) * 95 / 100)
         } else {
             anthropic_thinking_budget(request.reasoning)
         };
-        let max_tokens = request
+        let mut max_tokens = request
             .max_output_tokens
             .unwrap_or(DEFAULT_MAX_TOKENS + thinking_budget.unwrap_or(0));
+        if request.reasoning == Some(adam_definitions::agent::Reasoning::Max)
+            && let Some(budget) = thinking_budget
+        {
+            max_tokens = request
+                .max_output_tokens
+                .unwrap_or(DEFAULT_MAX_TOKENS)
+                .saturating_add(budget)
+                .min(capabilities.max_output.unwrap_or(64_000));
+        }
         body.insert("max_tokens".into(), json!(max_tokens));
         if !request.system.is_empty() {
             let system: Vec<JsonValue> = request
@@ -125,6 +140,7 @@ impl AnthropicModel {
                 Some(Reasoning::Medium) => Some("medium"),
                 Some(Reasoning::High) => Some("high"),
                 Some(Reasoning::Xhigh) => Some("xhigh"),
+                Some(Reasoning::Max) => Some("max"),
             };
             if let Some(effort) = effort {
                 body.insert("thinking".into(), json!({ "type": "adaptive" }));
@@ -145,14 +161,19 @@ impl AnthropicModel {
                     .cloned()
                     .unwrap_or_default()
             });
-            body.insert(
+            if capabilities.rejects_forced {
+                body.entry("output_config").or_insert_with(|| json!({}))["format"] =
+                    json!({"type":"json_schema", "schema":schema});
+            } else {
+                body.insert(
                 "tools".into(),
                 json!([{ "name": "json", "description": "Respond with the structured answer.", "input_schema": schema }]),
             );
-            body.insert(
-                "tool_choice".into(),
-                json!({ "type": "tool", "name": "json" }),
-            );
+                body.insert(
+                    "tool_choice".into(),
+                    json!({ "type": "tool", "name": "json", "disable_parallel_tool_use": true }),
+                );
+            }
         }
         body.insert("stream".into(), json!(true));
         if let Some(options) = request.provider_namespace("anthropic") {
@@ -168,7 +189,8 @@ impl AnthropicModel {
                 body.insert(key.clone(), value);
             }
         }
-        Ok(body)
+        let warnings = super::anthropic_reasoning::normalize(&mut body, capabilities)?;
+        Ok((body, warnings))
     }
 }
 
@@ -476,7 +498,7 @@ impl LanguageModel for AnthropicModel {
             if request.is_aborted() {
                 return Err(ModelError::Aborted);
             }
-            let body = self.build_body(&request)?;
+            let (body, warnings) = self.prepare_body(&request)?;
             let response =
                 send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
                     let mut builder = http::client()
@@ -492,7 +514,10 @@ impl LanguageModel for AnthropicModel {
                 })
                 .await?;
             let events = sse_events(http::body_stream(PROVIDER, response));
-            Ok(parse_stream(events, request.abort.clone()))
+            Ok(super::convert::stream_warnings(
+                parse_stream(events, request.abort.clone()),
+                warnings,
+            ))
         })
     }
 }

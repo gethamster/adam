@@ -8,6 +8,23 @@ use adam_protocol::{
 
 use crate::types::FinishReason;
 
+pub(super) fn stream_warnings(
+    stream: crate::ModelStream,
+    mut warnings: Vec<String>,
+) -> crate::ModelStream {
+    use futures::StreamExt;
+    Box::pin(stream.map(move |part| match part {
+        Ok(crate::ModelStreamPart::StreamStart { warnings: original }) => {
+            let combined = original
+                .into_iter()
+                .chain(std::mem::take(&mut warnings))
+                .collect();
+            Ok(crate::ModelStreamPart::StreamStart { warnings: combined })
+        }
+        other => other,
+    }))
+}
+
 /// Text projection of a tool result for providers that only accept strings.
 pub fn tool_result_text(output: &ToolResultOutput) -> String {
     match output {
@@ -135,6 +152,7 @@ pub fn openai_reasoning_effort(reasoning: Option<Reasoning>) -> Option<&'static 
         Reasoning::Medium => Some("medium"),
         Reasoning::High => Some("high"),
         Reasoning::Xhigh => Some("xhigh"),
+        Reasoning::Max => Some("max"),
     }
 }
 
@@ -147,6 +165,9 @@ pub fn anthropic_thinking_budget(reasoning: Option<Reasoning>) -> Option<u64> {
         Reasoning::Medium => Some(16_384),
         Reasoning::High => Some(32_768),
         Reasoning::Xhigh => Some(65_536),
+        // Maximum effort on a budget-based provider reserves 95% of the default 64K
+        // reasoning window. The provider applies its model-specific output ceiling.
+        Reasoning::Max => Some(60_800),
     }
 }
 

@@ -1,6 +1,7 @@
 //! Provider clients.
 
 pub mod anthropic;
+mod anthropic_reasoning;
 pub mod convert;
 pub mod gateway;
 pub mod gateway_evaluation;
