@@ -158,7 +158,33 @@ Additional RED-to-GREEN fixtures preserve standalone empty signed text/reasoning
 and signed executable-code calls through collection/replay. The official
 [Part schema](https://ai.google.dev/api/generate-content#Part) permits signatures
 on code parts; the [thought-signature guide](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures#faqs)
-requires retaining signed empty parts. Signed code-result frames currently fail
+documents signed empty parts that should be retained. Signed code-result frames currently fail
 explicitly because the shared streaming tool-result vocabulary cannot retain
 their metadata; authored durable code-result metadata remains replayable. This
 is still a bounded foundation, with full provider-tool result metadata pending.
+
+## Bounded live Chat/Tuara connection qualification
+
+At `2026-10-20 23:56:59 UTC`, `qualify_tuara_stream` passed two actual streamed
+native Adam Chat requests against Tuara's fixed router and
+`google/gemini-4-argon`. The first forced `ping(value=ok)` and received a Google
+opaque thought signature. The history was serialized to an owner-only temporary
+file, synced, reloaded, and compared; the next request retained the entire
+original `extra_content`. The second request supplied the `ok` tool result and
+completed without another tool call. Both HTTP requests were accepted. No
+credential, signature, model text, or raw response was logged or saved in the
+receipt.
+
+The explicitly authorized direct connection scope allowed exactly two requests,
+`max_tokens:128` each, with a 60-second timeout per request and no automatic
+retry. An initial credential-selector mismatch stopped before any request; the
+corrected run consumed the two authorized requests. The example reads an
+owner-managed JSON file with root fields `kind: api_key` and `secret`; no secret
+is accepted on the command line or copied into the repository.
+
+This qualifies the native streaming Chat signature/codec/replay seam using
+`1206a5e`'s implementation. It does not qualify System's supervised invocation,
+strict provider budgets, the persistent session Store/database recovery path,
+Horde execution, or an assembled application. The test neither invokes nor
+weakens those admission boundaries. The opt-in example must run only under its
+own valid connection-test authorization and budget; it is not a scheduled job.
