@@ -128,7 +128,17 @@ impl Thread {
     /// `thread.startTyping(status)`.
     pub async fn start_typing(&self, status: Option<&str>) -> Result<(), BoxError> {
         self.adapter
-            .start_typing(&self.id, status)
+            .start_typing_with_options(
+                &self.id,
+                crate::adapter::TypingOptions {
+                    status: status.map(str::to_string),
+                    message_id: self
+                        .current_message
+                        .as_ref()
+                        .map(|message| message.id.clone())
+                        .filter(|id| !id.is_empty()),
+                },
+            )
             .await
             .map_err(Into::into)
     }

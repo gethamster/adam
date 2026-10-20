@@ -646,7 +646,21 @@ async fn safe_start_typing(
     status: Option<&str>,
 ) -> Result<(), crate::BoxError> {
     let Some(thread) = thread else { return Ok(()) };
-    match thread.adapter.start_typing(&thread.id, status).await {
+    match thread
+        .adapter
+        .start_typing_with_options(
+            &thread.id,
+            adam_chat_adapter::TypingOptions {
+                status: status.map(str::to_string),
+                message_id: thread
+                    .current_message
+                    .as_ref()
+                    .map(|message| message.id.clone())
+                    .filter(|id| !id.is_empty()),
+            },
+        )
+        .await
+    {
         Ok(()) => Ok(()),
         Err(error) if is_not_implemented(&error) => Ok(()),
         Err(error) => Err(error.into()),

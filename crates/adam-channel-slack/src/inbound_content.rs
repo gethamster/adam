@@ -17,6 +17,13 @@ pub fn resolve_slack_inbound_mrkdwn(text: &str, raw: &JsonObject) -> String {
     let extracted = extract_slack_structured_mrkdwn(raw.get("blocks"), raw.get("attachments"));
     let trimmed_text = text.trim();
 
+    // Slack displays supported layout blocks instead of its notification fallback, regardless
+    // of relative length (vercel/chat#1062). Retain Eve's richer action/image rendering and
+    // legacy attachments; unknown or rich-text blocks keep the existing fallback policy.
+    if has_complete_layout_body(raw.get("blocks")) && !extracted.is_empty() {
+        return extracted;
+    }
+
     if trimmed_text.is_empty() {
         return extracted;
     }
@@ -53,6 +60,35 @@ pub fn resolve_slack_inbound_mrkdwn(text: &str, raw: &JsonObject) -> String {
     }
 
     text.to_string()
+}
+
+fn has_complete_layout_body(blocks: Option<&JsonValue>) -> bool {
+    let Some(blocks) = blocks
+        .and_then(JsonValue::as_array)
+        .filter(|blocks| !blocks.is_empty())
+    else {
+        return false;
+    };
+    blocks.iter().all(|block| {
+        matches!(
+            block.get("type").and_then(JsonValue::as_str),
+            Some(
+                "section"
+                    | "header"
+                    | "context"
+                    | "image"
+                    | "divider"
+                    | "actions"
+                    | "table"
+                    | "data_table"
+            )
+        )
+    }) && blocks.iter().any(|block| {
+        matches!(
+            block.get("type").and_then(JsonValue::as_str),
+            Some("section" | "header" | "context" | "image")
+        )
+    })
 }
 
 fn extract_slack_structured_mrkdwn(

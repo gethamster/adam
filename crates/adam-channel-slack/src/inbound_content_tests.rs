@@ -642,7 +642,7 @@ fn prefers_extracted_content_that_dwarfs_the_top_level_text() {
 }
 
 #[test]
-fn keeps_top_level_text_when_extraction_is_comparable_but_different() {
+fn prefers_rendered_layout_blocks_over_a_longer_notification_fallback() {
     let result = resolve_slack_inbound_mrkdwn(
         "The canonical body",
         &raw(json!({
@@ -650,7 +650,22 @@ fn keeps_top_level_text_when_extraction_is_comparable_but_different() {
         })),
     );
 
-    assert_eq!(result, "The canonical body");
+    // vercel/chat#1062: Slack renders blocks; top-level text is the notification fallback.
+    assert_eq!(result, "A short aside");
+}
+
+#[test]
+fn preserves_notification_fallback_when_a_layout_block_is_unknown() {
+    assert_eq!(
+        resolve_slack_inbound_mrkdwn(
+            "Complete notification",
+            &raw(json!({
+                "blocks": [{"type":"section","text":{"type":"mrkdwn","text":"short"}},
+                    {"type":"future_layout"}]
+            }))
+        ),
+        "Complete notification"
+    );
 }
 
 #[test]

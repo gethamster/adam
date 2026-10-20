@@ -132,6 +132,9 @@ pub struct GitHubChannelConfig {
     /// first use inside request handling. Falls back to the credentials' `app_slug`.
     pub bot_name: Option<GitHubBotName>,
     pub credentials: Option<GitHubChannelCredentials>,
+    /// Restricts signed webhooks to one installation (`vercel/chat#1043`). Without this
+    /// setting the channel retains its existing multi-installation behavior.
+    pub installation_id: Option<i64>,
     pub events: ChannelEvents<GitHubChannelContext>,
     pub progress: Option<GitHubProgressConfig>,
     pub pull_request_context: Option<GitHubPullRequestContextConfig>,
@@ -166,6 +169,12 @@ pub fn github_channel(config: GitHubChannelConfig) -> GitHubChannel {
 
 /// [`github_channel`] returning configuration errors instead of panicking.
 pub fn try_github_channel(config: GitHubChannelConfig) -> Result<GitHubChannel, BoxError> {
+    if config
+        .installation_id
+        .is_some_and(|id| !(1..=9_007_199_254_740_991).contains(&id))
+    {
+        return Err("githubChannel: installation_id must be a positive safe integer".into());
+    }
     let bot_name: GitHubBotNameResolver =
         create_github_bot_name_resolver(CreateGitHubBotNameResolverInput {
             bot_name: config.bot_name.clone(),
@@ -304,6 +313,19 @@ async fn handle_webhook_route(
         }
         return Ok(json_ok(true));
     };
+    // A valid HMAC authenticates the GitHub app, not the configured installation. Inspect the
+    // raw value too so a string or fractional ID cannot disappear during normalization.
+    let raw: serde_json::Value = serde_json::from_str(&verified_body)?;
+    if let Some(expected) = config.installation_id
+        && let Some(received) = raw.get("installation").and_then(|i| i.get("id"))
+        && !received.is_null()
+        && received.as_i64() != Some(expected)
+    {
+        return Ok(ChannelResponse::text(
+            StatusCode::NOT_FOUND,
+            "Unknown installation",
+        ));
+    }
     if !missing_headers.is_empty() {
         tracing::warn!(
             delivery_id = %event.base().delivery.id,

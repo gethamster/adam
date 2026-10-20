@@ -37,6 +37,36 @@ use crate::verify::{GitHubWebhookVerifierOutcome, sign_github_webhook_body};
 
 const SECRET: &str = "github-secret";
 
+#[tokio::test]
+async fn fixed_installation_rejects_cross_installation_before_dispatch() {
+    let channel = github_channel(GitHubChannelConfig {
+        installation_id: Some(55),
+        credentials: Some(secret_credentials()),
+        ..Default::default()
+    });
+    for installation in [json!(56), json!("55"), json!(-1), json!(55.5)] {
+        let mut payload = comment_payload("@bot act");
+        payload["installation"]["id"] = installation;
+        let (response, runtime) =
+            fire_post(&channel, signed_request("issue_comment", &payload)).await;
+        assert_eq!(response.status, http::StatusCode::NOT_FOUND);
+        assert!(runtime.sends().is_empty());
+    }
+}
+
+#[test]
+fn fixed_installation_requires_a_positive_safe_integer() {
+    for id in [0, -1, 9_007_199_254_740_992] {
+        assert!(
+            try_github_channel(GitHubChannelConfig {
+                installation_id: Some(id),
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
+}
+
 fn empty_env_api(server: Option<&MockServer>) -> GitHubApiOptions {
     GitHubApiOptions {
         api_base_url: server.map(MockServer::uri),

@@ -74,6 +74,14 @@ pub struct FetchMessagesOptions {
     pub cursor: Option<String>,
 }
 
+/// Context for a typing indicator (`vercel/chat#918`). Providers such as Twilio WhatsApp
+/// require the inbound message ID rather than just the conversation ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypingOptions {
+    pub status: Option<String>,
+    pub message_id: Option<String>,
+}
+
 /// One inbound button/interactive-component click (`chat`'s `ActionEvent`, delivered to
 /// `Chat::process_action` from an adapter's `handleWebhook`).
 #[derive(Clone, Debug)]
@@ -238,6 +246,17 @@ pub trait ChatAdapter: Send + Sync {
         Err(ChatAdapterError::NotImplemented {
             feature: "startTyping",
         })
+    }
+
+    /// Typing with current-message context. Existing adapters retain their status-only
+    /// implementation; adapters requiring a message ID override this method.
+    async fn start_typing_with_options(
+        &self,
+        thread_id: &str,
+        options: TypingOptions,
+    ) -> ChatResult<()> {
+        self.start_typing(thread_id, options.status.as_deref())
+            .await
     }
 
     /// Marks an inbound message read. Not part of the base `chat` `Adapter` interface, but

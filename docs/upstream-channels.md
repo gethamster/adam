@@ -1,0 +1,79 @@
+# Chat SDK and channel upstream receipts
+
+The inventory below records all 69 Chat SDK PRs in the collector’s frozen September 20–October 20, 2026 window. A pending row has no completed behavioral disposition. This file does not establish whole-repository parity or release qualification.
+
+The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channel-slack -p adam-channel-github -p adam-channel-chat --lib`: 26 adapter, 468 Slack, 85 GitHub, and 28 Chat channel tests. The catch-all tests failed to compile before the new method existed. No live vendor request or external release was performed.
+
+## Chat SDK PRs
+
+| Source | Disposition | Evidence or remaining work |
+| --- | --- | --- |
+| [#918](https://github.com/vercel/chat/pull/918) | pending | Current-message typing context is implemented end to end through Chat/Thread and channel event/auth flows; native Twilio Messaging v3 Indicators calls still pending. |
+| [#921](https://github.com/vercel/chat/pull/921) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#923](https://github.com/vercel/chat/pull/923) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#949](https://github.com/vercel/chat/pull/949) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#957](https://github.com/vercel/chat/pull/957) | implemented | Native Slack formatting preserves literal emphasis and code; contact links escape Markdown labels and destinations. Source `b37a550e35010c637c3ec5c845333ea612ccef92`. |
+| [#959](https://github.com/vercel/chat/pull/959) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#960](https://github.com/vercel/chat/pull/960) | implemented | Native Slack formatting renders broadcast and labeled/unlabeled user-group mentions. Source `44423bdc9ca71f5447154c3494497baa5f939502`. |
+| [#964](https://github.com/vercel/chat/pull/964) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#965](https://github.com/vercel/chat/pull/965) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#967](https://github.com/vercel/chat/pull/967) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#970](https://github.com/vercel/chat/pull/970) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#972](https://github.com/vercel/chat/pull/972) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#973](https://github.com/vercel/chat/pull/973) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#974](https://github.com/vercel/chat/pull/974) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#975](https://github.com/vercel/chat/pull/975) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#976](https://github.com/vercel/chat/pull/976) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#977](https://github.com/vercel/chat/pull/977) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#978](https://github.com/vercel/chat/pull/978) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#980](https://github.com/vercel/chat/pull/980) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#981](https://github.com/vercel/chat/pull/981) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#984](https://github.com/vercel/chat/pull/984) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#990](https://github.com/vercel/chat/pull/990) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#992](https://github.com/vercel/chat/pull/992) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#995](https://github.com/vercel/chat/pull/995) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#996](https://github.com/vercel/chat/pull/996) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#997](https://github.com/vercel/chat/pull/997) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#998](https://github.com/vercel/chat/pull/998) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#999](https://github.com/vercel/chat/pull/999) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1000](https://github.com/vercel/chat/pull/1000) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1005](https://github.com/vercel/chat/pull/1005) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1006](https://github.com/vercel/chat/pull/1006) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1008](https://github.com/vercel/chat/pull/1008) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1009](https://github.com/vercel/chat/pull/1009) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1010](https://github.com/vercel/chat/pull/1010) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1011](https://github.com/vercel/chat/pull/1011) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1012](https://github.com/vercel/chat/pull/1012) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1013](https://github.com/vercel/chat/pull/1013) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1017](https://github.com/vercel/chat/pull/1017) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1019](https://github.com/vercel/chat/pull/1019) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1020](https://github.com/vercel/chat/pull/1020) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1022](https://github.com/vercel/chat/pull/1022) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1028](https://github.com/vercel/chat/pull/1028) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1030](https://github.com/vercel/chat/pull/1030) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1031](https://github.com/vercel/chat/pull/1031) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1032](https://github.com/vercel/chat/pull/1032) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1035](https://github.com/vercel/chat/pull/1035) | implemented | `Chat::on_any_new_message`; attachment-only, registration order and higher-priority routing regressions in `upstream_tests.rs`. |
+| [#1037](https://github.com/vercel/chat/pull/1037) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1038](https://github.com/vercel/chat/pull/1038) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1039](https://github.com/vercel/chat/pull/1039) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1040](https://github.com/vercel/chat/pull/1040) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1041](https://github.com/vercel/chat/pull/1041) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1042](https://github.com/vercel/chat/pull/1042) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1043](https://github.com/vercel/chat/pull/1043) | implemented | Optional fixed installation scope rejects signed foreign and malformed installation IDs before dispatch; configuration validates positive safe IDs. Source `0990f08754d1ebc27efc1fc8ccb2dc3ed729619c`. |
+| [#1045](https://github.com/vercel/chat/pull/1045) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1046](https://github.com/vercel/chat/pull/1046) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1047](https://github.com/vercel/chat/pull/1047) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1050](https://github.com/vercel/chat/pull/1050) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1051](https://github.com/vercel/chat/pull/1051) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1052](https://github.com/vercel/chat/pull/1052) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1053](https://github.com/vercel/chat/pull/1053) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1054](https://github.com/vercel/chat/pull/1054) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1056](https://github.com/vercel/chat/pull/1056) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1059](https://github.com/vercel/chat/pull/1059) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1060](https://github.com/vercel/chat/pull/1060) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1061](https://github.com/vercel/chat/pull/1061) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1062](https://github.com/vercel/chat/pull/1062) | adapted | Native Slack channel prefers supported rendered layout bodies over notification fallback regardless of length, retaining its existing richer actions/image extraction. Unknown blocks retain fallback. Source `48bb9052a37eef462cdd86bf2906dfc1bed2ffc5`. |
+| [#1064](https://github.com/vercel/chat/pull/1064) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1066](https://github.com/vercel/chat/pull/1066) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1067](https://github.com/vercel/chat/pull/1067) | pending | Source metadata collected; full behavioral reconciliation remains open. |

@@ -34,5 +34,8 @@ pub use state::*;
 pub use test_adapter::*;
 pub use thread::*;
 
+#[cfg(test)]
+mod upstream_tests;
+
 /// Error type used across the chat adapter surface.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

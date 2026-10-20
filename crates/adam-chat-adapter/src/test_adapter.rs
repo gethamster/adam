@@ -41,6 +41,7 @@ struct TestAdapterState {
     posted: Vec<PostedMessage>,
     edited: Vec<EditedMessage>,
     typing_statuses: Vec<Option<String>>,
+    typing_requests: Vec<(String, crate::adapter::TypingOptions)>,
     marked_read: Vec<(String, String)>,
     posted_count: u64,
 }
@@ -110,6 +111,10 @@ impl TestAdapter {
 
     pub fn typing_statuses(&self) -> Vec<Option<String>> {
         self.state.lock().typing_statuses.clone()
+    }
+
+    pub fn typing_requests(&self) -> Vec<(String, crate::adapter::TypingOptions)> {
+        self.state.lock().typing_requests.clone()
     }
 
     fn test_author() -> Author {
@@ -310,6 +315,19 @@ impl ChatAdapter for TestAdapter {
             return Err(ChatAdapterError::NotImplemented { feature });
         }
         Ok(())
+    }
+
+    async fn start_typing_with_options(
+        &self,
+        thread_id: &str,
+        options: crate::adapter::TypingOptions,
+    ) -> ChatResult<()> {
+        self.state
+            .lock()
+            .typing_requests
+            .push((thread_id.into(), options.clone()));
+        self.start_typing(thread_id, options.status.as_deref())
+            .await
     }
 
     async fn mark_read(&self, thread_id: &str, message_id: &str) -> ChatResult<()> {

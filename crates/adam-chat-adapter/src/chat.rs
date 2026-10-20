@@ -49,7 +49,7 @@ struct ChatHandlers {
     on_new_mention: Vec<MessageHandler>,
     on_subscribed_message: Vec<MessageHandler>,
     on_direct_message: Vec<MessageHandler>,
-    on_new_message: Vec<(Regex, MessageHandler)>,
+    on_new_message: Vec<(Option<Regex>, MessageHandler)>,
     on_action: Vec<ActionHandler>,
 }
 
@@ -158,7 +158,21 @@ impl Chat {
         Fut: Future<Output = Result<(), BoxError>> + Send + 'static,
     {
         self.inner.handlers.lock().on_new_message.push((
-            pattern,
+            Some(pattern),
+            Arc::new(move |thread, message| Box::pin(handler(thread, message))),
+        ));
+    }
+
+    /// Receives every message reaching new-message routing, including attachment-only messages
+    /// with empty text (`vercel/chat#1035`). Runs alongside matching patterns in registration
+    /// order; direct messages, subscriptions and mentions retain their higher priority.
+    pub fn on_any_new_message<F, Fut>(&self, handler: F)
+    where
+        F: Fn(Thread, Message) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), BoxError>> + Send + 'static,
+    {
+        self.inner.handlers.lock().on_new_message.push((
+            None,
             Arc::new(move |thread, message| Box::pin(handler(thread, message))),
         ));
     }
@@ -256,7 +270,9 @@ impl Chat {
                     handlers
                         .on_new_message
                         .iter()
-                        .filter(|(pattern, _)| pattern.is_match(&message.text))
+                        .filter(|(pattern, _)| {
+                            pattern.as_ref().is_none_or(|p| p.is_match(&message.text))
+                        })
                         .map(|(_, handler)| handler(thread.clone(), message.clone()))
                         .collect()
                 }
