@@ -146,6 +146,25 @@
         "adam_commit": "31d4adb57d4c1885c44925ee2eefd958f4548a59",
         "release": null
       }
+    },
+    {
+      "id": "vercel/eve#3924",
+      "source_merge_commit": "e574dd323d6608632769866a46611bcaee33bad6",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "MCP runtime behavior is implemented: full action/channel results remain intact while live and durable model callbacks project only content, including empty-content privacy and registry-loss replay. HTTP JSON/SSE and legacy SSE preserve structured-only fallback before typed decode, with bounded response parsing. The same upstream PR also changes benchmark workflow attempts and resolver scripts; those developer-tooling portions require their separate native disposition before full-PR completion.",
+        "evidence": [
+          "crates/adam-connections/src/mcp_client_live_tests.rs::raw_mcp_action_results_retain_metadata_while_models_receive_only_content",
+          "crates/adam-connections/src/mcp_model_output.rs::tests::explicit_empty_content_never_exposes_client_only_structured_data",
+          "crates/adam-tools/src/tools/connection_search_tests.rs::projection_replay_never_exposes_client_only_data_without_a_registry",
+          "crates/adam-tools/src/tools/connection_search_tests.rs::preserves_raw_mcp_results_and_stamps_the_model_projection_for_replay",
+          "crates/adam-connections/src/mcp_tool_response_tests.rs",
+          "docs/upstream-mcp.md"
+        ],
+        "adam_commit": "c588f3c2120923761591b68b62495d2b94439bf3",
+        "release": null
+      }
     }
   ]
 }
