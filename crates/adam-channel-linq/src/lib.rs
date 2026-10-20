@@ -21,7 +21,7 @@ use adam_chat_adapter_linq::adapter::{
     LinqAdapterConfig, LinqCredentialProvider, create_linq_adapter,
 };
 use adam_chat_adapter_linq::client::LinqCredentials;
-use adam_chat_adapter_linq::verify::{HmacWebhookVerifier, LinqWebhookVerifier};
+use adam_chat_adapter_linq::verify::{LinqWebhookVerifier, StandardWebhookVerifier};
 use adam_protocol::UserContent;
 use async_trait::async_trait;
 use regex::Regex;
@@ -181,7 +181,7 @@ fn normalize_credentials(
     let verifier: Arc<dyn LinqWebhookVerifier> = match webhook_verifier {
         Some(verifier) => verifier,
         None => match signing_secret {
-            Some(signing_secret) => Arc::new(LazyHmacWebhookVerifier { signing_secret }),
+            Some(signing_secret) => Arc::new(LazyStandardWebhookVerifier { signing_secret }),
             None => {
                 // eve's default here is `vercelOidc()`, a trusted-forwarder verifier for
                 // webhooks relayed by Vercel Connect.
@@ -193,18 +193,18 @@ fn normalize_credentials(
     (provider, verifier)
 }
 
-/// [`HmacWebhookVerifier`] over a signing secret resolved per request.
-struct LazyHmacWebhookVerifier {
+/// [`StandardWebhookVerifier`] over a signing secret resolved per request.
+struct LazyStandardWebhookVerifier {
     signing_secret: LinqCredentialValue,
 }
 
 #[async_trait]
-impl LinqWebhookVerifier for LazyHmacWebhookVerifier {
+impl LinqWebhookVerifier for LazyStandardWebhookVerifier {
     async fn verify(
         &self,
         request: &adam_channel::http::ChannelRequest,
     ) -> Result<bool, adam_chat_adapter_linq::BoxError> {
-        HmacWebhookVerifier {
+        StandardWebhookVerifier {
             signing_secret: self.signing_secret.resolve().await,
         }
         .verify(request)

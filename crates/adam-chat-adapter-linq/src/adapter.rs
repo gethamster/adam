@@ -62,15 +62,35 @@ pub fn create_linq_adapter(config: LinqAdapterConfig) -> Arc<LinqAdapter> {
     let base_url = config
         .base_url
         .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+    let verifier = config
+        .webhook_verifier
+        .unwrap_or_else(|| match config.credentials.clone() {
+            Some(credentials) => Arc::new(CredentialWebhookVerifier { credentials }),
+            None => Arc::new(crate::verify::RejectUnconfiguredVerifier),
+        });
     Arc::new(LinqAdapter {
         credentials: config.credentials,
-        verifier: config
-            .webhook_verifier
-            .unwrap_or_else(|| Arc::new(crate::verify::AlwaysTrustVerifier)),
+        verifier,
         client: LinqApiClient::new(base_url),
         chat: Mutex::new(None),
         chat_kinds: Mutex::new(std::collections::HashMap::new()),
     })
+}
+
+struct CredentialWebhookVerifier {
+    credentials: LinqCredentialProvider,
+}
+#[async_trait]
+impl LinqWebhookVerifier for CredentialWebhookVerifier {
+    async fn verify(&self, request: &ChannelRequest) -> Result<bool, crate::BoxError> {
+        let credentials = (self.credentials)().await?;
+        let Some(signing_secret) = credentials.signing_secret else {
+            return Ok(false);
+        };
+        crate::verify::StandardWebhookVerifier { signing_secret }
+            .verify(request)
+            .await
+    }
 }
 
 impl LinqAdapter {
@@ -373,5 +393,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn missing_verification_rejects_before_payload_parsing_or_dispatch() {
+        let adapter = create_linq_adapter(Default::default());
+        let request = ChannelRequest::new(
+            Method::POST,
+            url::Url::parse("http://localhost/linq").unwrap(),
+        )
+        .with_body(b"invalid json".to_vec());
+        assert_eq!(
+            adapter
+                .handle_webhook(request, Default::default())
+                .await
+                .unwrap()
+                .status,
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

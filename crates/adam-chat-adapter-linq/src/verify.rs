@@ -20,9 +20,77 @@ pub trait LinqWebhookVerifier: Send + Sync {
     async fn verify(&self, request: &ChannelRequest) -> Result<bool, BoxError>;
 }
 
-/// Verifies `linq-signature: hex(hmac_sha256(signing_secret, body))` (eve's direct-delivery
-/// path, when `credentials.signingSecret` is configured and no `webhookVerifier` override or
-/// trusted forwarder is in play).
+/// The Standard Webhooks scheme used by the frozen Linq adapter and SDK. The delivery ID,
+/// timestamp and exact bytes all participate in the signature; clock skew is bounded to 5 min.
+pub struct StandardWebhookVerifier {
+    pub signing_secret: String,
+}
+impl StandardWebhookVerifier {
+    pub fn verify_at(&self, request: &ChannelRequest, now: i64) -> bool {
+        use base64::{
+            Engine,
+            engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+        };
+        let secret = self
+            .signing_secret
+            .strip_prefix("whsec_")
+            .unwrap_or(&self.signing_secret);
+        let key = STANDARD
+            .decode(secret)
+            .or_else(|_| STANDARD_NO_PAD.decode(secret))
+            .or_else(|_| URL_SAFE.decode(secret))
+            .or_else(|_| URL_SAFE_NO_PAD.decode(secret));
+        let Ok(key) = key else { return false };
+        if key.len() < 16 {
+            return false;
+        }
+        let Some(id) = request.header("webhook-id").filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        let Some(timestamp) = request.header("webhook-timestamp") else {
+            return false;
+        };
+        let Ok(epoch) = timestamp.parse::<i64>() else {
+            return false;
+        };
+        if now.abs_diff(epoch) > 300 {
+            return false;
+        }
+        let Some(signatures) = request.header("webhook-signature") else {
+            return false;
+        };
+        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&key) else {
+            return false;
+        };
+        mac.update(id.as_bytes());
+        mac.update(b".");
+        mac.update(timestamp.as_bytes());
+        mac.update(b".");
+        mac.update(&request.body);
+        signatures
+            .split_whitespace()
+            .filter_map(|signature| signature.strip_prefix("v1,"))
+            .filter_map(|signature| STANDARD.decode(signature).ok())
+            .any(|signature| mac.clone().verify_slice(&signature).is_ok())
+    }
+}
+#[async_trait]
+impl LinqWebhookVerifier for StandardWebhookVerifier {
+    async fn verify(&self, request: &ChannelRequest) -> Result<bool, BoxError> {
+        Ok(self.verify_at(request, chrono::Utc::now().timestamp()))
+    }
+}
+
+pub(crate) struct RejectUnconfiguredVerifier;
+#[async_trait]
+impl LinqWebhookVerifier for RejectUnconfiguredVerifier {
+    async fn verify(&self, _: &ChannelRequest) -> Result<bool, BoxError> {
+        Ok(false)
+    }
+}
+
+/// Legacy body-only verifier from the original native port. Kept for callers that explicitly
+/// use that forwarding contract. Direct Linq deliveries use [`StandardWebhookVerifier`].
 pub struct HmacWebhookVerifier {
     pub signing_secret: String,
 }
@@ -70,6 +138,35 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 mod tests {
     use super::*;
     use bytes::Bytes;
+
+    #[test]
+    fn standard_webhooks_bind_delivery_timestamp_and_raw_body() {
+        use base64::Engine;
+        let key = [7u8; 32];
+        let secret = format!(
+            "whsec_{}",
+            base64::engine::general_purpose::STANDARD.encode(key)
+        );
+        let mut mac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
+        mac.update(b"event.1000.{}");
+        let signature =
+            base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+        let request = ChannelRequest::new(
+            http::Method::POST,
+            url::Url::parse("http://localhost/linq").unwrap(),
+        )
+        .with_header("webhook-id", "event")
+        .with_header("webhook-timestamp", "1000")
+        .with_header("webhook-signature", &format!("v1,{signature}"))
+        .with_body(b"{}".to_vec());
+        let verifier = StandardWebhookVerifier {
+            signing_secret: secret,
+        };
+        assert!(verifier.verify_at(&request, 1000));
+        assert!(!verifier.verify_at(&request, 1301));
+        assert!(!verifier.verify_at(&request, 699));
+        assert!(!verifier.verify_at(&request.with_body(b"{\"changed\":true}".to_vec()), 1000));
+    }
 
     fn signed_request(secret: &str, body: &[u8]) -> ChannelRequest {
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();

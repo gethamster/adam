@@ -21,7 +21,7 @@ use adam_chat_adapter::{ChatAdapter, memory_state::MemoryState};
 /// The lazy project-credential provider [`PhotonIMessageChannelConfig::credentials`] takes.
 pub use adam_chat_adapter_imessage::adapter::IMessageCredentialProvider;
 use adam_chat_adapter_imessage::adapter::{IMessageAdapterConfig, create_imessage_adapter};
-use adam_chat_adapter_imessage::verify::{HmacWebhookVerifier, IMessageWebhookVerifier};
+use adam_chat_adapter_imessage::verify::{IMessageWebhookVerifier, SpectrumWebhookVerifier};
 use adam_protocol::UserContent;
 use async_trait::async_trait;
 use regex::Regex;
@@ -124,20 +124,22 @@ impl From<String> for PhotonWebhookSecret {
     }
 }
 
-/// [`HmacWebhookVerifier`] over a webhook secret resolved per request. A secret that fails to
+/// [`SpectrumWebhookVerifier`] over a webhook secret resolved per request. A secret that fails to
 /// resolve rejects the request.
-struct LazyHmacWebhookVerifier {
+struct LazySpectrumWebhookVerifier {
     webhook_secret: PhotonWebhookSecret,
 }
 
 #[async_trait]
-impl IMessageWebhookVerifier for LazyHmacWebhookVerifier {
+impl IMessageWebhookVerifier for LazySpectrumWebhookVerifier {
     async fn verify(&self, request: &ChannelRequest) -> Result<bool, crate::BoxError> {
         let webhook_secret = match &self.webhook_secret {
             PhotonWebhookSecret::Static(secret) => secret.clone(),
             PhotonWebhookSecret::Resolver(resolve) => resolve().await?,
         };
-        HmacWebhookVerifier { webhook_secret }.verify(request).await
+        SpectrumWebhookVerifier { webhook_secret }
+            .verify(request)
+            .await
     }
 }
 
@@ -234,7 +236,7 @@ fn resolve_verifier(
         return verifier;
     }
     if let Some(webhook_secret) = webhook_secret {
-        return Arc::new(LazyHmacWebhookVerifier { webhook_secret });
+        return Arc::new(LazySpectrumWebhookVerifier { webhook_secret });
     }
     // eve's default here is `vercelOidc()`, a trusted-forwarder verifier for webhooks relayed by
     // Vercel Connect. See `adam-channel-linq`'s matching `VercelOidcWebhookVerifier`.
@@ -499,20 +501,31 @@ mod tests {
     #[tokio::test]
     async fn resolves_a_lazy_webhook_secret_on_every_request() {
         use hmac::Mac;
+        #[allow(clippy::disallowed_methods)]
         fn signed(secret: &str) -> ChannelRequest {
             let body = b"{}".to_vec();
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                .to_string();
             let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+            mac.update(b"v0:");
+            mac.update(timestamp.as_bytes());
+            mac.update(b":");
             mac.update(&body);
             ChannelRequest::new(
                 http::Method::POST,
                 url::Url::parse("https://example.com/eve/v1/photon").unwrap(),
             )
+            .with_header("x-spectrum-timestamp", &timestamp)
             .with_header(
                 adam_chat_adapter_imessage::verify::IMESSAGE_SIGNATURE_HEADER,
-                &hex::encode(mac.finalize().into_bytes()),
+                &format!("v0={}", hex::encode(mac.finalize().into_bytes())),
             )
             .with_body(body)
         }
+
         let current = Arc::new(std::sync::Mutex::new(Some("first".to_string())));
         let source = current.clone();
         let verifier = resolve_verifier(

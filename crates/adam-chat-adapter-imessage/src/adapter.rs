@@ -60,7 +60,7 @@ pub fn create_imessage_adapter(config: IMessageAdapterConfig) -> Arc<IMessageAda
         credentials: config.credentials,
         verifier: config
             .webhook_verifier
-            .unwrap_or_else(|| Arc::new(crate::verify::AlwaysTrustVerifier)),
+            .unwrap_or_else(|| Arc::new(crate::verify::RejectUnconfiguredVerifier)),
         client: IMessageApiClient::new(base_url),
         chat: Mutex::new(None),
     })
@@ -370,5 +370,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn missing_verification_rejects_before_payload_parsing_or_dispatch() {
+        let adapter = create_imessage_adapter(IMessageAdapterConfig {
+            credentials: Arc::new(|| {
+                Box::pin(async { panic!("no outbound credential lookup permitted") })
+            }),
+            webhook_verifier: None,
+            base_url: None,
+            user_name: None,
+        });
+        let request = ChannelRequest::new(
+            Method::POST,
+            url::Url::parse("http://localhost/photon").unwrap(),
+        )
+        .with_body(b"invalid json".to_vec());
+        assert_eq!(
+            adapter
+                .handle_webhook(request, Default::default())
+                .await
+                .unwrap()
+                .status,
+            StatusCode::UNAUTHORIZED
+        );
     }
 }
