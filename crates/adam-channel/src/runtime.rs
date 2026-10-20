@@ -29,6 +29,8 @@ pub struct RunInputMessage {
     pub message: Option<UserContent>,
     pub context: Option<Vec<String>>,
     pub output_schema: Option<JsonObject>,
+    /// Adapter-owned patch delivered through the first turn hook.
+    pub state: Option<JsonObject>,
     /// Client-supplied context strings (`__eveClientContext`).
     pub client_context: Option<Vec<String>>,
 }

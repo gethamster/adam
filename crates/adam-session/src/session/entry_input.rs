@@ -18,6 +18,8 @@ pub struct WorkflowEntryMessage {
     pub context: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<JsonObject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<JsonObject>,
     #[serde(
         rename = "__eveClientContext",
         default,
@@ -103,6 +105,23 @@ mod tests {
                 .unwrap()
                 .session_timeout_ms,
             default_session_timeout_ms()
+        );
+    }
+}
+
+#[cfg(test)]
+mod initial_state_tests {
+    use super::*;
+    #[test]
+    fn legacy_entry_messages_default_to_no_initial_state_patch() {
+        let legacy: WorkflowEntryMessage =
+            serde_json::from_value(serde_json::json!({"message":"hello"})).unwrap();
+        assert!(legacy.state.is_none());
+        assert!(serde_json::to_value(legacy).unwrap().get("state").is_none());
+        let current: WorkflowEntryMessage = serde_json::from_value(serde_json::json!({"message":"hello","state":{"usersByPrincipal":{"employee:alice":"U1"}}})).unwrap();
+        assert_eq!(
+            serde_json::to_value(current).unwrap()["state"]["usersByPrincipal"]["employee:alice"],
+            "U1"
         );
     }
 }

@@ -240,6 +240,7 @@ impl ScheduleDispatcher {
                     context: None,
                     output_schema: None,
                     client_context: None,
+                    state: None,
                 },
                 RunMode::Task,
             ))

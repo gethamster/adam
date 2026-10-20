@@ -238,6 +238,7 @@ fn create_initial_delivery(
         message: Some(message),
         context: input.input.context.clone(),
         output_schema: input.input.output_schema.clone(),
+        state: input.input.state.clone(),
         ..Default::default()
     };
     adam_protocol::attach_client_context(&mut payload.extra, input.input.client_context.as_deref());

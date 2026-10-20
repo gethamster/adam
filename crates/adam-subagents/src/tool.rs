@@ -180,6 +180,7 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
             context: None,
             output_schema: requested_output_schema.or_else(|| source.output_schema().cloned()),
             client_context: None,
+            state: None,
         },
         mode: RunMode::Conversation,
         conversation_id: input.parent.conversation_id.clone(),

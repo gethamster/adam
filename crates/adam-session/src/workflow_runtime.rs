@@ -292,6 +292,7 @@ impl SessionRuntime {
                 context: input.input.context.clone(),
                 output_schema: input.input.output_schema.clone(),
                 client_context: input.input.client_context.clone(),
+                state: input.input.state.clone(),
             },
             limits: input.limits,
             owner_deployment_id: self.engine.deployment_id().to_string(),

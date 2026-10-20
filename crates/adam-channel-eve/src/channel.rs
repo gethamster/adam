@@ -475,6 +475,7 @@ async fn create_session_route(
             context: message_result.context.clone(),
             output_schema: body.output_schema.clone(),
             client_context: body.context.clone(),
+            state: None,
         },
         mode: body.mode.unwrap_or(RunMode::Conversation),
         conversation_id: match &body.callback {

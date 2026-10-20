@@ -226,6 +226,7 @@ impl ChannelAddress {
                 message: Some(message.unwrap_or_else(|| UserContent::text(""))),
                 output_schema: payload.output_schema.clone(),
                 client_context: None,
+                state: options.state.clone(),
             },
             options.mode.unwrap_or(RunMode::Conversation),
         );
@@ -495,6 +496,36 @@ mod tests {
         async fn get_stream_tail_index(&self, _session_id: &str) -> Result<i64, BoxError> {
             unreachable!("not exercised by this test")
         }
+    }
+
+    #[tokio::test]
+    async fn deliver_preserves_the_first_delivery_state_patch() {
+        let recorder = Arc::new(NewSessionRuntime::default());
+        let input = ChannelAddressInput {
+            task_delivery_policy: None,
+            adapter: ChannelAdapter::bare("teams"),
+            channel_name: "teams".into(),
+            metadata: None,
+            runtime: recorder.clone(),
+            turn_policy: None,
+        };
+        let address = create_channel_address(&input, "new-state").unwrap();
+        address
+            .send(
+                "first",
+                ChannelAddressDeliveryOptions {
+                    state: Some(state_patch()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let created = recorder.created.lock().unwrap();
+        assert_eq!(
+            created[0].input.state,
+            Some(state_patch()),
+            "first-turn payload must retain the adapter patch for its deliver hook"
+        );
     }
 
     /// `deliver`'s new-session branch must project the channel's instrumentation metadata onto

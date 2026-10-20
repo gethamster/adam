@@ -905,6 +905,59 @@ async fn a_session_answers_on_its_channel_address() {
 }
 
 #[tokio::test]
+async fn the_first_turn_delivers_and_retains_its_adapter_state_patch() {
+    install_bundle().await;
+    let harness = harness(MockModel::respond(|_| "ok".to_string()));
+    let before = approvals_deliver_states().len();
+    let patch: JsonObject = serde_json::from_value(
+        json!({"pendingApprovalCards":{"initial":{"activityId":"first-card"}}}),
+    )
+    .unwrap();
+    let handle = harness
+        .runtime
+        .create_session(RunInput::new(
+            ChannelAdapter::bare(APPROVALS_ADAPTER_KIND),
+            None,
+            RunInputMessage {
+                message: Some(UserContent::text("first")),
+                state: Some(patch.clone()),
+                ..Default::default()
+            },
+            RunMode::Conversation,
+        ))
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let states = approvals_deliver_states();
+    assert_eq!(
+        states.len(),
+        before + 1,
+        "the initial delivery must reach the channel's state-aware hook"
+    );
+    harness
+        .runtime
+        .dispatch_session(
+            &handle.session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("next")),
+                    state: Some(JsonObject::new()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let states = approvals_deliver_states();
+    assert_eq!(
+        states[before + 1]["pendingApprovalCards"]["initial"],
+        patch["pendingApprovalCards"]["initial"]
+    );
+}
+
+#[tokio::test]
 async fn an_existing_session_accepts_a_delivery_carrying_a_state_patch() {
     // `ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching an already-running
     // session rides the inbox `deliver` payload's `state` field end to end through the real
