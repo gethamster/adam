@@ -90,3 +90,59 @@ messages, then inspects the replay request. `GeneratedPart::ToolCall` gains an
 optional serde-default field; old absent fields retain their existing encoding.
 These local fixtures do not qualify a live Tuara/Argon consumer or database
 recovery journey.
+
+## Native Google/Vertex GenerateContent foundation
+
+`GoogleModel` adds a native GenerateContent request/stream implementation and
+resolver route. Developer API authentication uses `x-goog-api-key`, with
+`GOOGLE_GENERATIVE_AI_API_KEY` or the `GOOGLE_API_KEY` alias. Vertex requires an
+explicit endpoint containing the caller's project/location/publisher and a
+bearer credential (`GOOGLE_VERTEX_ACCESS_TOKEN`, or `api_key_env`). Renewable
+`ModelAuth::Source` credentials are resolved for each HTTP request. No project,
+credential, or Google Cloud authentication flow is inferred. Explicit gateway
+credentials and local-gateway ownership retain their existing precedence;
+Google instances explicitly choosing Chat Completions retain that adapter.
+
+The following are **bounded partial receipts**, not whole-PR dispositions:
+
+| Reviewed source | Native evidence | Remaining behavior |
+|---|---|---|
+| #21267 `ffb0e762cf51acf15972eda8960b57307757c6c6`; #21279 `bc49f786f0547e97753138e0a55233886120d78c` | `google_messages.rs` and `vertex_preserves_literal_gcs_files_and_omits_function_ids` retain literal GCS strings and modern Vertex function-result file allowlists. | Backport reconciliation; remote result downloading and unsupported media shapes. |
+| #21402 `2db56211b0906aa6c86baa784357dac797ef5ba8`; #21459 `8beac3e3adc24c02fbebf4a6ee89bc3008f9b769`; #22209 `32ff7ad300654f82d44e5519e9d42fe95b55a38f` | Native code input/result schemas accept object or serialized input, strip unknown fields, and replay provider parts. Recursive `$ref` result values are stringified; errors/denials use the error slot. Message tests inspect actual wire parts. | Full hosted-tool naming/replay and media surfaces. |
+| #21989 `59116e6952784647bcf50f493319b52fc9463417` | Forced tools plus JSON output use a collision-free synthetic JSON response tool. Ordinary JSON output sanitizes schema-position `const`, including nested definitions/tuple schemas, while preserving instance data. `structuredOutputs:false` omits the schema. | Full hosted-tool/strict-tool combinations and all model families. |
+| #22045 `268225c9657606a1f625b29617f4d55557ae0239`; #22394 `2060ab96f9d39490b19115146be42358c0e0a6bf` | Regional/forward Gemini classification, exclusive explicit budget/level precedence, modern minimum levels, legacy max budgets and Gemini 2.5 penalty omission. Integer version components avoid treating `3.10` as `3.1`. | Complete option warning parity and unsupported-family coverage. |
+| #22175 `8c0e6990b1a31a1215a8224a527195468e3d9448`; #23261 `bdbeba367da761c7150ca44cf2fae9e5554e68d7`; #23271 `d86a7b05fcdbdb5e6dfd02c9695fe64007330342`; #23513 `d08bb664284fefe1201076626781dfe4e416a9b9` | Automatic continuation requires `CONTINUATION` plus a token. Requests retain the original prompt/output budget; MAX_TOKENS exposes a resume token without expanding the budget. Scalar and modality usage totals are checked; per-hop cache receipts are validated. Grounding snapshots preserve null positions, repeated queries, and zero/empty custom metadata. Failure/repeated-token tests retain accounting and stop additional requests. | Dedicated nonstream GenerateContent semantics, full source events, generated media, rich/signed server-tool-result metadata, and live long-decode qualification. |
+| #23459 `ae426997b00a947b1bfc551390cfd66ea132d142` | Stream errors preserve preceding parts, emit an error, prevent a later STOP from changing the terminal error, and do not certify usage. Cancellation fences queued parts, including a queued Finish. | Native typed midstream error code/retry semantics; the current shared error vocabulary retains message/status only. |
+
+Request and stream code were also compared directly with the frozen
+`packages/google/src/{convert-to-google-messages,google-language-model,google-model-capabilities,google-prepare-tools,convert-google-usage,sanitize-response-json-schema}.ts`
+sources. No upstream JavaScript is vendored. The native `generate()` retains
+Adam's stream-collection architecture: it therefore uses streaming grounding
+selection and propagates error events as errors, including a failed continuation.
+This differs from the upstream dedicated nonstream path and remains unfinished.
+
+`upstream_google_messages.rs` and `upstream_google_stream.rs` exercise local
+request bodies and HTTP SSE journeys. The foundation's first six message cases
+failed against an unsupported stub; implementation made them pass. Subsequent
+RED cases exposed dropped collected tool metadata, incorrect legacy media,
+serialized code replay, response-schema conversion, decimal version comparison,
+queued-Finish cancellation, modality totals, sticky errors, and failed-hop
+snapshot accounting. Resolver tests first failed for Google/Vertex and now pass.
+The adapter does **not** advertise strict token-budget capability: exact input
+counting and a qualified all-output ceiling remain required before System can
+admit it through a strict provider budget boundary.
+
+The following remain implementation/qualification work: generated media and
+image/audio/video APIs; embeddings/dimension alignment; Interactions; Live/realtime
+transcription/thinking; Gemma-specific conversation conversion; complete hosted
+provider tools and download policy; Vertex partial function-argument accumulation;
+Vertex ADC/environment endpoint discovery, label/header extensions and Anthropic
+adapter variants; source/document vocabulary; signed provider-tool results;
+structured error retry metadata; strict budgets; and live consumer qualification.
+Generated media, partial Vertex argument mode, and signed or standalone server-tool-result
+frames fail explicitly instead of silently losing their unsupported data.
+
+All 125 frozen ledger PRs touching `packages/google/` or
+`packages/google-vertex/` still require a whole-item disposition, including the
+partially reviewed receipts above and all backports. This foundation does not
+advance any item to verified release or mark absent surfaces inapplicable.
