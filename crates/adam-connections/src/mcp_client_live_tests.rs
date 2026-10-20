@@ -1803,3 +1803,6 @@ async fn native_tool_response_adapter_preserves_modern_request_metadata_and_head
     );
     assert!(call.body["params"]["_meta"].is_object());
 }
+
+#[path = "mcp_auth_challenge_tests.rs"]
+mod auth_challenge_tests;

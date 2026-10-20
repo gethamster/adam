@@ -97,9 +97,10 @@ cached tools. Complete client operations serialize this boundary, including
 close. An independently reviewed regression first reproduced Alice's bearer
 being used by Bob, then verified both sequential and concurrent distinct users
 and authored header values. Within one context, expired credentials refresh
-without a second initialization. These are partial ports of Eve #4415/#4922
-and AI SDK #21862; forwarded principals, tool-result authorization metadata,
-and full issuer-bound refresh qualification still require separate evidence.
+without a second initialization. These establish request-time credential evidence for Eve #4415/#4922 and AI SDK
+#21862. Forwarded principal headers remain separate from credential freshness.
+Tool-result authorization metadata and persisted issuer binding have their
+additional qualification below.
 
 Validation: `cargo test -p adam-connections -p adam-oauth --lib` (362 connection
 and 117 OAuth tests), plus `cargo clippy -p adam-connections -p adam-oauth
@@ -222,3 +223,33 @@ only loopback. These tests qualify Adam's native client separately from the
 external-client qualification of Adam's server above. They do not qualify a
 named installed agent host, optional extensions, production OAuth, or the
 external-client through Adam to Horde journey.
+
+
+## Tool-result authorization challenges
+
+The native MCP client recognizes Eve #4415's error-result convention: only
+`isError: true` with a nonempty string or list at `_meta["mcp/www_authenticate"]`
+asks for sign-in. Successful results, ordinary tool errors, and empty challenges
+remain ordinary results. Public discovery and tools work without a stored grant;
+other credential-provider failures propagate before an anonymous request.
+
+A challenged tool call returns authorization required and closes its session and
+tool cache. It does not automatically repeat an application effect. Anonymous
+challenges invalidate no token. Signed-in challenges invalidate only the bearer
+recorded for that actual tools/call attempt; a preceding authenticated 401 retry
+records the refreshed bearer instead. Background GET/control requests cannot
+replace that identity. Legacy SSE uses its captured original bearer.
+
+Completing an authorization callback also closes a previously anonymous cached
+client before further listing. This reloads a private tool catalog even when the
+step context itself is unchanged. A real TCP regression first reproduced the
+stale anonymous catalog, then passed with fresh authenticated discovery after the
+callback. Additional regressions first reproduced unclassified metadata errors,
+then covered public execution, protected refusal, caller retry after sign-in,
+exact-token invalidation on both transports, and the 401-to-metadata boundary.
+
+The isolated suites pass 388 connection and 46 tool tests; all-target connection
+clippy denies warnings. These qualify the transport and registry portions. The
+cache-stable framework search/execute API and full parked-turn scenario depend
+on Eve #4023's remaining framework/runtime integration and are tracked separately.
+No production OAuth or Horde journey is implied.

@@ -197,7 +197,18 @@ impl ConnectionRegistryAccess for RegistryAccess {
             let Some(scoped) = self.scoped(&connection_name).await? else {
                 return Ok(false);
             };
-            complete_scoped_authorization(&scoped).await
+            let completed = complete_scoped_authorization(&scoped).await?;
+            if completed {
+                // Anonymous discovery can cache a smaller tool catalog. A completed grant
+                // must reconnect and reload even when the step context itself is unchanged.
+                let client = self
+                    .registry
+                    .get_client(&connection_name)
+                    .await
+                    .map_err(ConnectionAuthError::Other)?;
+                client.close().await;
+            }
+            Ok(completed)
         })
     }
 }

@@ -50,6 +50,7 @@ pub(crate) struct CredentialHttpClient {
     inner: reqwest_mcp::Client,
     connection: ResolvedConnection,
     context: Option<SharedContext>,
+    tool_bearer: Arc<parking_lot::Mutex<Option<String>>>,
 }
 
 impl CredentialHttpClient {
@@ -61,7 +62,16 @@ impl CredentialHttpClient {
                 .expect("MCP HTTP client configuration is valid"),
             connection,
             context: current_context(),
+            tool_bearer: Arc::default(),
         }
+    }
+
+    pub(crate) fn with_tool_bearer(
+        mut self,
+        bearer: Arc<parking_lot::Mutex<Option<String>>>,
+    ) -> Self {
+        self.tool_bearer = bearer;
+        self
     }
 
     async fn headers(
@@ -181,6 +191,9 @@ impl StreamableHttpClient for CredentialHttpClient {
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         self.send(headers, |auth, headers| async {
             if crate::mcp_tool_response::is_tool_call(&message) {
+                // This closure runs for each actual attempt, including an authenticated 401
+                // retry. GET/control requests cannot overwrite a tool's rejection identity.
+                *self.tool_bearer.lock() = auth.clone();
                 crate::mcp_tool_response::post_tool_message(
                     &self.inner,
                     uri.clone(),
@@ -210,6 +223,9 @@ impl StreamableHttpClient for CredentialHttpClient {
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         self.send(headers, |auth, headers| async {
             if crate::mcp_tool_response::is_tool_call(&message) {
+                // This closure runs for each actual attempt, including an authenticated 401
+                // retry. GET/control requests cannot overwrite a tool's rejection identity.
+                *self.tool_bearer.lock() = auth.clone();
                 crate::mcp_tool_response::post_tool_message(
                     &self.inner,
                     uri.clone(),

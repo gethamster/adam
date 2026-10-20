@@ -63,6 +63,7 @@ pub struct McpConnectionClient {
     client: reqwest::Client,
     session: tokio::sync::Mutex<Option<McpSession>>,
     tools: tokio::sync::Mutex<Option<McpToolCache>>,
+    tool_bearer: Arc<parking_lot::Mutex<Option<String>>>,
 }
 
 impl McpConnectionClient {
@@ -76,6 +77,7 @@ impl McpConnectionClient {
                 .expect("MCP HTTP client configuration is valid"),
             session: tokio::sync::Mutex::new(None),
             tools: tokio::sync::Mutex::new(None),
+            tool_bearer: Arc::default(),
         }
     }
 
@@ -170,7 +172,8 @@ impl McpConnectionClient {
             }
         };
         let transport = StreamableHttpClientTransport::with_client(
-            CredentialHttpClient::new(self.connection.clone()),
+            CredentialHttpClient::new(self.connection.clone())
+                .with_tool_bearer(self.tool_bearer.clone()),
             config.clone(),
         );
         match ().serve_with_lifecycle(transport, lifecycle).await {
@@ -181,7 +184,8 @@ impl McpConnectionClient {
                 // Discovery has no application side effects. Reopening HTTP for the legacy
                 // handshake is safe; protocol fallback never repeats a tool call (the HTTP client separately handles an authenticated 401 once).
                 let transport = StreamableHttpClientTransport::with_client(
-                    CredentialHttpClient::new(self.connection.clone()),
+                    CredentialHttpClient::new(self.connection.clone())
+                        .with_tool_bearer(self.tool_bearer.clone()),
                     config,
                 );
                 ().serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
@@ -279,6 +283,7 @@ impl McpConnectionClient {
                 .await
                 .map_err(ConnectionToolError::Other)?;
 
+        *self.tool_bearer.lock() = None;
         let call = {
             let guard = self.session.lock().await;
             let Some(session) = guard.as_ref() else {
@@ -292,9 +297,43 @@ impl McpConnectionClient {
                 .await
         };
         match call {
-            Ok(result) => Ok(project_call_tool_result(result)),
+            Ok(result) => {
+                let result = project_call_tool_result(result);
+                if is_mcp_auth_challenge_result(&result) {
+                    return Err(self.require_tool_authorization(tool_name).await);
+                }
+                Ok(result)
+            }
             Err(error) => Err(self.classify(Box::new(error)).await),
         }
+    }
+
+    async fn require_tool_authorization(&self, tool_name: &str) -> ConnectionToolError {
+        let rejected = self.tool_bearer.lock().take();
+        let rejected = match rejected {
+            Some(token) => Some(token),
+            None => {
+                let session = self.session.lock().await;
+                session.as_ref().and_then(|session| match session {
+                    McpSession::Http(_, _, legacy_bearer) => legacy_bearer.clone(),
+                })
+            }
+        };
+        if let Some(token) = rejected {
+            CredentialHttpClient::new(self.connection.clone())
+                .invalidate(&token)
+                .await;
+        }
+        self.close_session().await;
+        ConnectionToolError::Authorization(connection_authorization_required(
+            &self.connection.connection_name,
+            ConnectionAuthorizationRequiredErrorOptions {
+                message: Some(format!(
+                    "Connection \"{}\" requires authorization (the server asked for sign-in to call \"{tool_name}\").",
+                    self.connection.connection_name
+                )),
+            },
+        ))
     }
 
     /// Classifies a transport failure. A non-auth error is returned unchanged. Only a server
@@ -344,6 +383,7 @@ impl McpConnectionClient {
     }
 
     async fn close_session(&self) {
+        *self.tool_bearer.lock() = None;
         let session = self.session.lock().await.take();
         if let Some(McpSession::Http(service, _, _)) = session {
             let _ = service.cancel().await;
@@ -380,6 +420,23 @@ impl ConnectionClient for McpConnectionClient {
             let _operation = self.operation.lock().await;
             self.close_session().await
         })
+    }
+}
+
+/// Tool-result metadata convention for servers that permit public discovery and tools.
+pub const MCP_WWW_AUTHENTICATE_META_KEY: &str = "mcp/www_authenticate";
+
+pub fn is_mcp_auth_challenge_result(result: &JsonValue) -> bool {
+    if result.get("isError").and_then(JsonValue::as_bool) != Some(true) {
+        return false;
+    }
+    match result
+        .get("_meta")
+        .and_then(|meta| meta.get(MCP_WWW_AUTHENTICATE_META_KEY))
+    {
+        Some(JsonValue::String(challenge)) => !challenge.is_empty(),
+        Some(JsonValue::Array(challenges)) => !challenges.is_empty(),
+        _ => false,
     }
 }
 
