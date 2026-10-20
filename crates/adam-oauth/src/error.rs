@@ -7,6 +7,10 @@ use adam_definitions::connection::ConnectionAuthError;
 pub enum OAuthError {
     #[error("OAuth discovery failed: {0}")]
     Discovery(String),
+    #[error(
+        "OAuth authorization server does not match the pinned issuer (expected {expected}, received {actual})"
+    )]
+    AuthorizationServerMismatch { expected: String, actual: String },
     #[error("Dynamic client registration failed: {0}")]
     Registration(String),
     #[error("OAuth token exchange failed: {0}")]
@@ -35,6 +39,7 @@ impl OAuthError {
     pub fn reason(&self) -> &'static str {
         match self {
             OAuthError::Discovery(_) => "discovery_failed",
+            OAuthError::AuthorizationServerMismatch { .. } => "authorization_server_mismatch",
             OAuthError::Registration(_) => "registration_failed",
             OAuthError::Token(_) => "invalid_grant",
             OAuthError::UnknownState(_) => "unknown_state",
@@ -49,7 +54,12 @@ impl OAuthError {
 
     /// Whether re-running the grant could succeed.
     pub fn retryable(&self) -> bool {
-        !matches!(self, OAuthError::AccessDenied | OAuthError::Provider { .. })
+        !matches!(
+            self,
+            OAuthError::AccessDenied
+                | OAuthError::Provider { .. }
+                | OAuthError::AuthorizationServerMismatch { .. }
+        )
     }
 
     /// Projects the failure onto the connection authorization lifecycle.

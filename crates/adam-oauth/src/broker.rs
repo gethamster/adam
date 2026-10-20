@@ -164,7 +164,10 @@ impl OAuthBroker {
             config,
             vault,
             pending,
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("OAuth HTTP client configuration is valid"),
             clock: system_clock(),
             refresh: SingleFlight::new(),
             endpoints: tokio::sync::Mutex::new(endpoints),
@@ -250,6 +253,13 @@ impl OAuthBroker {
         &self,
         endpoints: &ProviderEndpoints,
     ) -> Result<RegisteredClient, OAuthError> {
+        let expected = self.resolve_endpoints().await?;
+        if endpoints.issuer != expected.issuer {
+            return Err(OAuthError::AuthorizationServerMismatch {
+                expected: expected.issuer,
+                actual: endpoints.issuer.clone(),
+            });
+        }
         if let Some(client_id) = self.config.client_id.clone() {
             return Ok(RegisteredClient {
                 client_id,
@@ -387,28 +397,46 @@ impl OAuthBroker {
         resume: Option<&JsonValue>,
         callback_params: &std::collections::BTreeMap<String, String>,
     ) -> Result<StoredToken, OAuthError> {
-        if let Some(error) = callback_params.get("error") {
-            if let Some(state) = callback_params.get("state") {
-                let _ = self.pending.remove(state).await;
-            }
-            return Err(OAuthError::Provider {
-                error: error.clone(),
-                description: callback_params.get("error_description").cloned(),
-            });
-        }
-
         let state = resume
             .and_then(|resume| serde_json::from_value::<BrokerResume>(resume.clone()).ok())
             .map(|resume| resume.state)
             .or_else(|| callback_params.get("state").cloned())
             .ok_or_else(|| OAuthError::UnknownState(String::new()))?;
+        if callback_params
+            .get("state")
+            .is_some_and(|callback| callback != &state)
+        {
+            return Err(OAuthError::AccessDenied);
+        }
+        if let Some(error) = callback_params.get("error") {
+            self.pending
+                .take_for(
+                    &state,
+                    self.now_ms(),
+                    &self.config.scope,
+                    &Self::principal_key(principal),
+                )
+                .await?;
+            return Err(OAuthError::Provider {
+                error: error.clone(),
+                description: callback_params.get("error_description").cloned(),
+            });
+        }
         let Some(code) = callback_params.get("code") else {
             return Err(OAuthError::Token(
                 "the authorization callback carried no code".into(),
             ));
         };
 
-        let pending = self.pending.take(&state, self.now_ms()).await?;
+        let pending = self
+            .pending
+            .take_for(
+                &state,
+                self.now_ms(),
+                &self.config.scope,
+                &Self::principal_key(principal),
+            )
+            .await?;
         let endpoints = ProviderEndpoints {
             issuer: String::new(),
             authorization_endpoint: pending.authorization_endpoint.clone(),

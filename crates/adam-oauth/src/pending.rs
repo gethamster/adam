@@ -103,10 +103,50 @@ impl PendingStore {
 
     /// Reads and removes a pending request, rejecting one that has expired.
     pub async fn take(&self, state: &str, now_ms: u64) -> Result<PendingAuthorization, OAuthError> {
-        let Some(pending) = self.get(state).await? else {
-            return Err(OAuthError::UnknownState(state.to_string()));
-        };
-        self.remove(state).await?;
+        let row = sqlx::query_as::<_, PendingRow>(
+            "DELETE FROM oauth_pending WHERE state = ? RETURNING state, scope, principal_key,
+             hook_url, attempt_id, instance_id, code_verifier, redirect_uri, authorization_endpoint,
+             token_endpoint, client_id, client_secret, resource, scopes, created_at, expires_at",
+        )
+        .bind(state)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        let pending = row
+            .map(PendingRow::into_pending)
+            .ok_or_else(|| OAuthError::UnknownState(state.to_owned()))?;
+        if pending.expires_at <= now_ms {
+            return Err(OAuthError::Expired);
+        }
+        Ok(pending)
+    }
+
+    /// Consumes only the request owned by this exact broker scope and principal. A refusal
+    /// leaves the original request available to its legitimate callback.
+    pub async fn take_for(
+        &self,
+        state: &str,
+        now_ms: u64,
+        scope: &str,
+        principal_key: &str,
+    ) -> Result<PendingAuthorization, OAuthError> {
+        let pending = self
+            .get(state)
+            .await?
+            .ok_or_else(|| OAuthError::UnknownState(state.to_owned()))?;
+        if pending.scope != scope || pending.principal_key != principal_key {
+            return Err(OAuthError::AccessDenied);
+        }
+        let row = sqlx::query_as::<_, PendingRow>(
+            "DELETE FROM oauth_pending WHERE state = ? AND scope = ? AND principal_key = ?
+             RETURNING state, scope, principal_key, hook_url, attempt_id, instance_id, code_verifier,
+             redirect_uri, authorization_endpoint, token_endpoint, client_id, client_secret,
+             resource, scopes, created_at, expires_at",
+        ).bind(state).bind(scope).bind(principal_key).fetch_optional(&self.pool).await
+            .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        let pending = row
+            .map(PendingRow::into_pending)
+            .ok_or_else(|| OAuthError::UnknownState(state.to_owned()))?;
         if pending.expires_at <= now_ms {
             return Err(OAuthError::Expired);
         }
@@ -323,5 +363,29 @@ mod tests {
                 .scopes,
             Vec::<String>::new()
         );
+    }
+}
+
+#[cfg(test)]
+mod concurrent_take_tests {
+    use super::*;
+    #[tokio::test]
+    async fn only_one_concurrent_callback_can_consume_a_pending_attempt() {
+        let store = PendingStore::new(crate::db::open_in_memory().await.unwrap());
+        store
+            .insert(&PendingAuthorization {
+                state: "one-shot".into(),
+                scope: "scope".into(),
+                principal_key: "user".into(),
+                expires_at: 1000,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let (first, second) = tokio::join!(
+            store.take_for("one-shot", 1, "scope", "user"),
+            store.take_for("one-shot", 1, "scope", "user")
+        );
+        assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
     }
 }

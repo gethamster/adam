@@ -859,3 +859,181 @@ fn derives_the_redirect_from_the_public_url() {
         "https://agent.example/eve/v1/oauth/callback"
     );
 }
+
+#[tokio::test]
+async fn refuses_callback_completion_for_a_different_principal_before_exchange() {
+    let h = harness().await;
+    let (_, resume) = h.broker.start(&principal(), HOOK_URL).await.unwrap();
+    let other = ConnectionPrincipal::User {
+        id: "other-user".into(),
+        issuer: Some("idp".into()),
+        attributes: None,
+    };
+    let result = h
+        .broker
+        .complete(
+            &other,
+            Some(&serde_json::to_value(resume).unwrap()),
+            &callback(&[("code", "code-1")]),
+        )
+        .await;
+    assert!(matches!(result, Err(OAuthError::AccessDenied)));
+    assert_eq!(
+        h.pending.len().await.unwrap(),
+        1,
+        "wrong caller cannot consume the legitimate pending request"
+    );
+    assert!(
+        h.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.url.path() != "/token")
+    );
+}
+
+#[tokio::test]
+async fn failed_callback_code_preserves_existing_tokens_and_client_registration() {
+    let h = harness().await;
+    let stored = StoredToken {
+        access_token: "existing-access".into(),
+        refresh_token: Some("existing-refresh".into()),
+        ..Default::default()
+    };
+    h.vault
+        .put(
+            "linear",
+            &OAuthBroker::principal_key(&principal()),
+            &stored,
+            NOW,
+        )
+        .await
+        .unwrap();
+    let (_, resume) = h.broker.start(&principal(), HOOK_URL).await.unwrap();
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error":"invalid_grant"})))
+        .mount(&h.server)
+        .await;
+    assert!(
+        h.broker
+            .complete(
+                &principal(),
+                Some(&serde_json::to_value(resume).unwrap()),
+                &callback(&[("code", "forged-code")])
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        h.vault
+            .get("linear", &OAuthBroker::principal_key(&principal()))
+            .await
+            .unwrap(),
+        Some(stored)
+    );
+    assert!(
+        h.vault
+            .get_client(&h.server.uri(), &h.broker.config.redirect_uri())
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn rejects_conflicting_callback_state_without_consuming_the_frozen_attempt() {
+    let h = harness().await;
+    let (_, resume) = h.broker.start(&principal(), HOOK_URL).await.unwrap();
+    let result = h
+        .broker
+        .complete(
+            &principal(),
+            Some(&serde_json::to_value(resume).unwrap()),
+            &callback(&[("code", "code-1"), ("state", "different-state")]),
+        )
+        .await;
+    assert!(matches!(result, Err(OAuthError::AccessDenied)));
+    assert_eq!(h.pending.len().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn refuses_static_client_credentials_at_another_authorization_server() {
+    let h = harness().await;
+    let broker = OAuthBroker::new(
+        BrokerConfig::new("linear", "https://agent.example")
+            .with_resource(format!("{}/mcp", h.server.uri()))
+            .with_client("static-client", Some("synthetic-secret".into())),
+        h.vault.clone(),
+        h.pending.clone(),
+    );
+    let endpoints = broker.resolve_endpoints().await.unwrap();
+    let other = ProviderEndpoints {
+        issuer: "https://other.example".into(),
+        ..endpoints
+    };
+    let error = broker.resolve_client(&other).await.unwrap_err();
+    assert!(matches!(
+        error,
+        OAuthError::AuthorizationServerMismatch { .. }
+    ));
+    assert!(!error.retryable());
+    assert_eq!(error.reason(), "authorization_server_mismatch");
+}
+
+#[tokio::test]
+async fn refuses_cross_origin_token_endpoint_redirects() {
+    let h = harness().await;
+    let other = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("location", format!("{}/token", other.uri())),
+        )
+        .mount(&h.server)
+        .await;
+    let (_, resume) = h.broker.start(&principal(), HOOK_URL).await.unwrap();
+    assert!(
+        h.broker
+            .complete(
+                &principal(),
+                Some(&serde_json::to_value(resume).unwrap()),
+                &callback(&[("code", "code-1")])
+            )
+            .await
+            .is_err()
+    );
+    assert!(other.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn refuses_cross_scope_error_callback_without_consuming_the_attempt() {
+    let h = harness().await;
+    let (_, resume) = h.broker.start(&principal(), HOOK_URL).await.unwrap();
+    let other = OAuthBroker::new(
+        BrokerConfig::new("other-scope", "https://agent.example")
+            .with_resource(format!("{}/mcp", h.server.uri())),
+        h.vault.clone(),
+        h.pending.clone(),
+    );
+    assert!(matches!(
+        other
+            .complete(
+                &principal(),
+                Some(&serde_json::to_value(resume).unwrap()),
+                &callback(&[("error", "access_denied")]),
+            )
+            .await,
+        Err(OAuthError::AccessDenied)
+    ));
+    assert_eq!(h.pending.len().await.unwrap(), 1);
+    assert!(
+        h.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.url.path() != "/token")
+    );
+}
