@@ -248,6 +248,13 @@ async fn run_loop_body(
             Some(action) => action,
         }
     } else {
+        if let Some(key) = boot
+            .initial_input
+            .as_ref()
+            .and_then(|delivery| delivery.idempotency_key.as_deref())
+        {
+            queue.remember_key(key);
+        }
         let payload = boot.initial_input.clone().map(TurnStepPayload::delivery);
         run_turn(
             boot, cursor, progress, execution, queue, turn_index, payload,

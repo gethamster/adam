@@ -185,6 +185,7 @@ impl RouteSessionInput {
             ),
         );
         RunInput {
+            idempotency_key: None,
             task_delivery_policy: self.task_delivery_policy,
             adapter,
             task_id: self.task_id,

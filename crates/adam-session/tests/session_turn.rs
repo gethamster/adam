@@ -332,6 +332,17 @@ async fn run_turn_full(
                 initial_state,
             );
             let mut queue = SessionInputQueue::new();
+            // Keyed input is admitted before the turn subscribes, as in the real owner loop.
+            if let Some(delivery) = payload
+                .as_ref()
+                .and_then(|payload| payload.delivery.as_ref())
+                && delivery.idempotency_key.is_some()
+            {
+                queue.enqueue_delivery(delivery.clone());
+                queue
+                    .take_next(&Default::default(), &Default::default())
+                    .unwrap();
+            }
             let execution = SessionExecution {
                 capabilities,
                 ctx: ctx.clone(),
@@ -1105,4 +1116,26 @@ async fn retains_task_observability_when_a_cancelled_step_races_cancellation() {
 #[tokio::test]
 async fn retains_task_observability_when_a_done_step_races_cancellation() {
     retains_task_observability_when_a_step_races_cancellation("done").await;
+}
+
+#[tokio::test]
+async fn a_keyed_retry_does_not_interrupt_generation_but_a_distinct_key_does() {
+    let first =
+        json!({"kind":"deliver","idempotencyKey":"same","payloads":[{"message":"initial"}]});
+    let duplicate = first.clone();
+    let script: Script = Arc::new(move |call| {
+        let duplicate = duplicate.clone();
+        async move {
+            call.session.accept(duplicate).await;
+            let inbox=call.session.inbox.clone();
+            eventually(||inbox.has_pending().unwrap_or(true)).await;
+            assert!(!steering_of(&call.input).is_cancelled(), "retry of admitted key interrupted generation");
+            call.session.accept(json!({"kind":"deliver","idempotencyKey":"different","payloads":[{"message":"correction"}]})).await;
+            eventually(||steering_of(&call.input).is_cancelled()).await;
+            step_result(&call.input,json!({"action":"done"}))
+        }.boxed()
+    });
+    let run = run_turn(script, Some(deliver_payload(first))).await;
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    assert_eq!(run.calls, 1);
 }

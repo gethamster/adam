@@ -30,8 +30,8 @@ use crate::session::entry_input::{WorkflowEntryInput, WorkflowEntryMessage};
 use crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
 use crate::session_inbox::address::{session_command_hook_token, session_inbox_hook_token};
 use crate::session_inbox::resume::{
-    SessionAddress, resolve_session_inbox, resume_session_inbox, wait_for_hook_release,
-    wait_for_run_settled,
+    SessionAddress, resolve_session_inbox, resume_session_inbox, wait_for_continuation_owner,
+    wait_for_hook_release, wait_for_run_settled,
 };
 
 /// Captured only at creation, before on_message's dispatch identity can become session auth.
@@ -200,6 +200,8 @@ impl SessionRuntime {
     }
 
     async fn start_session(&self, input: RunInput) -> SessionResult<String> {
+        adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())
+            .map_err(|error| SessionError::message(error.to_string()))?;
         let submission_id = crate::invocation_start::submission_run_id(&input);
         if let (Some(run_id), Some(metadata)) = (&submission_id, &input.external_invocation)
             && let Some(existing) =
@@ -285,6 +287,7 @@ impl SessionRuntime {
             .clone()
             .or_else(|| input.callback.as_ref().and_then(|c| c.task_id.clone()));
         let entry_input = WorkflowEntryInput {
+            idempotency_key: input.idempotency_key.clone(),
             activity_collector_run_id: collector_run_id.clone(),
             continuation_conflict_command: input.continuation_conflict_command.clone(),
             input: WorkflowEntryMessage {
@@ -410,6 +413,12 @@ impl SessionRuntime {
         address: SessionAddress,
         command: SessionCommand,
     ) -> SessionResult<SessionCommandResult> {
+        if let SessionCommand::Send(send) = &command {
+            adam_protocol::session::validate_delivery_idempotency_key(
+                send.idempotency_key.as_deref(),
+            )
+            .map_err(|error| SessionError::message(error.to_string()))?;
+        }
         let payload = serde_json::to_value(&command)?;
         match resume_session_inbox(&self.engine, &address, payload).await {
             Ok(resumed) => {
@@ -508,6 +517,10 @@ fn inactive_command_result(command: &SessionCommand) -> SessionCommandResult {
 #[async_trait::async_trait]
 impl Runtime for SessionRuntime {
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
+        let keyed_continuation = input
+            .idempotency_key
+            .as_ref()
+            .and(input.continuation_token.clone());
         let session_id = self.start_session(input).await.map_err(|error| {
             // Preserve the channel-layer error at the runtime seam. The transparent session
             // wrapper otherwise hides its type from MCP's structured error classification.
@@ -520,6 +533,14 @@ impl Runtime for SessionRuntime {
                 other => Box::new(other) as BoxError,
             }
         })?;
+        let session_id = match keyed_continuation {
+            Some(token) => {
+                wait_for_continuation_owner(&self.engine, &token)
+                    .await?
+                    .session_id
+            }
+            None => session_id,
+        };
         let events = parse_ndjson_event_stream(
             self.engine
                 .readable(&session_id, RunReadableOptions::default()),

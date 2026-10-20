@@ -48,6 +48,8 @@ pub struct ExternalInvocation {
 /// routes) and delegated child runs (started by the subagent tool wrapper).
 #[derive(Clone, Debug)]
 pub struct RunInput {
+    /// Stable identity of the initial delivery within this logical session.
+    pub idempotency_key: Option<String>,
     /// Background task wake timing for this session; absent resolves to `cohort` for schedule
     /// and child sessions and `auto` otherwise.
     pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
@@ -106,6 +108,7 @@ impl RunInput {
         mode: RunMode,
     ) -> Self {
         Self {
+            idempotency_key: None,
             task_delivery_policy: None,
             adapter,
             task_id: None,

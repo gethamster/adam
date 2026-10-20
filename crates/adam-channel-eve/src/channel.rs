@@ -551,6 +551,7 @@ async fn session_message_route(
 
     let session = (args.attach_session)(&session_id);
     let delivery = SessionDeliveryOptions {
+        idempotency_key: None,
         delivery_id: body.delivery_id.as_ref().map(|id| {
             format!(
                 "eve:browser:{}",

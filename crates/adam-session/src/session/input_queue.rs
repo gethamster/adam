@@ -3,7 +3,10 @@
 //! Entries are private; callers receive typed admission and selection values. Everything here is
 //! rebuilt deterministically on replay.
 
+use indexmap::IndexSet;
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use adam_harness::messages::coalesce_deliveries;
 use adam_protocol::{
@@ -108,6 +111,7 @@ pub struct SessionInputQueue {
     cancelled_task_ids: BTreeSet<String>,
     seen_task_delivery_ids: BTreeSet<String>,
     seen_delivery_ids: BTreeSet<String>,
+    admitted_keys: Arc<Mutex<IndexSet<String>>>,
     next_sequence: u64,
 }
 
@@ -120,8 +124,29 @@ impl SessionInputQueue {
         self.entries.len()
     }
 
+    pub(crate) fn admitted_keys(&self) -> Arc<Mutex<IndexSet<String>>> {
+        self.admitted_keys.clone()
+    }
+
+    /// Records first delivery keys too; duplicates never refresh their insertion order.
+    pub(crate) fn remember_key(&self, key: &str) -> bool {
+        let mut keys = self.admitted_keys.lock();
+        if !keys.insert(key.to_string()) {
+            return false;
+        }
+        if keys.len() > adam_protocol::session::DELIVERY_IDEMPOTENCY_WINDOW {
+            keys.shift_remove_index(0);
+        }
+        true
+    }
+
     /// Admits a delivery unless it repeats or belongs to a cancelled task.
     pub fn enqueue_delivery(&mut self, delivery: DeliverHookPayload) -> Option<DeliveryAdmission> {
+        if let Some(key) = &delivery.idempotency_key
+            && !self.remember_key(key)
+        {
+            return None;
+        }
         if let Some(id) = &delivery.delivery_id {
             if self.seen_delivery_ids.contains(id) {
                 return None;
@@ -705,6 +730,34 @@ mod tests {
             task_id: task_id.map(str::to_string),
             reply_to: TurnReplyTo::Hook { token: "hk".into() },
         }
+    }
+
+    #[test]
+    fn admits_a_key_once_after_consumption_and_preserves_the_recent_distinct_window() {
+        let mut queue = SessionInputQueue::new();
+        let keyed = |key: String| DeliverHookPayload {
+            idempotency_key: Some(key),
+            ..message("one")
+        };
+        for index in 0..1024 {
+            assert!(queue.enqueue_delivery(keyed(index.to_string())).is_some());
+            take_turn(&mut queue);
+        }
+        assert!(queue.enqueue_delivery(keyed("0".into())).is_none());
+        assert!(queue.enqueue_delivery(keyed("1024".into())).is_some());
+        take_turn(&mut queue);
+        assert!(
+            queue.enqueue_delivery(keyed("1".into())).is_none(),
+            "duplicates must not refresh insertion order"
+        );
+        assert!(
+            queue.enqueue_delivery(keyed("0".into())).is_some(),
+            "oldest distinct key expires after1024 newer admissions"
+        );
+        let mut other = SessionInputQueue::new();
+        assert!(other.enqueue_delivery(keyed("1".into())).is_some());
+        assert!(other.enqueue_delivery(message("unkeyed")).is_some());
+        assert!(other.enqueue_delivery(message("unkeyed")).is_some());
     }
 
     #[test]

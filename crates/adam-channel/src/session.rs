@@ -25,6 +25,7 @@ use crate::send_input::serialize_url_file_parts_in_message;
 /// Options shared by `send` and `respond` on a fixed session handle.
 #[derive(Clone, Debug, Default)]
 pub struct SessionDeliveryOptions {
+    pub idempotency_key: Option<String>,
     pub delivery_id: Option<String>,
     pub activity_observer: Option<ActivityObserverConfig>,
     pub auth: Option<SessionAuthContext>,
@@ -140,6 +141,9 @@ impl Session {
         message: impl Into<UserContent>,
         options: SessionSendOptions,
     ) -> Result<SessionSendCommandResult, BoxError> {
+        adam_protocol::session::validate_delivery_idempotency_key(
+            options.delivery.idempotency_key.as_deref(),
+        )?;
         let delivery = self.create_delivery();
         let caller = session_callback_to_turn_caller(
             options.delivery.callback.clone(),
@@ -155,6 +159,7 @@ impl Session {
             ..Default::default()
         };
         let command = SendCommand {
+            idempotency_key: options.delivery.idempotency_key.clone(),
             delivery_id: options.delivery.delivery_id.clone(),
             auth: Some(options.delivery.auth.clone()),
             caller,
@@ -180,6 +185,9 @@ impl Session {
         input_responses: Vec<InputResponse>,
         options: SessionRespondOptions,
     ) -> Result<SessionSendCommandResult, BoxError> {
+        adam_protocol::session::validate_delivery_idempotency_key(
+            options.idempotency_key.as_deref(),
+        )?;
         if input_responses.is_empty() {
             return Err("respond() requires at least one input response.".into());
         }
@@ -199,6 +207,7 @@ impl Session {
             ..Default::default()
         };
         let command = SendCommand {
+            idempotency_key: options.idempotency_key.clone(),
             delivery_id: options.delivery_id.clone(),
             auth: Some(options.auth.clone()),
             caller,

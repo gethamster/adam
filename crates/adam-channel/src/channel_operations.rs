@@ -19,6 +19,7 @@ use crate::session::{Session, validate_input_responses};
 /// Options for sending a message from a channel-local continuation address.
 #[derive(Clone, Debug, Default)]
 pub struct ChannelSendOptions {
+    pub idempotency_key: Option<String>,
     pub auth: Option<SessionAuthContext>,
     pub callback: Option<SessionCallback>,
     pub context: Option<Vec<String>>,
@@ -46,6 +47,7 @@ impl ChannelSendOptions {
 /// Options for answering pending input requests at an existing continuation address.
 #[derive(Clone, Debug, Default)]
 pub struct ChannelRespondOptions {
+    pub idempotency_key: Option<String>,
     pub auth: Option<SessionAuthContext>,
     pub context: Option<Vec<String>>,
     pub output_schema: Option<JsonObject>,
@@ -55,6 +57,7 @@ pub struct ChannelRespondOptions {
 impl From<ChannelSendOptions> for ChannelAddressDeliveryOptions {
     fn from(options: ChannelSendOptions) -> Self {
         ChannelAddressDeliveryOptions {
+            idempotency_key: options.idempotency_key,
             auth: options.auth,
             callback: options.callback,
             initiator_auth: options.initiator_auth,
@@ -70,6 +73,7 @@ impl From<ChannelSendOptions> for ChannelAddressDeliveryOptions {
 impl From<ChannelRespondOptions> for ChannelAddressDeliveryOptions {
     fn from(options: ChannelRespondOptions) -> Self {
         ChannelAddressDeliveryOptions {
+            idempotency_key: options.idempotency_key,
             auth: options.auth,
             state: options.state,
             ..Default::default()

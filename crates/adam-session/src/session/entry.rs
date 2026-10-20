@@ -252,6 +252,7 @@ fn create_initial_delivery(
             }]
         });
     Some(DeliverHookPayload {
+        idempotency_key: input.idempotency_key.clone(),
         delivery_metadata,
         kind: Default::default(),
         payloads: vec![payload],

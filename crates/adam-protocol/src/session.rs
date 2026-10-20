@@ -353,6 +353,9 @@ crate::literal_marker!(SubagentAuthorizationEventKind = "subagent-authorization-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendCommand {
+    /// Stable recent-window delivery identity, scoped to the logical session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
     /// Stable authenticated transport mutation identity, separate from task delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_id: Option<String>,
@@ -517,6 +520,9 @@ pub struct GetEventStreamOptions {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliverHookPayload {
+    /// Stable recent-window delivery identity, scoped to the logical session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
     /// Stable authenticated transport mutation identity, separate from task delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_id: Option<String>,
@@ -549,6 +555,7 @@ impl From<SendCommand> for DeliverHookPayload {
     /// The `send` convenience command normalized into a `deliver` envelope.
     fn from(command: SendCommand) -> Self {
         DeliverHookPayload {
+            idempotency_key: command.idempotency_key,
             delivery_id: command.delivery_id,
             title: command.title,
             auth: command.auth,
@@ -773,6 +780,24 @@ pub enum DecodedSessionInbox {
 #[error("{0}")]
 pub struct SessionInboxPayloadError(pub String);
 
+/// Maximum distinct delivery keys retained by a logical session.
+pub const DELIVERY_IDEMPOTENCY_WINDOW: usize = 1024;
+pub const MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH: usize = 256;
+
+/// Validates the portable key contract, counting UTF-16 units like the authored API.
+pub fn validate_delivery_idempotency_key(
+    key: Option<&str>,
+) -> Result<(), SessionInboxPayloadError> {
+    if key.is_some_and(|key| {
+        key.is_empty() || key.encode_utf16().count() > MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH
+    }) {
+        return Err(SessionInboxPayloadError(
+            "idempotencyKey must be a nonempty string of at most 256 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Decodes one raw inbox payload, normalizing the `send` convenience command into a `deliver`
 /// envelope and failing loudly on anything unrecognized.
 pub fn decode_session_inbox_payload(
@@ -784,6 +809,14 @@ pub fn decode_session_inbox_payload(
         .ok_or_else(|| {
             SessionInboxPayloadError("Session inbox payload is missing its kind.".into())
         })?;
+    if matches!(kind, "send" | "deliver")
+        && let Some(key) = value.get("idempotencyKey")
+    {
+        let key = key
+            .as_str()
+            .ok_or_else(|| SessionInboxPayloadError("idempotencyKey must be a string.".into()))?;
+        validate_delivery_idempotency_key(Some(key))?;
+    }
     let fail = |e: serde_json::Error| {
         SessionInboxPayloadError(format!("Invalid session inbox payload ({kind}): {e}"))
     };
@@ -821,6 +854,32 @@ pub fn decode_session_inbox_payload(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn validates_keyed_delivery_wire_values_before_admission() {
+        for key in [
+            json!(""),
+            json!("x".repeat(257)),
+            json!("😀".repeat(129)),
+            json!(null),
+            json!(1),
+        ] {
+            for kind in ["send", "deliver"] {
+                let value = json!({"kind":kind,"idempotencyKey":key,"payload":{"message":"hello"},"payloads":[]});
+                assert!(
+                    decode_session_inbox_payload(&value).is_err(),
+                    "accepted invalid key:{value}"
+                );
+            }
+        }
+        let DecodedSessionInbox::Deliver(delivery) = decode_session_inbox_payload(
+            &json!({"kind":"send","idempotencyKey":"stable","payload":{"message":"hello"}}),
+        )
+        .unwrap() else {
+            panic!("delivery")
+        };
+        assert_eq!(delivery.idempotency_key.as_deref(), Some("stable"));
+    }
 
     #[test]
     fn a_malformed_durable_trace_decision_fails_the_seed_closed() {

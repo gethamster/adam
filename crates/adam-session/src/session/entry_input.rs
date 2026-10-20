@@ -37,6 +37,8 @@ fn default_session_timeout_ms() -> Option<i64> {
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowEntryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_collector_run_id: Option<String>,
     /// Delivery to forward when another run wins the continuation-token claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,6 +59,7 @@ pub struct WorkflowEntryInput {
 impl Default for WorkflowEntryInput {
     fn default() -> Self {
         Self {
+            idempotency_key: None,
             activity_collector_run_id: None,
             continuation_conflict_command: None,
             input: WorkflowEntryMessage::default(),

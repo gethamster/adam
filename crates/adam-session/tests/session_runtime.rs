@@ -264,11 +264,19 @@ fn harness(model: MockModel) -> Harness {
 }
 
 fn harness_with_timeout(model: MockModel, session_timeout_ms: Option<i64>) -> Harness {
+    harness_with_store(model, session_timeout_ms, Arc::new(MemoryStore::new()))
+}
+
+fn harness_with_store(
+    model: MockModel,
+    session_timeout_ms: Option<i64>,
+    store: adam_workflow::SharedStore,
+) -> Harness {
     install_default_model_resolver(Arc::new(MockResolver(model)));
     let registry = WorkflowRegistry::new();
     register_session_workflows(&registry);
     let engine = Engine::new(
-        Arc::new(MemoryStore::new()),
+        store,
         registry,
         EngineConfig {
             // The tests drive runs inline; a long resident park would only add latency.
@@ -1531,5 +1539,135 @@ mod entry_integration {
         );
         assert!(!attributes.contains_key("$eve.parent"));
         assert!(!attributes.contains_key("$eve.subagent"));
+    }
+}
+
+/// Eve #5104: contenders return the winning durable identity, then aliases share its key window.
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "external test driver polls admitted workflow runs, outside durable bodies"
+)]
+async fn keyed_cold_starts_and_followups_run_once_across_aliases_and_replay() {
+    install_bundle().await;
+    let directory = tempfile::tempdir().unwrap();
+    let sqlite = adam_workflow::SqliteStore::open(directory.path().join("keyed.db"))
+        .await
+        .unwrap();
+    let stores: Vec<adam_workflow::SharedStore> =
+        vec![Arc::new(MemoryStore::new()), Arc::new(sqlite)];
+    for store in stores {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let harness = harness_with_store(
+            MockModel::respond({
+                let calls = calls.clone();
+                move |_| {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    "ok".to_string()
+                }
+            }),
+            None,
+            store,
+        );
+        let mut input = run_input("first");
+        input.idempotency_key = Some("initial".into());
+        input.continuation_conflict_command = Some(SendCommand {
+            idempotency_key: Some("initial".into()),
+            payload: DeliverPayload {
+                message: Some(UserContent::text("first")),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let left = tokio::spawn({
+            let runtime = harness.runtime.clone();
+            let input = input.clone();
+            async move { runtime.create_session(input).await }
+        });
+        let right = tokio::spawn({
+            let runtime = harness.runtime.clone();
+            async move { runtime.create_session(input).await }
+        });
+        let runs = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let runs = harness
+                    .engine
+                    .store()
+                    .list_runs(adam_workflow::ListRunsParams {
+                        limit: 100,
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap()
+                    .data;
+                let entries: Vec<_> = runs
+                    .into_iter()
+                    .filter(|run| {
+                        run.workflow_name
+                            == adam_protocol::stable_workflow_names::workflow_entry_workflow_id()
+                    })
+                    .collect();
+                if entries.len() == 2 {
+                    break entries;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        for run in &runs {
+            drive(&harness.engine, &run.run_id).await;
+        }
+        let first = left.await.unwrap().unwrap();
+        let second = right.await.unwrap().unwrap();
+        assert_eq!(
+            first.session_id, second.session_id,
+            "cold contenders must expose the winner, not a discarded candidate"
+        );
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let send = |key: Option<&str>| {
+            SessionCommand::Send(SendCommand {
+                idempotency_key: key.map(str::to_string),
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("next")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        harness
+            .runtime
+            .dispatch_continuation("http:conversation-1", send(Some("initial")))
+            .await
+            .unwrap();
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        harness
+            .runtime
+            .dispatch_session(&first.session_id, send(Some("followup")))
+            .await
+            .unwrap();
+        harness
+            .runtime
+            .dispatch_continuation("http:conversation-1", send(Some("followup")))
+            .await
+            .unwrap();
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        harness
+            .runtime
+            .dispatch_session(&first.session_id, send(Some("followup")))
+            .await
+            .unwrap();
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        harness
+            .runtime
+            .dispatch_session(&first.session_id, send(None))
+            .await
+            .unwrap();
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 }
