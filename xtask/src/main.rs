@@ -1,4 +1,6 @@
 //! Repo tooling: `cargo xtask <command>`.
+//! - `upstream collect|check|report`: freeze and audit upstream evidence without confusing
+//!   collection with reviewed behavior or qualified release progress.
 //!
 //! - `check-deps`: enforce the crate dependency DAG and import-direction rules from the plan.
 //! - `e2e`: build the `e2e/fixtures/*` agents, run their HTTP gates, and run every fixture's
@@ -35,6 +37,7 @@ mod parity_summary;
 mod release;
 #[cfg(test)]
 mod structural_tests;
+mod upstream;
 
 mod soak;
 
@@ -298,11 +301,12 @@ fn main() -> Result<()> {
                 .as_std_path(),
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        "upstream" => upstream::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         "prepare-extensions" => {
             extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)
         }
         _ => bail!(
-            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci [lint|test|e2e]|parity-summary [--check]|prepare-extensions|check-release-version>"
+            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci [lint|test|e2e]|parity-summary [--check]|prepare-extensions|check-release-version|upstream>"
         ),
     }
 }
@@ -383,6 +387,9 @@ fn ci(group: Option<&str>, args: &[String]) -> Result<()> {
                 .as_std_path(),
             &["--check".to_string()],
         )?;
+
+        println!("xtask ci: cargo xtask upstream check");
+        upstream::run(&["check".to_string()])?;
 
         run_ci_step(
             "cargo doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings)",

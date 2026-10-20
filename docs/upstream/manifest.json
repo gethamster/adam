@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "since": "2026-09-20T00:00:00Z",
+  "until": "2026-10-20T22:37:13Z",
+  "adam_base": "a85326b5c1956b75187c614ad851e80a0a354396",
+  "provenance": "Original Adam port began 2026-09-20; no complete upstream SHA baseline was retained. This conservative interval does not certify earlier capability parity.",
+  "repositories": [
+    {
+      "repository": "vercel/ai",
+      "head": "4022ccf683bbfd7795f79fc7e4aa0716d83f80dc",
+      "default_branch": "main",
+      "ledger": "ai.json",
+      "merged_prs": 990,
+      "default_branch_commits": 641,
+      "collected": true,
+      "reviewed_through": null,
+      "shipped_through": null
+    },
+    {
+      "repository": "vercel/chat",
+      "head": "7c351d2f87377dd9e638c3cbdf71d31519775e84",
+      "default_branch": "main",
+      "ledger": "chat.json",
+      "merged_prs": 69,
+      "default_branch_commits": 69,
+      "collected": true,
+      "reviewed_through": null,
+      "shipped_through": null
+    },
+    {
+      "repository": "vercel/eve",
+      "head": "8aba0f6a6ee3c719bd4465e5849b9a53011c126a",
+      "default_branch": "main",
+      "ledger": "eve.json",
+      "merged_prs": 649,
+      "default_branch_commits": 590,
+      "collected": true,
+      "reviewed_through": null,
+      "shipped_through": null
+    }
+  ]
+}
