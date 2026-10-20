@@ -5,6 +5,61 @@ use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
+const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
+
+fn secure_url(value: &str, rpc: bool) -> Result<url::Url, BoxError> {
+    let url = url::Url::parse(value).map_err(|_| "Invalid Spectrum endpoint.")?;
+    let loopback = matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+        || matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback());
+    if url.host().is_none()
+        || !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || rpc && url.path() != "/"
+    {
+        return Err(
+            "Spectrum endpoints require HTTPS (HTTP is limited to loopback IP tests).".into(),
+        );
+    }
+    Ok(url)
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "HTTP response deadlines are native transport boundaries outside durable workflow bodies."
+)]
+async fn bounded_token_json(mut response: reqwest::Response) -> Result<Value, BoxError> {
+    if !response.status().is_success() {
+        return Err("Spectrum Cloud rejected token exchange.".into());
+    }
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_TOKEN_RESPONSE_BYTES as u64)
+    {
+        return Err("Spectrum token response exceeds the size limit.".into());
+    }
+    let body = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Spectrum token response failed.")?
+        {
+            if chunk.len() > MAX_TOKEN_RESPONSE_BYTES - body.len() {
+                return Err::<Vec<u8>, BoxError>(
+                    "Spectrum token response exceeds the size limit.".into(),
+                );
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    })
+    .await
+    .map_err(|_| "Spectrum token response timed out.")??;
+    serde_json::from_slice(&body).map_err(|_| "Spectrum token response is invalid JSON.".into())
+}
 #[derive(Clone)]
 struct Grant {
     data: Value,
@@ -58,28 +113,19 @@ impl SpectrumTransport {
         {
             return Ok(grant.data.clone());
         }
-        let mut url = url::Url::parse(&self.cloud_url)?;
-        if !matches!(url.scheme(), "https" | "http")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err("Invalid Spectrum Cloud URL.".into());
-        }
+        let mut url = secure_url(&self.cloud_url, false)?;
         url.path_segments_mut()
             .map_err(|_| "Invalid Spectrum Cloud URL.")?
             .pop_if_empty()
             .extend(["projects", &credentials.project_id, "imessage", "tokens"]);
-        let response: Value = self
+        let response = self
             .http
             .post(url)
             .basic_auth(&credentials.project_id, Some(&credentials.project_secret))
             .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            .await
+            .map_err(|_| "Spectrum token exchange failed.")?;
+        let response = bounded_token_json(response).await?;
         if response["succeed"] != true {
             return Err("Spectrum Cloud rejected token exchange.".into());
         }
@@ -100,6 +146,10 @@ impl SpectrumTransport {
         credentials: &IMessageCredentials,
         phone: Option<&str>,
     ) -> Result<(Channel, String), BoxError> {
+        secure_url(&self.cloud_url, false)?;
+        if let Some(endpoint) = &self.endpoint_override {
+            secure_url(endpoint, true)?;
+        }
         let grant = self.grant(credentials).await?;
         let (endpoint, token) = match grant["type"].as_str() {
             Some("shared") => (
@@ -182,5 +232,31 @@ impl SpectrumTransport {
             )
             .await?;
         Ok(response.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+    #[test]
+    fn only_https_and_exact_loopback_ip_endpoints_can_receive_credentials() {
+        for endpoint in [
+            "http://example.com",
+            "http://localhost",
+            "https://user:password@example.com",
+            "https://example.com?token=query",
+            "https://example.com#fragment",
+            "file:///tmp/socket",
+        ] {
+            assert!(secure_url(endpoint, false).is_err());
+        }
+        for endpoint in [
+            "https://spectrum.photon.codes",
+            "http://127.0.0.1:1234",
+            "http://[::1]:1234",
+        ] {
+            assert!(secure_url(endpoint, false).is_ok());
+        }
+        assert!(secure_url("https://rpc.example/path", true).is_err());
     }
 }

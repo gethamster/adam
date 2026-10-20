@@ -6,9 +6,29 @@ fn markdown(value: &str) -> (String, Vec<TextFormat>) {
     let mut text = String::new();
     let mut length = 0i32;
     let mut stack = Vec::new();
+    let mut links = Vec::new();
     let mut formatting = Vec::new();
     for event in Parser::new_ext(value, Options::ENABLE_STRIKETHROUGH) {
         match event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                links.push((TagEnd::Link, dest_url.into_string(), text.len()))
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                links.push((TagEnd::Image, dest_url.into_string(), text.len()))
+            }
+            Event::End(end) if links.last().is_some_and(|(tag, _, _)| *tag == end) => {
+                let (_, url, start) = links.pop().expect("link exists");
+                let label = &text[start..];
+                let suffix = if label.is_empty() {
+                    url
+                } else if label == url && end == TagEnd::Link {
+                    String::new()
+                } else {
+                    format!(" ({url})")
+                };
+                length += suffix.encode_utf16().count() as i32;
+                text.push_str(&suffix);
+            }
             Event::Start(Tag::Strong) => stack.push((TagEnd::Strong, "bold", length)),
             Event::Start(Tag::Emphasis) => stack.push((TagEnd::Emphasis, "italic", length)),
             Event::Start(Tag::Strikethrough) => {
@@ -32,11 +52,15 @@ fn markdown(value: &str) -> (String, Vec<TextFormat>) {
                 length += 1;
                 text.push('\n');
             }
-            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item)
+            Event::End(end @ (TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item))
                 if !text.ends_with('\n') =>
             {
                 length += 1;
                 text.push('\n');
+                if end == TagEnd::Paragraph {
+                    length += 1;
+                    text.push('\n');
+                }
             }
             _ => {}
         }
@@ -93,7 +117,7 @@ mod tests {
             &serde_json::json!({"markdown":"**🦀 hello**\n\nNext [label](https://example.com)"}),
         )
         .unwrap();
-        assert_eq!(text, "🦀 hello\nNext label");
+        assert_eq!(text, "🦀 hello\n\nNext label (https://example.com)");
         assert_eq!(formatting.len(), 1);
         assert_eq!(
             formatting[0],
@@ -102,6 +126,27 @@ mod tests {
                 start: 0,
                 length: 8
             }
+        );
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    #[test]
+    fn links_keep_sign_in_urls_and_per_occurrence_labels_with_utf16_styles() {
+        let (text,ranges)=render(&serde_json::json!({"markdown":"[**🦀**](https://one.example) [🦀](https://two.example) <https://one.example>"})).unwrap();
+        assert_eq!(
+            text,
+            "🦀 (https://one.example) 🦀 (https://two.example) https://one.example"
+        );
+        assert_eq!(
+            ranges,
+            vec![TextFormat {
+                r#type: "bold".into(),
+                start: 0,
+                length: 2
+            }]
         );
     }
 }

@@ -72,7 +72,10 @@ impl LinqApiClient {
     }
     fn url(&self, segments: &[&str]) -> Result<url::Url, BoxError> {
         let mut url = url::Url::parse(&self.base_url)?;
-        if !matches!(url.scheme(), "https" | "http")
+        let loopback = matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+            || matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback());
+        if url.host().is_none()
+            || !(url.scheme() == "https" || url.scheme() == "http" && loopback)
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
@@ -354,5 +357,32 @@ mod tests {
             .await
             .unwrap();
         assert!(server.received_requests().await.unwrap()[0].body.is_empty());
+    }
+    #[test]
+    fn insecure_remote_api_urls_are_rejected_before_authentication() {
+        for endpoint in [
+            "http://example.com",
+            "http://localhost",
+            "https://user:password@example.com",
+            "https://example.com?token=query",
+            "https://example.com#fragment",
+        ] {
+            assert!(
+                LinqApiClient::new(endpoint)
+                    .url(&["v3", "chats", "one"])
+                    .is_err(),
+                "{endpoint}"
+            );
+        }
+        assert!(
+            LinqApiClient::new("http://127.0.0.1:1234")
+                .url(&["v3", "chats", "one"])
+                .is_ok()
+        );
+        assert!(
+            LinqApiClient::new("http://[::1]:1234")
+                .url(&["v3", "chats", "one"])
+                .is_ok()
+        );
     }
 }

@@ -310,3 +310,90 @@ async fn provider_send_error_is_not_reported_as_published() {
     );
     task.abort();
 }
+
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "Native transport fixture deadline bounds a rejected network call."
+)]
+async fn invalid_rpc_destinations_are_rejected_before_any_project_secret_exchange() {
+    let cloud = cloud().await;
+    for endpoint in [
+        "http://not-loopback.invalid",
+        "https://user:password@example.com",
+        "https://example.com?token=query",
+        "https://example.com#fragment",
+    ] {
+        let client = IMessageApiClient::with_grpc_endpoint(cloud.uri(), endpoint);
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            client.mark_read(&credentials(), "imessage:chat-one", "one"),
+        )
+        .await;
+        assert!(
+            cloud.received_requests().await.unwrap().is_empty(),
+            "endpoint must fail before Basic exchange: {endpoint}"
+        );
+    }
+    // This test intentionally expects zero exchanges, overriding cloud()'s ordinary expectation.
+    cloud.reset().await;
+}
+#[tokio::test]
+async fn oversized_token_grants_are_rejected_before_any_bearer_rpc() {
+    let cloud = MockServer::start().await;
+    let mut body = serde_json::to_vec(
+        &json!({"succeed":true,"data":{"type":"shared","token":"signed-token","expiresIn":3600}}),
+    )
+    .unwrap();
+    body.extend(std::iter::repeat_n(b' ', 128 * 1024));
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+        .mount(&cloud)
+        .await;
+    let (endpoint, calls, task) = grpc(Vec::new()).await;
+    let client = IMessageApiClient::with_grpc_endpoint(cloud.uri(), endpoint);
+    assert!(
+        client
+            .mark_read(&credentials(), "imessage:chat-one", "one")
+            .await
+            .is_err()
+    );
+    assert!(calls.lock().is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "Native HTTP fixture must fail before its deliberate missing EOF."
+)]
+async fn unterminated_chunked_token_bodies_are_bounded_before_json_eof() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0; 2048];
+        while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+            let size = stream.read(&mut buffer).await.unwrap();
+            if size == 0 {
+                return;
+            }
+            request.extend_from_slice(&buffer[..size]);
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n10001\r\n").await.unwrap();
+        stream.write_all(&vec![b' '; 65537]).await.unwrap();
+        stream.write_all(b"\r\n").await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let client = IMessageApiClient::new(format!("http://{address}"));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        client.mark_read(&credentials(), "imessage:chat-one", "one"),
+    )
+    .await
+    .expect("byte limit must not wait for unterminated response EOF");
+    assert!(result.unwrap_err().to_string().contains("size limit"));
+    server.abort();
+}
