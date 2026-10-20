@@ -468,3 +468,68 @@ mod principal_snapshot_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod invalidation_forwarding_tests {
+    use super::*;
+    use adam_definitions::connection::{ConnectionPrincipal, CredentialOwner, TokenRequest};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Strategy {
+        evictions: Arc<AtomicUsize>,
+        rejected: Arc<Mutex<Vec<String>>>,
+    }
+    impl Authorization for Strategy {
+        fn credential_owner(&self) -> CredentialOwner {
+            CredentialOwner::App
+        }
+        fn get_token(
+            &self,
+            _: TokenRequest,
+        ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
+            Box::pin(async { Err(ConnectionAuthError::required("test")) })
+        }
+        fn evict(&self, _: TokenRequest) -> BoxFuture<'_, ()> {
+            self.evictions.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        }
+        fn invalidate_rejected_token<'a>(
+            &'a self,
+            _: TokenRequest,
+            rejected: &'a str,
+        ) -> BoxFuture<'a, ()> {
+            self.rejected.lock().push(rejected.into());
+            Box::pin(async {})
+        }
+    }
+    #[tokio::test]
+    async fn display_name_override_preserves_exact_rejection_invalidation() {
+        let evictions = Arc::new(AtomicUsize::new(0));
+        let rejected = Arc::new(Mutex::new(Vec::new()));
+        let provider = Arc::new(Strategy {
+            evictions: evictions.clone(),
+            rejected: rejected.clone(),
+        });
+        let context = AuthorizationContext::new("tool", None);
+        let scoped = context
+            .resolve(
+                provider,
+                Some(&ToolAuthOptions {
+                    display_name: Some("Custom name".into()),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        scoped
+            .authorization
+            .invalidate_rejected_token(
+                TokenRequest {
+                    principal: ConnectionPrincipal::App,
+                    connection: Default::default(),
+                },
+                "old-token",
+            )
+            .await;
+        assert_eq!(evictions.load(Ordering::SeqCst), 0);
+        assert_eq!(*rejected.lock(), vec!["old-token"]);
+    }
+}
