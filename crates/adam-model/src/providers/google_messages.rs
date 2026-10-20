@@ -91,7 +91,7 @@ pub(super) fn convert(
                             let mut value = match part {
                                 AssistantContentPart::Text { text, .. }
                                 | AssistantContentPart::Reasoning { text, .. } => {
-                                    if text.is_empty() {
+                                    if text.is_empty() && signature.is_none() {
                                         continue;
                                     }
                                     let mut value = json!({"text":text});
@@ -134,7 +134,11 @@ pub(super) fn convert(
                                         && tool_name == "code_execution"
                                     {
                                         let code = code_part(input, false)?;
-                                        parts.push(json!({"executableCode":code}));
+                                        let mut value = json!({"executableCode":code});
+                                        if let Some(signature) = signature {
+                                            value["thoughtSignature"] = json!(signature);
+                                        }
+                                        parts.push(value);
                                         continue;
                                     }
                                     let server = options.filter(|m| {
@@ -175,7 +179,11 @@ pub(super) fn convert(
                                         && let ToolResultOutput::Json { value } = output
                                     {
                                         let code = code_part(value, true)?;
-                                        parts.push(json!({"codeExecutionResult":code}));
+                                        let mut value = json!({"codeExecutionResult":code});
+                                        if let Some(signature) = signature {
+                                            value["thoughtSignature"] = json!(signature);
+                                        }
+                                        parts.push(value);
                                         continue;
                                     }
                                     let from_call = content.iter().find_map(|p| match p {

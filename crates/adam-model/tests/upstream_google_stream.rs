@@ -460,3 +460,76 @@ async fn unrepresentable_server_result_signatures_and_standalone_metadata_fail_e
         assert!(matches!(result, Err(ModelError::Config(_))));
     }
 }
+
+#[tokio::test]
+async fn redirects_cannot_forward_google_credentials_or_conversation_to_another_origin() {
+    for vertex in [false, true] {
+        let origin = MockServer::start().await;
+        let foreign = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(sse(vec![candidate("stolen", "STOP", None, 1, 1, 0)]))
+            .mount(&foreign)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/steal", foreign.uri())),
+            )
+            .mount(&origin)
+            .await;
+        let model = if vertex {
+            GoogleModel::new("gemini-4-argon", "fixture-secret").with_vertex_base_url(origin.uri())
+        } else {
+            GoogleModel::new("gemini-4-argon", "fixture-secret").with_base_url(origin.uri())
+        };
+        let result = model.stream(request()).await;
+        assert!(
+            foreign.received_requests().await.unwrap().is_empty(),
+            "a redirect must receive neither credential nor conversation"
+        );
+        assert_eq!(
+            result.err().and_then(|error| error.status_code()),
+            Some(307)
+        );
+    }
+}
+
+#[tokio::test]
+async fn signed_empty_text_and_code_calls_survive_collection_and_replay() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(sse(vec![json!({"candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"empty-signature"},{"executableCode":{"language":"PYTHON","code":"print(1)"},"thoughtSignature":"code-signature"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}})])).mount(&server).await;
+    let model = GoogleModel::new("gemini-4-argon", "fixture").with_base_url(server.uri());
+    let generated = model.generate(request()).await.unwrap();
+    let json = serde_json::to_value(generated.content).unwrap();
+    assert_eq!(
+        json[0]["provider_metadata"]["google"]["thoughtSignature"],
+        "empty-signature"
+    );
+    assert_eq!(
+        json[1]["provider_metadata"]["google"]["thoughtSignature"],
+        "code-signature"
+    );
+    let history:Vec<ModelMessage>=serde_json::from_value(json!([{"role":"assistant","content":[
+        {"type":"text","text":"","providerOptions":json[0]["provider_metadata"]},
+        {"type":"tool-call","toolCallId":json[1]["tool_call_id"],"toolName":"code_execution","input":{"language":"PYTHON","code":"print(1)"},"providerExecuted":true,"providerOptions":json[1]["provider_metadata"]}
+    ]}])).unwrap();
+    let body = model.build_body(&ModelRequest::new(history)).unwrap();
+    assert_eq!(
+        body["contents"][0]["parts"],
+        json!([
+            {"text":"","thoughtSignature":"empty-signature"},
+            {"executableCode":{"language":"PYTHON","code":"print(1)"},"thoughtSignature":"code-signature"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn signed_code_results_fail_instead_of_dropping_unrepresentable_signatures() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(sse(vec![json!({"candidates":[{"content":{"parts":[{"executableCode":{"language":"PYTHON","code":"print(1)"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"1"},"thoughtSignature":"result-signature"}]},"finishReason":"STOP"}]})])).mount(&server).await;
+    let result = GoogleModel::new("gemini-4-argon", "fixture")
+        .with_base_url(server.uri())
+        .generate(request())
+        .await;
+    assert!(matches!(result, Err(ModelError::Config(_))));
+}

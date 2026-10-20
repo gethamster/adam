@@ -146,3 +146,19 @@ All 125 frozen ledger PRs touching `packages/google/` or
 `packages/google-vertex/` still require a whole-item disposition, including the
 partially reviewed receipts above and all backports. This foundation does not
 advance any item to verified release or mark absent surfaces inapplicable.
+
+The foundation's independent security review found and corrected redirect and
+signed-history gaps before integration. The Google-only HTTP client refuses
+redirects: reqwest's default redirect policy could otherwise retain a custom
+`x-goog-api-key` header and forward the conversation. A cross-origin 307 fixture
+first observed an unauthorized second-server request, then passed with zero
+requests reaching that server for both Developer and Vertex variants.
+
+Additional RED-to-GREEN fixtures preserve standalone empty signed text/reasoning
+and signed executable-code calls through collection/replay. The official
+[Part schema](https://ai.google.dev/api/generate-content#Part) permits signatures
+on code parts; the [thought-signature guide](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures#faqs)
+requires retaining signed empty parts. Signed code-result frames currently fail
+explicitly because the shared streaming tool-result vocabulary cannot retain
+their metadata; authored durable code-result metadata remains replayable. This
+is still a bounded foundation, with full provider-tool result metadata pending.

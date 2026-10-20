@@ -390,8 +390,14 @@ impl State {
                 self.counter += 1;
                 let id = format!("google_code_{}", self.counter);
                 self.server_id = Some(id.clone());
-                self.call(id, "code_execution".into(), code.clone(), true, None);
+                let metadata = signature.map(|s| self.wrapped(json!({"thoughtSignature":s})));
+                self.call(id, "code_execution".into(), code.clone(), true, metadata);
             } else if let Some(result) = part.get("codeExecutionResult") {
+                if signature.is_some() {
+                    return Err(ModelError::config(
+                        "Native Google signed code results require tool-result metadata support, which is not implemented.",
+                    ));
+                }
                 let id = self
                     .server_id
                     .take()

@@ -262,3 +262,21 @@ fn invalid_thinking_and_unimplemented_vertex_partial_streaming_fail_before_http(
             .is_err()
     );
 }
+
+#[test]
+fn standalone_empty_signed_text_and_reasoning_are_retained_on_replay() {
+    let request = request(json!([{"role":"assistant","content":[
+        {"type":"text","text":"","providerOptions":{"google":{"thoughtSignature":"empty-text"}}},
+        {"type":"reasoning","text":"","providerOptions":{"google":{"thoughtSignature":"empty-thought"}}}
+    ]}]));
+    let body = GoogleModel::new("gemini-4-argon", "fixture")
+        .build_body(&request)
+        .unwrap();
+    assert_eq!(
+        body["contents"][0]["parts"],
+        json!([
+            {"text":"","thoughtSignature":"empty-text"},
+            {"text":"","thought":true,"thoughtSignature":"empty-thought"}
+        ])
+    );
+}

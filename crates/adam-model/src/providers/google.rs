@@ -6,6 +6,19 @@ use crate::{
 use adam_definitions::BoxFuture;
 use adam_protocol::JsonObject;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+// Custom API-key headers are not stripped by reqwest on cross-origin redirects.
+// Refuse every redirect so neither credentials nor the conversation can move origins.
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent(crate::http::USER_AGENT)
+        .connect_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("Google HTTP client builds")
+});
 
 /// GenerateContent text, reasoning and tool adapter. Generated media and partial Vertex
 /// function arguments currently return an explicit unsupported error. Strict token-budget
@@ -98,7 +111,8 @@ impl GoogleModel {
             &self.auth,
             request.abort.as_ref(),
             |credential| {
-                let mut builder = crate::http::client()
+                let mut builder = CLIENT
+                    .clone()
                     .post(url.clone())
                     .header("accept", "text/event-stream")
                     .json(body);
