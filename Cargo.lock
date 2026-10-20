@@ -478,6 +478,7 @@ dependencies = [
  "adam-definitions",
  "adam-protocol",
  "adam-tasks",
+ "async-trait",
  "base64 0.22.1",
  "bytes",
  "futures",

@@ -485,6 +485,7 @@ impl ChatAdapter for GitLabAdapter {
         options: FetchMessagesOptions,
     ) -> ChatResult<FetchResult> {
         let thread = GitLabThreadId::parse(thread_id).map_err(chat_error)?;
+        self.fetch_subject(thread_id).await.map_err(chat_error)?;
         let limit = options.limit.unwrap_or(100).clamp(1, 100);
         let (mut notes, cursor) = if let Some(discussion) = &thread.discussion_id {
             let result = self

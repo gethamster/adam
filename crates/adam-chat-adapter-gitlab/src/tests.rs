@@ -143,6 +143,11 @@ fn signatures_bind_the_body_id_and_timestamp() {
 #[tokio::test]
 async fn history_honors_server_continuation_even_when_private_notes_shorten_a_page() {
     let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/42/issues/3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"confidential":false})))
+        .mount(&server)
+        .await;
     let note = |id, internal| json!({"id":id,"body":"message","internal":internal,"created_at":"2026-10-20T12:00:00Z","author":{"id":8,"username":"alice"}});
     Mock::given(method("GET"))
         .and(path("/api/v4/projects/42/issues/3/notes"))
@@ -160,6 +165,43 @@ async fn history_honors_server_continuation_even_when_private_notes_shorten_a_pa
         .unwrap();
     assert_eq!(result.messages.len(), 1);
     assert_eq!(result.next_cursor.as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn ordinary_notes_in_a_confidential_parent_issue_are_never_exposed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/42/issues/3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"confidential":true})))
+        .mount(&server)
+        .await;
+    let note = json!({"id":9,"body":"private parent secret","internal":false,"confidential":false,"author":{"id":8,"username":"alice"}});
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/42/issues/3/notes/9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(note.clone()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/42/issues/3/notes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([note])))
+        .mount(&server)
+        .await;
+    let adapter = adapter(&server);
+    assert!(adapter.fetch_note("gitlab:42:issue:3", "9").await.is_err());
+    assert!(
+        adapter
+            .fetch_messages("gitlab:42:issue:3", Default::default())
+            .await
+            .is_err()
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.url.path() == "/api/v4/projects/42/issues/3")
+    );
 }
 
 #[tokio::test]

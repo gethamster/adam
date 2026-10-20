@@ -24,12 +24,23 @@ fn adapter(server: &MockServer) -> TwitchAdapter {
     .unwrap()
 }
 
-fn signed(kind: &str, body: serde_json::Value) -> ChannelRequest {
+fn signed(kind: &str, mut body: serde_json::Value) -> ChannelRequest {
     use hmac::{Hmac, Mac};
     let timestamp = chrono::Utc::now().to_rfc3339();
+    if kind == "notification"
+        && body["subscription"].is_object()
+        && body["subscription"]["condition"].is_null()
+    {
+        body["subscription"]["condition"] = json!({"user_id":"7"});
+        if body["subscription"]["type"] == "channel.chat.message" {
+            body["subscription"]["condition"]["broadcaster_user_id"] =
+                body["event"]["broadcaster_user_id"].clone();
+        }
+    }
+    let id = format!("test-{}", uuid::Uuid::new_v4());
     let body = serde_json::to_vec(&body).unwrap();
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"event-secret-test").unwrap();
-    mac.update(b"event-test");
+    mac.update(id.as_bytes());
     mac.update(timestamp.as_bytes());
     mac.update(&body);
     let signature = mac
@@ -42,7 +53,7 @@ fn signed(kind: &str, body: serde_json::Value) -> ChannelRequest {
         Method::POST,
         url::Url::parse("http://localhost/twitch").unwrap(),
     )
-    .with_header("twitch-eventsub-message-id", "event-test")
+    .with_header("twitch-eventsub-message-id", &id)
     .with_header("twitch-eventsub-message-timestamp", &timestamp)
     .with_header("twitch-eventsub-message-type", kind)
     .with_header(
@@ -327,4 +338,116 @@ async fn stream_failure_never_publishes_a_partial_message_and_whispers_use_user_
         .unwrap();
     assert!(sent.id.starts_with("twitch-local:"));
     assert!(sent.raw["providerMessageId"].is_null());
+}
+
+#[tokio::test]
+async fn concurrent_replays_and_foreign_subscription_scopes_never_repeat_effects() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let server = MockServer::start().await;
+    let adapter = Arc::new(adapter(&server));
+    let chat = chat(
+        adapter.clone(),
+        Arc::new(adam_chat_adapter::MemoryState::new()),
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let recorded = calls.clone();
+    chat.on_any_new_message(move |_, _| {
+        let recorded = recorded.clone();
+        async move {
+            recorded.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    adapter.initialize(chat).await.unwrap();
+    let event = json!({"subscription":{"type":"channel.chat.message","condition":{"user_id":"7","broadcaster_user_id":"42"}},"event":{"broadcaster_user_id":"42","chatter_user_id":"8","message_id":"one","message":{"text":"hello","fragments":[]}}});
+    let request = signed("notification", event.clone());
+    let (first, second) = tokio::join!(
+        adapter.handle_webhook(request.clone(), Default::default()),
+        adapter.handle_webhook(request.clone(), Default::default())
+    );
+    assert!(first.is_ok() && second.is_ok());
+    adapter
+        .handle_webhook(request, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    for (user, broadcaster) in [("99", "42"), ("7", "99")] {
+        let mut foreign = event.clone();
+        foreign["subscription"]["condition"] =
+            json!({"user_id":user,"broadcaster_user_id":broadcaster});
+        adapter
+            .handle_webhook(signed("notification", foreign), Default::default())
+            .await
+            .unwrap();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn failed_delivery_requires_explicit_reconciliation_before_retry() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let server = MockServer::start().await;
+    let adapter = Arc::new(adapter(&server));
+    let chat = chat(
+        adapter.clone(),
+        Arc::new(adam_chat_adapter::MemoryState::new()),
+    );
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let recorded = attempts.clone();
+    chat.on_any_new_message(move |_, _| {
+        let recorded = recorded.clone();
+        async move {
+            if recorded.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err("failed before effects".into());
+            }
+            Ok(())
+        }
+    });
+    adapter.initialize(chat).await.unwrap();
+    let request = signed(
+        "notification",
+        json!({"subscription":{"type":"channel.chat.message"},"event":{"broadcaster_user_id":"42","chatter_user_id":"8","message_id":"one","message":{"text":"hello"}}}),
+    );
+    assert!(
+        adapter
+            .handle_webhook(request.clone(), Default::default())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        adapter
+            .handle_webhook(request.clone(), Default::default())
+            .await
+            .unwrap()
+            .status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    adapter
+        .reconcile_delivery(request.header("twitch-eventsub-message-id").unwrap(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        adapter
+            .handle_webhook(request.clone(), Default::default())
+            .await
+            .unwrap()
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        adapter
+            .handle_webhook(request, Default::default())
+            .await
+            .unwrap()
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }

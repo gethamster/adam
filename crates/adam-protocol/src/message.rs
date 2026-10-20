@@ -1619,7 +1619,12 @@ mod tests {
         );
         let full = StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
             principal_id: Some("trusted-principal".into()),
-            principal_identity: Some(AuthorizationPrincipalIdentity { authenticator:"oidc".into(),issuer:Some("https://issuer.example".into()),principal_id:"trusted-principal".into(),principal_type:"user".into() }),
+            principal_identity: Some(AuthorizationPrincipalIdentity {
+                authenticator: "oidc".into(),
+                issuer: Some("https://issuer.example".into()),
+                principal_id: "trusted-principal".into(),
+                principal_type: "user".into(),
+            }),
             authorization: Some(ConnectionAuthorizationChallenge {
                 url: Some("https://idp.example.com/authorize".into()),
                 ..Default::default()
@@ -1632,7 +1637,10 @@ mod tests {
         });
         let value = serde_json::to_value(&full).unwrap();
         assert_eq!(value["data"]["principalId"], "trusted-principal");
-        assert_eq!(value["data"]["principalIdentity"],json!({"authenticator":"oidc","issuer":"https://issuer.example","principalId":"trusted-principal","principalType":"user"}));
+        assert_eq!(
+            value["data"]["principalIdentity"],
+            json!({"authenticator":"oidc","issuer":"https://issuer.example","principalId":"trusted-principal","principalType":"user"})
+        );
         assert_eq!(
             serde_json::from_value::<StreamEventBody>(value.clone()).unwrap(),
             full

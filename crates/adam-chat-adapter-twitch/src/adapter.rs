@@ -107,6 +107,45 @@ fn thread(value: &str) -> Result<(&str, bool), TwitchError> {
 }
 
 impl TwitchAdapter {
+    fn delivery_key(&self, event_id: &str) -> Result<String, TwitchError> {
+        use sha2::{Digest, Sha256};
+        if event_id.is_empty() || event_id.len() > 512 {
+            return Err(TwitchError::InvalidMessage);
+        }
+        Ok(format!(
+            "{}:event:{:x}",
+            self.token_key(false),
+            Sha256::digest(event_id.as_bytes())
+        ))
+    }
+
+    /// Host-only reconciliation after inspecting a failed or interrupted delivery and fencing
+    /// its previous worker. `completed=true` acknowledges known completed effects; false permits
+    /// a retry only after the host established that the previous attempt performed no effects.
+    /// This is deliberately not exposed through a webhook or a model tool.
+    pub async fn reconcile_delivery(
+        &self,
+        event_id: &str,
+        completed: bool,
+    ) -> Result<(), TwitchError> {
+        let key = self.delivery_key(event_id)?;
+        let chat = self
+            .chat
+            .lock()
+            .clone()
+            .ok_or(TwitchError::NotInitialized)?;
+        if completed {
+            chat.get_state()
+                .set(&key, json!({"status":"completed","reconciled":true}))
+                .await
+                .map_err(|_| TwitchError::State)
+        } else {
+            chat.get_state()
+                .delete(&key)
+                .await
+                .map_err(|_| TwitchError::State)
+        }
+    }
     pub fn new(config: TwitchAdapterConfig) -> Result<Self, TwitchError> {
         if !identifier(&config.bot_user_id)
             || config.user_name.is_empty()
@@ -516,6 +555,14 @@ impl ChatAdapter for TwitchAdapter {
             Some("user.whisper.message") => true,
             _ => return Ok(ChannelResponse::new(StatusCode::OK)),
         };
+        let condition = &body["subscription"]["condition"];
+        if condition["user_id"] != self.config.bot_user_id
+            || (!whisper
+                && (condition["broadcaster_user_id"].as_str().is_none()
+                    || condition["broadcaster_user_id"] != body["event"]["broadcaster_user_id"]))
+        {
+            return Ok(ChannelResponse::new(StatusCode::OK));
+        }
         if whisper && body["event"]["to_user_id"] != self.config.bot_user_id {
             return Ok(ChannelResponse::new(StatusCode::OK));
         }
@@ -532,6 +579,31 @@ impl ChatAdapter for TwitchAdapter {
             .lock()
             .clone()
             .ok_or_else(|| error(TwitchError::NotInitialized))?;
+        let key = self
+            .delivery_key(
+                request
+                    .header("twitch-eventsub-message-id")
+                    .unwrap_or_default(),
+            )
+            .map_err(error)?;
+        let state = chat.get_state();
+        if !state
+            .set_if_not_exists(&key, json!({"status":"processing"}))
+            .await
+            .map_err(|_| error(TwitchError::State))?
+        {
+            let completed = state
+                .get(&key)
+                .await
+                .map_err(|_| error(TwitchError::State))?
+                .is_some_and(|record| record["status"] == "completed");
+            // An unknown outcome requires host reconciliation, never a duplicate effect.
+            return Ok(ChannelResponse::new(if completed {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            }));
+        }
         if whisper {
             chat.get_state()
                 .set(
@@ -546,9 +618,19 @@ impl ChatAdapter for TwitchAdapter {
         }
         let id = message.thread_id.clone();
         let adapter = chat.get_adapter("twitch");
-        chat.process_message(adapter, &id, message, &options)
-            .await
-            .map_err(ChatAdapterError::Other)?;
+        match chat.process_message(adapter, &id, message, &options).await {
+            Ok(()) => state
+                .set(&key, json!({"status":"completed"}))
+                .await
+                .map_err(|_| error(TwitchError::State))?,
+            Err(error) => {
+                state
+                    .set(&key, json!({"status":"failed"}))
+                    .await
+                    .map_err(|_| self::error(TwitchError::State))?;
+                return Err(ChatAdapterError::Other(error));
+            }
+        }
         Ok(ChannelResponse::new(StatusCode::OK))
     }
 }

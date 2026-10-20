@@ -804,7 +804,7 @@ async fn authorization_reveal_requires_the_pending_attempts_exact_authenticated_
         credentials: Some(credentials()),
         ..Default::default()
     });
-    let required = json!({"type":"authorization.required","data":{"description":"connect","name":"notion","sequence":0,"stepIndex":0,"turnId":"turn","attemptId":"attempt","principalId":"teams:TENANT:USER","authorization":{"url":"https://private.example/sign-in","userCode":"private-code"}}});
+    let required = json!({"type":"authorization.required","data":{"description":"connect","name":"notion","sequence":0,"stepIndex":0,"turnId":"turn","attemptId":"attempt","principalId":"teams:TENANT:USER","principalIdentity":{"authenticator":"teams-activity","issuer":"teams:TENANT","principalId":"teams:TENANT:USER","principalType":"user"},"authorization":{"url":"https://private.example/sign-in","userCode":"private-code"}}});
     let completed = json!({"type":"authorization.completed","data":{"name":"notion","outcome":"authorized","sequence":1,"stepIndex":0,"turnId":"turn","attemptId":"attempt"}});
     for (sender, attempt, events, allowed) in [
         ("USER", "attempt", vec![required.clone()], true),
@@ -818,6 +818,26 @@ async fn authorization_reveal_requires_the_pending_attempts_exact_authenticated_
                 let mut old = required.clone();
                 old["data"].as_object_mut().unwrap().remove("principalId");
                 old
+            }],
+            false,
+        ),
+        (
+            "USER",
+            "attempt",
+            vec![{
+                let mut foreign = required.clone();
+                foreign["data"]["principalIdentity"]["issuer"] = json!("different-issuer");
+                foreign
+            }],
+            false,
+        ),
+        (
+            "USER",
+            "attempt",
+            vec![{
+                let mut foreign = required.clone();
+                foreign["data"]["principalIdentity"]["principalType"] = json!("service");
+                foreign
             }],
             false,
         ),

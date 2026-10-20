@@ -3,9 +3,7 @@ use crate::api::{TeamsAttachment, TeamsMessageBody};
 use crate::hitl::{TEAMS_ADAPTIVE_CARD_CONTENT_TYPE, teams_invoke_response};
 use crate::inbound::TeamsInvokeActivity;
 use adam_channel::session::Session;
-use adam_protocol::{
-    AuthorizationRequiredData, GetEventStreamOptions, SessionAuthContext, StreamEventBody,
-};
+use adam_protocol::{AuthorizationRequiredData, SessionAuthContext, StreamEventBody};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -109,11 +107,7 @@ pub(crate) async fn answer_reveal(
         return teams_invoke_response(Some("This sign-in is no longer active."), None);
     };
     let lookup = async {
-        let mut stream = session
-            .get_event_stream(GetEventStreamOptions {
-                start_index: Some(-500),
-            })
-            .await?;
+        let mut stream = session.get_event_snapshot().await?;
         let mut pending = None;
         while let Some(event) = stream.next().await {
             match event?.body {
@@ -139,7 +133,10 @@ pub(crate) async fn answer_reveal(
     let Some(event) = pending else {
         return teams_invoke_response(Some("This sign-in is no longer active."), None);
     };
-    if event.principal_id.as_deref() != Some(auth.principal_id.as_str()) {
+    if event.principal_id.as_deref() != Some(auth.principal_id.as_str())
+        || event.principal_identity.as_ref()
+            != Some(&adam_protocol::AuthorizationPrincipalIdentity::from(auth))
+    {
         return denied();
     }
     let prompt = render_authorization(&event, version, Some(presser), None, true);
@@ -149,9 +146,88 @@ pub(crate) async fn answer_reveal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adam_protocol::GetEventStreamOptions;
+    struct LiveRuntime(adam_protocol::StreamEvent);
+    #[async_trait::async_trait]
+    impl adam_channel::runtime::Runtime for LiveRuntime {
+        async fn create_session(
+            &self,
+            _: adam_channel::runtime::RunInput,
+        ) -> Result<adam_channel::runtime::RunHandle, crate::BoxError> {
+            Err("not expected".into())
+        }
+        async fn dispatch_continuation(
+            &self,
+            _: &str,
+            _: adam_protocol::SessionCommand,
+        ) -> Result<adam_protocol::SessionCommandResult, crate::BoxError> {
+            Err("not expected".into())
+        }
+        async fn dispatch_session(
+            &self,
+            _: &str,
+            _: adam_protocol::SessionCommand,
+        ) -> Result<adam_protocol::SessionCommandResult, crate::BoxError> {
+            Err("not expected".into())
+        }
+        async fn resolve_continuation(
+            &self,
+            _: &str,
+        ) -> Result<Option<adam_channel::runtime::ResolvedContinuation>, crate::BoxError> {
+            Ok(None)
+        }
+        async fn get_event_stream(
+            &self,
+            _: &str,
+            options: GetEventStreamOptions,
+        ) -> Result<adam_channel::runtime::EventStream, crate::BoxError> {
+            assert_eq!(options.start_index, Some(0));
+            Ok(futures::stream::iter([Ok(self.0.clone())])
+                .chain(futures::stream::pending())
+                .boxed())
+        }
+        async fn get_stream_tail_index(&self, _: &str) -> Result<i64, crate::BoxError> {
+            Ok(0)
+        }
+        async fn get_event_snapshot(
+            &self,
+            _: &str,
+        ) -> Result<adam_channel::runtime::EventStream, crate::BoxError> {
+            Ok(futures::stream::iter([Ok(self.0.clone())]).boxed())
+        }
+    }
+    #[tokio::test]
+    async fn reveal_reads_only_the_captured_tail_of_a_live_authorization_stream() {
+        let event=serde_json::from_value(json!({"type":"authorization.required","data":{"description":"connect","name":"notion","sequence":0,"stepIndex":0,"turnId":"turn","principalId":"owner","principalIdentity":{"authenticator":"","issuer":null,"principalId":"owner","principalType":""},"authorization":{"url":"https://private.example/sign-in"}}})).unwrap();
+        let session = adam_channel::session::create_session(
+            "session",
+            std::sync::Arc::new(LiveRuntime(event)),
+            Default::default(),
+        );
+        let auth = SessionAuthContext {
+            principal_id: "owner".into(),
+            authenticator: String::new(),
+            issuer: None,
+            principal_type: String::new(),
+            attributes: Default::default(),
+            subject: None,
+        };
+        let reveal = Reveal {
+            name: "notion".into(),
+            attempt_id: None,
+            reply_to_activity_id: None,
+        };
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            answer_reveal(Some(session), Some(&auth), &reveal, "1.5", "Ada"),
+        )
+        .await
+        .expect("must not wait for EOF on a live stream");
+        assert!(answer.to_string().contains("private.example"));
+    }
     #[test]
     fn shared_card_contains_no_challenge_credentials_or_instructions() {
-        let event:AuthorizationRequiredData=serde_json::from_value(json!({"description":"connect","name":"notion","sequence":0,"stepIndex":0,"turnId":"turn","attemptId":"attempt","principalId":"owner","authorization":{"url":"https://secret.example/credential","userCode":"secret-code","instructions":"secret-instructions"}})).unwrap();
+        let event:AuthorizationRequiredData=serde_json::from_value(json!({"description":"connect","name":"notion","sequence":0,"stepIndex":0,"turnId":"turn","attemptId":"attempt","principalId":"owner","principalIdentity":{"authenticator":"","issuer":null,"principalId":"owner","principalType":""},"authorization":{"url":"https://secret.example/credential","userCode":"secret-code","instructions":"secret-instructions"}})).unwrap();
         let shared = serde_json::to_string(&render_authorization(
             &event,
             "1.5",

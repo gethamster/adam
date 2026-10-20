@@ -76,7 +76,9 @@ impl GitLabThreadId {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
             return Err(GitLabError::InvalidNote);
         }
-        Ok(format!("{}/{id}", self.notes_path()))
+        // Individual note operations (including award_emoji) use the parent note endpoint,
+        // even when the durable thread address also identifies a discussion.
+        Ok(format!("{}/notes/{id}", self.path()))
     }
 }
 

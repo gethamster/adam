@@ -38,6 +38,7 @@ impl GitLabAdapter {
     ) -> Result<Option<Message>, GitLabError> {
         let thread = GitLabThreadId::parse(thread_id)?;
         let path = thread.note_path(message_id)?;
+        self.fetch_subject(thread_id).await?;
         let note = match self.request(Method::GET, &path, None).await {
             Ok(note) => note,
             Err(GitLabError::Api(404)) => return Ok(None),
