@@ -29,6 +29,8 @@ pub struct PendingAuthorization {
     pub code_verifier: Option<String>,
     /// The stable redirect registered with the IdP.
     pub redirect_uri: String,
+    #[serde(default)]
+    pub issuer: Option<String>,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     pub client_id: String,
@@ -60,8 +62,8 @@ impl PendingStore {
             "INSERT INTO oauth_pending (
                 state, scope, principal_key, hook_url, attempt_id, instance_id, code_verifier,
                 redirect_uri, authorization_endpoint, token_endpoint, client_id, client_secret,
-                resource, scopes, created_at, expires_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                resource, scopes, created_at, expires_at, issuer
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&pending.state)
         .bind(&pending.scope)
@@ -79,6 +81,7 @@ impl PendingStore {
         .bind(pending.scopes.join(" "))
         .bind(pending.created_at as i64)
         .bind(pending.expires_at as i64)
+        .bind(&pending.issuer)
         .execute(&self.pool)
         .await
         .map_err(|error| OAuthError::Vault(error.to_string()))?;
@@ -91,7 +94,7 @@ impl PendingStore {
         let row = sqlx::query_as::<_, PendingRow>(
             "SELECT state, scope, principal_key, hook_url, attempt_id, instance_id, code_verifier,
                     redirect_uri, authorization_endpoint, token_endpoint, client_id, client_secret,
-                    resource, scopes, created_at, expires_at
+                    resource, scopes, created_at, expires_at, issuer
              FROM oauth_pending WHERE state = ?",
         )
         .bind(state)
@@ -106,7 +109,7 @@ impl PendingStore {
         let row = sqlx::query_as::<_, PendingRow>(
             "DELETE FROM oauth_pending WHERE state = ? RETURNING state, scope, principal_key,
              hook_url, attempt_id, instance_id, code_verifier, redirect_uri, authorization_endpoint,
-             token_endpoint, client_id, client_secret, resource, scopes, created_at, expires_at",
+             token_endpoint, client_id, client_secret, resource, scopes, created_at, expires_at, issuer",
         )
         .bind(state)
         .fetch_optional(&self.pool)
@@ -141,7 +144,7 @@ impl PendingStore {
             "DELETE FROM oauth_pending WHERE state = ? AND scope = ? AND principal_key = ?
              RETURNING state, scope, principal_key, hook_url, attempt_id, instance_id, code_verifier,
              redirect_uri, authorization_endpoint, token_endpoint, client_id, client_secret,
-             resource, scopes, created_at, expires_at",
+             resource, scopes, created_at, expires_at, issuer",
         ).bind(state).bind(scope).bind(principal_key).fetch_optional(&self.pool).await
             .map_err(|error| OAuthError::Vault(error.to_string()))?;
         let pending = row
@@ -198,6 +201,7 @@ struct PendingRow {
     instance_id: Option<String>,
     code_verifier: Option<String>,
     redirect_uri: String,
+    issuer: Option<String>,
     authorization_endpoint: String,
     token_endpoint: String,
     client_id: String,
@@ -219,6 +223,7 @@ impl PendingRow {
             instance_id: self.instance_id,
             code_verifier: self.code_verifier,
             redirect_uri: self.redirect_uri,
+            issuer: self.issuer,
             authorization_endpoint: self.authorization_endpoint,
             token_endpoint: self.token_endpoint,
             client_id: self.client_id,
@@ -248,6 +253,7 @@ mod tests {
             instance_id: Some("connection:abc".into()),
             code_verifier: Some("verifier".into()),
             redirect_uri: "https://agent.example/eve/v1/oauth/callback".into(),
+            issuer: Some("https://idp.example".into()),
             authorization_endpoint: "https://idp.example/authorize".into(),
             token_endpoint: "https://idp.example/token".into(),
             client_id: "client-1".into(),

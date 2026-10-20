@@ -143,6 +143,7 @@ mod tests {
                 instance_id: None,
                 code_verifier: Some("verifier".into()),
                 redirect_uri: "https://agent.example/eve/v1/oauth/callback".into(),
+                issuer: Some("https://idp.example".into()),
                 authorization_endpoint: "https://idp.example/authorize".into(),
                 token_endpoint: "https://idp.example/token".into(),
                 client_id: "client-1".into(),

@@ -105,3 +105,38 @@ Validation: `cargo test -p adam-connections -p adam-oauth --lib` (362 connection
 and 117 OAuth tests), plus `cargo clippy -p adam-connections -p adam-oauth
 --all-targets -- -D warnings`. Tests use local TCP and synthetic identity
 providers. They establish no production identity-provider or Horde journey.
+
+## Persisted authorization-server binding
+
+AI SDK #20560/#23579 are adapted to native broker credentials: a confidential
+static client must declare its registration issuer with
+`BrokerConfig::with_client_issuer`, or use application-configured static
+endpoints. A previous public or dynamically registered grant cannot bind a
+newly configured confidential client. Resource discovery never establishes
+ownership of an existing secret. Dynamic registration remains keyed by issuer
+and redirect URI.
+
+Successful grants persist both issuer and token endpoint in the encrypted vault.
+Refresh checks both before sending credentials, including after broker restart;
+a changed token endpoint is rejected even when the issuer string is unchanged.
+Pending authorization stores its issuer and validates the callback's optional
+`iss`. The broker exposes the typed, nonretryable
+`AuthorizationServerMismatch` error for these refusals.
+
+The vault field is optional and omitted for existing unbound records. Those
+records remain readable without an invented binding. Expired unbound grants
+require explicit application-owned issuer/endpoints before refresh, and old
+pending callbacks require static endpoints matching their stored token endpoint.
+The additive SQLite migration preserves pending rows. Static endpoint
+configuration can recover both prior grants and pending callbacks; resource-only
+configuration must establish a new valid grant. Channel/provider credentials
+keep their existing serialized shape.
+
+Security review independently reproduced and rejected two bypasses: accepting a
+secret with only resource metadata, and adopting a prior public grant as the
+issuer binding for a different confidential client. Local synthetic-IdP tests
+cover those cases, mismatched registration issuers, changed servers/endpoints,
+callback issuers, dynamic refresh after restart, and legacy recovery. OAuth unit
+suite: 129 tests; all-target OAuth clippy denies warnings, and Adam/adam-setup
+all-target consumer checks qualify the additive token field. This is local
+broker qualification; it does not claim a production identity-provider journey.

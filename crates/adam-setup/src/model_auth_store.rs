@@ -121,6 +121,7 @@ impl ChatGptSessionVault for TokenVaultChatGptSession {
     fn put<'a>(&'a self, session: &'a SealedChatGptSession) -> BoxFuture<'a, Result<(), ()>> {
         Box::pin(async move {
             let token = StoredToken {
+                authorization_server: None,
                 access_token: session.access_token.clone(),
                 refresh_token: session.refresh_token.clone(),
                 expires_at: session.expires_at,

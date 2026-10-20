@@ -171,6 +171,7 @@ async fn exchange_tokens(
         SetupError::message("Claude returned an invalid token response. Retry from /login.")
     })?;
     Ok(StoredToken {
+        authorization_server: None,
         access_token: parsed.access_token,
         refresh_token: parsed.refresh_token,
         expires_at: parsed
@@ -271,6 +272,7 @@ mod tests {
                 CLAUDE_VAULT_SCOPE,
                 CLAUDE_VAULT_PRINCIPAL,
                 &StoredToken {
+                    authorization_server: None,
                     access_token: "at".to_string(),
                     refresh_token: None,
                     expires_at: Some(u64::MAX),

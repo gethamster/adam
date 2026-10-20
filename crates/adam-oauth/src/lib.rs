@@ -15,6 +15,7 @@
 #![allow(clippy::disallowed_methods, clippy::type_complexity)]
 
 pub mod broker;
+mod broker_tokens;
 pub mod channel_credentials;
 pub mod clock;
 pub mod db;
@@ -39,4 +40,4 @@ pub use routes::{
     OAUTH_CALLBACK_ROUTE_PATH, OAuthCallbackResponse, handle_oauth_callback,
     oauth_callback_redirect_uri,
 };
-pub use vault::{StoredToken, TokenVault, VaultKey};
+pub use vault::{AuthorizationServerBinding, StoredToken, TokenVault, VaultKey};

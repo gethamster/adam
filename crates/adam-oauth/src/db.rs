@@ -85,6 +85,20 @@ pub async fn migrate(pool: &OAuthPool) -> Result<(), OAuthError> {
             .await
             .map_err(|error| OAuthError::Vault(error.to_string()))?;
     }
+    // Existing pending attempts predate the explicit issuer column. Preserve their rows;
+    // the broker requires trusted configuration before completing an unbound old attempt.
+    let has_issuer: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pragma_table_info('oauth_pending') WHERE name = 'issuer'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|error| OAuthError::Vault(error.to_string()))?;
+    if has_issuer == 0 {
+        sqlx::query("ALTER TABLE oauth_pending ADD COLUMN issuer TEXT")
+            .execute(pool)
+            .await
+            .map_err(|error| OAuthError::Vault(error.to_string()))?;
+    }
     Ok(())
 }
 
@@ -105,6 +119,35 @@ mod tests {
             .expect("a row");
             assert_eq!(found.0, 1, "{table}");
         }
+    }
+
+    #[tokio::test]
+    async fn issuer_migration_preserves_existing_pending_attempts() {
+        let pool = open_in_memory().await.unwrap();
+        let store = crate::pending::PendingStore::new(pool.clone());
+        store
+            .insert(&crate::pending::PendingAuthorization {
+                state: "existing-attempt".into(),
+                scope: "linear".into(),
+                principal_key: "user".into(),
+                expires_at: 1000,
+                issuer: Some("https://issuer.example".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE oauth_pending DROP COLUMN issuer")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate(&pool).await.unwrap();
+        migrate(&pool).await.unwrap();
+        let existing = store
+            .take_for("existing-attempt", 1, "linear", "user")
+            .await
+            .unwrap();
+        assert_eq!(existing.state, "existing-attempt");
+        assert_eq!(existing.issuer, None);
     }
 
     #[tokio::test]

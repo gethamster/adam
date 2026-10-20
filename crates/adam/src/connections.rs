@@ -149,6 +149,7 @@ impl ChatGptSessionVault for VaultChatGptSession {
     ) -> adam_definitions::BoxFuture<'a, Result<(), ()>> {
         Box::pin(async move {
             let token = adam_oauth::StoredToken {
+                authorization_server: None,
                 access_token: session.access_token.clone(),
                 refresh_token: session.refresh_token.clone(),
                 expires_at: session.expires_at,

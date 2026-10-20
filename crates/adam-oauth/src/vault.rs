@@ -16,10 +16,21 @@ use crate::db::OAuthPool;
 use crate::error::OAuthError;
 use crate::registration::RegisteredClient;
 
+/// The authorization server that issued a stored OAuth grant. This binding is app-owned
+/// credential provenance, independent of a later MCP resource's discovery metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthorizationServerBinding {
+    pub issuer: String,
+    pub token_endpoint: String,
+}
+
 /// One stored credential.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredToken {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_server: Option<AuthorizationServerBinding>,
     pub access_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
@@ -276,6 +287,7 @@ mod tests {
 
     fn token(access: &str, expires_at: Option<u64>) -> StoredToken {
         StoredToken {
+            authorization_server: None,
             access_token: access.into(),
             refresh_token: Some("refresh".into()),
             expires_at,
@@ -332,6 +344,14 @@ mod tests {
             vault.get("scope", "user").await.unwrap().unwrap(),
             token("new", None)
         );
+    }
+
+    #[test]
+    fn legacy_token_json_remains_readable_without_inventing_an_issuer_binding() {
+        let legacy = serde_json::json!({ "accessToken": "legacy" });
+        let token: StoredToken = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(token.authorization_server.is_none());
+        assert_eq!(serde_json::to_value(token).unwrap(), legacy);
     }
 
     #[test]
