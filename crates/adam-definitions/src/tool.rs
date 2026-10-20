@@ -186,6 +186,10 @@ pub struct WorkflowAgentMetadata {
     pub description: String,
 }
 
+pub use crate::agent_session_model::{
+    AgentSessionModelConfig, AgentSessionModelSelection, AgentSessionOptions,
+};
+
 /// Input a workflow tool passes to `agent()`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentInput {
@@ -199,6 +203,23 @@ pub trait WorkflowToolContext: ToolContext {
     /// Invokes an agent by its invocation name.
     fn agent(&self, target: &str, input: AgentInput)
     -> BoxFuture<'_, Result<JsonValue, ToolError>>;
+    /// Starts a local child with a model bound to its session. Continuing an `agent_id` uses
+    /// the model already stored on that child. Remote agents own their model configuration.
+    fn agent_with_options(
+        &self,
+        target: &str,
+        input: AgentInput,
+        options: AgentSessionOptions,
+    ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
+        if options.model.is_none() {
+            return self.agent(target, input);
+        }
+        Box::pin(async {
+            Err(ToolError::message(
+                "This workflow context does not support session model overrides.",
+            ))
+        })
+    }
     /// Metadata for agents callable by this workflow, including hidden agents.
     fn agents(&self) -> BTreeMap<String, WorkflowAgentMetadata>;
     /// Asks the human on the session's channel; awaiting the answer suspends the run.

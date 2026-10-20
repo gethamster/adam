@@ -12,6 +12,7 @@
 #![allow(clippy::type_complexity, clippy::large_enum_variant)]
 
 pub mod agent;
+pub mod agent_session_model;
 pub mod approval;
 pub mod authorization;
 pub mod channel;

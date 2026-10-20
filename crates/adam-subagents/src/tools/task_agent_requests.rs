@@ -125,6 +125,7 @@ mod tests {
             reply_to: "run-hook".into(),
             request: WorkflowToolAgentRequest::AgentInvoke {
                 input: adam_protocol::InternalAgentInput {
+                    model: None,
                     agent_id: None,
                     message: UserContent::Text("go".into()),
                     output_schema: None,
@@ -148,6 +149,7 @@ mod tests {
                 reply_to: "run-hook".into(),
                 request: WorkflowToolAgentRequest::AgentInvoke {
                     input: adam_protocol::InternalAgentInput {
+                        model: None,
                         agent_id: None,
                         message: UserContent::Text("go".into()),
                         output_schema: None,
@@ -164,6 +166,7 @@ mod tests {
             AppliedTaskAgentRequest::Invoke {
                 invocation_id: "call-1".into(),
                 input: adam_protocol::InternalAgentInput {
+                    model: None,
                     agent_id: None,
                     message: UserContent::Text("go".into()),
                     output_schema: None,

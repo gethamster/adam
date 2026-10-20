@@ -54,6 +54,7 @@ fn run_ref(execution: &str, turn_id: &str, step_index: u64) -> WorkflowToolRunRe
 
 fn agent_input(message: &str, output_schema: Option<JsonObject>) -> InternalAgentInput {
     InternalAgentInput {
+        model: None,
         agent_id: None,
         message: UserContent::Text(message.into()),
         output_schema,

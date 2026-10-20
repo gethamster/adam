@@ -719,6 +719,7 @@ async fn start_local(
                 reply_to: format!("{task_id}-reply"),
                 request: WorkflowToolAgentRequest::AgentInvoke {
                     input: InternalAgentInput {
+                        model: None,
                         agent_id: None,
                         message: UserContent::Text("Find it".into()),
                         output_schema: None,

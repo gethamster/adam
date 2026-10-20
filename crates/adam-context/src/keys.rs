@@ -214,6 +214,13 @@ pub struct RuntimeModelReference {
     pub reasoning: Option<Reasoning>,
 }
 
+/// Invocation-bound model applied after resolving a local child agent's own configuration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentSessionRuntimeOverrides {
+    pub model: RuntimeModelReference,
+}
+context_key!(pub static AGENT_SESSION_RUNTIME_OVERRIDES_KEY: AgentSessionRuntimeOverrides = "eve.agentSessionRuntimeOverrides");
+
 impl RuntimeModelReference {
     pub fn id(&self) -> &str {
         &self.model.id

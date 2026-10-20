@@ -102,6 +102,31 @@ impl ModelResolver for MockResolver {
     }
 }
 
+struct RecordingModelResolver {
+    inner: MockResolver,
+    selected: Arc<Mutex<Vec<String>>>,
+}
+impl ModelResolver for RecordingModelResolver {
+    fn resolve(
+        &self,
+        reference: &adam_context::keys::RuntimeModelReference,
+        instance: Option<&ModelInstance>,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        self.selected
+            .lock()
+            .unwrap()
+            .push(reference.id().to_string());
+        self.inner.resolve(reference, instance)
+    }
+    fn resolve_id(
+        &self,
+        id: &str,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
+        self.selected.lock().unwrap().push(id.to_string());
+        self.inner.resolve_id(id)
+    }
+}
+
 fn model_reference() -> CompiledRuntimeModelReference {
     CompiledRuntimeModelReference {
         id: "anthropic/claude-test".into(),
@@ -387,6 +412,7 @@ fn agent_invoke_message(
         reply_to: REPLY_HOOK_TOKEN.to_string(),
         request: WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke {
             input: InternalAgentInput {
+                model: None,
                 agent_id: None,
                 message: UserContent::Text("draft the note".into()),
                 output_schema: None,
@@ -422,6 +448,7 @@ fn agent_invoke_message_with(
         reply_to: REPLY_HOOK_TOKEN.to_string(),
         request: WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke {
             input: InternalAgentInput {
+                model: None,
                 agent_id,
                 message: UserContent::Text(message.to_string()),
                 output_schema: None,
@@ -496,7 +523,12 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
     REPLY_PAYLOADS.lock().expect("not poisoned").clear();
 
     let model = MockModel::respond(|_request| MockModelResponse::from("the note is drafted"));
-    let harness = harness(model);
+    let harness = harness(model.clone());
+    let selected_models = Arc::new(Mutex::new(Vec::new()));
+    install_default_model_resolver(Arc::new(RecordingModelResolver {
+        inner: MockResolver(model),
+        selected: selected_models.clone(),
+    }));
 
     // The run's own reply hook exists before anything is dispatched, exactly as
     // `invoke_agent::invoke_agent` creates it before sending its `agent-invoke` request.
@@ -549,7 +581,15 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
 
     // --- dispatch: the owning session starts a real local child ---------------------------------
     let invocation_id = "call-1";
-    let invoke = agent_invoke_message(invocation_id, &run_id, invocation_id);
+    let mut invoke = agent_invoke_message(invocation_id, &run_id, invocation_id);
+    // Eve #5087: a copied root retains its compiled surface while selecting a session model.
+    if let WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke { input, .. }) =
+        &mut invoke.request
+    {
+        input.model = Some(
+            serde_json::json!({"model":"custom/workflow-model","modelContextWindowTokens":32768,"reasoning":"high"}),
+        );
+    }
     let mut owner_state = owner_session_state();
     let transition = children
         .apply_workflow_agent_request(
@@ -610,6 +650,22 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
         .expect("childSessionId")
         .to_string();
 
+    let child_run = harness
+        .engine
+        .store()
+        .get_run(&child_session_id)
+        .await
+        .unwrap();
+    let override_key = &child_run.input["serializedContext"]["eve.agentSessionRuntimeOverrides"];
+    assert_eq!(
+        override_key["model"]["id"],
+        serde_json::json!("custom/workflow-model")
+    );
+    assert_eq!(
+        override_key["model"]["reasoning"],
+        serde_json::json!("high")
+    );
+
     // --- the child runs to completion and its terminal answer reaches the run's reply hook ------
     harness
         .engine
@@ -617,6 +673,15 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
         .await
         .expect("drive child");
     harness.engine.drive(&run_id).await.ok();
+
+    assert!(!selected_models.lock().unwrap().is_empty());
+    assert!(
+        selected_models
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|id| id == "custom/workflow-model")
+    );
 
     let payloads = reply_payloads();
     let settlement = payloads
@@ -863,6 +928,7 @@ fn agent_invoke_message_with_turn(
         reply_to: REPLY_HOOK_TOKEN.to_string(),
         request: WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke {
             input: InternalAgentInput {
+                model: None,
                 agent_id: None,
                 message: UserContent::Text("draft another note".into()),
                 output_schema: None,
@@ -929,7 +995,12 @@ async fn continues_one_parked_child_with_its_retained_conversation_and_terminate
         }
         other => panic!("Child model received an unexpected conversation length: {other}"),
     });
-    let harness = harness(model);
+    let harness = harness(model.clone());
+    let selected_models = Arc::new(Mutex::new(Vec::new()));
+    install_default_model_resolver(Arc::new(RecordingModelResolver {
+        inner: MockResolver(model),
+        selected: selected_models.clone(),
+    }));
 
     let run = harness
         .engine
@@ -948,13 +1019,20 @@ async fn continues_one_parked_child_with_its_retained_conversation_and_terminate
 
     // --- first exchange: a fresh dispatch --------------------------------------------------
     let first_invocation = "call-1";
-    let invoke = agent_invoke_message_with(
+    let mut invoke = agent_invoke_message_with(
         first_invocation,
         &run_id,
         first_invocation,
         None,
         &format!("Remember the codeword {CODEWORD}. Confirm that you stored it."),
     );
+    if let WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentInvoke { input, .. }) =
+        &mut invoke.request
+    {
+        input.model = Some(
+            serde_json::json!({"model":"custom/retained-model","modelContextWindowTokens":32768}),
+        );
+    }
     let mut owner_state = owner_session_state();
     let transition = children
         .apply_workflow_agent_request(
@@ -1113,6 +1191,15 @@ async fn continues_one_parked_child_with_its_retained_conversation_and_terminate
 
     // --- the child's own stream shows two turns, never a completion -------------------------
     let child_events = events(&harness.engine, &child_session_id).await;
+    assert!(selected_models.lock().unwrap().len() >= 2);
+    assert!(
+        selected_models
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|id| id == "custom/retained-model"),
+        "the continued child lost its session-bound model"
+    );
     let child_types = event_types(&child_events);
     assert_eq!(
         child_types

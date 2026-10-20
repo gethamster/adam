@@ -18,6 +18,9 @@ pub struct WorkflowToolRunOwner {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InternalAgentInput {
+    /// Private authored model selection; validated by the receiving local child owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     pub message: UserContent,

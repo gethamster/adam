@@ -343,7 +343,17 @@ pub fn resolve_agent_invocation_action(
         ));
     };
 
+    crate::session_model_override::validate_model_override_input(invocation)?;
+    if is_remote && invocation.model.is_some() {
+        return Err(format!(
+            "ctx.agent(\"{}\", {{ model }}) cannot override a remote agent's model. Configure the model on the receiving agent.",
+            invocation.target
+        ));
+    }
     let mut action_input = JsonObject::new();
+    if let Some(model) = &invocation.model {
+        action_input.insert("model".into(), model.clone());
+    }
     if let Some(agent_id) = &invocation.agent_id {
         action_input.insert("agentId".into(), JsonValue::String(agent_id.clone()));
     }
@@ -386,6 +396,7 @@ pub fn steering_invocation_input(
     input: &JsonObject,
 ) -> InternalAgentInput {
     InternalAgentInput {
+        model: None,
         agent_id: Some(agent_id.to_string()),
         message: adam_protocol::UserContent::Text(match input.get("message") {
             Some(JsonValue::String(message)) => message.clone(),
@@ -443,6 +454,65 @@ mod tests {
     use adam_runtime::subagent_registry::{RuntimeRegisteredSubagent, RuntimeSubagentRegistry};
     use adam_runtime::types::ResolvedRuntimeSubagentNode;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn authored_model_choices_are_local_and_bound_at_creation() {
+        let mut registry = RuntimeSubagentRegistry::default();
+        registry.subagents_by_name.insert(
+            "remote".into(),
+            RuntimeRegisteredSubagent {
+                definition: ResolvedRuntimeDelegationNode::Remote(
+                    adam_runtime::types::ResolvedRuntimeRemoteAgentNode {
+                        name: "remote".into(),
+                        node_id: "subagents/remote".into(),
+                        description: "Remote".into(),
+                        auth: None,
+                        forward_principal: false,
+                        headers: None,
+                        output_schema: None,
+                        path: "/eve/v1/sessions".into(),
+                        tool: None,
+                        url: "https://remote.example".into(),
+                        source: adam_definitions::source_ref::ModuleSourceRef::new(
+                            "remote",
+                            "subagents/remote.rs",
+                        ),
+                    },
+                ),
+                prepared: None,
+            },
+        );
+        let bundle = bundle_with(None, None, registry).await;
+        let mut ctx = ContextContainer::new();
+        ctx.set(&adam_runtime::runtime_context_keys::BUNDLE_KEY, bundle);
+        let mut input = InternalAgentInput {
+            model: Some(json!({"model":"custom/model","modelContextWindowTokens":32768})),
+            agent_id: None,
+            message: adam_protocol::UserContent::text("work"),
+            output_schema: None,
+            target: "agent".into(),
+        };
+        let action = resolve_agent_invocation_action(&ctx, &input, "call-1").unwrap();
+        assert_eq!(
+            read_dispatch_action(&action).3["model"],
+            input.model.clone().unwrap()
+        );
+        input.target = "remote".into();
+        assert!(
+            resolve_agent_invocation_action(&ctx, &input, "call-1")
+                .unwrap_err()
+                .contains("cannot override a remote agent")
+        );
+        input.target = "agent".into();
+        input.agent_id = Some("existing".into());
+        assert!(
+            resolve_agent_invocation_action(&ctx, &input, "call-1")
+                .unwrap_err()
+                .contains("bound when a local agent session starts")
+        );
+        input.model = None;
+        assert!(resolve_agent_invocation_action(&ctx, &input, "call-1").is_ok());
+    }
 
     fn local_action() -> RuntimeAgentDispatchRequest {
         let mut input = JsonObject::new();

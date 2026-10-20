@@ -477,12 +477,27 @@ impl WorkflowAgentDelegate for RecordingDelegate {
         target: &'a str,
         input: AgentInput,
     ) -> BoxFuture<'a, Result<JsonValue, ToolError>> {
+        self.agent_with_options(
+            call,
+            target,
+            input,
+            adam_definitions::tool::AgentSessionOptions::default(),
+        )
+    }
+    fn agent_with_options<'a>(
+        &'a self,
+        call: WorkflowDelegateCall<'a>,
+        target: &'a str,
+        input: AgentInput,
+        options: adam_definitions::tool::AgentSessionOptions,
+    ) -> BoxFuture<'a, Result<JsonValue, ToolError>> {
         self.calls.lock().unwrap().push(json!({
             "method": "agent",
             "runId": call.from.run_id,
             "replyTo": call.reply_to,
             "ownerInbox": call.owner_inbox,
             "target": target,
+            "model": options.model.map(|model| serde_json::to_value(model).unwrap()),
             "message": serde_json::to_value(&input.message).unwrap_or_default(),
         }));
         Box::pin(async { Ok(json!("reviewed")) })
@@ -518,12 +533,15 @@ async fn binds_workflow_only_methods_to_the_run_context() {
                 .ask(serde_json::from_value(json!({ "prompt": "Continue?" })).expect("a question"))
                 .await?;
             let result = ctx
-                .agent(
+                .agent_with_options(
                     "reviewer",
                     AgentInput {
                         agent_id: None,
                         message: adam_protocol::UserContent::text("Review"),
                         output_schema: None,
+                    },
+                    adam_definitions::tool::AgentSessionOptions {
+                        model: Some("custom/author-selected".into()),
                     },
                 )
                 .await?;
@@ -585,6 +603,7 @@ async fn binds_workflow_only_methods_to_the_run_context() {
     assert_eq!(calls[0]["prompt"], "Continue?");
     assert_eq!(calls[1]["method"], "agent");
     assert_eq!(calls[1]["target"], "reviewer");
+    assert_eq!(calls[1]["model"], "custom/author-selected");
 }
 
 // ---------------------------------------------------------------------------------------------

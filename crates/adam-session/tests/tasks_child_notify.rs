@@ -196,6 +196,7 @@ mod notify_task_parent_tests {
             request: adam_protocol::WorkflowToolRequest::Agent(
                 WorkflowToolAgentRequest::AgentInvoke {
                     input: adam_protocol::InternalAgentInput {
+                        model: None,
                         agent_id: None,
                         message: adam_protocol::UserContent::text("Find it"),
                         output_schema: None,

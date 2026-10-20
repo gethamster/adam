@@ -38,6 +38,25 @@ pub trait WorkflowAgentDelegate: Send + Sync {
         input: AgentInput,
     ) -> BoxFuture<'a, Result<JsonValue, ToolError>>;
 
+    /// The invocation-bound options form; old delegates keep supporting ordinary calls and
+    /// fail closed if an authored model override cannot be applied.
+    fn agent_with_options<'a>(
+        &'a self,
+        call: WorkflowDelegateCall<'a>,
+        target: &'a str,
+        input: AgentInput,
+        options: adam_definitions::tool::AgentSessionOptions,
+    ) -> BoxFuture<'a, Result<JsonValue, ToolError>> {
+        if options.model.is_none() {
+            return self.agent(call, target, input);
+        }
+        Box::pin(async {
+            Err(ToolError::message(
+                "This workflow delegate does not support session model overrides.",
+            ))
+        })
+    }
+
     /// `ask(request)`: proxy one question to the human answering for the owning session.
     fn ask<'a>(
         &'a self,

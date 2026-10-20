@@ -97,6 +97,7 @@ pub struct SessionRuntime {
     /// (`createWorkflowRuntime({ dynamicSubagentAgentConfig })`). Set only on the child runtime a
     /// dynamic subagent dispatch builds.
     dynamic_subagent_agent_config: Option<adam_context::keys::DynamicSubagentAgentConfig>,
+    agent_session_runtime_overrides: Option<adam_context::keys::AgentSessionRuntimeOverrides>,
 }
 
 impl std::fmt::Debug for SessionRuntime {
@@ -116,6 +117,7 @@ impl SessionRuntime {
             engine,
             config,
             dynamic_subagent_agent_config: None,
+            agent_session_runtime_overrides: None,
         })
     }
 
@@ -131,6 +133,20 @@ impl SessionRuntime {
             engine: self.engine.clone(),
             config: self.config.clone(),
             dynamic_subagent_agent_config: config,
+            agent_session_runtime_overrides: self.agent_session_runtime_overrides.clone(),
+        })
+    }
+
+    /// Binds a normalized model to every session started by this local child runtime.
+    pub fn with_agent_session_runtime_overrides(
+        self: &Arc<Self>,
+        overrides: Option<adam_context::keys::AgentSessionRuntimeOverrides>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            engine: self.engine.clone(),
+            config: self.config.clone(),
+            dynamic_subagent_agent_config: self.dynamic_subagent_agent_config.clone(),
+            agent_session_runtime_overrides: overrides,
         })
     }
 
@@ -207,6 +223,12 @@ impl SessionRuntime {
             ctx.set(
                 &adam_context::keys::DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY,
                 config.clone(),
+            );
+        }
+        if let Some(overrides) = &self.agent_session_runtime_overrides {
+            ctx.set(
+                &adam_context::keys::AGENT_SESSION_RUNTIME_OVERRIDES_KEY,
+                overrides.clone(),
             );
         }
         // `initializeSessionInstrumentation({ agentName: effectiveAgent.turnAgent.id, ctx })`:

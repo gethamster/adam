@@ -157,6 +157,7 @@ mod tests {
         let message = request(WorkflowToolRequest::Agent(
             adam_protocol::WorkflowToolAgentRequest::AgentInvoke {
                 input: adam_protocol::InternalAgentInput {
+                    model: None,
                     agent_id: None,
                     message: adam_protocol::UserContent::text("go"),
                     output_schema: None,

@@ -75,6 +75,7 @@ pub fn validate_agent_input(input: &InternalAgentInput) -> Result<(), String> {
     if message.trim().is_empty() {
         return Err("agent() requires a non-empty `message`.".into());
     }
+    crate::session_model_override::validate_model_override_input(input)?;
     Ok(())
 }
 
@@ -282,6 +283,7 @@ mod tests {
 
     fn input(target: &str, message: &str) -> InternalAgentInput {
         InternalAgentInput {
+            model: None,
             agent_id: None,
             message: UserContent::Text(message.into()),
             output_schema: None,
