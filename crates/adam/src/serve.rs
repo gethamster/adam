@@ -85,6 +85,8 @@ pub struct ServeOptions {
     pub port: Option<String>,
     pub public_url: Option<String>,
     pub development: bool,
+    /// Disable authored schedules on this production replica (Eve #5056).
+    pub no_schedules: bool,
     /// `adam-invoke` only: the message to send.
     pub message: Option<String>,
 }
@@ -104,6 +106,7 @@ impl ServeOptions {
             };
             match arg {
                 "--dev" | "--development" => options.development = true,
+                "--no-schedules" => options.no_schedules = true,
                 "--cwd" | "--app-root" => options.app_root = Some(take(arg)?),
                 "--bind" => options.bind = Some(take(arg)?),
                 "--host" => options.host = Some(take(arg)?),
@@ -657,6 +660,9 @@ pub async fn build_deployment(
     } else {
         HostMode::Production
     });
+    if options.no_schedules {
+        host = host.with_schedules_enabled(false);
+    }
     if let Some(url) = public_url {
         host = host.with_public_url(url);
     }
@@ -957,6 +963,13 @@ mod bind_tests {
 
     fn parse(args: &[&str]) -> ServeOptions {
         ServeOptions::parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    /// Eve #5056: one production replica may run without authored schedules.
+    #[test]
+    fn serves_can_disable_authored_schedules() {
+        assert!(parse(&["--no-schedules"]).no_schedules);
+        assert!(!parse(&[]).no_schedules);
     }
 
     #[test]

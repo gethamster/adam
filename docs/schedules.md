@@ -97,6 +97,19 @@ adam has no hosted platform equivalent of Vercel Cron — `adam deploy` targets 
 
 The gotcha eve calls out for custom hosting — a process manager or container platform that only serves HTTP and never starts the scheduled-task runner — applies identically here, just earlier in adam's lifecycle: there is no separate "task runner" process to forget to start, but there is exactly one process (the built agent binary in `serve` mode) that must keep running for schedules to fire at all.
 
+### Run schedules on one replica
+
+Each production replica normally fires every authored schedule. Start the other replicas with
+`adam start --no-schedules`, pass `--no-schedules` directly to the built binary's `serve`
+command, or set `ADAM_SCHEDULES_DISABLED=1` in their runtime environment. The switch also
+suppresses the authenticated cron trigger route before it resolves or executes schedule handlers.
+It does not change the compiled application or coordinate replicas automatically.
+
+Only `1` and case-insensitive `true` disable schedules; every other value leaves them enabled.
+The CLI preserves an inherited environment value when the flag is omitted. Development schedule
+dispatch is unchanged. Leave one production replica's schedules enabled when in-process ticking
+is responsible for daily work.
+
 ## What to read next
 
 - [Channels](./channels/overview.md): deliver schedule output to users.

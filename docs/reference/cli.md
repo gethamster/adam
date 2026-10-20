@@ -229,7 +229,7 @@ Runs `cargo build` for the agent crate, then freezes the compiled manifest (the 
 ## `adam start`
 
 ```bash
-adam start [--release] [--host <host>] [--port <port>] [--bind <host:port>] [--no-build]
+adam start [--release] [--host <host>] [--port <port>] [--bind <host:port>] [--no-build] [--no-schedules]
 ```
 
 | Flag | Type | Default | Description |

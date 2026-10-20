@@ -572,6 +572,58 @@ async fn dev_routes_are_mounted_only_in_development() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
+/// Eve #5056: suppression happens before resolving authored run exports, for manual cron too.
+#[tokio::test]
+async fn disabled_production_schedules_do_not_resolve_or_dispatch_authored_handlers() {
+    use adam_compiler::manifest::{CompiledScheduleDefinition, CompiledScheduleSourceKind};
+    let mut manifest = (*test_manifest()).clone();
+    manifest.node.resources.schedules = vec![CompiledScheduleDefinition {
+        cron: "* * * * *".into(),
+        has_run: true,
+        logical_path: "schedules/unavailable.rs".into(),
+        name: "unavailable".into(),
+        source_id: "schedules/unavailable.rs".into(),
+        source_kind: CompiledScheduleSourceKind::Module,
+        markdown: None,
+        owner: None,
+    }];
+    let state = test_state_with_manifest(
+        Arc::new(manifest),
+        Vec::new(),
+        Vec::new(),
+        HostMode::Production,
+    )
+    .await;
+    let config = state.config.clone().with_schedules_enabled(false);
+    let state = Arc::new(AppState {
+        config,
+        ..Arc::try_unwrap(state).ok().unwrap()
+    });
+    assert!(
+        adam_host::cron::dispatch_due(&state, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let scheduler = adam_host::cron::CronScheduler::start(state.clone()).unwrap();
+    scheduler.shutdown().await;
+    let router = adam_host::dispatch::mount(state);
+    let response = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/eve/v1/cron/test-cron-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["fired"], serde_json::json!([]));
+}
+
 /// Port of eve's `dev-server-apps.scenario.test.ts`: "dispatches an authored schedule through the
 /// dev route on its generation" — a real registered markdown schedule dispatches and reports
 /// exactly the one session `FakeRuntime` starts for it, and an unknown id still 404s.

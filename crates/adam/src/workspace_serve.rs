@@ -158,6 +158,7 @@ async fn serve_workspace(
                 &public_url,
                 options.development,
             ))
+            .args(options.no_schedules.then_some("--no-schedules"))
             .env(PUBLIC_ROUTE_PREFIX_ENV, workspace_route_prefix(agent.name))
             .env(PUBLIC_URL_ENV, &public_url)
             .env_remove(BIND_ENV)
