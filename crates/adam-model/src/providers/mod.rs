@@ -4,6 +4,7 @@ pub mod anthropic;
 mod anthropic_compaction;
 mod anthropic_reasoning;
 mod anthropic_safeguards;
+mod anthropic_system;
 pub mod convert;
 pub mod gateway;
 pub mod gateway_evaluation;

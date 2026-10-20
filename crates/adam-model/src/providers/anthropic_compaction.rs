@@ -85,6 +85,33 @@ pub(super) fn beta_header<'a>(
     if (requested || signed_replay) && !betas.contains(&BETA) {
         betas.push(BETA);
     }
+    let mut conversation = false;
+    let mut inline_system = false;
+    let mut effort = false;
+    let mut clear = false;
+    for message in body
+        .get("messages")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if message["role"] != "system" {
+            conversation = true;
+            continue;
+        }
+        inline_system |= conversation;
+        effort |= message["output_config"]["effort"].is_string();
+        clear |= message["clear_at"].is_string();
+    }
+    for (needed, beta) in [
+        (inline_system, "mid-conversation-system-2026-04-07"),
+        (effort, "mid-conversation-output-config-2026-07-01"),
+        (clear, "mid-conversation-system-clear-at-2026-08-21"),
+    ] {
+        if needed && !betas.contains(&beta) {
+            betas.push(beta);
+        }
+    }
     (!betas.is_empty()).then(|| betas.join(","))
 }
 

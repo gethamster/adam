@@ -96,22 +96,25 @@ impl AnthropicModel {
                 .min(capabilities.max_output.unwrap_or(64_000));
         }
         body.insert("max_tokens".into(), json!(max_tokens));
-        if !request.system.is_empty() {
-            let system: Vec<JsonValue> = request
-                .system
-                .iter()
-                .map(|message| {
-                    let mut block = json!({ "type": "text", "text": message.content });
-                    attach_cache_control(&mut block, message.provider_options.as_ref());
-                    block
-                })
-                .collect();
-            body.insert("system".into(), JsonValue::Array(system));
-        }
+        let system: Vec<JsonValue> = request
+            .system
+            .iter()
+            .map(|message| {
+                let mut block = json!({ "type": "text", "text": message.content });
+                attach_cache_control(&mut block, message.provider_options.as_ref());
+                block
+            })
+            .collect();
+        let mut system_messages = super::anthropic_system::SystemMessages::new(
+            (!request.system.is_empty()).then_some(system),
+        );
         body.insert(
             "messages".into(),
-            JsonValue::Array(convert_messages(&request.messages)?),
+            JsonValue::Array(convert_messages(&request.messages, &mut system_messages)?),
         );
+        if let Some(system) = system_messages.system {
+            body.insert("system".into(), JsonValue::Array(system));
+        }
         if !request.tools.is_empty() {
             let tools: Vec<JsonValue> = request.tools.iter().map(convert_tool).collect();
             body.insert("tools".into(), JsonValue::Array(tools));
@@ -189,7 +192,11 @@ impl AnthropicModel {
                 body.insert(key.clone(), value);
             }
         }
-        let warnings = super::anthropic_reasoning::normalize(&mut body, capabilities)?;
+        let mut warnings = system_messages.warnings;
+        warnings.extend(super::anthropic_reasoning::normalize(
+            &mut body,
+            capabilities,
+        )?);
         super::anthropic_compaction::validate(&body)?;
         super::anthropic_safeguards::normalize(&mut body)?;
         Ok((body, warnings))
@@ -258,17 +265,25 @@ fn convert_tool(tool: &ToolSpec) -> JsonValue {
     value
 }
 
-fn convert_messages(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
+fn convert_messages(
+    messages: &[ModelMessage],
+    system: &mut super::anthropic_system::SystemMessages,
+) -> ModelResult<Vec<JsonValue>> {
     let mut out: Vec<JsonValue> = Vec::new();
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
+        if !matches!(message, ModelMessage::System { .. }) {
+            system.end_group();
+        }
         match message {
-            ModelMessage::System { content, .. } => {
-                // A stray system message mid-history becomes a user text block.
-                push_message(
-                    &mut out,
-                    "user",
-                    vec![json!({ "type": "text", "text": content })],
-                );
+            ModelMessage::System {
+                content,
+                provider_options,
+            } => {
+                if let Some(message) =
+                    system.convert(messages, index, content, provider_options.as_ref())?
+                {
+                    out.push(message);
+                }
             }
             ModelMessage::User {
                 content,
