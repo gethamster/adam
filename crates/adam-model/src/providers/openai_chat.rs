@@ -82,6 +82,10 @@ impl OpenAiChatModel {
 
     /// Builds the Chat Completions request body.
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
+        self.prepare_body(request).map(|(body, _)| body)
+    }
+
+    fn prepare_body(&self, request: &ModelRequest) -> ModelResult<(JsonObject, Vec<String>)> {
         let mut body = JsonObject::new();
         body.insert("model".into(), json!(self.model_id));
         body.insert(
@@ -172,7 +176,12 @@ impl OpenAiChatModel {
                 body.insert(key.clone(), value.clone());
             }
         }
-        Ok(body)
+        let warnings = if self.provider == "openai.chat" {
+            super::openai_schema::normalize_body(&mut body)?
+        } else {
+            Vec::new()
+        };
+        Ok((body, warnings))
     }
 }
 
@@ -309,7 +318,7 @@ impl LanguageModel for OpenAiChatModel {
             if request.is_aborted() {
                 return Err(ModelError::Aborted);
             }
-            let body = self.build_body(&request)?;
+            let (body, warnings) = self.prepare_body(&request)?;
             let response = send_authenticated(
                 &self.provider,
                 &self.auth,
@@ -329,10 +338,9 @@ impl LanguageModel for OpenAiChatModel {
             )
             .await?;
             let events = sse_events(http::body_stream(&self.provider, response));
-            Ok(parse_chat_stream(
-                &self.provider,
-                events,
-                request.abort.clone(),
+            Ok(super::convert::stream_warnings(
+                parse_chat_stream(&self.provider, events, request.abort.clone()),
+                warnings,
             ))
         })
     }

@@ -8,7 +8,7 @@ use adam_protocol::{
 
 use crate::types::FinishReason;
 
-pub(super) fn stream_warnings(
+pub(crate) fn stream_warnings(
     stream: crate::ModelStream,
     mut warnings: Vec<String>,
 ) -> crate::ModelStream {

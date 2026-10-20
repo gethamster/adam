@@ -140,7 +140,9 @@ impl LanguageModel for CodexModel {
             if request.is_aborted() {
                 return Err(ModelError::Aborted);
             }
-            let body = serde_json::to_vec(&self.build_body(&request)?)
+            let (mut prepared_body, warnings) = self.inner.prepare_body(&request)?;
+            normalize_codex_body(&mut prepared_body);
+            let body = serde_json::to_vec(&prepared_body)
                 .map_err(|error| ModelError::other(error.to_string()))?;
             let response =
                 send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
@@ -161,7 +163,10 @@ impl LanguageModel for CodexModel {
                 })
                 .await?;
             let events = sse_events(http::body_stream(PROVIDER, response));
-            Ok(parse_responses_stream(events, request.abort.clone()))
+            Ok(crate::providers::convert::stream_warnings(
+                parse_responses_stream(events, request.abort.clone()),
+                warnings,
+            ))
         })
     }
 }

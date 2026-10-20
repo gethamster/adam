@@ -70,7 +70,10 @@ impl OpenAiResponsesModel {
         self.prepare_body(request).map(|(body, _)| body)
     }
 
-    fn prepare_body(&self, request: &ModelRequest) -> ModelResult<(JsonObject, Vec<String>)> {
+    pub(crate) fn prepare_body(
+        &self,
+        request: &ModelRequest,
+    ) -> ModelResult<(JsonObject, Vec<String>)> {
         let mut body = JsonObject::new();
         let (input, mut warnings) = super::openai_reasoning::input(&self.model_id, request)?;
         body.insert("model".into(), json!(self.model_id));
@@ -166,6 +169,7 @@ impl OpenAiResponsesModel {
             &self.model_id,
             &mut body,
         )?);
+        warnings.extend(super::openai_schema::normalize_body(&mut body)?);
         Ok((body, warnings))
     }
 }
