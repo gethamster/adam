@@ -23,6 +23,7 @@ pub mod api;
 pub mod defaults;
 mod error_hint;
 pub mod inbound;
+pub mod messaging;
 pub mod routing;
 pub mod twilio_channel;
 pub mod twiml;
@@ -38,6 +39,10 @@ pub use inbound::{
     TwilioInboundChannel, TwilioInboundContext, TwilioMediaPayload, TwilioParams,
     TwilioTextMessage, TwilioVoiceCall, TwilioVoiceTranscription, format_twilio_context_block,
     parse_twilio_text_message, parse_twilio_voice_call, parse_twilio_voice_transcription,
+};
+pub use messaging::{
+    TwilioSendTemplateInput, TwilioTypingIndicator, TwilioTypingIndicatorInput,
+    send_twilio_template, send_twilio_typing_indicator,
 };
 pub use routing::{
     TwilioPublicBaseUrl, TwilioRoutes, build_twilio_action_url, build_twilio_routes,

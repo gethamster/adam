@@ -8,10 +8,10 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 
 | Source | Disposition | Evidence or remaining work |
 | --- | --- | --- |
-| [#918](https://github.com/vercel/chat/pull/918) | pending | Current-message typing context is implemented end to end through Chat/Thread and channel event/auth flows; native Twilio Messaging v3 Indicators calls still pending. |
+| [#918](https://github.com/vercel/chat/pull/918) | pending | Current-message typing context and native send_twilio_typing_indicator WhatsApp/RCS Messaging v3 JSON calls are implemented. Automatic provider-adapter thread/history resolution remains pending. |
 | [#921](https://github.com/vercel/chat/pull/921) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#923](https://github.com/vercel/chat/pull/923) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#949](https://github.com/vercel/chat/pull/949) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#949](https://github.com/vercel/chat/pull/949) | adapted | Native send_twilio_template sends approved Content SIDs and object/serialized-object variables with the existing phone-pair credentials and routing. Invalid variables fail before network; fixtures assert no plain Body field. |
 | [#957](https://github.com/vercel/chat/pull/957) | implemented | Native Slack formatting preserves literal emphasis and code; contact links escape Markdown labels and destinations. Source `b37a550e35010c637c3ec5c845333ea612ccef92`. |
 | [#959](https://github.com/vercel/chat/pull/959) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#960](https://github.com/vercel/chat/pull/960) | implemented | Native Slack formatting renders broadcast and labeled/unlabeled user-group mentions. Source `44423bdc9ca71f5447154c3494497baa5f939502`. |
