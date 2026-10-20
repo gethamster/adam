@@ -9,6 +9,12 @@ the Summary was re-derived from the rows against `main` at `a2ddfbf` (PR #92).
 
 ## How each row was derived
 
+This historical name-matching map locates candidate tests; it does not establish
+current upstream behavioral parity. The ongoing model audit records pinned source,
+observable assertions, and remaining scope in
+[Model upstream port evidence](reference/upstream-model-ports.md). Whole-change and
+verified-release progress remain separate from historical test-match counts.
+
 1. **eve cases.** Every `it(...)` / `test(...)` call (including `.each`, `.concurrent`, `.skipIf`, `.runIf`; excluding
    `.skip` and `.todo`) in the eve test file; `cases` is their count.
 2. **adam location.** adam modules cite their eve source in doc comments (`//! (\`runtime/sandbox/keys.ts\`)`). A row's
