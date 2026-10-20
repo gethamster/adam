@@ -164,6 +164,52 @@ impl TokenVault {
         Ok(())
     }
 
+    /// Expires a rejected access token without destroying its refresh grant. The encrypted
+    /// row identity is compared in SQL so a concurrent refresh cannot be overwritten.
+    pub async fn invalidate_access_token(
+        &self,
+        scope: &str,
+        principal_key: &str,
+        rejected: &str,
+        now_ms: u64,
+    ) -> Result<bool, OAuthError> {
+        let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
+            "SELECT nonce, ciphertext FROM oauth_tokens WHERE scope = ? AND principal_key = ?",
+        )
+        .bind(scope)
+        .bind(principal_key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        let Some((old_nonce, old_ciphertext)) = row else {
+            return Ok(false);
+        };
+        let current: StoredToken = self.key.open(&old_nonce, &old_ciphertext)?;
+        if current.access_token != rejected {
+            return Ok(false);
+        }
+        let expired = StoredToken {
+            expires_at: Some(0),
+            ..current
+        };
+        let (nonce, ciphertext) = self.key.seal(&expired)?;
+        let result = sqlx::query(
+            "UPDATE oauth_tokens SET nonce = ?, ciphertext = ?, expires_at = 0, updated_at = ?
+             WHERE scope = ? AND principal_key = ? AND nonce = ? AND ciphertext = ?",
+        )
+        .bind(nonce)
+        .bind(ciphertext)
+        .bind(now_ms as i64)
+        .bind(scope)
+        .bind(principal_key)
+        .bind(old_nonce)
+        .bind(old_ciphertext)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Drops the credential for `(scope, principal_key)`.
     pub async fn delete(&self, scope: &str, principal_key: &str) -> Result<bool, OAuthError> {
         let result = sqlx::query("DELETE FROM oauth_tokens WHERE scope = ? AND principal_key = ?")
@@ -244,6 +290,48 @@ mod tests {
             open_in_memory().await.expect("a database"),
             VaultKey::derive(secret),
         )
+    }
+
+    #[tokio::test]
+    async fn rejection_expires_only_the_matching_access_token_and_preserves_refresh() {
+        let vault = TokenVault::new(open_in_memory().await.unwrap(), VaultKey::derive("test"));
+        vault
+            .put("scope", "user", &token("old", None), 1)
+            .await
+            .unwrap();
+        assert!(
+            !vault
+                .invalidate_access_token("scope", "user", "different", 2)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            vault.get("scope", "user").await.unwrap().unwrap(),
+            token("old", None)
+        );
+        assert!(
+            vault
+                .invalidate_access_token("scope", "user", "old", 2)
+                .await
+                .unwrap()
+        );
+        let expired = vault.get("scope", "user").await.unwrap().unwrap();
+        assert!(expired.is_expired(2, 0));
+        assert_eq!(expired.refresh_token.as_deref(), Some("refresh"));
+        vault
+            .put("scope", "user", &token("new", None), 3)
+            .await
+            .unwrap();
+        assert!(
+            !vault
+                .invalidate_access_token("scope", "user", "old", 4)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            vault.get("scope", "user").await.unwrap().unwrap(),
+            token("new", None)
+        );
     }
 
     #[test]

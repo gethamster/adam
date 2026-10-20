@@ -27,6 +27,7 @@ pub mod errors;
 pub mod instance_identity;
 pub mod mcp;
 pub mod mcp_client;
+mod mcp_http_client;
 pub mod mcp_sse_transport;
 pub mod openapi_client;
 pub mod openapi_operations;

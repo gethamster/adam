@@ -69,3 +69,39 @@ cargo run -p adam-channel-mcp --example mcp_reference_server
 This is real external-client transport evidence with synthetic local identity.
 It does not prove production OAuth, an installed Claude/Codex host, optional MCP
 extensions, or the assembled external-client→Adam→Horde delegation journey.
+
+## Callback isolation and request-time credentials
+
+The OAuth callback path binds pending state to the broker scope and exact user
+principal before exchange. Consumption uses an atomic constrained delete, and a
+rejected code preserves an existing token and client registration. Regressions
+cover different principals, wrong-scope error callbacks, mismatched state, and
+concurrent legitimate callbacks. Default OAuth and MCP HTTP clients refuse
+redirects. This covers the credential-preservation behavior in AI SDK #22055;
+the issuer checks in this batch are partial evidence for #20560/#23579, not a
+claim that previously stored unbound grants are issuer-qualified.
+
+For Streamable HTTP, bearer and authored headers resolve at every outgoing
+request, including reconnect GETs and cancellation/cleanup messages. A rejected
+authenticated request retries once after invalidating only its exact bearer;
+HTTP 403 is not retried and failed refresh never retries anonymously. The vault
+expires rejected access tokens using an encrypted-row compare-and-swap while
+retaining refresh grants. A late 401 cannot evict a newer cached token. Public
+discovery may proceed without a grant, while actual server 401s still enter the
+authorization flow. Legacy HTTP+SSE retains its original request credentials;
+request-time refresh on that transport remains unqualified.
+
+The transport worker retains its originating step context. Reusing a client
+across a context boundary closes and recreates the session before consulting
+cached tools. Complete client operations serialize this boundary, including
+close. An independently reviewed regression first reproduced Alice's bearer
+being used by Bob, then verified both sequential and concurrent distinct users
+and authored header values. Within one context, expired credentials refresh
+without a second initialization. These are partial ports of Eve #4415/#4922
+and AI SDK #21862; forwarded principals, tool-result authorization metadata,
+and full issuer-bound refresh qualification still require separate evidence.
+
+Validation: `cargo test -p adam-connections -p adam-oauth --lib` (362 connection
+and 117 OAuth tests), plus `cargo clippy -p adam-connections -p adam-oauth
+--all-targets -- -D warnings`. Tests use local TCP and synthetic identity
+providers. They establish no production identity-provider or Horde journey.

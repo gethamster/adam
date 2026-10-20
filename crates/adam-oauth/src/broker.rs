@@ -581,6 +581,30 @@ impl Authorization for OAuthBroker {
         })
     }
 
+    fn invalidate_rejected_token<'a>(
+        &'a self,
+        request: TokenRequest,
+        rejected: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Err(error) = self
+                .vault
+                .invalidate_access_token(
+                    &self.config.scope,
+                    &Self::principal_key(&request.principal),
+                    rejected,
+                    self.now_ms(),
+                )
+                .await
+            {
+                tracing::warn!(
+                    reason = error.reason(),
+                    "Failed to invalidate rejected OAuth access token"
+                );
+            }
+        })
+    }
+
     fn interactive(&self) -> Option<&dyn InteractiveAuthorization> {
         Some(self)
     }

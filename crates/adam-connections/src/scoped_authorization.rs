@@ -171,6 +171,34 @@ pub async fn evict_scoped_token(input: &ScopedAuthorization) {
         .await;
 }
 
+/// Invalidates only the bearer actually rejected by the server. A newer cached bearer wins
+/// over a late 401 from an older concurrent request; refresh credentials remain provider-owned.
+pub async fn invalidate_rejected_scoped_token(input: &ScopedAuthorization, rejected: &str) {
+    let Ok(principal) = resolve_scoped_principal(input) else {
+        return;
+    };
+    if let Some(ctx) = current_context() {
+        let mut guard = ctx.lock();
+        if let Some(cached) =
+            read_cached_token(&guard, input.cache_scope(), &principal_key(&principal), 0)
+            && cached.token != rejected
+        {
+            return;
+        }
+        evict_cached_token(&mut guard, input.cache_scope(), &principal_key(&principal));
+    }
+    input
+        .authorization
+        .invalidate_rejected_token(
+            TokenRequest {
+                principal,
+                connection: input.connection.clone(),
+            },
+            rejected,
+        )
+        .await;
+}
+
 /// Completes an authorization whose callback arrived this turn, caching the freshly minted
 /// token under the scope.
 ///

@@ -238,6 +238,16 @@ pub trait Authorization: Send + Sync {
         let _ = request;
         Box::pin(async {})
     }
+    /// Invalidates the exact access token rejected by a resource server. Strategies with
+    /// refresh grants should expire only that token and preserve newer credentials.
+    /// Existing authored strategies retain their explicit eviction hook by default.
+    fn invalidate_rejected_token<'a>(
+        &'a self,
+        request: TokenRequest,
+        _rejected: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        self.evict(request)
+    }
     fn interactive(&self) -> Option<&dyn InteractiveAuthorization> {
         None
     }

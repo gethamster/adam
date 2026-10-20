@@ -25,11 +25,12 @@ use crate::client::{ConnectionClient, ConnectionToolError, ConnectionToolExecute
 use crate::errors::{
     ConnectionAuthorizationRequiredErrorOptions, connection_authorization_required,
 };
+use crate::mcp_http_client::{CredentialHttpClient, McpHttpError};
 use crate::mcp_sse_transport::{SseClientTransport, SseTransportError};
 use crate::provided_arguments::{omit_provided_arguments_from_schema, resolve_provided_arguments};
 use crate::resolve_authorization::resolve_connection_authorization;
 use crate::resolved::ResolvedConnection;
-use crate::scoped_authorization::{ScopedAuthorization, evict_scoped_token, resolve_scoped_token};
+use crate::scoped_authorization::{ScopedAuthorization, resolve_scoped_token};
 use crate::session_context::connection_callback_context;
 
 /// Cached tool metadata for one connection.
@@ -40,13 +41,17 @@ struct McpToolCache {
 
 /// The live MCP session, whichever transport carried it.
 enum McpSession {
-    Http(RunningService<RoleClient, ()>),
+    Http(
+        RunningService<RoleClient, ()>,
+        Option<adam_context::SharedContext>,
+        Option<String>,
+    ),
 }
 
 impl McpSession {
     fn service(&self) -> &RunningService<RoleClient, ()> {
         match self {
-            McpSession::Http(service) => service,
+            McpSession::Http(service, _, _) => service,
         }
     }
 }
@@ -54,6 +59,7 @@ impl McpSession {
 /// Wraps one live MCP session for a single connection.
 pub struct McpConnectionClient {
     connection: ResolvedConnection,
+    operation: tokio::sync::Mutex<()>,
     client: reqwest::Client,
     session: tokio::sync::Mutex<Option<McpSession>>,
     tools: tokio::sync::Mutex<Option<McpToolCache>>,
@@ -63,7 +69,11 @@ impl McpConnectionClient {
     pub fn new(connection: ResolvedConnection) -> Self {
         Self {
             connection,
-            client: reqwest::Client::new(),
+            operation: tokio::sync::Mutex::new(()),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("MCP HTTP client configuration is valid"),
             session: tokio::sync::Mutex::new(None),
             tools: tokio::sync::Mutex::new(None),
         }
@@ -74,10 +84,24 @@ impl McpConnectionClient {
     /// connection.
     async fn connect(&self) -> Result<(), ConnectionToolError> {
         let mut guard = self.session.lock().await;
-        if guard.is_some() {
-            return Ok(());
+        let current = adam_context::current_context();
+        if let Some(McpSession::Http(_, previous, _)) = guard.as_ref() {
+            let same_scope = match (previous, &current) {
+                (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+                (None, None) => true,
+                _ => false,
+            };
+            if same_scope {
+                return Ok(());
+            }
         }
-        let headers = resolve_headers(&self.connection)
+        // A connection may be retained by a caller beyond its provider scope. Never carry
+        // one step's user credentials or authored callback context into the next step.
+        if let Some(McpSession::Http(service, _, _)) = guard.take() {
+            let _ = service.cancel().await;
+        }
+        *self.tools.lock().await = None;
+        let headers = resolve_request_headers(&self.connection, true)
             .await
             .map_err(ConnectionToolError::Authorization)?;
         let session = self.create_session(headers).await?;
@@ -90,33 +114,16 @@ impl McpConnectionClient {
         headers: BTreeMap<String, String>,
     ) -> Result<McpSession, ConnectionToolError> {
         let url = self.connection.url();
-        let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone());
-        let mut custom_headers = std::collections::HashMap::new();
-        for (name, value) in &headers {
-            if name.eq_ignore_ascii_case("authorization") {
-                // rmcp's reqwest transport applies `bearer_auth(..)`, which prepends
-                // `Bearer ` itself; `resolve_headers` already produced the full header value.
-                let token = value
-                    .strip_prefix("Bearer ")
-                    .or_else(|| value.strip_prefix("bearer "))
-                    .unwrap_or(value);
-                config = config.auth_header(token.to_string());
-                continue;
-            }
-            let (Ok(name), Ok(value)) = (
-                reqwest_mcp::header::HeaderName::from_bytes(name.as_bytes()),
-                reqwest_mcp::header::HeaderValue::from_str(value),
-            ) else {
-                continue;
-            };
-            custom_headers.insert(name, value);
-        }
-        config = config.custom_headers(custom_headers);
+        let config = StreamableHttpClientTransportConfig::with_uri(url.clone());
 
         let lifecycle = self.lifecycle();
         let result = self.create_http_session(config).await;
         match result {
-            Ok(service) => Ok(McpSession::Http(service)),
+            Ok(service) => Ok(McpSession::Http(
+                service,
+                adam_context::current_context(),
+                None,
+            )),
             Err(error) => {
                 if !is_mcp_http_fallback_retryable_error(error.as_ref()) {
                     // The session lock is held by `connect`, so classification must not tear the
@@ -128,8 +135,21 @@ impl McpConnectionClient {
                         .await
                         .map_err(|error| ConnectionToolError::Other(Box::new(error)))?;
                 match ().serve_with_lifecycle(transport, lifecycle).await {
-                    Ok(service) => Ok(McpSession::Http(service)),
-                    Err(error) => Err(self.classify_without_teardown(Box::new(error)).await),
+                    Ok(service) => Ok(McpSession::Http(
+                        service,
+                        adam_context::current_context(),
+                        bearer_from_headers(&headers),
+                    )),
+                    Err(error) => {
+                        if is_mcp_auth_required_error(&error)
+                            && let Some(token) = bearer_from_headers(&headers)
+                        {
+                            CredentialHttpClient::new(self.connection.clone())
+                                .invalidate(&token)
+                                .await;
+                        }
+                        Err(self.classify_without_teardown(Box::new(error)).await)
+                    }
                 }
             }
         }
@@ -149,17 +169,21 @@ impl McpConnectionClient {
                 preferred_versions: vec![ProtocolVersion::V_2026_07_28],
             }
         };
-        let transport =
-            StreamableHttpClientTransport::with_client(reqwest_mcp::Client::new(), config.clone());
+        let transport = StreamableHttpClientTransport::with_client(
+            CredentialHttpClient::new(self.connection.clone()),
+            config.clone(),
+        );
         match ().serve_with_lifecycle(transport, lifecycle).await {
             Err(error)
                 if self.connection.protocol_version_discovery() != Some(false)
                     && legacy_discovery_error(&error) =>
             {
                 // Discovery has no application side effects. Reopening HTTP for the legacy
-                // handshake is safe; tool calls are never automatically retried here.
-                let transport =
-                    StreamableHttpClientTransport::with_client(reqwest_mcp::Client::new(), config);
+                // handshake is safe; protocol fallback never repeats a tool call (the HTTP client separately handles an authenticated 401 once).
+                let transport = StreamableHttpClientTransport::with_client(
+                    CredentialHttpClient::new(self.connection.clone()),
+                    config,
+                );
                 ().serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
                     .await
                     .map_err(Box::new)
@@ -183,6 +207,7 @@ impl McpConnectionClient {
     }
 
     async fn ensure_tools(&self) -> Result<Vec<ConnectionToolMetadata>, ConnectionToolError> {
+        self.connect().await?;
         if let Some(cache) = self.tools.lock().await.as_ref() {
             return Ok(cache.metadata.clone());
         }
@@ -283,6 +308,17 @@ impl McpConnectionClient {
         if !is_mcp_auth_required_error(error.as_ref()) {
             return ConnectionToolError::Other(error);
         }
+        let rejected = {
+            let guard = self.session.lock().await;
+            guard.as_ref().and_then(|session| match session {
+                McpSession::Http(_, _, bearer) => bearer.clone(),
+            })
+        };
+        if let Some(token) = rejected {
+            CredentialHttpClient::new(self.connection.clone())
+                .invalidate(&token)
+                .await;
+        }
         self.close_session().await;
         self.classify_without_teardown(error).await
     }
@@ -296,7 +332,6 @@ impl McpConnectionClient {
         if !is_mcp_auth_required_error(error.as_ref()) {
             return ConnectionToolError::Other(error);
         }
-        self.evict_cached_token().await;
         ConnectionToolError::Authorization(connection_authorization_required(
             &self.connection.connection_name,
             ConnectionAuthorizationRequiredErrorOptions {
@@ -308,27 +343,9 @@ impl McpConnectionClient {
         ))
     }
 
-    /// Best-effort removal of the rejected bearer for this connection's resolved principal,
-    /// across both adam's per-step cache and the strategy's own cache.
-    async fn evict_cached_token(&self) {
-        let Ok(Some(authorization)) =
-            resolve_connection_authorization(&self.connection, None).await
-        else {
-            return;
-        };
-        evict_scoped_token(&ScopedAuthorization {
-            bound_responder: None,
-            instance_id: self.connection.instance_id.clone(),
-            scope: self.connection.connection_name.clone(),
-            authorization,
-            connection: self.connection.authorization_context(),
-        })
-        .await;
-    }
-
     async fn close_session(&self) {
         let session = self.session.lock().await.take();
-        if let Some(McpSession::Http(service)) = session {
+        if let Some(McpSession::Http(service, _, _)) = session {
             let _ = service.cancel().await;
         }
         *self.tools.lock().await = None;
@@ -339,7 +356,10 @@ impl ConnectionClient for McpConnectionClient {
     fn get_tool_metadata(
         &self,
     ) -> BoxFuture<'_, Result<Vec<ConnectionToolMetadata>, ConnectionToolError>> {
-        Box::pin(self.ensure_tools())
+        Box::pin(async {
+            let _operation = self.operation.lock().await;
+            self.ensure_tools().await
+        })
     }
 
     fn execute_tool(
@@ -349,11 +369,17 @@ impl ConnectionClient for McpConnectionClient {
         options: ConnectionToolExecuteOptions,
     ) -> BoxFuture<'_, Result<JsonValue, ConnectionToolError>> {
         let tool_name = tool_name.to_string();
-        Box::pin(async move { self.call_tool(&tool_name, args, options).await })
+        Box::pin(async move {
+            let _operation = self.operation.lock().await;
+            self.call_tool(&tool_name, args, options).await
+        })
     }
 
     fn close(&self) -> BoxFuture<'_, ()> {
-        Box::pin(self.close_session())
+        Box::pin(async {
+            let _operation = self.operation.lock().await;
+            self.close_session().await
+        })
     }
 }
 
@@ -372,6 +398,18 @@ pub fn project_call_tool_result(result: CallToolResult) -> JsonValue {
         object.entry("isError").or_insert(JsonValue::Bool(is_error));
     }
     projected
+}
+
+fn bearer_from_headers(headers: &BTreeMap<String, String>) -> Option<String> {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .and_then(|(_, value)| {
+            value
+                .strip_prefix("Bearer ")
+                .or_else(|| value.strip_prefix("bearer "))
+        })
+        .map(str::to_owned)
 }
 
 fn legacy_discovery_error(error: &ClientInitializeError) -> bool {
@@ -417,6 +455,12 @@ pub fn read_http_status(error: &(dyn std::error::Error + 'static)) -> Option<u16
         }
         if let Some(error) = candidate.downcast_ref::<StreamableHttpError<reqwest_mcp::Error>>()
             && let Some(status) = streamable_http_status(error)
+        {
+            return Some(status);
+        }
+        if let Some(StreamableHttpError::Client(inner)) =
+            candidate.downcast_ref::<StreamableHttpError<McpHttpError>>()
+            && let Some(status) = inner.status
         {
             return Some(status);
         }
@@ -506,12 +550,23 @@ pub fn passes_tool_filter(tool_name: &str, filter: Option<&ToolFilter>) -> bool 
 pub async fn resolve_headers(
     connection: &ResolvedConnection,
 ) -> Result<BTreeMap<String, String>, ConnectionAuthError> {
+    resolve_request_headers(connection, false).await
+}
+
+pub(crate) async fn resolve_request_headers(
+    connection: &ResolvedConnection,
+    allow_anonymous: bool,
+) -> Result<BTreeMap<String, String>, ConnectionAuthError> {
     let mut merged = BTreeMap::new();
     let authorization = resolve_connection_authorization(connection, None).await?;
-
     if let Some(authorization) = &authorization {
-        let result = resolve_token(connection, Arc::clone(authorization)).await?;
-        merged.insert("Authorization".into(), format!("Bearer {}", result.token));
+        match resolve_token(connection, Arc::clone(authorization)).await {
+            Ok(result) => {
+                merged.insert("Authorization".into(), format!("Bearer {}", result.token));
+            }
+            Err(ConnectionAuthError::Required(_)) if allow_anonymous => {}
+            Err(error) => return Err(error),
+        }
     }
 
     if let Some(headers) = connection.headers() {

@@ -713,3 +713,28 @@ fn with_context_is_available_for_synchronous_probes() {
     let ctx = share(turn_context());
     assert!(with_context(&ctx, || adam_context::current_context().is_some()));
 }
+
+#[tokio::test]
+async fn a_late_401_cannot_invalidate_a_newer_cached_token() {
+    let evictions = Arc::new(AtomicUsize::new(0));
+    let count = evictions.clone();
+    let authorization = Arc::new(StaticAuthorization {
+        credential_owner: CredentialOwner::App,
+        display_name: None,
+        connector: None,
+        get_token: token("fresh"),
+        evict: Some(Arc::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        })),
+    });
+    let scoped = ScopedAuthorization::new("test", authorization);
+    let ctx = share(ContextContainer::new());
+    adam_context::scoped(ctx, async {
+        assert_eq!(resolve_scoped_token(&scoped).await.unwrap().token, "fresh");
+        invalidate_rejected_scoped_token(&scoped, "old").await;
+        assert_eq!(resolve_scoped_token(&scoped).await.unwrap().token, "fresh");
+    })
+    .await;
+    assert_eq!(evictions.load(Ordering::SeqCst), 0);
+}
