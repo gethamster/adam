@@ -539,12 +539,10 @@ mod model_test_ports {
             let openai = OpenAiResponsesModel::new("gpt-6.1-sol", "fixture")
                 .build_body(&request)
                 .unwrap();
-            if request.provider_options.is_some() {
-                assert_eq!(openai["temperature"], json!(0.9));
-                assert_eq!(openai["top_p"], json!(0.8));
-            } else {
-                assert_eq!(openai["temperature"], json!(0.0));
-            }
+            // vercel/ai#22304 retains sampling only for the supported non-reasoning
+            // Sol/Luna families; GPT-6.1 has its own provider-level rejection.
+            assert!(!openai.contains_key("temperature"));
+            assert!(!openai.contains_key("top_p"));
             let mut expected = json!({
                 "model": "gpt-6.1-sol",
                 "instructions": "Summarize.",

@@ -6,6 +6,7 @@ pub mod convert;
 pub mod gateway;
 pub mod gateway_evaluation;
 pub mod openai_chat;
+mod openai_reasoning;
 pub mod openai_responses;
 mod openai_stream_error;
 

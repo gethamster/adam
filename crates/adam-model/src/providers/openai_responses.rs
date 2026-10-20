@@ -67,17 +67,19 @@ impl OpenAiResponsesModel {
 
     /// Builds the Responses API request body.
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
+        self.prepare_body(request).map(|(body, _)| body)
+    }
+
+    fn prepare_body(&self, request: &ModelRequest) -> ModelResult<(JsonObject, Vec<String>)> {
         let mut body = JsonObject::new();
+        let (input, mut warnings) = super::openai_reasoning::input(&self.model_id, request)?;
         body.insert("model".into(), json!(self.model_id));
         if !request.system.is_empty() {
             let instructions: Vec<&str> =
                 request.system.iter().map(|m| m.content.as_str()).collect();
             body.insert("instructions".into(), json!(instructions.join("\n\n")));
         }
-        body.insert(
-            "input".into(),
-            JsonValue::Array(convert_input(&request.messages)?),
-        );
+        body.insert("input".into(), JsonValue::Array(input));
         if !request.tools.is_empty() {
             let tools: Vec<JsonValue> = request
                 .tools
@@ -130,11 +132,8 @@ impl OpenAiResponsesModel {
             body.insert("max_output_tokens".into(), json!(max));
         }
         let reasoning_effort = openai_reasoning_effort(request.reasoning);
-        // Reasoning models reject sampling parameters, so `temperature` is dropped whenever
-        // `reasoning.effort` is set (the request has no `top_p` field to drop alongside it).
-        if let Some(temperature) = request.temperature
-            && reasoning_effort.is_none()
-        {
+        // Final sampling compatibility uses the last positioned update, after provider options.
+        if let Some(temperature) = request.temperature {
             body.insert("temperature".into(), json!(temperature));
         }
         if let Some(effort) = reasoning_effort {
@@ -163,11 +162,15 @@ impl OpenAiResponsesModel {
                 body.insert(key.clone(), value.clone());
             }
         }
-        Ok(body)
+        warnings.extend(super::openai_reasoning::normalize(
+            &self.model_id,
+            &mut body,
+        )?);
+        Ok((body, warnings))
     }
 }
 
-fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
+pub(super) fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
     let mut out = Vec::new();
     for message in messages {
         match message {
@@ -397,6 +400,7 @@ impl OpenAiResponsesModel {
         if request.is_aborted() {
             return Err(ModelError::Aborted);
         }
+        let (_, warnings) = self.prepare_body(&request)?;
         let response =
             send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
                 let mut builder = apply_bearer(
@@ -412,7 +416,10 @@ impl OpenAiResponsesModel {
             })
             .await?;
         let events = sse_events(http::body_stream(PROVIDER, response));
-        Ok(parse_responses_stream(events, request.abort.clone()))
+        Ok(super::convert::stream_warnings(
+            parse_responses_stream(events, request.abort.clone()),
+            warnings,
+        ))
     }
 }
 
