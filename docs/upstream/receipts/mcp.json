@@ -13,9 +13,9 @@
           "crates/adam-channel-mcp/src/streamable_http_modern_tests.rs",
           "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize"
         ],
-        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3"
-      },
-      "release": null
+        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3",
+        "release": null
+      }
     },
     {
       "id": "vercel/eve#4334",
@@ -29,9 +29,9 @@
           "crates/adam-channel-mcp/src/streamable_http_modern_tests.rs",
           "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize"
         ],
-        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3"
-      },
-      "release": null
+        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3",
+        "release": null
+      }
     },
     {
       "id": "vercel/ai#22042",
@@ -45,9 +45,9 @@
           "crates/adam-channel-mcp/src/streamable_http_modern_tests.rs",
           "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize"
         ],
-        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3"
-      },
-      "release": null
+        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3",
+        "release": null
+      }
     }
   ]
 }

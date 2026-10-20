@@ -19,7 +19,7 @@ Eve [#4329](https://github.com/vercel/eve/pull/4329) is ported: schema-invalid
 tool input returns a structured `invalid_input` result without calling the tool.
 The modern server follows Eve's dual-era `internal/mcp/streamable-http-server.ts`
 and the MCP `2026-07-28` transport contract, including header mismatch errors,
-Base64 routing names, nested annotated parameter headers, and modern HTTP404 for
+Base64 routing names, nested annotated parameter headers, and modern HTTP 404 for
 unknown methods. A future protocol revision is rejected before dispatch.
 
 AI SDK [#22042](https://github.com/vercel/ai/pull/22042) and Eve
@@ -28,7 +28,7 @@ probe's latency must not trigger a legacy handshake. Adam's HTTP path now uses
 unbounded-by-probe-timeout discovery, propagating transport and modern rejection
 errors and allowing initialization only after a correlated legacy rejection.
 The existing legacy SSE discovery path remains unchanged. A fake-clock regression
-waits12seconds for a modern server and observes only discovery and tool listing.
+waits 12 seconds for a modern server and observes only discovery and tool listing.
 This record does not qualify a stdio MCP transport.
 
 Validation performed:
@@ -38,13 +38,13 @@ CARGO_TARGET_DIR=/Users/andrew/code/adam/target cargo test -p adam-channel-mcp -
 CARGO_TARGET_DIR=/Users/andrew/code/adam/target cargo clippy -p adam-channel-mcp -p adam-connections --all-targets -- -D warnings
 ```
 
-The server suite passed74tests and the connection suite passed357tests. Meaningful
-regressions first reproduced the former HTTP400 for a valid modern request and
-the former HTTP200 for an unknown modern method.
+The server suite passed 74 tests and the connection suite passed 357 tests. Meaningful
+regressions first reproduced the former HTTP 400 for a valid modern request and
+the former HTTP 200 for an unknown modern method.
 
 ## External reference clients
 
-Actual Node24.14.0 clients connected to the Rust
+Actual Node 24.14.0 clients connected to the Rust
 `mcp_reference_server` loopback fixture with an explicit synthetic bearer:
 
 - `@modelcontextprotocol/client@2.0.0`, pinned strictly to `2026-07-28`: discovery,
