@@ -130,6 +130,68 @@ pub fn truncate_with_ellipsis_clamped(value: &str, max_length: isize) -> String 
     truncate_with_ellipsis(value, max_length as usize)
 }
 
+/// Adapter card limits use one ellipsis and never split a UTF-16 surrogate pair
+/// (`vercel/chat#1040`), preserving existing Eve-specific truncation helpers above.
+pub fn truncate_adapter_text(value: &str, max_length: usize) -> String {
+    if max_length == 0 {
+        return String::new();
+    }
+    if js_length(value) <= max_length {
+        return value.into();
+    }
+    format!("{}…", js_slice(value, max_length - 1))
+}
+
+/// Keeps mention/link/entity tokens intact and closes an open code fence when the budget
+/// permits. URLs in link buttons are never passed to this text-only truncator.
+pub fn truncate_adapter_mrkdwn(value: &str, max_length: usize) -> String {
+    if js_length(value) <= max_length || max_length == 0 {
+        return truncate_adapter_text(value, max_length);
+    }
+    let prefix = |budget: usize| {
+        static PARTIAL_ENTITY: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"&[A-Za-z0-9#]*$").unwrap());
+        let cut = js_slice(value, budget.saturating_sub(1));
+        let cut = PARTIAL_ENTITY.replace(cut, "");
+        let end = cut
+            .rfind('<')
+            .filter(|start| !cut[*start..].contains('>'))
+            .unwrap_or(cut.len());
+        cut[..end].to_string()
+    };
+    let kept = prefix(max_length);
+    if kept.matches("```").count() % 2 == 0 || max_length <= 5 {
+        return format!("{kept}…");
+    }
+    let shorter = prefix(max_length - 4);
+    if shorter.matches("```").count() % 2 == 1 {
+        format!("{shorter}…\n```")
+    } else {
+        format!("{shorter}…")
+    }
+}
+
+#[cfg(test)]
+mod upstream_card_limit_tests {
+    use super::*;
+
+    #[test]
+    fn adapter_text_limits_do_not_split_emoji_or_overrun_small_budgets() {
+        assert_eq!(truncate_adapter_text("😀😀", 3), "😀…");
+        assert_eq!(truncate_adapter_text("long", 1), "…");
+        assert_eq!(truncate_adapter_text("long", 0), "");
+    }
+
+    #[test]
+    fn adapter_mrkdwn_cuts_back_over_tokens_and_closes_code_fences() {
+        assert_eq!(truncate_adapter_mrkdwn("abc <@SOMEONE>", 8), "abc …");
+        assert_eq!(truncate_adapter_mrkdwn("abc &amp;rest", 7), "abc …");
+        let truncated = truncate_adapter_mrkdwn("```\nhello world long\n```", 16);
+        assert!(truncated.ends_with("\n```"), "{truncated}");
+        assert!(js_length(&truncated) <= 16);
+    }
+}
+
 fn strip_typing_status_markdown(status: &str) -> String {
     static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").unwrap());
     static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`]+)`").unwrap());

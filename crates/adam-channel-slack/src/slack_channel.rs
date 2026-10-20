@@ -1959,7 +1959,14 @@ async fn handle_event_post(input: HandleEventPostInput) -> adam_channel::http::C
     let mut builtin_default: Option<DispatchPlan> = None;
 
     let message_kind = match &payload {
-        SlackWebhookPayload::AppMention(_) => Some(SlackMessageKind::AppMention),
+        SlackWebhookPayload::AppMention(_)
+            if crate::inbound_mentions::slack_event_mentions_bot(
+                &serde_json::Value::Object(envelope.event().clone()),
+                bot_user_id.as_deref(),
+            ) =>
+        {
+            Some(SlackMessageKind::AppMention)
+        }
         SlackWebhookPayload::DirectMessage(_) => Some(SlackMessageKind::DirectMessage),
         _ => None,
     };
@@ -1999,9 +2006,10 @@ async fn handle_event_post(input: HandleEventPostInput) -> adam_channel::http::C
     {
         // Slack also emits `message.channels` for an app mention. The `app_mention` callback owns
         // that user action so the generic message is not duplicated.
-        let mentions_bot = bot_user_id
-            .as_deref()
-            .is_some_and(|bot_user_id| message.text.contains(&format!("<@{bot_user_id}")));
+        let mentions_bot = crate::inbound_mentions::slack_event_mentions_bot(
+            &serde_json::Value::Object(message.raw.clone()),
+            bot_user_id.as_deref(),
+        );
         if !mentions_bot {
             dispatch = Some(DispatchPlan::Message(Box::new(MessageDispatch {
                 handler: MessageHandlerKind::Authored(on_message),

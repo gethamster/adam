@@ -41,7 +41,7 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 | [#1006](https://github.com/vercel/chat/pull/1006) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1008](https://github.com/vercel/chat/pull/1008) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1009](https://github.com/vercel/chat/pull/1009) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1010](https://github.com/vercel/chat/pull/1010) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1010](https://github.com/vercel/chat/pull/1010) | adapted | Native Slack ButtonElement and LinkButtonElement carry optional visibleTo; rendering emits visible_to_user_ids only for nonempty lists. Display metadata does not authorize actions. |
 | [#1011](https://github.com/vercel/chat/pull/1011) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1012](https://github.com/vercel/chat/pull/1012) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1013](https://github.com/vercel/chat/pull/1013) | pending | Source metadata collected; full behavioral reconciliation remains open. |
@@ -57,7 +57,7 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 | [#1037](https://github.com/vercel/chat/pull/1037) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1038](https://github.com/vercel/chat/pull/1038) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1039](https://github.com/vercel/chat/pull/1039) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1040](https://github.com/vercel/chat/pull/1040) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1040](https://github.com/vercel/chat/pull/1040) | pending | Native card text guards implemented with UTF-16 limits, intact mrkdwn tokens and fences; stream message-ID aggregation and rotation task cleanup remain open. |
 | [#1041](https://github.com/vercel/chat/pull/1041) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1042](https://github.com/vercel/chat/pull/1042) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1043](https://github.com/vercel/chat/pull/1043) | implemented | Optional fixed installation scope rejects signed foreign and malformed installation IDs before dispatch; configuration validates positive safe IDs. Source `0990f08754d1ebc27efc1fc8ccb2dc3ed729619c`. |
@@ -70,10 +70,14 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 | [#1053](https://github.com/vercel/chat/pull/1053) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1054](https://github.com/vercel/chat/pull/1054) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1056](https://github.com/vercel/chat/pull/1056) | pending | Source metadata collected; full behavioral reconciliation remains open. |
-| [#1059](https://github.com/vercel/chat/pull/1059) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+| [#1059](https://github.com/vercel/chat/pull/1059) | adapted | Render-aware literal/code mention suppression is wired into native Slack webhook routing; Enterprise Grid tokens outside code still invoke. Legacy Eve payloads lacking tokens and blocks retain their explicit event signal. All 471 Slack tests passed. |
 | [#1060](https://github.com/vercel/chat/pull/1060) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1061](https://github.com/vercel/chat/pull/1061) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1062](https://github.com/vercel/chat/pull/1062) | adapted | Native Slack channel prefers supported rendered layout bodies over notification fallback regardless of length, retaining its existing richer actions/image extraction. Unknown blocks retain fallback. Source `48bb9052a37eef462cdd86bf2906dfc1bed2ffc5`. |
 | [#1064](https://github.com/vercel/chat/pull/1064) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1066](https://github.com/vercel/chat/pull/1066) | pending | Source metadata collected; full behavioral reconciliation remains open. |
 | [#1067](https://github.com/vercel/chat/pull/1067) | pending | Source metadata collected; full behavioral reconciliation remains open. |
+
+## Native follow-up validation
+
+The follow-up Slack suite passed 475 tests, including rendered mention evidence, UTF-16 card limits, intact links/entities and code fences, and opt-in button visibility. Typing/template fixtures passed as part of 64 native Twilio tests. The new GitLab crate passed nine HTTP/parser/signature tests; no live GitLab installation was used.

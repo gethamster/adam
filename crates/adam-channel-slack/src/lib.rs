@@ -39,6 +39,7 @@ pub mod inbound;
 pub mod inbound_content;
 #[cfg(test)]
 mod inbound_content_tests;
+pub mod inbound_mentions;
 pub mod input_response;
 pub mod interaction_cards;
 pub mod interactions;
