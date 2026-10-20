@@ -58,7 +58,10 @@ handshake, disable discovery for that connection:
 With `protocol_version_discovery: Some(false)`, the client skips the discovery round-trip and
 starts with `initialize`, proposing the newest handshake version and negotiating downward. This is
 a per-connection setting; omitting it or setting `Some(true)` keeps discovery enabled. The setting
-also applies to connections returned by dynamic resolvers.
+also applies to connections returned by dynamic resolvers. HTTP discovery waits for the server's
+actual response rather than treating a slow response as evidence of a legacy server.
+Only a correlated legacy protocol rejection permits an `initialize` fallback. Modern
+version or header rejections, network failures, and authorization failures propagate.
 
 ## Use interactive OAuth
 

@@ -49,6 +49,7 @@ impl Recorded {
 /// How the server answers one JSON-RPC request.
 enum RpcReply {
     Result(JsonValue),
+    DelayedResult(std::time::Duration, JsonValue),
     Error(JsonValue),
     /// A bare HTTP status (with a `WWW-Authenticate` challenge for `401`).
     Status(u16),
@@ -195,6 +196,10 @@ async fn serve_connection(
                         RpcReply::Result(result) => {
                             json!({ "jsonrpc": "2.0", "id": id, "result": result })
                         }
+                        RpcReply::DelayedResult(delay, result) => {
+                            tokio::time::sleep(delay).await;
+                            json!({ "jsonrpc": "2.0", "id": id, "result": result })
+                        }
                         RpcReply::Error(error) => {
                             json!({ "jsonrpc": "2.0", "id": id, "error": error })
                         }
@@ -219,6 +224,10 @@ async fn serve_connection(
                 };
                 let payload = match dispatch(&config, &body) {
                     RpcReply::Result(result) => {
+                        json!({ "jsonrpc": "2.0", "id": id, "result": result })
+                    }
+                    RpcReply::DelayedResult(delay, result) => {
+                        tokio::time::sleep(delay).await;
                         json!({ "jsonrpc": "2.0", "id": id, "result": result })
                     }
                     RpcReply::Error(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
@@ -1427,4 +1436,40 @@ async fn ignores_session_user_for_app_typed_connections_and_does_not_leak_user_i
         .expect("headers");
     assert_eq!(headers, bearer("shared-app-token"));
     assert_eq!(requests.lock()[0].principal, Principal::App);
+}
+
+/// AI SDK #22042 / Eve #4334: HTTP latency is not evidence of a legacy server.
+#[tokio::test(start_paused = true)]
+async fn waits_for_slow_http_discovery_without_sending_initialize() {
+    let server = McpTestServer::start(ServerConfig {
+        reject_streamable: None,
+        sse: false,
+        handler: Arc::new(|method, _| match method {
+            "server/discover" => RpcReply::DelayedResult(
+                std::time::Duration::from_secs(12),
+                json!({
+                    "capabilities":{"tools":{}}, "supportedVersions":["2026-07-28"],
+                    "resultType":"complete", "ttlMs":0, "cacheScope":"private"
+                }),
+            ),
+            "tools/list" => RpcReply::Result(json!({"tools":[], "resultType":"complete"})),
+            _ => RpcReply::Error(json!({"code":-32022,"message":"Modern protocol only"})),
+        }),
+    })
+    .await;
+    let client = McpConnectionClient::new(with_test_token(&server.url));
+    assert!(
+        client
+            .get_tool_metadata()
+            .await
+            .expect("slow modern server connects")
+            .is_empty()
+    );
+    let methods: Vec<_> = server
+        .requests()
+        .iter()
+        .filter_map(|r| r.rpc_method().map(str::to_owned))
+        .collect();
+    assert_eq!(methods, ["server/discover", "tools/list"]);
+    client.close().await;
 }

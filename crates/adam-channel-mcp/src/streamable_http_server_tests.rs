@@ -49,8 +49,30 @@ fn request(body: &JsonValue, headers: &[(&'static str, &str)]) -> ChannelRequest
     request_with(serde_json::to_vec(body).unwrap(), headers)
 }
 
-fn negotiated_request(body: JsonValue, headers: &[(&'static str, &str)]) -> ChannelRequest {
-    let mut standard = vec![("mcp-protocol-version", MCP_PROTOCOL_VERSION)];
+fn negotiated_request(mut body: JsonValue, headers: &[(&'static str, &str)]) -> ChannelRequest {
+    let method = body["method"].as_str().unwrap().to_owned();
+    let params = body
+        .as_object_mut()
+        .unwrap()
+        .entry("params")
+        .or_insert(json!({}));
+    params["_meta"] = json!({
+        MCP_PROTOCOL_VERSION_META_KEY: "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name":"adam-test", "version":"1"},
+    });
+    let name = params
+        .get("name")
+        .or_else(|| params.get("uri"))
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    let mut standard = vec![
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", method.as_str()),
+    ];
+    if let Some(name) = name.as_deref() {
+        standard.push(("mcp-name", name));
+    }
     standard.extend_from_slice(headers);
     request(&body, &standard)
 }
@@ -216,7 +238,7 @@ async fn advertises_only_implemented_revisions_and_lists_tools() {
         .await;
     assert_match(
         &json_rpc_response(&discovered),
-        &json!({ "id": 1, "result": { "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS } }),
+        &json!({ "id": 1, "result": { "supportedVersions": [MCP_PROTOCOL_VERSION] } }),
     );
 
     let listed = handle
@@ -238,8 +260,8 @@ async fn rejects_future_protocol_envelopes_with_supported_revision_details() {
         let response = handle
             .handle_buffered(request(
                 &json!({"id": 1, "jsonrpc": "2.0", "method": method,
-                "params": {"_meta": {MCP_PROTOCOL_VERSION_META_KEY: "2026-07-28"}}}),
-                &[("mcp-protocol-version", "2026-07-28")],
+                "params": {"_meta": {MCP_PROTOCOL_VERSION_META_KEY: "2027-01-01"}}}),
+                &[("mcp-protocol-version", "2027-01-01")],
             ))
             .await;
         assert_eq!(response.status, StatusCode::BAD_REQUEST);
@@ -292,7 +314,10 @@ async fn newer_native_client_negotiates_implemented_revision_before_listing() {
 #[tokio::test]
 async fn preserves_each_supported_requested_revision() {
     let handle = server().handle;
-    for version in SUPPORTED_PROTOCOL_VERSIONS {
+    for version in SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .filter(|version| **version != MCP_PROTOCOL_VERSION)
+    {
         let response = handle
             .handle_buffered(request(&initialize_body(version), &[]))
             .await;
@@ -316,7 +341,7 @@ async fn rejects_newer_native_list_version_without_modern_envelope() {
             ))
             .await;
         assert_eq!(response.status, StatusCode::BAD_REQUEST);
-        assert_eq!(json_rpc_response(&response)["error"]["code"], -32_000);
+        assert_eq!(json_rpc_response(&response)["error"]["code"], -32_602);
     }
 }
 
@@ -401,7 +426,11 @@ async fn enforces_the_advertised_tool_input_schema_before_dispatch() {
         &json!({ "id": "invalid-call", "result": { "isError": true } }),
     );
     let text = body["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("Input validation error"), "{text}");
+    assert!(text.contains("Invalid arguments for tool echo"), "{text}");
+    assert_eq!(
+        body["result"]["structuredContent"]["error"]["code"],
+        "invalid_input"
+    );
     assert_eq!(body["result"]["content"][0]["type"], "text");
     assert!(calls.lock().unwrap().is_empty());
 }
@@ -731,7 +760,7 @@ async fn answers_request_bearing_2025_posts_over_a_single_sse_message_event() {
 }
 
 #[tokio::test]
-async fn answers_negotiated_posts_with_implemented_sse_contract() {
+async fn answers_modern_posts_as_json_with_complete_results() {
     let TestServer { handle, .. } = server();
     let listed = handle
         .handle_buffered(negotiated_request(
@@ -741,10 +770,10 @@ async fn answers_negotiated_posts_with_implemented_sse_contract() {
         .await;
 
     assert_eq!(listed.status, StatusCode::OK);
-    assert_eq!(listed.header("content-type"), Some("text/event-stream"));
+    assert_eq!(listed.header("content-type"), Some("application/json"));
     assert_match(
         &json_rpc_response(&listed),
-        &json!({ "id": 2, "result": { "tools": [{ "name": "echo" }] } }),
+        &json!({ "id": 2, "result": { "resultType":"complete", "tools": [{ "name": "echo" }], "cacheScope":"private", "ttlMs":300000, "_meta":{"io.modelcontextprotocol/serverInfo":{"name":"eve-test", "version":"0.0.0"}} } }),
     );
 }
 
@@ -863,3 +892,6 @@ async fn ui_resources_require_the_same_authentication_as_tools() {
         assert!(response.body_bytes().is_empty());
     }
 }
+
+#[path = "streamable_http_modern_tests.rs"]
+mod modern;

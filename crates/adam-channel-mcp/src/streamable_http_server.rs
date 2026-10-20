@@ -2,7 +2,7 @@
 //! (`internal/mcp/streamable-http-server.ts`: `createMcpStreamableHttpServer`, `defineMcpTool`,
 //! `McpToolOperationError`, `callTool`).
 //!
-//! Implements connection-oriented MCP revisions through 2025-11-25 with stateless HTTP.
+//! Serves MCP 2026-07-28 and connection-oriented revisions through 2025-11-25.
 //! Authentication runs before transport validation. Request bodies and media types are
 //! validated before dispatch; unsupported revisions and per-request protocol envelopes fail
 //! closed rather than receiving a response under an unimplemented wire contract.
@@ -26,8 +26,8 @@ use adam_channel::http::{ChannelRequest, ChannelResponse, Outcome};
 use adam_definitions::CancelToken;
 use adam_protocol::SessionAuthContext;
 
-/// Latest implemented connection-oriented MCP revision.
-pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
+/// Latest implemented MCP revision.
+pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 /// The connection-oriented revision older clients negotiate through `initialize`
 /// (`MCP_LEGACY_PROTOCOL_VERSION`).
 pub const MCP_LEGACY_PROTOCOL_VERSION: &str = "2025-11-25";
@@ -40,6 +40,7 @@ pub const MCP_SSE_KEEP_ALIVE: Duration = Duration::from_millis(15_000);
 
 /// Implemented revisions accepted during initialization and in HTTP protocol headers.
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
+    MCP_PROTOCOL_VERSION,
     MCP_LEGACY_PROTOCOL_VERSION,
     "2025-06-18",
     "2025-03-26",
@@ -47,6 +48,8 @@ const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
 ];
 
 const PROTOCOL_VERSION_META_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+#[path = "streamable_http_wire.rs"]
+mod wire;
 
 /// A tool's advertised definition (`McpToolDefinition`): name, description, annotations, input
 /// schema and optional output schema, in the official MCP model shape.
@@ -64,6 +67,9 @@ pub enum McpToolOperationErrorCode {
     InvalidInput,
     NotFound,
     Conflict,
+    Denied,
+    ApprovalRequired,
+    AuthorizationRequired,
     Internal,
 }
 
@@ -74,6 +80,9 @@ impl McpToolOperationErrorCode {
             Self::InvalidInput => "invalid_input",
             Self::NotFound => "not_found",
             Self::Conflict => "conflict",
+            Self::Denied => "denied",
+            Self::ApprovalRequired => "approval_required",
+            Self::AuthorizationRequired => "authorization_required",
             Self::Internal => "internal",
         }
     }
@@ -107,6 +116,10 @@ impl McpToolOperationError {
 pub struct McpToolContext {
     pub auth: Option<SessionAuthContext>,
     pub signal: CancelToken,
+    /// Capabilities declared by this modern request, never inherited from another caller.
+    pub client_capabilities: Option<JsonValue>,
+    /// Application metadata, excluding reserved MCP protocol keys.
+    pub meta: Option<JsonObject<String, JsonValue>>,
 }
 
 /// A tool handler (`defineMcpTool`'s `call`). Errors that downcast to [`McpToolOperationError`]
@@ -328,9 +341,14 @@ impl McpStreamableHttpServer {
         let Some(method) = message.get("method").and_then(JsonValue::as_str) else {
             return invalid_request_response(id);
         };
-        if let Some(failure) = validate_envelope(&request, message, &id) {
-            return failure;
-        }
+        let envelope = match wire::validate_request(&request, message, &id, |name| {
+            self.by_name
+                .get(name)
+                .map(|index| self.tools[*index].definition.input_schema.as_ref())
+        }) {
+            Ok(envelope) => envelope,
+            Err(failure) => return *failure,
+        };
 
         // A JSON-RPC notification carries no id and gets an empty acknowledgement.
         if !message.contains_key("id") {
@@ -339,9 +357,26 @@ impl McpStreamableHttpServer {
         let context = McpToolContext {
             auth,
             signal: request.abort.clone(),
+            client_capabilities: envelope.client_capabilities,
+            meta: envelope.meta,
         };
         let reply = self.dispatch(method, id, message.get("params"), context);
-        sse_response(reply)
+        let server_info = self.server_info();
+        let method = method.to_owned();
+        let modern = envelope.modern;
+        let reply =
+            Box::pin(async move { wire::response(reply.await, modern, &method, server_info) });
+        if modern {
+            let message = reply.await;
+            let status = match message["error"]["code"].as_i64() {
+                Some(-32601) => StatusCode::NOT_FOUND,
+                Some(-32600 | -32602) => StatusCode::BAD_REQUEST,
+                _ => StatusCode::OK,
+            };
+            ChannelResponse::json(status, &message)
+        } else {
+            sse_response(reply)
+        }
     }
 
     /// Answers one request-bearing JSON-RPC message. Everything past the validation rungs is a
@@ -364,7 +399,10 @@ impl McpStreamableHttpServer {
                     .and_then(|params| params.get("protocolVersion"))
                     .and_then(JsonValue::as_str);
                 let protocol_version = requested
-                    .filter(|version| SUPPORTED_PROTOCOL_VERSIONS.contains(version))
+                    .filter(|version| {
+                        *version != MCP_PROTOCOL_VERSION
+                            && SUPPORTED_PROTOCOL_VERSIONS.contains(version)
+                    })
                     .unwrap_or(MCP_LEGACY_PROTOCOL_VERSION);
                 let mut result = json!({
                     "capabilities": self.capabilities(),
@@ -423,11 +461,21 @@ impl McpStreamableHttpServer {
                         None,
                     ));
                 };
-                let arguments = params
-                    .and_then(|params| params.get("arguments"))
-                    .and_then(JsonValue::as_object)
-                    .cloned()
-                    .unwrap_or_default();
+                let arguments = match params.and_then(|params| params.get("arguments")) {
+                    None => JsonObject::new(),
+                    Some(JsonValue::Object(arguments)) => arguments.clone(),
+                    Some(_) => {
+                        return ready(json_rpc_success_message(
+                            id,
+                            serde_json::to_value(tool_error(
+                                McpToolOperationErrorCode::InvalidInput,
+                                "Tool arguments must be an object.",
+                                None,
+                            ))
+                            .expect("tool errors serialize"),
+                        ));
+                    }
+                };
                 let call = self.call_tool(name, arguments, context);
                 Box::pin(async move {
                     let result = call.await;
@@ -470,9 +518,11 @@ impl McpStreamableHttpServer {
             return Box::pin(std::future::ready(result));
         };
         if let Err(message) = (tool.validate)(&arguments) {
-            let result = error_text_result(format!(
-                "Input validation error: Invalid arguments for tool {name}: {message}"
-            ));
+            let result = tool_error(
+                McpToolOperationErrorCode::InvalidInput,
+                &format!("Invalid arguments for tool {name}: {message}"),
+                None,
+            );
             return Box::pin(std::future::ready(result));
         }
         let call = (tool.call)(arguments, context);
@@ -532,41 +582,6 @@ fn error_text_result(text: String) -> McpCallToolResult {
 
 fn capabilities() -> JsonValue {
     json!({ "tools": { "listChanged": false } })
-}
-
-/// Reject unimplemented protocol contracts before dispatching older-shaped responses.
-fn validate_envelope(
-    request: &ChannelRequest,
-    message: &JsonObject<String, JsonValue>,
-    id: &JsonValue,
-) -> Option<ChannelResponse> {
-    let body_version = message
-        .get("params")
-        .and_then(JsonValue::as_object)
-        .and_then(|params| params.get("_meta"))
-        .and_then(JsonValue::as_object)
-        .and_then(|meta| meta.get(PROTOCOL_VERSION_META_KEY));
-    if let Some(version) = body_version {
-        return Some(json_rpc_error(
-            id.clone(),
-            StatusCode::BAD_REQUEST,
-            -32_022,
-            "Per-request protocol envelopes are not supported",
-            Some(json!({ "requested": version, "supported": SUPPORTED_PROTOCOL_VERSIONS })),
-        ));
-    }
-    request
-        .header("mcp-protocol-version")
-        .filter(|version| !SUPPORTED_PROTOCOL_VERSIONS.contains(version))
-        .map(|version| {
-            json_rpc_error(
-                id.clone(),
-                StatusCode::BAD_REQUEST,
-                -32_000,
-                &format!("Bad Request: Unsupported protocol version: {version}"),
-                Some(json!({ "requested": version, "supported": SUPPORTED_PROTOCOL_VERSIONS })),
-            )
-        })
 }
 
 fn accepts_streamable_http(request: &ChannelRequest) -> bool {

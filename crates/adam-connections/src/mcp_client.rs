@@ -113,16 +113,15 @@ impl McpConnectionClient {
         }
         config = config.custom_headers(custom_headers);
 
-        let transport =
-            StreamableHttpClientTransport::with_client(reqwest_mcp::Client::new(), config);
         let lifecycle = self.lifecycle();
-        match ().serve_with_lifecycle(transport, lifecycle.clone()).await {
+        let result = self.create_http_session(config).await;
+        match result {
             Ok(service) => Ok(McpSession::Http(service)),
             Err(error) => {
-                if !is_mcp_http_fallback_retryable_error(&error) {
+                if !is_mcp_http_fallback_retryable_error(error.as_ref()) {
                     // The session lock is held by `connect`, so classification must not tear the
                     // session down here: nothing was stored yet.
-                    return Err(self.classify_without_teardown(Box::new(error)).await);
+                    return Err(self.classify_without_teardown(error).await);
                 }
                 let transport =
                     SseClientTransport::connect(self.client.clone(), &url, headers.clone())
@@ -133,6 +132,39 @@ impl McpConnectionClient {
                     Err(error) => Err(self.classify_without_teardown(Box::new(error)).await),
                 }
             }
+        }
+    }
+
+    /// HTTP discovery waits for the actual response. A slow HTTP server is not evidence of a
+    /// legacy protocol (AI SDK #22042 / Eve #4334). Only a correlated legacy error permits an
+    /// initialize fallback; transport, authorization and modern-rejection errors propagate.
+    async fn create_http_session(
+        &self,
+        config: StreamableHttpClientTransportConfig,
+    ) -> Result<RunningService<RoleClient, ()>, Box<ClientInitializeError>> {
+        let lifecycle = if self.connection.protocol_version_discovery() == Some(false) {
+            ClientLifecycleMode::Initialize
+        } else {
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            }
+        };
+        let transport =
+            StreamableHttpClientTransport::with_client(reqwest_mcp::Client::new(), config.clone());
+        match ().serve_with_lifecycle(transport, lifecycle).await {
+            Err(error)
+                if self.connection.protocol_version_discovery() != Some(false)
+                    && legacy_discovery_error(&error) =>
+            {
+                // Discovery has no application side effects. Reopening HTTP for the legacy
+                // handshake is safe; tool calls are never automatically retried here.
+                let transport =
+                    StreamableHttpClientTransport::with_client(reqwest_mcp::Client::new(), config);
+                ().serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
+                    .await
+                    .map_err(Box::new)
+            }
+            result => result.map_err(Box::new),
         }
     }
 
@@ -340,6 +372,10 @@ pub fn project_call_tool_result(result: CallToolResult) -> JsonValue {
         object.entry("isError").or_insert(JsonValue::Bool(is_error));
     }
     projected
+}
+
+fn legacy_discovery_error(error: &ClientInitializeError) -> bool {
+    matches!(error, ClientInitializeError::JsonRpcError(data) if !matches!(data.code.0, -32022..=-32020))
 }
 
 /// Returns `true` when an error from the MCP transport indicates the bearer was rejected by the
