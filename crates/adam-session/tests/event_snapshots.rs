@@ -34,6 +34,10 @@ fn line(sequence: u32) -> Vec<u8> {
     bytes.push(b'\n');
     bytes
 }
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall-clock watchdog bounds the external snapshot reader, outside durable workflow bodies"
+)]
 async fn read(snapshot: adam_channel::runtime::EventStream) -> Vec<adam_protocol::StreamEvent> {
     tokio::time::timeout(std::time::Duration::from_secs(2), snapshot.try_collect())
         .await
@@ -118,6 +122,10 @@ async fn a_snapshot_decodes_split_events_and_empty_open_streams_without_waiting(
 }
 
 #[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall-clock watchdog bounds the external snapshot reader, outside durable workflow bodies"
+)]
 async fn a_snapshot_rejects_an_incomplete_tail_without_reading_later_completion() {
     for (store, _directory) in stores().await {
         let name = adam_workflow::stream_name(None);

@@ -673,6 +673,10 @@ async fn a_delivery_queued_behind_the_idle_timer_keeps_the_session() {
 
 /// Eve #5119: expiration cannot cancel a model turn that is still open.
 #[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall-clock watchdogs bound the external test driver, outside durable workflow bodies"
+)]
 async fn an_idle_timer_does_not_interrupt_an_active_model_turn() {
     install_bundle().await;
     let entered = Arc::new(tokio::sync::Notify::new());
