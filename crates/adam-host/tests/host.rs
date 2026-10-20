@@ -649,6 +649,19 @@ async fn dev_schedule_dispatch_route_fires_a_registered_schedule_by_id() {
         HostMode::Development,
     )
     .await;
+    // Eve #5056: production replica suppression must not disable development dispatch.
+    let config = state.config.clone().with_schedules_enabled(false);
+    let state = Arc::new(AppState {
+        config,
+        ..Arc::try_unwrap(state).ok().unwrap()
+    });
+    assert_eq!(
+        adam_host::cron::dispatch_due(&state, Some("0 9 * * 1"))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     let router = adam_host::dispatch::mount(state);
 
     let response = router
