@@ -292,6 +292,8 @@ mod tests {
                     child_session_id: format!("child-{index}"),
                     event: SubagentAuthorizationEvent::AuthorizationRequired(
                         AuthorizationRequiredData {
+                            principal_identity: None,
+                            principal_id: None,
                             description: format!("synthetic authorization {index}"),
                             name: format!("agent-{index}"),
                             sequence: u64::from(index),

@@ -120,6 +120,7 @@ mod tests {
 
     fn authorization_signal(attempt_id: &str) -> AuthorizationSignal {
         request_authorization(vec![AuthorizationChallenge {
+            principal_identity: None,
             attempt_id: Some(attempt_id.into()),
             candidate_id: None,
             instance_id: None,

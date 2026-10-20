@@ -60,6 +60,7 @@ pub struct WorkflowBodyAuthorization {
     /// The ambient context the authorization capability resolves in.
     context: SharedContext,
     tool_name: String,
+    requester: Option<adam_protocol::SessionAuthContext>,
     /// The capability of the current body run. eve builds one per `"use step"` invocation
     /// (`withWorkflowStepAuthorization`), so a re-run body that constructs a fresh inline
     /// provider object is not mistaken for a second anonymous provider; the run-wide state that
@@ -96,7 +97,11 @@ impl WorkflowBodyAuthorization {
             abort,
             context: share(container),
             tool_name: tool_name.to_string(),
-            auth: Mutex::new(Arc::new(AuthorizationContext::new(tool_name, None))),
+            requester: session.auth.current.clone(),
+            auth: Mutex::new(Arc::new(AuthorizationContext::with_principal_snapshot(
+                tool_name,
+                session.auth.current.clone(),
+            ))),
             pending: Mutex::new(IndexMap::new()),
         }
     }
@@ -148,7 +153,10 @@ impl WorkflowBodyAuthorization {
         }
         self.sign_in(error).await?;
         // The re-run gets a fresh capability, as eve's re-invoked step does.
-        *self.auth.lock() = Arc::new(AuthorizationContext::new(&self.tool_name, None));
+        *self.auth.lock() = Arc::new(AuthorizationContext::with_principal_snapshot(
+            &self.tool_name,
+            self.requester.clone(),
+        ));
         Ok(())
     }
 
@@ -352,17 +360,9 @@ impl WorkflowBodyAuthorization {
         outcome: Option<AuthorizationOutcome>,
     ) {
         let event = match outcome {
-            None => SubagentAuthorizationEvent::AuthorizationRequired(AuthorizationRequiredData {
-                description: format!("Sign in to {} to continue.", challenge.name),
-                name: challenge.name.clone(),
-                sequence: self.from.sequence,
-                step_index: self.from.step_index,
-                turn_id: self.from.turn_id.clone(),
-                attempt_id: challenge.attempt_id.clone(),
-                authorization: Some(challenge.challenge.clone()),
-                candidate_id: None,
-                webhook_url: Some(challenge.hook_url.clone()),
-            }),
+            None => SubagentAuthorizationEvent::AuthorizationRequired(required_authorization_data(
+                challenge, &self.from,
+            )),
             Some(outcome) => {
                 SubagentAuthorizationEvent::AuthorizationCompleted(AuthorizationCompletedData {
                     name: challenge.name.clone(),
@@ -430,6 +430,29 @@ fn read_callback(
 /// Shared handle type the body context holds.
 pub type SharedWorkflowBodyAuthorization = Arc<WorkflowBodyAuthorization>;
 
+fn required_authorization_data(
+    challenge: &AuthorizationChallenge,
+    from: &WorkflowToolRunRef,
+) -> AuthorizationRequiredData {
+    AuthorizationRequiredData {
+        principal_identity: challenge.principal_identity.clone(),
+        principal_id: challenge
+            .principal
+            .as_ref()
+            .and_then(|principal| principal.user_id())
+            .map(str::to_string),
+        description: format!("Sign in to {} to continue.", challenge.name),
+        name: challenge.name.clone(),
+        sequence: from.sequence,
+        step_index: from.step_index,
+        turn_id: from.turn_id.clone(),
+        attempt_id: challenge.attempt_id.clone(),
+        authorization: Some(challenge.challenge.clone()),
+        candidate_id: None,
+        webhook_url: Some(challenge.hook_url.clone()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +460,7 @@ mod tests {
 
     fn challenge(attempt_id: &str, name: &str) -> AuthorizationChallenge {
         AuthorizationChallenge {
+            principal_identity: None,
             attempt_id: Some(attempt_id.to_string()),
             candidate_id: None,
             instance_id: None,
@@ -445,6 +469,62 @@ mod tests {
             hook_url: "http://127.0.0.1/cb".to_string(),
             principal: None,
             resume: None,
+        }
+    }
+
+    #[test]
+    fn reports_the_trusted_challenge_principal_without_a_caller_fallback() {
+        let from = WorkflowToolRunRef {
+            call_id: "call-1".into(),
+            execution: adam_protocol::WorkflowToolExecution::Blocking,
+            input: Default::default(),
+            run_id: "run-1".into(),
+            sequence: 3,
+            step_index: 2,
+            tool_name: "protected".into(),
+            turn_id: "turn-1".into(),
+            task_id: None,
+        };
+        let mut challenge = challenge("attempt", "protected");
+        challenge.principal = Some(adam_definitions::connection::ConnectionPrincipal::User {
+            id: "employee:challenge-owner".into(),
+            issuer: None,
+            attributes: None,
+        });
+        challenge.principal_identity = Some(adam_protocol::AuthorizationPrincipalIdentity {
+            authenticator: "verified-challenge-authenticator".into(),
+            issuer: Some("corp".into()),
+            principal_id: "employee:challenge-owner".into(),
+            principal_type: "user".into(),
+        });
+        let event = required_authorization_data(&challenge, &from);
+        assert_eq!(
+            event.principal_id.as_deref(),
+            Some("employee:challenge-owner")
+        );
+        assert_eq!(event.principal_identity, challenge.principal_identity);
+        challenge.principal_identity = None;
+        assert!(
+            required_authorization_data(&challenge, &from)
+                .principal_identity
+                .is_none()
+        );
+        assert_eq!(event.attempt_id.as_deref(), Some("attempt"));
+        for principal in [
+            None,
+            Some(adam_definitions::connection::ConnectionPrincipal::App),
+            Some(adam_definitions::connection::ConnectionPrincipal::User {
+                id: "".into(),
+                issuer: None,
+                attributes: None,
+            }),
+        ] {
+            challenge.principal = principal;
+            assert!(
+                required_authorization_data(&challenge, &from)
+                    .principal_id
+                    .is_none()
+            );
         }
     }
 

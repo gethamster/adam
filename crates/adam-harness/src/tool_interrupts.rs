@@ -75,6 +75,7 @@ mod tests {
 
     fn signal_with_verifier() -> AuthorizationSignal {
         request_authorization(vec![AuthorizationChallenge {
+            principal_identity: None,
             attempt_id: Some("attempt-linear".into()),
             candidate_id: None,
             instance_id: Some("connection:linear-account".into()),
