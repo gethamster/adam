@@ -1,0 +1,32 @@
+[package]
+name = "adam-chat-adapter-twitch"
+description = "Native Twitch EventSub and Helix ChatAdapter."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-chat-adapter.workspace = true
+adam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+sha2.workspace = true
+base64.workspace = true
+futures.workspace = true
+pulldown-cmark.workspace = true
+uuid = { version = "1", features = ["v4"] }
+tokio.workspace = true
+hmac = "0.12"
+aes-gcm = "0.10"
+http = "1"
+url = "2"
+
+[dev-dependencies]
+wiremock.workspace = true

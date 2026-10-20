@@ -71,6 +71,7 @@ adam-chat-adapter = { path = "crates/adam-chat-adapter" }
 adam-channel-chat = { path = "crates/adam-channel-chat" }
 adam-chat-adapter-linq = { path = "crates/adam-chat-adapter-linq" }
 adam-chat-adapter-gitlab = { path = "crates/adam-chat-adapter-gitlab" }
+adam-chat-adapter-twitch = { path = "crates/adam-chat-adapter-twitch" }
 adam-channel-linq = { path = "crates/adam-channel-linq" }
 adam-chat-adapter-imessage = { path = "crates/adam-chat-adapter-imessage" }
 adam-channel-photon = { path = "crates/adam-channel-photon" }
