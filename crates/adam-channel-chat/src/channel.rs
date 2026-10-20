@@ -232,7 +232,7 @@ impl ChatSdkChannelBridge {
             .respond(
                 input_responses,
                 adam_channel::channel_operations::ChannelRespondOptions {
-                    idempotency_key: None,
+                    idempotency_key: options.idempotency_key,
                     auth: options.auth,
                     context: options.context,
                     output_schema: None,

@@ -4720,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "docs-snippets"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "adam",
  "adam-catalog",
@@ -12418,7 +12418,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "adam-extension",
  "adam-workflow",

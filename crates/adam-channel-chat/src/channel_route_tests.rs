@@ -291,7 +291,7 @@ async fn does_not_cancel_for_a_steering_response_without_a_message() {
                         text: None,
                     }],
                     ChatSdkSendOptions {
-                        idempotency_key: None,
+                        idempotency_key: Some("stable-approval".into()),
                         task_delivery_policy: None,
                         auth: None,
                         callback: None,
@@ -322,6 +322,7 @@ async fn does_not_cancel_for_a_steering_response_without_a_message() {
     let sends = runtime.sends();
     assert_eq!(sends.len(), 1);
     assert_eq!(sends[0].0, format!("chat:{THREAD_ID}"));
+    assert_eq!(sends[0].1["idempotencyKey"], "stable-approval");
     assert_eq!(
         sends[0].1["payload"]["inputResponses"],
         json!([{ "optionId": "approve", "requestId": "request-1" }])
