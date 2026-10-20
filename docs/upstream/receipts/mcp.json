@@ -48,6 +48,104 @@
         "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3",
         "release": null
       }
+    },
+    {
+      "id": "vercel/ai#22055",
+      "source_merge_commit": "575383e93772d32bc63aa5d2dfd27d891cad9162",
+      "coverage": "complete",
+      "review": {
+        "status": "implemented",
+        "reason": "Rejected OAuth callback codes preserve existing sealed tokens and dynamic client registration. Native callback scope/principal binding and atomic pending consumption additionally prevent cross-caller callback interference.",
+        "evidence": [
+          "crates/adam-oauth/src/broker_security_tests.rs::failed_callback_code_preserves_existing_tokens_and_client_registration",
+          "docs/upstream-mcp.md"
+        ],
+        "adam_commit": "854e0e3f023339e9d7c73b44147f4481c2d984a7",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#20560",
+      "source_merge_commit": "3ff0f543d39eb272e0280abca38369d19919c086",
+      "coverage": "complete",
+      "review": {
+        "status": "implemented",
+        "reason": "Native exported OAuthError::AuthorizationServerMismatch supplies a permanent typed mismatch and authorization_server_mismatch reason for stored issuer or endpoint provenance mismatch; callers can branch without message matching.",
+        "evidence": [
+          "crates/adam-oauth/src/error.rs::OAuthError",
+          "crates/adam-oauth/src/broker_security_tests.rs::persisted_grant_cannot_refresh_at_a_newly_selected_authorization_server",
+          "crates/adam-oauth/src/broker_security_tests.rs::refuses_static_client_credentials_at_another_authorization_server",
+          "docs/upstream-mcp.md"
+        ],
+        "adam_commit": "a68dadcd1a96980a031c0fcdc8a9b3ba266151bd",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23579",
+      "source_merge_commit": "2b8185efdd83e39ba58ad1f9f01ac986094c899d",
+      "coverage": "complete",
+      "review": {
+        "status": "implemented",
+        "reason": "Rust adaptation independently binds static confidential credentials to an application-configured registration issuer or static endpoints and persists grant issuer plus token endpoint across restart. Public/DCR prior grants cannot authorize newly configured confidential secrets. Dynamic refresh remains supported; rejected grants remain stored, retaining their binding for subsequent sign-in. Native broker has no custom client-authentication injection callback that could bypass this gate.",
+        "evidence": [
+          "crates/adam-oauth/src/broker_security_tests.rs::a_previous_public_grant_cannot_bind_new_confidential_client_credentials",
+          "crates/adam-oauth/src/broker_security_tests.rs::rejects_unbound_confidential_clients_before_starting_a_flow",
+          "crates/adam-oauth/src/broker_security_tests.rs::a_bound_dynamic_grant_refreshes_after_broker_restart",
+          "crates/adam-oauth/src/broker_security_tests.rs::persisted_grant_rejects_a_changed_token_endpoint_even_with_the_same_issuer",
+          "docs/upstream-mcp.md"
+        ],
+        "adam_commit": "a68dadcd1a96980a031c0fcdc8a9b3ba266151bd",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21862",
+      "source_merge_commit": "4d0500e320d63aede7db2b7bdcdf96dd04539f70",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Exact rejected-access-token hook and encrypted-row CAS preserve newer access tokens and refresh grants. Full source-PR refresh-failure invalidation contract remains under review; no complete parity claim.",
+        "evidence": [
+          "crates/adam-oauth/src/vault.rs::tests::rejection_expires_only_the_matching_access_token_and_preserves_refresh",
+          "crates/adam-connections/src/scoped_authorization_tests.rs::a_late_401_cannot_invalidate_a_newer_cached_token",
+          "docs/upstream-mcp.md"
+        ],
+        "adam_commit": "31d4adb57d4c1885c44925ee2eefd958f4548a59",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4415",
+      "source_merge_commit": "c230e94e54d6cc591c168d24aabbe07832cae494",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Public MCP discovery proceeds without a stored grant. Tool-result mcp/www_authenticate metadata handling remains to be implemented, so this is partial coverage.",
+        "evidence": [
+          "crates/adam-connections/src/mcp_client_live_tests.rs::lists_public_tools_when_the_authorization_provider_has_no_grant",
+          "docs/upstream-mcp.md"
+        ],
+        "adam_commit": "31d4adb57d4c1885c44925ee2eefd958f4548a59",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4922",
+      "source_merge_commit": "86b9c4264f1119e05d08ccda8e08e3734e12469c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Streamable HTTP resolves request-time credentials and headers, silently retries one authenticated401, preserves context identity and refuses redirects. Forwarded current-user and initiator headers remain pending; legacy HTTP+SSE request-time refresh is unqualified.",
+        "evidence": [
+          "crates/adam-connections/src/mcp_client_live_tests.rs::resolves_expired_credentials_for_each_request_without_reinitializing",
+          "crates/adam-connections/src/mcp_client_live_tests.rs::retries_an_authenticated_401_once_with_a_reacquired_token",
+          "crates/adam-connections/src/mcp_client_live_tests.rs::reused_client_never_sends_a_previous_steps_user_bearer",
+          "docs/upstream-mcp.md"
+        ],
+        "adam_commit": "31d4adb57d4c1885c44925ee2eefd958f4548a59",
+        "release": null
+      }
     }
   ]
 }
