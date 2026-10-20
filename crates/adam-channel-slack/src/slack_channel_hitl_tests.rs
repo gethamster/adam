@@ -959,6 +959,7 @@ async fn hands_the_override_only_the_private_delivery_surface() {
             turn_id: "turn-1".to_string(),
             attempt_id: None,
             principal_id: None,
+            principal_identity: None,
             authorization: None,
             candidate_id: None,
             webhook_url: None,

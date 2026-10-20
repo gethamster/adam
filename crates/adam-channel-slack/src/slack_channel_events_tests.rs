@@ -1921,6 +1921,7 @@ fn authorization_required_event() -> AuthorizationRequiredData {
         turn_id: "turn_0".to_string(),
         attempt_id: None,
         principal_id: None,
+        principal_identity: None,
         authorization: Some(ConnectionAuthorizationChallenge {
             url: Some("https://connect.example.com/a/sca_1".to_string()),
             user_code: Some("AAA-BBB".to_string()),

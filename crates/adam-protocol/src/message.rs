@@ -614,6 +614,28 @@ pub struct CompactionCompletedData {
     pub turn_id: String,
 }
 
+/// The authenticated identity that owns one sign-in attempt. Attributes are intentionally
+/// excluded: reveal handlers compare the identity boundary without publishing private claims.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthorizationPrincipalIdentity {
+    pub authenticator: String,
+    pub issuer: Option<String>,
+    pub principal_id: String,
+    pub principal_type: String,
+}
+
+impl From<&crate::SessionAuthContext> for AuthorizationPrincipalIdentity {
+    fn from(auth: &crate::SessionAuthContext) -> Self {
+        Self {
+            authenticator: auth.authenticator.clone(),
+            issuer: auth.issuer.clone(),
+            principal_id: auth.principal_id.clone(),
+            principal_type: auth.principal_type.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthorizationRequiredData {
@@ -629,6 +651,10 @@ pub struct AuthorizationRequiredData {
     /// Old history can omit this; private reveal handlers must deny when it is unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal_id: Option<String>,
+    /// Full trusted identity captured when the challenge was minted. Legacy or unbound history
+    /// omits it and cannot authorize a private reveal, even when principalId happens to match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_identity: Option<AuthorizationPrincipalIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<ConnectionAuthorizationChallenge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1578,6 +1604,7 @@ mod tests {
             turn_id: "turn_0".into(),
             attempt_id: None,
             principal_id: None,
+            principal_identity: None,
             authorization: None,
             candidate_id: None,
             webhook_url: None,
@@ -1592,6 +1619,7 @@ mod tests {
         );
         let full = StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
             principal_id: Some("trusted-principal".into()),
+            principal_identity: Some(AuthorizationPrincipalIdentity { authenticator:"oidc".into(),issuer:Some("https://issuer.example".into()),principal_id:"trusted-principal".into(),principal_type:"user".into() }),
             authorization: Some(ConnectionAuthorizationChallenge {
                 url: Some("https://idp.example.com/authorize".into()),
                 ..Default::default()
@@ -1604,6 +1632,7 @@ mod tests {
         });
         let value = serde_json::to_value(&full).unwrap();
         assert_eq!(value["data"]["principalId"], "trusted-principal");
+        assert_eq!(value["data"]["principalIdentity"],json!({"authenticator":"oidc","issuer":"https://issuer.example","principalId":"trusted-principal","principalType":"user"}));
         assert_eq!(
             serde_json::from_value::<StreamEventBody>(value.clone()).unwrap(),
             full
@@ -1614,6 +1643,7 @@ mod tests {
             legacy,
             StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
                 principal_id: None,
+                principal_identity: None,
                 ..
             })
         ));
