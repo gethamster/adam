@@ -4,7 +4,7 @@
   "since": "2026-09-20T00:00:00Z",
   "until": "2026-10-20T22:37:13Z",
   "head": "4022ccf683bbfd7795f79fc7e4aa0716d83f80dc",
-  "merged_prs": 990,
+  "merged_prs": 991,
   "default_branch_commits": 641,
   "items": [
     {
@@ -122179,6 +122179,74 @@
           "additions": 1,
           "deletions": 1,
           "change_type": "modified"
+        }
+      ],
+      "associated_prs": [],
+      "review": {
+        "status": "pending",
+        "reason": null,
+        "evidence": [],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23473",
+      "kind": "pull_request",
+      "number": 23473,
+      "title": "fix(ai): remove option tools from union types",
+      "body": "## Background\n\nConditionally spreading tools creates optional keys in the inferred tool set:\n\n```ts\nconst extraTools = enabled ? { lookup } : undefined;\nconst tools = { search, ...extraTools };\n// Inferred type: { search: typeof search; lookup?: typeof lookup }\n```\n\nOur types preserved those optional keys, which then added `undefined` to the tool call and result unions.\n\nAs a result, `step.toolCalls.map(call => call.toolName)` reported that `call` might be `undefined`.\n\nUnavailable tools don't produce `undefined` entires though, and `undefined` is not a possible `toolName`. So the types incorrectly treated optional tool availability as an optional call or result.\n\n## Summary\n\nRemove optional modifiers from mappings for tool calls, results, errors, denied outputs, and execution.\n\n## End-to-End Verification\n\n- Confirmed the reproduction reports errors when reading `call.toolName` and `result.toolName` before the fix.\n- Confirmed it type-checks after the fix.\n\n## Checklist\n\n- [X] All commits are signed (PRs with unsigned commits cannot be merged)\n- [X] Tests have been added / updated (for bug fixes / features)\n- [ ] Documentation has been added / updated (for bug fixes / features)\n- [X] A _patch_ changeset for relevant packages has been added\n- [X] I have reviewed this pull request (self-review)\n\n## Related Issues\n\n- Fixes https://github.com/vercel/ai/issues/23382",
+      "source_url": "https://github.com/vercel/ai/pull/23473",
+      "diff_url": "https://github.com/vercel/ai/commit/ab8eb61bb228d7bb3b12cd3c71ab9c84acb40089.diff",
+      "occurred_at": "2026-10-19T22:08:06Z",
+      "base_branch": "main",
+      "head_commit": "0135093f5df1093a1dab076423df87c31d177f93",
+      "merge_commit": "ab8eb61bb228d7bb3b12cd3c71ab9c84acb40089",
+      "source_commits": [
+        "0135093f5df1093a1dab076423df87c31d177f93"
+      ],
+      "files": [
+        {
+          "path": ".changeset/optional-tool-unions.md",
+          "additions": 5,
+          "deletions": 0,
+          "change_type": "ADDED"
+        },
+        {
+          "path": "packages/ai/src/generate-text/optional-tool-set.test-d.ts",
+          "additions": 101,
+          "deletions": 0,
+          "change_type": "ADDED"
+        },
+        {
+          "path": "packages/ai/src/generate-text/tool-call.ts",
+          "additions": 1,
+          "deletions": 1,
+          "change_type": "MODIFIED"
+        },
+        {
+          "path": "packages/ai/src/generate-text/tool-error.ts",
+          "additions": 1,
+          "deletions": 1,
+          "change_type": "MODIFIED"
+        },
+        {
+          "path": "packages/ai/src/generate-text/tool-execution-events.ts",
+          "additions": 2,
+          "deletions": 2,
+          "change_type": "MODIFIED"
+        },
+        {
+          "path": "packages/ai/src/generate-text/tool-output-denied.ts",
+          "additions": 1,
+          "deletions": 1,
+          "change_type": "MODIFIED"
+        },
+        {
+          "path": "packages/ai/src/generate-text/tool-result.ts",
+          "additions": 1,
+          "deletions": 1,
+          "change_type": "MODIFIED"
         }
       ],
       "associated_prs": [],

@@ -6,6 +6,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 mod collect;
 mod github;
+mod inventory;
 mod receipts;
 #[cfg(test)]
 mod tests;
@@ -105,17 +106,19 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut output = root.join("docs/upstream");
     let mut since = SINCE.to_string();
     let mut until = None;
+    let mut heads_file = None;
     let mut resume = false;
     let mut complete = false;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
-            "--output" | "--since" | "--until" => {
+            "--output" | "--since" | "--until" | "--heads-file" => {
                 let value = args.get(index + 1).context("option requires a value")?;
                 match args[index].as_str() {
                     "--output" => output = value.into(),
                     "--since" => since = value.clone(),
-                    _ => until = Some(value.clone()),
+                    "--until" => until = Some(value.clone()),
+                    _ => heads_file = Some(std::path::PathBuf::from(value)),
                 }
                 index += 2;
             }
@@ -131,7 +134,13 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     match command {
-        "collect" => collect::run(&output, &since, until.as_deref(), resume),
+        "collect" => collect::run(
+            &output,
+            &since,
+            until.as_deref(),
+            resume,
+            heads_file.as_deref(),
+        ),
         "check" => {
             check(&output)?;
             println!("upstream ledger integrity: ok (not a parity or release certification)");
@@ -139,7 +148,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         "report" => report(&output, complete),
         _ => bail!(
-            "usage: cargo xtask upstream <collect|check|report> [--output DIR] [--since RFC3339] [--until RFC3339] [--resume]"
+            "usage: cargo xtask upstream <collect|check|report> [--output DIR] [--since RFC3339] [--until RFC3339] [--heads-file JSON] [--resume]"
         ),
     }
 }

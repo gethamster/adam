@@ -33,6 +33,58 @@ fn partitions_without_losing_boundary_seconds() {
     assert_eq!(split_window(10, 13).unwrap(), [(10, 11), (12, 13)]);
     assert!(split_window(10, 10).is_err());
 }
+
+#[test]
+fn an_admitted_snapshot_requires_exact_repository_heads_and_cutoff() {
+    let value = json!({"vercel/ai":"a".repeat(40),"vercel/chat":"b".repeat(40),"vercel/eve":"c".repeat(40)});
+    let heads = collect::bound_heads(value.clone()).unwrap();
+    let mut missing = value.clone();
+    missing.as_object_mut().unwrap().remove("vercel/eve");
+    assert!(collect::bound_heads(missing).is_err());
+    let mut moving = value.clone();
+    moving["vercel/ai"] = json!("main");
+    assert!(collect::bound_heads(moving).is_err());
+    let mut extra = value;
+    extra["attacker/ai"] = json!("d".repeat(40));
+    assert!(collect::bound_heads(extra).is_err());
+    let manifest = Manifest {
+        schema_version: SCHEMA,
+        since: iso(1).unwrap(),
+        until: iso(42).unwrap(),
+        adam_base: "e".repeat(40),
+        provenance: "fixture".into(),
+        repositories: REPOS
+            .iter()
+            .map(|repo| Snapshot {
+                repository: repo.to_string(),
+                head: heads[*repo].clone(),
+                default_branch: "main".into(),
+                ledger: format!("{repo}.json"),
+                merged_prs: 0,
+                default_branch_commits: 0,
+                collected: false,
+                reviewed_through: None,
+                shipped_through: None,
+            })
+            .collect(),
+    };
+    collect::validate_resume(&manifest, Some(&heads), Some(&iso(42).unwrap())).unwrap();
+    assert!(collect::validate_resume(&manifest, Some(&heads), Some(&iso(43).unwrap())).is_err());
+    let changed = heads
+        .into_iter()
+        .map(|(repo, head)| {
+            (
+                repo,
+                if head == "a".repeat(40) {
+                    "f".repeat(40)
+                } else {
+                    head
+                },
+            )
+        })
+        .collect();
+    assert!(collect::validate_resume(&manifest, Some(&changed), Some(&iso(42).unwrap())).is_err());
+}
 #[test]
 fn partitions_search_at_the_thousand_result_cap() {
     let mut pages = VecDeque::from([page(1001, vec![], None)]);
@@ -125,6 +177,29 @@ fn replay_preserves_review_but_refuses_changed_source_or_disappearing_work() {
     changed.merge_commit = Some("3333333333333333333333333333333333333333".into());
     assert!(preserve_reviews(vec![changed], &[old.clone()]).is_err());
     assert!(preserve_reviews(vec![], &[old]).is_err());
+}
+
+#[test]
+fn resumed_staging_keeps_newer_authoritative_dispositions() {
+    let output = directory();
+    let mut current = ledger();
+    current.items[0].review = Review {
+        status: "blocked".into(),
+        reason: Some("Needs missing provider implementation".into()),
+        evidence: vec![current.items[0].source_url.clone()],
+        ..Review::default()
+    };
+    write(&output.join("ai.json"), &current).unwrap();
+    let mut staged = ledger();
+    collect::reconcile_current_reviews(&output, &mut staged).unwrap();
+    assert_eq!(staged.items[0].review.status, "blocked");
+    assert_eq!(
+        staged.items[0].review.reason,
+        current.items[0].review.reason
+    );
+    staged.items[0].head_commit = "f".repeat(40);
+    assert!(collect::reconcile_current_reviews(&output, &mut staged).is_err());
+    fs::remove_dir_all(output).unwrap();
 }
 #[test]
 fn a_reason_and_source_citation_do_not_prove_implementation_or_release() {
@@ -258,6 +333,41 @@ fn detects_direct_commits_from_associations_instead_of_message_titles() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].kind, "direct_commit");
     assert_eq!(rows[0].files.len(), 1);
+}
+
+#[test]
+fn prebaseline_pr_associations_cannot_hide_a_commit_inside_the_interval() {
+    let commit = json!({"oid":"1".repeat(40),"message":"Later direct source","url":format!("https://github.com/vercel/ai/commit/{}","1".repeat(40)),"committedDate":iso(10).unwrap(),"associatedPullRequests":{"totalCount":1,"nodes":[{"number":1,"mergedAt":iso(9).unwrap()}],"pageInfo":{"hasNextPage":false}}});
+    let history = json!({"repository":{"object":{"history":{"totalCount":1,"nodes":[commit],"pageInfo":{"hasNextPage":false}}}}});
+    let files = json!({"files":[{"filename":"src/fix.ts","additions":1,"deletions":0,"status":"modified"}]});
+    let mut api = FakeApi {
+        pages: VecDeque::from([history, files]),
+    };
+    let (rows, count) = collect::direct_commits(
+        &mut api,
+        "vercel/ai",
+        &"1".repeat(40),
+        &iso(10).unwrap(),
+        &iso(13).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn recovers_search_omissions_from_the_independent_merged_connection() {
+    let mut current = ledger();
+    let merged = json!({"repository":{"pullRequests":{"totalCount":2,"nodes":[{"number":1,"mergedAt":iso(10).unwrap()},{"number":2,"mergedAt":iso(11).unwrap()}],"pageInfo":{"hasNextPage":false}}}});
+    let recovered = json!({"repository":{"pullRequest":pr(2,11)}});
+    let mut api = FakeApi {
+        pages: VecDeque::from([merged, recovered]),
+    };
+    collect::recover_search_omissions(&mut api, &mut current).unwrap();
+    assert_eq!(current.merged_prs, 2);
+    assert_eq!(current.items[1].id, "vercel/ai#2");
+    assert_eq!(current.items[1].review.status, "pending");
+    assert!(api.pages.is_empty());
 }
 
 #[test]

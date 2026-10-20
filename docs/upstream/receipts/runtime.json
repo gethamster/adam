@@ -15,9 +15,9 @@
           "crates/adam-cli/tests/cli_scenario.rs::passes_schedule_suppression_to_the_production_start_host",
           "docs/upstream/runtime-evidence.json"
         ],
-        "adam_commit": "6865d096f599d708f31625fe215c98482421a294"
-      },
-      "release": null
+        "adam_commit": "6865d096f599d708f31625fe215c98482421a294",
+        "release": null
+      }
     },
     {
       "id": "vercel/eve#1798",
@@ -30,9 +30,9 @@
           "crates/adam-discover/src/markdown_eve_tests.rs::treats_metadata_outside_eves_flat_string_map_as_a_no_op",
           "docs/upstream/runtime-evidence.json"
         ],
-        "adam_commit": "82f775d4366cd54c56a4b862368a2d5f35dda2cb"
-      },
-      "release": null
+        "adam_commit": "82f775d4366cd54c56a4b862368a2d5f35dda2cb",
+        "release": null
+      }
     },
     {
       "id": "vercel/eve#3798",
@@ -45,9 +45,9 @@
           "crates/adam-discover/tests/project_integration.rs::a_project_named_agent_uses_its_own_manifest",
           "docs/upstream/runtime-evidence.json"
         ],
-        "adam_commit": "82f775d4366cd54c56a4b862368a2d5f35dda2cb"
-      },
-      "release": null
+        "adam_commit": "82f775d4366cd54c56a4b862368a2d5f35dda2cb",
+        "release": null
+      }
     },
     {
       "id": "vercel/eve#4797",
@@ -60,9 +60,9 @@
           "crates/adam-context/tests/provider_disposal.rs::disposes_created_providers_in_reverse_order_after_success_and_failures",
           "crates/adam-session/src/connection_provider.rs::disposing_the_provider_releases_its_live_clients",
           "docs/upstream/runtime-evidence.json"
-        ]
-      },
-      "release": null
+        ],
+        "release": null
+      }
     },
     {
       "id": "vercel/eve#4794",
@@ -75,9 +75,9 @@
           "crates/adam-context/tests/provider_disposal.rs::disposes_created_providers_in_reverse_order_after_success_and_failures",
           "crates/adam-session/src/connection_provider.rs::disposing_the_provider_releases_its_live_clients",
           "docs/upstream/runtime-evidence.json"
-        ]
-      },
-      "release": null
+        ],
+        "release": null
+      }
     },
     {
       "id": "vercel/eve#5119",
@@ -93,9 +93,9 @@
           "crates/adam-session/tests/session_runtime.rs::an_explicitly_disabled_session_timeout_arms_no_timer",
           "crates/adam-session/src/session/entry_input.rs::distinguishes_disabled_timeouts_from_legacy_missing_fields",
           "docs/upstream/runtime-evidence.json"
-        ]
-      },
-      "release": null
+        ],
+        "release": null
+      }
     },
     {
       "id": "vercel/eve#3733",
@@ -109,9 +109,9 @@
           "crates/adam-discover/tests/colocated_tests.rs::sandbox_workspace_preserves_test_resources",
           "crates/adam-discover/src/filesystem.rs::authored_test_paths_reserve_exact_directories_and_module_suffixes",
           "docs/upstream/runtime-evidence.json"
-        ]
-      },
-      "release": null
+        ],
+        "release": null
+      }
     },
     {
       "id": "vercel/eve#5087",
@@ -128,9 +128,9 @@
           "crates/adam-subagents/tests/workflow_agent_invocation.rs::a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_back",
           "crates/adam-subagents/tests/workflow_agent_invocation.rs::continues_one_parked_child_with_its_retained_conversation_and_terminates_it_with_the_parent",
           "docs/upstream/runtime-evidence.json"
-        ]
-      },
-      "release": null
+        ],
+        "release": null
+      }
     }
   ]
 }

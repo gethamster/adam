@@ -15,11 +15,62 @@ use std::{
 
 const FIELDS: &str = "number title body url mergedAt baseRefName headRefOid mergeCommit{oid} files(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{path additions deletions changeType}} commits(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{commit{oid}}}";
 
-pub(super) fn run(output: &Path, since: &str, until: Option<&str>, resume: bool) -> Result<()> {
+pub(super) fn bound_heads(value: Value) -> Result<BTreeMap<String, String>> {
+    let heads: BTreeMap<String, String> = serde_json::from_value(value)?;
+    ensure!(
+        heads.len() == REPOS.len()
+            && REPOS
+                .iter()
+                .all(|repo| heads.get(*repo).is_some_and(|head| sha(head))),
+        "bound heads must name exactly the three upstream repositories with immutable commit SHAs"
+    );
+    Ok(heads)
+}
+
+pub(super) fn validate_resume(
+    manifest: &Manifest,
+    heads: Option<&BTreeMap<String, String>>,
+    until: Option<&str>,
+) -> Result<()> {
+    if let Some(until) = until {
+        ensure!(
+            timestamp(&manifest.until)? == timestamp(until)?,
+            "resume cutoff differs from frozen checkpoint"
+        );
+    }
+    if let Some(heads) = heads {
+        ensure!(
+            manifest.repositories.len() == REPOS.len()
+                && manifest
+                    .repositories
+                    .iter()
+                    .all(|source| heads.get(&source.repository) == Some(&source.head)),
+            "resume heads differ from admitted snapshot"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn run(
+    output: &Path,
+    since: &str,
+    until: Option<&str>,
+    resume: bool,
+    heads_file: Option<&Path>,
+) -> Result<()> {
+    ensure!(
+        heads_file.is_none() || until.is_some(),
+        "--heads-file requires its admitted --until cutoff"
+    );
+    let heads = heads_file
+        .map(|path| read(path).and_then(bound_heads))
+        .transpose()?;
     let checkpoint = output.join("collection.json");
     let mut api = Github;
     let mut manifest: Manifest = if resume {
-        read(&checkpoint).context("no frozen collection to resume")?
+        let frozen = read(&checkpoint).context("no frozen collection to resume")?;
+        validate_resume(&frozen, heads.as_ref(), until)?;
+        frozen
     } else {
         let until = until
             .map(str::to_string)
@@ -27,6 +78,10 @@ pub(super) fn run(output: &Path, since: &str, until: Option<&str>, resume: bool)
         ensure!(
             timestamp(since)? <= timestamp(&until)?,
             "reversed upstream interval"
+        );
+        ensure!(
+            timestamp(&until)? <= Utc::now().timestamp(),
+            "upstream cutoff is in the future"
         );
         let git = Command::new("git").args(["rev-parse", "HEAD"]).output()?;
         ensure!(git.status.success(), "resolve Adam source revision");
@@ -36,11 +91,22 @@ pub(super) fn run(output: &Path, since: &str, until: Option<&str>, resume: bool)
         for repo in REPOS {
             let metadata = api.rest(&format!("repos/{repo}"))?;
             let branch = string(&metadata, "default_branch")?;
-            let head = api.rest(&format!("repos/{repo}/commits/{branch}"))?;
-            ensure!(
-                timestamp(string(&head["commit"]["committer"], "date")?)? <= timestamp(&until)?,
-                "current upstream head is newer than the requested cutoff; use --resume for the original frozen heads"
-            );
+            let reference = heads
+                .as_ref()
+                .map(|heads| heads[repo].as_str())
+                .unwrap_or(branch);
+            let head = api.rest(&format!("repos/{repo}/commits/{reference}"))?;
+            if heads.is_some() {
+                ensure!(
+                    string(&head, "sha")? == reference,
+                    "upstream commit differs from admitted head"
+                );
+            } else {
+                ensure!(
+                    timestamp(string(&head["commit"]["committer"], "date")?)? <= timestamp(&until)?,
+                    "current upstream head is newer than the requested cutoff; use --heads-file or --resume for frozen heads"
+                );
+            }
             repositories.push(Snapshot {
                 repository: repo.into(),
                 head: string(&head, "sha")?.into(),
@@ -96,10 +162,6 @@ pub(super) fn run(output: &Path, since: &str, until: Option<&str>, resume: bool)
                 &manifest.until,
             )?;
             items.extend(direct);
-            if output.join(&snapshot.ledger).exists() {
-                let previous: Ledger = read(&output.join(&snapshot.ledger))?;
-                items = preserve_reviews(items, &previous.items)?;
-            }
             items.sort_by(|a, b| (&a.occurred_at, &a.id).cmp(&(&b.occurred_at, &b.id)));
             let ledger = Ledger {
                 schema_version: SCHEMA,
@@ -119,15 +181,82 @@ pub(super) fn run(output: &Path, since: &str, until: Option<&str>, resume: bool)
                 recover_stacked_source(&mut api, &snapshot.repository, item);
             }
         }
+        if resume {
+            let (direct, count) = direct_commits(
+                &mut api,
+                &snapshot.repository,
+                &snapshot.head,
+                &manifest.since,
+                &manifest.until,
+            )?;
+            ledger.items.retain(|item| item.kind != "direct_commit");
+            ledger.items.extend(direct);
+            ledger.default_branch_commits = count;
+        }
+        recover_search_omissions(&mut api, &mut ledger)?;
+        reconcile_current_reviews(output, &mut ledger)?;
         snapshot.merged_prs = ledger.merged_prs;
         snapshot.default_branch_commits = ledger.default_branch_commits;
         snapshot.collected = true;
+        write(&staged, &ledger)?;
         write(&output.join(&snapshot.ledger), &ledger)?;
     }
     write(&output.join("manifest.json"), &manifest)?;
     check(output)?;
     fs::remove_file(checkpoint)?;
     eprintln!("Collection complete; review and release progress remain evidence-driven.");
+    Ok(())
+}
+
+pub(super) fn recover_search_omissions(api: &mut impl Api, ledger: &mut Ledger) -> Result<()> {
+    let lo = timestamp(&ledger.since)?;
+    let hi = timestamp(&ledger.until)?;
+    let missing = super::inventory::missing(api, &ledger.repository, lo, hi, &ledger.items)?;
+    let (owner, name) = ledger.repository.split_once('/').context("repository")?;
+    for n in missing {
+        let data = api.graphql(&format!(
+            "query{{repository(owner:{},name:{}){{pullRequest(number:{n}){{{FIELDS}}}}}}}",
+            quoted(owner),
+            quoted(name)
+        ))?;
+        let node = &data["repository"]["pullRequest"];
+        ensure!(
+            number(node, "number")? == n
+                && (lo..=hi).contains(&timestamp(string(node, "mergedAt")?)?),
+            "recovered PR differs from immutable collection interval"
+        );
+        let item = pull_request(api, &ledger.repository, node)?;
+        eprintln!("Recovered search omission {}", item.id);
+        ledger.items.push(item);
+    }
+    ledger.merged_prs = ledger
+        .items
+        .iter()
+        .filter(|item| item.kind == "pull_request")
+        .count();
+    ledger
+        .items
+        .sort_by(|a, b| (&a.occurred_at, &a.id).cmp(&(&b.occurred_at, &b.id)));
+    Ok(())
+}
+
+pub(super) fn reconcile_current_reviews(output: &Path, ledger: &mut Ledger) -> Result<()> {
+    let current = output.join(format!(
+        "{}.json",
+        ledger
+            .repository
+            .split('/')
+            .next_back()
+            .context("repository name")?
+    ));
+    if current.exists() {
+        let previous: Ledger = read(&current)?;
+        ensure!(
+            previous.repository == ledger.repository,
+            "authoritative ledger repository mismatch"
+        );
+        ledger.items = preserve_reviews(std::mem::take(&mut ledger.items), &previous.items)?;
+    }
     Ok(())
 }
 
@@ -362,6 +491,8 @@ pub(super) fn direct_commits(
     since: &str,
     until: &str,
 ) -> Result<(Vec<Item>, usize)> {
+    let lo = timestamp(since)?;
+    let hi = timestamp(until)?;
     let (owner, name) = repo.split_once('/').context("repository")?;
     let mut cursor = None;
     let mut seen = BTreeSet::new();
@@ -401,9 +532,9 @@ pub(super) fn direct_commits(
                 "commit PR association exceeds complete response; collection incomplete"
             );
             let associated = array(prs, "nodes")?.iter().any(|pr| {
-                pr["mergedAt"].as_str().is_some_and(|date| {
-                    timestamp(date).is_ok_and(|date| date <= timestamp(until).unwrap_or(i64::MIN))
-                })
+                pr["mergedAt"]
+                    .as_str()
+                    .is_some_and(|date| timestamp(date).is_ok_and(|date| (lo..=hi).contains(&date)))
             });
             if !associated {
                 direct.push(direct_commit(api, repo, commit)?);
