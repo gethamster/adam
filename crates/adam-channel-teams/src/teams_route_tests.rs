@@ -224,6 +224,28 @@ async fn default_dispatch_ignores_bot_authored_personal_messages() {
     assert!(runtime.sends().is_empty());
 }
 
+#[tokio::test]
+async fn bot_account_ids_and_case_insensitive_bot_roles_do_not_start_turns() {
+    let server = connector("act1").await;
+    let channel = teams_channel(TeamsChannelConfig {
+        credentials: Some(credentials()),
+        ..Default::default()
+    });
+    for sender in [
+        json!({"id":"28:other-app","name":"Other"}),
+        json!({"id":"other","role":"BOT"}),
+        json!({"id":"28:BOT","role":"user"}),
+    ] {
+        let mut raw = message_activity(&server.uri(), "personal");
+        set(&mut raw, "from", sender);
+        let (_, runtime) = fire_post(&channel, &raw).await;
+        assert!(
+            runtime.sends().is_empty(),
+            "bot sender must not create a turn"
+        );
+    }
+}
+
 /// A runtime whose every continuation resolves to a live session (`resolveSession` returning
 /// `{ id: "SESSION" }`).
 fn subscribed_runtime() -> RecordingRuntime {
@@ -744,6 +766,90 @@ fn auth_required_event(display_name: Option<&str>) -> Value {
         "stepIndex": 0,
         "turnId": "turn_0",
     })
+}
+
+#[tokio::test]
+async fn shared_authorization_card_never_posts_a_url_code_or_instructions() {
+    let server = connector("act1").await;
+    let harness = defaults_harness(
+        &server,
+        json!({"conversationType":"channel","triggeringUser":{"id":"USER","name":"Ada"}}),
+    );
+    let mut data = auth_required_event(None);
+    data["authorization"]["userCode"] = json!("private-code");
+    data["authorization"]["instructions"] = json!("private-instructions");
+    (default_events().authorization_required.unwrap())(
+        event(data),
+        harness.channel.clone(),
+        harness.session.clone(),
+    )
+    .await
+    .unwrap();
+    let posted = requests(&server).await;
+    let shared = posted[0].2.to_string();
+    for secret in [
+        "connect.example.com",
+        "private-code",
+        "private-instructions",
+    ] {
+        assert!(!shared.contains(secret), "shared card leaked {secret}")
+    }
+    assert!(shared.contains("Action.Execute"));
+}
+
+#[tokio::test]
+async fn authorization_reveal_requires_the_pending_attempts_exact_authenticated_principal() {
+    let server = connector("act1").await;
+    let channel = teams_channel(TeamsChannelConfig {
+        credentials: Some(credentials()),
+        ..Default::default()
+    });
+    let required = json!({"type":"authorization.required","data":{"description":"connect","name":"notion","sequence":0,"stepIndex":0,"turnId":"turn","attemptId":"attempt","principalId":"teams:TENANT:USER","authorization":{"url":"https://private.example/sign-in","userCode":"private-code"}}});
+    let completed = json!({"type":"authorization.completed","data":{"name":"notion","outcome":"authorized","sequence":1,"stepIndex":0,"turnId":"turn","attemptId":"attempt"}});
+    for (sender, attempt, events, allowed) in [
+        ("USER", "attempt", vec![required.clone()], true),
+        ("OTHER", "attempt", vec![required.clone()], false),
+        ("USER", "wrong", vec![required.clone()], false),
+        ("USER", "attempt", vec![required.clone(), completed], false),
+        (
+            "USER",
+            "attempt",
+            vec![{
+                let mut old = required.clone();
+                old["data"].as_object_mut().unwrap().remove("principalId");
+                old
+            }],
+            false,
+        ),
+    ] {
+        let mut raw = invoke_activity(&server.uri(), json!({}));
+        raw["from"]["id"] = json!(sender);
+        raw["value"] = json!({"action":{"data":{"eve_authorization":{"name":"notion","attemptId":attempt,"replyToActivityId":"root","principalId":"teams:TENANT:USER","url":"https://attacker.invalid"}}}});
+        let (response, runtime) = fire_post_with(
+            &channel,
+            &raw,
+            RecordingRuntime {
+                session_events: Some(
+                    events
+                        .into_iter()
+                        .map(|event| serde_json::from_value(event).unwrap())
+                        .collect(),
+                ),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK);
+        let answer = response.body_json::<Value>().unwrap();
+        assert_eq!(
+            answer.to_string().contains("private.example"),
+            allowed,
+            "{sender}/{attempt}: {answer}"
+        );
+        assert_eq!(answer.to_string().contains("private-code"), allowed);
+        assert!(!answer.to_string().contains("attacker.invalid"));
+        assert!(runtime.sends().is_empty());
+    }
 }
 
 #[tokio::test]

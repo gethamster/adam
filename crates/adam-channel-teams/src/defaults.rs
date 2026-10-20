@@ -4,10 +4,9 @@ use adam_protocol::{
     AssistantStepFinishReason, AuthAttributeValue, AuthAttributes, AuthorizationOutcome,
     SessionAuthContext,
 };
-use serde_json::json;
 
 use crate::BoxError;
-use crate::api::{TeamsAttachment, split_teams_message_text};
+use crate::api::split_teams_message_text;
 use crate::error_hint::{extract_error_id, format_error_hint};
 use crate::hitl::{
     RenderAnsweredInputRequestOptions, RenderInputRequestOptions,
@@ -83,7 +82,7 @@ pub fn default_teams_auth(message: &TeamsMessageOrInvokeActivity) -> SessionAuth
             None => "teams".to_string(),
         }),
         principal_id,
-        principal_type: if message.from.role.as_deref() == Some("bot") {
+        principal_type: if message.is_bot_sender() {
             "service"
         } else {
             "user"
@@ -98,7 +97,7 @@ pub async fn default_on_message(
     ctx: TeamsInboundMessageContext,
     message: TeamsMessageActivity,
 ) -> Result<TeamsInboundResult, BoxError> {
-    if message.from.role.as_deref() == Some("bot") || message.from.id == message.recipient.id {
+    if message.is_bot_sender() {
         return Ok(None);
     }
     if message.scope != TeamsConversationScope::Personal && !message.is_bot_mentioned {
@@ -164,18 +163,29 @@ pub fn default_events() -> TeamsChannelEvents {
                     .post(render_input_request_message(
                         request,
                         &RenderInputRequestOptions {
-                            adaptive_card_version: Some(channel.channel.adaptive_card_version.clone()),
-                            reply_to_activity_id: channel.channel.teams.reply_to_activity_id.clone(),
+                            adaptive_card_version: Some(
+                                channel.channel.adaptive_card_version.clone(),
+                            ),
+                            reply_to_activity_id: channel
+                                .channel
+                                .teams
+                                .reply_to_activity_id
+                                .clone(),
                         },
                     ))
                     .await?;
-                if request.kind == adam_protocol::InputRequestKind::ToolApproval && !posted.id.is_empty() {
+                if request.kind == adam_protocol::InputRequestKind::ToolApproval
+                    && !posted.id.is_empty()
+                {
                     let request_id = request.request_id.clone();
                     let prompt = request.prompt.clone();
                     channel.channel.update_state(|state| {
                         state.pending_approval_cards.insert(
                             request_id,
-                            TeamsPendingApprovalCard { activity_id: posted.id.clone(), prompt },
+                            TeamsPendingApprovalCard {
+                                activity_id: posted.id.clone(),
+                                prompt,
+                            },
                         );
                     });
                 }
@@ -187,13 +197,16 @@ pub fn default_events() -> TeamsChannelEvents {
             let Some(card) = state.pending_approval_cards.get(&event.request_id).cloned() else {
                 return Ok(());
             };
-            let account = state.approval_responder_accounts.get(&event.responder_principal_id);
+            let account = state
+                .approval_responder_accounts
+                .get(&event.responder_principal_id);
             let label = if event.outcome == adam_protocol::ApprovalSettledOutcome::Approved {
                 "Approved"
             } else {
                 "Cancelled"
             };
-            let actor = account.and_then(|account| account.name.clone().or_else(|| Some(account.id.clone())));
+            let actor = account
+                .and_then(|account| account.name.clone().or_else(|| Some(account.id.clone())));
             let label = match actor {
                 Some(actor) => format!("{label} by {actor}"),
                 None => label.to_string(),
@@ -259,52 +272,21 @@ pub fn default_events() -> TeamsChannelEvents {
             Ok(())
         })
         .authorization_required(|event, channel, _ctx| async move {
-            let display_name = event
-                .authorization
+            let state = channel.channel.state();
+            let requester = state
+                .triggering_user
                 .as_ref()
-                .and_then(|authorization| authorization.display_name.clone())
-                .unwrap_or_else(|| format_connection_display_name(&event.name));
-            let url = event.authorization.as_ref().and_then(|authorization| authorization.url.clone());
-            let text = match &url {
-                Some(url) => format!("Authorization required for {display_name}: {url}"),
-                None => format!("Authorization required for {display_name}."),
-            };
-            let triggering_user_text = match channel.channel.state().triggering_user {
-                Some(user) => format!("Requested by {}.", user.name.unwrap_or(user.id)),
-                None => "No triggering user is available for a private prompt.".to_string(),
-            };
-            let mut actions = Vec::new();
-            if let Some(url) = &url {
-                actions.push(json!({
-                    "title": format!("Sign in with {display_name}"),
-                    "type": "Action.OpenUrl",
-                    "url": url,
-                }));
-            }
-            let card = json!({
-                "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-                "actions": actions,
-                "body": [
-                    { "text": format!("Authorization required for {display_name}"), "type": "TextBlock", "weight": "Bolder", "wrap": true },
-                    { "text": triggering_user_text, "type": "TextBlock", "wrap": true },
-                ],
-                "type": "AdaptiveCard",
-                "version": channel.channel.adaptive_card_version.clone(),
-            });
-            let attachment = TeamsAttachment {
-                content: card.as_object().cloned(),
-                content_type: "application/vnd.microsoft.card.adaptive".to_string(),
-                content_url: None,
-                name: None,
-            };
+                .map(|user| user.name.as_deref().unwrap_or(&user.id));
             let posted = channel
                 .channel
                 .thread
-                .post(crate::api::TeamsMessageBody {
-                    attachments: Some(vec![attachment]),
-                    text: Some(text),
-                    ..Default::default()
-                })
+                .post(crate::authorization::render_authorization(
+                    &event,
+                    &channel.channel.adaptive_card_version,
+                    requester,
+                    channel.channel.teams.reply_to_activity_id.as_deref(),
+                    state.conversation_type.as_deref() == Some("personal"),
+                ))
                 .await?;
             if !posted.id.is_empty() {
                 channel.channel.update_state(|state| {
@@ -325,7 +307,8 @@ pub fn default_events() -> TeamsChannelEvents {
                 .as_ref()
                 .and_then(|authorization| authorization.display_name.clone())
                 .unwrap_or_else(|| format_connection_display_name(&event.name));
-            let text = build_auth_completed_text(&display_name, event.outcome, event.reason.as_deref());
+            let text =
+                build_auth_completed_text(&display_name, event.outcome, event.reason.as_deref());
             channel
                 .channel
                 .thread

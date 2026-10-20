@@ -19,6 +19,7 @@
 
 pub mod api;
 pub mod attachments;
+mod authorization;
 pub mod defaults;
 pub(crate) mod error_hint;
 pub mod hitl;
