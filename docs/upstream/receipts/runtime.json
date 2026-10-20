@@ -131,6 +131,44 @@
         ],
         "release": null
       }
+    },
+    {
+      "id": "vercel/eve#4004",
+      "source_merge_commit": "8d6cd3e497c8c15ba3168106de4d719ea3ff2ecd",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Trusted original authorization recipients now propagate through harness and workflow events and persisted child forwarding; full tuple prevents custom-authenticator identity collision, remains frozen across workflow re-runs, and is stripped from model-facing signals. Slack channel mapping and the actual signed first-turn private sign-in journey are not qualified by this runtime batch. First-delivery state now reaches the native channel deliver hook and persists into the next turn; old serialized entry messages retain omission compatibility. This receipt remains partial until channel mapping and the complete private sign-in journey are qualified.",
+        "evidence": [
+          "crates/adam-harness/src/tool_loop/tests/ported/approval_resume.rs::emits_authorization_required_and_parks_when_an_approved_tool_returns_an_auth_signal_on_the_inline_resume_path",
+          "crates/adam-harness/src/authorization.rs::separates_same_user_ids_across_authenticators_and_legacy_bindings",
+          "crates/adam-harness/src/approval_candidates.rs::retains_the_original_challenge_binding_when_rehydrating_candidate_state",
+          "crates/adam-session/src/tools/workflow/step_auth.rs::reports_the_trusted_challenge_principal_without_a_caller_fallback",
+          "crates/adam-subagents/src/event_proxy_step/tests.rs::preserves_required_completed_events_as_standalone_parent_turns",
+          "docs/upstream/runtime-evidence.json",
+          "crates/adam-channel/src/channel_address.rs::deliver_preserves_the_first_delivery_state_patch",
+          "crates/adam-session/tests/session_runtime.rs::the_first_turn_delivers_and_retains_its_adapter_state_patch",
+          "crates/adam-session/src/session/entry_input.rs::legacy_entry_messages_default_to_no_initial_state_patch"
+        ],
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4846",
+      "source_merge_commit": "a1c18f5cc313065eebee85308f2dc68ce51fe91a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Production runtime now exposes an authoritative finite byte-chunk snapshot for private sign-in attempt recovery, including split/coalesced legacy events and incomplete-tail failure. Channel-owned Teams reveal, authenticated principal matching, Telegram behavior and actual client/conformance qualification must be reconciled separately; no whole-PR closure or release claim.",
+        "evidence": [
+          "crates/adam-session/src/ndjson_stream.rs::snapshot_ndjson_events",
+          "crates/adam-session/tests/event_snapshots.rs::a_snapshot_includes_all_coalesced_events_and_excludes_later_chunks",
+          "crates/adam-session/tests/event_snapshots.rs::a_snapshot_decodes_split_events_and_empty_open_streams_without_waiting",
+          "crates/adam-session/tests/event_snapshots.rs::a_snapshot_rejects_an_incomplete_tail_without_reading_later_completion",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "release": null
+      }
     }
   ]
 }

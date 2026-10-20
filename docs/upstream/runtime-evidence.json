@@ -12,12 +12,19 @@
     "vercel/eve#4794": "34df7588615798ffc438eba4a498d0fe4d373dc5",
     "vercel/eve#5119": "08608e6439741da6b267a92b0f064915573f8f86",
     "vercel/eve#3733": "3953cd822ff2761843129885cf3dccf62950b013",
-    "vercel/eve#5087": "b3027eb476b03d1eca5545a611772ba71a5d13cb"
+    "vercel/eve#5087": "b3027eb476b03d1eca5545a611772ba71a5d13cb",
+    "vercel/eve#4004": [
+      "84db52e507526e80ede32fe6f1f706a6cf063dd0",
+      "ba8e5fb52c118344d8e9962c4bafc859ed8fe96a"
+    ],
+    "vercel/eve#4846": "8259d7220e17fa20e190edb5cd10a56077fb716f"
   },
   "test_environment": {
     "cargo_target_dir": "/Users/andrew/code/adam/target",
-    "storage": "Focused runtime tests use real durable workflow Engine and MemoryStore with ManualClock and repeated workflow replays. SQLite/PostgreSQL qualification remains the integration owner gate.",
-    "models": "MockModel for deterministic session tests; no real-model qualification in this lane."
+    "storage": "New bounded snapshot integration regressions run against actual MemoryStore and SqliteStore. PostgreSQL and assembled application remain integration-owner gates.",
+    "models": "MockModel for deterministic session tests; no real-model qualification in this lane.",
+    "historical_shared_cache_warning": "Checks before the principal/snapshot batches used a cross-worktree shared target. Integration owner subsequently found actual rmeta contamination and requires coherent-head release qualification; earlier focused passes are development evidence only.",
+    "new_checks_target_dir": "/Users/andrew/.codex/worktrees/adam-upstream-runtime/target; CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0"
   },
   "checks": [
     {
@@ -111,6 +118,51 @@
     {
       "command": "cargo test -p adam-session --test session_runtime -- --test-threads=1",
       "result": "passed: all 21 runtime tests again after model-override changes"
+    },
+    {
+      "command": "cargo test -p adam-harness --lib authorization -- --test-threads=1",
+      "result": "passed:23; includes actual inline authorization event full original identity assertion",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-harness --lib separates_same_user_ids_across_authenticators_and_legacy_bindings",
+      "result": "passed:1; exact full identity replaces only same recipient; old missing binding remains distinct and model signal redacts private tuple",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-harness --lib retains_the_original_challenge_binding_when_rehydrating_candidate_state",
+      "result": "passed:1; private candidate authorization survives durable JSON state rehydration",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-session --lib reports_the_trusted_challenge_principal_without_a_caller_fallback",
+      "result": "passed:1; copies original trusted challenge tuple; no ambient fallback; absent/app/blank identity cannot produce a user recipient",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-subagents --lib preserves_required_completed_events_as_standalone_parent_turns",
+      "result": "passed:1; actual persisted parent chunk retains original child principal identity",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-session --test event_snapshots -- --test-threads=1",
+      "result": "passed:3 against MemoryStore and SQLite; 300chunks/600events, split records, empty open stream, append-after-capture exclusion, malformed tail failure, legacy EOF normalization",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-channel --lib channel_address::tests",
+      "result": "passed:3; new and existing session state forwarding plus channel metadata",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-session --test session_runtime -- --test-threads=1",
+      "result": "passed:22; initial adapter patch reaches hook, persists subsequent turn, existing turn/replay/timeout/cancellation regressions retained",
+      "cache": "isolated runtime target"
+    },
+    {
+      "command": "cargo test -p adam-session --lib legacy_entry_messages_default_to_no_initial_state_patch",
+      "result": "passed:1; legacy omitted state compatibility and current serialized state roundtrip",
+      "cache": "isolated runtime target"
     }
   ],
   "red_regressions": [
@@ -121,20 +173,27 @@
     "#5119 session expires at creation deadline despite a later settled turn; disabled timeout still creates timer before explicit-null fix.",
     "#5119 delivery accepted behind elapsed timer is discarded without the native durable boundary; fixed after the first implementation failed this regression.",
     "#3733 upstream-style matrix fails with unsupported __tests__ directories, connection module collisions and discovered flat skill tests before consistent source filtering.",
-    "#5087 effective configuration ignores an invocation-bound model before override application; regression fails selected model assertion, then passes after binding. The full child journeys verify the model actually resolved, not merely a similarly named test."
+    "#5087 effective configuration ignores an invocation-bound model before override application; regression fails selected model assertion, then passes after binding. The full child journeys verify the model actually resolved, not merely a similarly named test.",
+    "#4004 actual inline producer emitted null recipient before trusted challenge projection; workflow emission helper likewise failed recipient assertion.",
+    "#4846 actual-store bounded history tests failed unsupported Runtime::get_event_snapshot before production override.",
+    "#4004 ChannelAddress initially drops the first-turn state patch (None versus expected patch); real SessionRuntime first-turn hook receives no patch (0 observed versus1). Both fail semantically before forwarding all three seams."
   ],
   "native_adaptations": [
     "#5056 native ADAM_SCHEDULES_DISABLED replaces upstream EVE_SCHEDULES_DISABLED; production host and CLI own behavior.",
     "#5119 sessionIdleBoundary durable no-op occurs once per elapsed timer because Adam executor delivers one journal event per workflow-body poll. Awaiting that boundary lets the inbox pump account for already committed input before expiration; activity itself creates no step/timer.",
     "#5119 explicit-null timeout input distinguishes new disabled sessions from legacy absent-field inputs, retaining the default for historical sessions.",
     "#3733 .rs test/spec modules are excluded alongside the upstream six JavaScript/TypeScript module extensions; resource reads use an explicit unfiltered reader.",
-    "#5087 WorkflowToolContext::agent_with_options(target, AgentInput, AgentSessionOptions) adds serializable session options without changing existing AgentInput struct literals. Existing child IDs retain their stored model and reject new options. Custom context/delegate/runtime factories fail closed if they cannot implement the option. InternalAgentInput model is serde-default/omitted for old durable messages."
+    "#5087 WorkflowToolContext::agent_with_options(target, AgentInput, AgentSessionOptions) adds serializable session options without changing existing AgentInput struct literals. Existing child IDs retain their stored model and reject new options. Custom context/delegate/runtime factories fail closed if they cannot implement the option. InternalAgentInput model is serde-default/omitted for old durable messages.",
+    "#4004 private authorization identity is the trusted original authenticator/issuer/principalType/principalId tuple, copied from the frozen AuthorizationChallenge snapshot. Workflow authorization resets preserve the original requester, including explicit absence. Model-facing signals strip the tuple and private resume. Challenge dedupe includes tuple equality.",
+    "#4846 snapshot captures physical persisted chunk tail before lazy page reads and decodes only those bytes through the existing legacy normalizer. Finite pages validate offsets/counts and fail closed if historical chunks disappear. Event counts never substitute for byte indices; incomplete JSON at captured boundary fails instead of following later bytes.",
+    "#4004 ChannelAddress options.state travels through native RunInputMessage, serde-default WorkflowEntryMessage and initial DeliverPayload.state, so the first deliver hook sees its own patch. External raw Eve request schema is unchanged; route, schedule and subagent constructors default to no patch."
   ],
   "remaining_review": [
     "All upstream items not covered by complete receipts remain pending; candidate path counts are not review progress.",
     "Modern atomic handoff (#5035), prior history (#4477), keyed delivery idempotency (#5104), persisted-task-before-start publication (#5058) and stable build identity (#5054) need source/behavior audit and regression qualification.",
     "MCP session network closure/SSE is a separate lane; provider disposal alone makes no MCP wire/package/client interoperability claim.",
-    "No PR, merge, immutable release, System pin, consumer build, schedule occurrence, external-client/Horde journey, or installation-readiness claim is made by this lane."
+    "No PR, merge, immutable release, System pin, consumer build, schedule occurrence, external-client/Horde journey, or installation-readiness claim is made by this lane.",
+    "#4004 Slack recipient mapping/channel behavior remains a separate lane; full route-to-first-turn custom-auth private sign-in journey is not yet qualified. #4846 Teams named-client/conformance and Telegram portions must be reconciled with channel-owned receipts; the runtime snapshot does not close the whole PR."
   ],
   "release": null,
   "source_audits": [
