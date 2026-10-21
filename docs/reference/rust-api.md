@@ -160,6 +160,20 @@ model), so eve's exact three-way split doesn't map over verbatim. What matters i
 Keep module-top-level work deterministic; put request- or session-specific work in a definition's
 runtime callbacks (`execute`, dynamic resolvers, hook handlers).
 
+Shared authored helpers under `agent/lib/` are linked once by `adam-build`. Root tools and local
+subagent tools that import the same helper refer to that Rust module, rather than receiving
+independently bundled copies of its dependencies. For an SDK or cache that needs shared lazy
+initialization, keep it in that module's `LazyLock` or `OnceLock` and clone its `Arc` into each
+tool definition. The initialized object then has **process lifetime**: compiling the same linked
+binary again or rebuilding its runtime module map does not reset it. Definition constructors
+still run for their own namespaces; this is not a fresh evaluation scope for every compilation.
+
+The `agent-authored-bundling` fixture checks the actual generated module tree, linked compiler,
+and runtime graph with two root tools and one child tool sharing an initialized cache and
+mutable SDK state. Source edits require rebuilding the binary. That fixture does not qualify
+source hot reload, changes to external-dependency sets, or extension-mount isolation; those
+remain separate compiler/loader qualification work.
+
 ## Direct provider models
 
 `adam::models::anthropic(model?)` and `adam::models::openai(model?)` build model instances that
