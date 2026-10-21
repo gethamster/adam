@@ -1020,3 +1020,82 @@ builds or writing caches. Source code commit
 `64e9215b753eaf996739ebc3167b82ce7f7a7fe5` awaits integration and immutable
 publication qualification. The new `models-followup.json` overlay records #21186
 as source-complete adapted and #21989 as partial/pending, both with `release:null`.
+
+### Google and common JSON-tool follow-on for #21989
+
+This isolated batch starts at `f97366309a9b02593b5b2d0b4f7502739a0bcf33`,
+which includes the earlier Groq follow-on. The complete immutable ten-file
+[#21989 diff](https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417)
+was reviewed, including both provider implementations/regressions, the shared
+converter and its tests/export, the two examples and the changeset. It changes no
+published release or existing complete receipt.
+
+Google's prior direct conversion merged explanation text with JSON and replaced
+provider response-call IDs with generated text IDs. Both the provider and actual
+harness regressions reproduced the text leak before implementation. The native
+Google parser now emits its normal function-call stream, and the common converter
+performs the response-tool conversion exactly once. The former Groq converter,
+including its tests, moves byte-for-byte apart from its module comment into
+`json_response_tool.rs`; `groq_json.rs` remains a compatibility/evidence shim.
+Native provider modules link this shared primitive directly, adapting the source
+provider-utils barrel registration to Rust module composition.
+
+The request condition now matches the source Gemini-name boundary: only a model
+segment starting with `gemini-` participates. Pre-Gemini-3 falls back with function
+tools; modern/future models keep native JSON under automatic choice and use the
+response tool for required or named choice. Collision handling, None/name choice,
+native JSON without functions and ordinary caller functions named `json` retain
+their distinct contracts. Custom non-Gemini IDs do not acquire this fallback.
+
+A dedicated bounded JSON GenerateContent route now complements the existing SSE
+route. `generate_nonstream` selects it explicitly; namespace `stream:false` also
+selects it for native generation. Ordinary generation continues collecting SSE.
+Both routes use the same redirect-disabled credential client, Google API-key or
+Vertex bearer selection, request cancellation, validated usage parser and common
+response-tool converter. JSON reads reuse the bounded/cancellable native reader.
+The existing exact-input/all-output budget capability stays false.
+
+The common converter suppresses explanation text, preserves internal response-call
+IDs as text IDs and retains the signature/opaque metadata on completed native text.
+Native ToolInputStart has no metadata field, so completion metadata is the durable
+boundary; no shared protocol shape changes are introduced. String, object, empty
+and array inputs preserve their JSON representation. Application calls before or
+after the response remain executable calls and retain ToolCalls; hosted calls do
+not force that finish reason. Length, reasoning, provider errors, terminal usage
+metadata and cancellation retain their existing controls. No synthetic internal
+call reaches harness tool execution.
+
+Five provider scenario functions and a real two-request harness journey were
+semantic REDs before the fix. Eight Google HTTP scenario functions now pass,
+covering 50 model/choice/transport combinations, collision/order/truncation,
+empty input/IDs/signatures, plain-tool/native-output controls, string/array/hosted
+calls, error/reasoning pass-through and JSON redirect/cancellation/receipt fences.
+The new JSON route is exercised over actual HTTP rather than a constructed stream.
+All 29 previous Google regressions and all ten Groq HTTP scenarios also pass.
+
+Both added upstream example behaviors run through the public native harness:
+a caller-owned model wrapper supplies array output and per-step choice, while
+`run_model_step` receives actual provider wire data, executes the application tool
+exactly once, serializes/restores its response messages, sends a second actual POST,
+and returns only the expected JSON array. Google thought signatures and Groq
+opaque call metadata survive recovered history; internal response metadata survives
+on durable assistant text. Two harness journeys and the two unchanged common
+converter units pass. Model and harness all-target Clippy pass with warnings denied.
+No production harness code or dependency manifest changes were needed.
+
+These are local source-derived qualifications. They do not qualify database-backed
+session recovery, live vendor models, assembled System consumers or an immutable
+release. Broader Google/Groq media, tool-result metadata, catalog, transcription
+and other ledger rows retain their separate unfinished work and are not promoted
+by this batch. The integration owner must record the assembled merge SHA and
+release identity after their gates pass.
+
+Independent MCP-lane source/security review clears the full ten-file #21989 scope
+against the combined Groq baseline and this Google/common-converter batch. The
+public TypeScript utility export is adapted to an internal shared Rust module
+consumed by both native providers; no new public Rust converter API is claimed.
+The reviewer read the source and fixtures without running builds or writing caches.
+Source code commit `5cc7b7393c4730a8d38ce70a20da7f4755fcbde3` is recorded as
+source-complete adapted in the new `models-google-followup.json` overlay, with
+`release:null`. Integration, required CI, consumer qualification and immutable
+publication remain the delivery owner's responsibility.
