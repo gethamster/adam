@@ -177,6 +177,16 @@ pub enum AssistantMessageContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum AssistantContentPart {
+    /// Opaque provider content retained in history; adapters project only known kinds.
+    Custom {
+        kind: String,
+        #[serde(
+            rename = "providerOptions",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        provider_options: Option<JsonObject>,
+    },
     Text {
         text: String,
         #[serde(

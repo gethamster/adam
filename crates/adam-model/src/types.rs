@@ -240,6 +240,12 @@ pub struct ResponseMetadata {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ModelStreamPart {
+    /// Observational or replay content in a provider-owned namespace, never a usage receipt.
+    Custom {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_metadata: Option<JsonObject>,
+    },
     StreamStart {
         #[serde(default)]
         warnings: Vec<String>,
@@ -367,6 +373,12 @@ impl GenerateResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum GeneratedPart {
+    /// Observational or replay content in a provider-owned namespace, never a usage receipt.
+    Custom {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_metadata: Option<JsonObject>,
+    },
     Text {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

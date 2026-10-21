@@ -83,7 +83,8 @@ pub(super) fn convert(
                                 | AssistantContentPart::File {
                                     provider_options, ..
                                 } => metadata(provider_options.as_ref(), vertex),
-                                AssistantContentPart::ToolApprovalRequest { .. } => None,
+                                AssistantContentPart::Custom { .. }
+                                | AssistantContentPart::ToolApprovalRequest { .. } => None,
                             };
                             let signature = options
                                 .and_then(|m| m.get("thoughtSignature"))
@@ -218,7 +219,8 @@ pub(super) fn convert(
                                         continue;
                                     }
                                 }
-                                AssistantContentPart::ToolApprovalRequest { .. } => continue,
+                                AssistantContentPart::Custom { .. }
+                                | AssistantContentPart::ToolApprovalRequest { .. } => continue,
                             };
                             if let Some(signature) = signature {
                                 value["thoughtSignature"] = json!(signature);

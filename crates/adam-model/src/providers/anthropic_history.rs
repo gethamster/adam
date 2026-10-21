@@ -230,7 +230,9 @@ pub(super) fn assistant(
             };
             (block, provider_options.as_ref())
         }
-        AssistantContentPart::File { .. } | AssistantContentPart::ToolApprovalRequest { .. } => {
+        AssistantContentPart::Custom { .. }
+        | AssistantContentPart::File { .. }
+        | AssistantContentPart::ToolApprovalRequest { .. } => {
             return None;
         }
     };

@@ -132,6 +132,15 @@ pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResu
         match part? {
             ModelStreamPart::StreamStart { warnings } => result.warnings = warnings,
             ModelStreamPart::ResponseMetadata(metadata) => result.response = metadata,
+            ModelStreamPart::Custom {
+                kind,
+                provider_metadata,
+            } => {
+                result.content.push(GeneratedPart::Custom {
+                    kind,
+                    provider_metadata,
+                });
+            }
             ModelStreamPart::TextStart {
                 id,
                 provider_metadata,
