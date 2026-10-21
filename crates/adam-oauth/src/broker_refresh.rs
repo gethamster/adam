@@ -5,6 +5,7 @@ use oauth2::{RefreshToken, RequestTokenError};
 
 enum RefreshOutcome {
     Token(StoredToken),
+    Superseded,
     Rejected,
 }
 
@@ -111,6 +112,9 @@ impl OAuthBroker {
                 .await?
             {
                 RefreshOutcome::Token(token) => return Ok(Some(token)),
+                RefreshOutcome::Superseded => {
+                    return self.current_refresh_winner(principal_key, &binding).await;
+                }
                 RefreshOutcome::Rejected if recovery == 0 => {
                     self.vault
                         .retire_generation(
@@ -168,10 +172,45 @@ impl OAuthBroker {
         if token.refresh_token.is_none() {
             token.refresh_token = Some(refresh_token.clone());
         }
-        self.vault
-            .put(&self.config.scope, principal_key, &token, self.now_ms())
-            .await?;
-        Ok(RefreshOutcome::Token(token))
+        if self
+            .vault
+            .save_refreshed_generation(
+                &self.config.scope,
+                principal_key,
+                snapshot,
+                &token,
+                self.now_ms(),
+            )
+            .await?
+        {
+            Ok(RefreshOutcome::Token(token))
+        } else {
+            Ok(RefreshOutcome::Superseded)
+        }
+    }
+
+    async fn current_refresh_winner(
+        &self,
+        principal_key: &str,
+        binding: &AuthorizationServerBinding,
+    ) -> Result<Option<StoredToken>, OAuthError> {
+        let Some(current) = self.vault.get(&self.config.scope, principal_key).await? else {
+            return Ok(None);
+        };
+        // Neither a callback at a different issuer nor a removed binding can authorize
+        // returning credentials to this in-flight operation.
+        assert_retry_binding(binding, current.authorization_server.as_ref())?;
+        if !current.is_expired(self.now_ms(), self.config.expiry_skew_ms) {
+            return Ok(Some(current));
+        }
+        if current.refresh_token.is_none() {
+            return Ok(None);
+        }
+        // No second HTTP effect after a successful refresh. A subsequent caller can resolve
+        // the current generation normally; this invocation must not spend it automatically.
+        Err(OAuthError::Token(
+            "credential generation changed during refresh".into(),
+        ))
     }
 }
 

@@ -237,3 +237,6 @@ async fn bounded<F: std::future::Future>(future: F) -> F::Output {
 
 #[path = "broker_refresh_reread_tests.rs"]
 mod reread;
+
+#[path = "broker_refresh_success_tests.rs"]
+mod success;

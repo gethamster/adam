@@ -1,4 +1,4 @@
-//! Atomic retirement of a rejected credential generation without losing its issuer pin.
+//! Conditional credential-generation writes without replacing another broker's grant.
 use super::*;
 
 impl StoredToken {
@@ -10,6 +10,35 @@ impl StoredToken {
 }
 
 impl TokenVault {
+    /// Saves a refresh response only while the attempted token/binding identity remains
+    /// current. A missing row is never recreated, and a post-read rewrite defeats the CAS.
+    pub(crate) async fn save_refreshed_generation(
+        &self,
+        scope: &str,
+        principal: &str,
+        attempted: &StoredToken,
+        replacement: &StoredToken,
+        now_ms: u64,
+    ) -> Result<bool, OAuthError> {
+        let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
+            "SELECT nonce, ciphertext FROM oauth_tokens WHERE scope = ? AND principal_key = ?",
+        )
+        .bind(scope)
+        .bind(principal)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        let Some((nonce, ciphertext)) = row else {
+            return Ok(false);
+        };
+        let current: StoredToken = self.key.open(&nonce, &ciphertext)?;
+        if !current.same_generation(attempted) {
+            return Ok(false);
+        }
+        self.replace_generation(scope, principal, &nonce, &ciphertext, replacement, now_ms)
+            .await
+    }
+
     /// Removes only the attempted generation's credential material. Both plaintext identity
     /// and encrypted row identity are checked. Replacements with different token/binding
     /// identity survive; re-encryption/expiry changes alone remain the rejected generation.
@@ -201,5 +230,59 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(vault.get("scope", "alice").await.unwrap(), Some(winner));
+    }
+
+    #[tokio::test]
+    async fn successful_save_requires_exact_existing_token_binding_and_associated_identity() {
+        let vault = vault().await;
+        let attempted = token("old", "refresh", "https://original.example");
+        let renewed = token("renewed", "rotated", "https://original.example");
+        let changed_endpoint = StoredToken {
+            authorization_server: Some(AuthorizationServerBinding {
+                issuer: "https://original.example".into(),
+                token_endpoint: "https://original.example/other-token".into(),
+            }),
+            ..attempted.clone()
+        };
+        for replacement in [
+            token("other", "refresh", "https://original.example"),
+            token("old", "other", "https://original.example"),
+            token("old", "refresh", "https://other.example"),
+            changed_endpoint,
+        ] {
+            vault.put("scope", "alice", &replacement, 1).await.unwrap();
+            assert!(
+                !vault
+                    .save_refreshed_generation("scope", "alice", &attempted, &renewed, 2)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                vault.get("scope", "alice").await.unwrap(),
+                Some(replacement)
+            );
+        }
+        vault.put("scope", "alice", &attempted, 3).await.unwrap();
+        vault.put("scope", "bob", &attempted, 3).await.unwrap();
+        vault.put("other", "alice", &attempted, 3).await.unwrap();
+        assert!(
+            !vault
+                .save_refreshed_generation("missing", "alice", &attempted, &renewed, 4)
+                .await
+                .unwrap()
+        );
+        assert!(
+            vault
+                .save_refreshed_generation("scope", "alice", &attempted, &renewed, 4)
+                .await
+                .unwrap()
+        );
+        assert_eq!(vault.get("scope", "alice").await.unwrap(), Some(renewed));
+        assert_eq!(
+            vault.get("scope", "bob").await.unwrap(),
+            Some(attempted.clone())
+        );
+        assert_eq!(vault.get("other", "alice").await.unwrap(), Some(attempted));
+        assert_eq!(vault.get("missing", "alice").await.unwrap(), None);
     }
 }
