@@ -15,6 +15,8 @@ mod tests;
 #[cfg(test)]
 mod token_provider_tests;
 #[cfg(test)]
+mod token_race_tests;
+#[cfg(test)]
 mod token_response_tests;
 #[cfg(test)]
 mod token_seed_tests;

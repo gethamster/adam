@@ -139,6 +139,27 @@ impl TwitchAdapter {
             .map(|t| t.refresh_token.clone())
             .filter(|s| !s.is_empty())
             .or(self.config.refresh_token.clone());
+        let token = match self.exchange_token(user, refresh).await {
+            Ok(token) => token,
+            Err(error) => {
+                // A peer may have completed a rotation while this instance was awaiting the
+                // provider. Re-read only this configured lineage and exclude rejected tokens.
+                if user && let Some(token) = self.stored_token(true).await?.filter(fresh) {
+                    let access = token.access_token.clone();
+                    *cached = Some(token);
+                    return Ok(access);
+                }
+                return Err(error);
+            }
+        };
+        self.publish_token(user, &mut cached, token).await
+    }
+
+    fn grant_form(
+        &self,
+        user: bool,
+        refresh: Option<&str>,
+    ) -> Result<Vec<(&'static str, String)>, TwitchError> {
         let mut form = vec![
             ("client_id", self.config.client_id.clone()),
             ("client_secret", self.config.client_secret.clone()),
@@ -156,11 +177,19 @@ impl TwitchAdapter {
             form.push((
                 "refresh_token",
                 refresh
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .ok_or(TwitchError::MissingUserToken)?,
+                    .filter(|value| !value.is_empty())
+                    .ok_or(TwitchError::MissingUserToken)?
+                    .to_string(),
             ));
         }
+        Ok(form)
+    }
+
+    async fn exchange_token(
+        &self,
+        user: bool,
+        refresh: Option<String>,
+    ) -> Result<Token, TwitchError> {
         let response = self
             .client
             .post(
@@ -168,7 +197,7 @@ impl TwitchAdapter {
                     .join("token")
                     .map_err(|_| TwitchError::InvalidConfiguration)?,
             )
-            .form(&form)
+            .form(&self.grant_form(user, refresh.as_deref())?)
             .send()
             .await
             .map_err(|_| TwitchError::Transport)?;
@@ -181,27 +210,22 @@ impl TwitchAdapter {
             Some(Value::String(value)) if valid_token(value) => value.clone(),
             _ => return Err(TwitchError::InvalidResponse),
         };
-        let token = Token {
+        Ok(Token {
             access_token: value["access_token"]
                 .as_str()
-                .filter(|s| valid_token(s))
+                .filter(|value| valid_token(value))
                 .ok_or(TwitchError::Authentication)?
                 .into(),
             expires_at: chrono::Utc::now().timestamp().saturating_add(
                 value["expires_in"]
                     .as_i64()
-                    .filter(|s| *s > 0)
+                    .filter(|value| *value > 0)
                     .unwrap_or(3600),
             ),
             refresh_token: rotated_refresh,
-            seed: None,
-            persistence_pending: true,
-        };
-        let token = Token {
             seed: user.then(|| self.refresh_seed()),
-            ..token
-        };
-        self.publish_token(user, &mut cached, token).await
+            persistence_pending: true,
+        })
     }
 
     async fn publish_token(
