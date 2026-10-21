@@ -148,3 +148,32 @@ async fn unterminated_small_grants_have_a_total_body_deadline() {
     assert!(matches!(result, Ok(Err(crate::TwitchError::Transport))));
     assert!(adapter.app_token.lock().await.is_none());
 }
+
+#[tokio::test]
+async fn malformed_rotated_refresh_material_never_replaces_the_usable_credential_lineage() {
+    for refresh in [
+        json!("private refresh"),
+        json!(""),
+        json!(123),
+        json!("x".repeat(16_385)),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"access_token":"fresh-test","expires_in":3600,"refresh_token":refresh}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut adapter = adapter(&server);
+        adapter.config.refresh_token = Some("initial-test".into());
+        let result = adapter.token(true, None).await;
+        assert!(
+            result.is_err(),
+            "invalid rotated refresh material must fail before cache publication"
+        );
+        assert!(!result.err().unwrap().to_string().contains("private"));
+        assert!(adapter.user_token.lock().await.is_none());
+    }
+}

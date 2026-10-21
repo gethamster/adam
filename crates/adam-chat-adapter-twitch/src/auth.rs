@@ -1,11 +1,9 @@
 use crate::adapter::{TwitchAdapter, TwitchError};
-use aes_gcm::{
-    Aes256Gcm, KeyInit,
-    aead::{Aead, OsRng, rand_core::RngCore},
-};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+
+mod storage;
+pub use storage::{LegacyUserTokenRecord, LegacyUserTokenResolution};
 
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= 16_384 && token.bytes().all(|byte| byte.is_ascii_graphic())
@@ -42,6 +40,10 @@ pub(crate) struct Token {
     expires_at: i64,
     #[serde(default)]
     refresh_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed: Option<String>,
+    #[serde(skip)]
+    persistence_pending: bool,
 }
 
 impl TwitchAdapter {
@@ -53,56 +55,6 @@ impl TwitchAdapter {
             self.auth_base, self.config.client_id, self.config.bot_user_id
         );
         format!("twitch:token:{:x}", Sha256::digest(binding.as_bytes()))
-    }
-
-    async fn stored_token(&self, user: bool) -> Result<Option<Token>, TwitchError> {
-        let chat = self.chat.lock().clone();
-        let Some(chat) = chat else { return Ok(None) };
-        let Some(value) = chat
-            .get_state()
-            .get(&self.token_key(user))
-            .await
-            .map_err(|_| TwitchError::State)?
-        else {
-            return Ok(None);
-        };
-        let plain = if let Some(key) = &self.config.encryption_key {
-            let encoded = value["encrypted"].as_str().ok_or(TwitchError::State)?;
-            let data = STANDARD.decode(encoded).map_err(|_| TwitchError::State)?;
-            if data.len() < 12 {
-                return Err(TwitchError::State);
-            }
-            Aes256Gcm::new_from_slice(key)
-                .map_err(|_| TwitchError::State)?
-                .decrypt((&data[..12]).into(), &data[12..])
-                .map_err(|_| TwitchError::State)?
-        } else {
-            serde_json::to_vec(&value).map_err(|_| TwitchError::State)?
-        };
-        serde_json::from_slice(&plain)
-            .map(Some)
-            .map_err(|_| TwitchError::State)
-    }
-
-    async fn store_token(&self, user: bool, token: &Token) -> Result<(), TwitchError> {
-        let chat = self.chat.lock().clone();
-        let Some(chat) = chat else { return Ok(()) };
-        let value = if let Some(key) = &self.config.encryption_key {
-            let mut nonce = [0; 12];
-            OsRng.fill_bytes(&mut nonce);
-            let data = serde_json::to_vec(token).map_err(|_| TwitchError::State)?;
-            let encrypted = Aes256Gcm::new_from_slice(key)
-                .map_err(|_| TwitchError::State)?
-                .encrypt((&nonce).into(), data.as_ref())
-                .map_err(|_| TwitchError::State)?;
-            json!({"encrypted":STANDARD.encode([nonce.to_vec(),encrypted].concat())})
-        } else {
-            serde_json::to_value(token).map_err(|_| TwitchError::State)?
-        };
-        chat.get_state()
-            .set(&self.token_key(user), value)
-            .await
-            .map_err(|_| TwitchError::State)
     }
 
     pub(crate) async fn token(
@@ -117,6 +69,24 @@ impl TwitchAdapter {
             }
             return Ok(token);
         }
+        if user
+            && self
+                .config
+                .refresh_token
+                .as_deref()
+                .is_none_or(str::is_empty)
+        {
+            let access = self
+                .config
+                .user_access_token
+                .as_deref()
+                .filter(|access| valid_token(access))
+                .ok_or(TwitchError::MissingUserToken)?;
+            if Some(access) == rejected {
+                return Err(TwitchError::Authentication);
+            }
+            return Ok(access.to_string());
+        }
         let mut cached = if user {
             self.user_token.lock().await
         } else {
@@ -128,8 +98,12 @@ impl TwitchAdapter {
                 && token.expires_at > chrono::Utc::now().timestamp() + 60
         };
         if let Some(token) = cached.as_ref().filter(|token| fresh(token)) {
-            // Retry an earlier persistence failure before allowing another effect.
-            self.store_token(user, token).await?;
+            if token.persistence_pending {
+                // Retry a failed write before effects; ordinary cache hits must not overwrite
+                // a rotation already committed by another instance.
+                let token = token.clone();
+                return self.publish_token(user, &mut cached, token).await;
+            }
             return Ok(token.access_token.clone());
         }
         if let Some(token) = self.stored_token(user).await? {
@@ -155,10 +129,10 @@ impl TwitchAdapter {
                 access_token: access.clone(),
                 expires_at: i64::MAX,
                 refresh_token: self.config.refresh_token.clone().unwrap_or_default(),
+                seed: Some(self.refresh_seed()),
+                persistence_pending: true,
             };
-            *cached = Some(token.clone());
-            self.store_token(user, &token).await?;
-            return Ok(access.clone());
+            return self.publish_token(user, &mut cached, token).await;
         }
         let refresh = cached
             .as_ref()
@@ -202,6 +176,11 @@ impl TwitchAdapter {
             return Err(TwitchError::Authentication);
         }
         let value = read_grant(response).await?;
+        let rotated_refresh = match value.get("refresh_token") {
+            None | Some(Value::Null) => refresh.unwrap_or_default(),
+            Some(Value::String(value)) if valid_token(value) => value.clone(),
+            _ => return Err(TwitchError::InvalidResponse),
+        };
         let token = Token {
             access_token: value["access_token"]
                 .as_str()
@@ -214,16 +193,31 @@ impl TwitchAdapter {
                     .filter(|s| *s > 0)
                     .unwrap_or(3600),
             ),
-            refresh_token: value["refresh_token"]
-                .as_str()
-                .map(str::to_owned)
-                .or(refresh)
-                .unwrap_or_default(),
+            refresh_token: rotated_refresh,
+            seed: None,
+            persistence_pending: true,
         };
+        let token = Token {
+            seed: user.then(|| self.refresh_seed()),
+            ..token
+        };
+        self.publish_token(user, &mut cached, token).await
+    }
+
+    async fn publish_token(
+        &self,
+        user: bool,
+        cached: &mut Option<Token>,
+        token: Token,
+    ) -> Result<String, TwitchError> {
         let access = token.access_token.clone();
-        // Retain rotated refresh tokens even if persistence fails; never revert to an older token.
+        // Preserve rotated secrets on write failure so the next call retries persistence.
         *cached = Some(token.clone());
         self.store_token(user, &token).await?;
+        *cached = Some(Token {
+            persistence_pending: false,
+            ..token
+        });
         Ok(access)
     }
 }

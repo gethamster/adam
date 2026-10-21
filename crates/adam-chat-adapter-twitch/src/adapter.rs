@@ -54,6 +54,12 @@ pub enum TwitchError {
     MissingUserToken,
     #[error("Twitch durable state operation failed")]
     State,
+    #[error("Twitch legacy user token requires host reconciliation")]
+    LegacyTokenReconciliationRequired,
+    #[error("Twitch token record changed during reconciliation")]
+    TokenRecordChanged,
+    #[error("Twitch token reconciliation scope does not match")]
+    InvalidTokenReconciliationScope,
     #[error("Twitch adapter has not been initialized")]
     NotInitialized,
     #[error("Twitch does not support this operation")]

@@ -32,6 +32,18 @@ pub trait StateAdapter: Send + Sync {
     async fn get(&self, key: &str) -> Result<Option<JsonValue>, BoxError>;
     async fn set(&self, key: &str, value: JsonValue) -> Result<(), BoxError>;
     async fn set_if_not_exists(&self, key: &str, value: JsonValue) -> Result<bool, BoxError>;
+    /// Atomically replace or delete an existing value only when its current JSON exactly
+    /// matches `expected`. Missing keys never match, including an expected JSON null.
+    /// Backends must implement an actual compare-and-swap; callers never emulate it with
+    /// separate reads/writes. The default preserves external implementations and fails closed.
+    async fn compare_exchange(
+        &self,
+        _key: &str,
+        _expected: &JsonValue,
+        _replacement: Option<JsonValue>,
+    ) -> Result<bool, BoxError> {
+        Err("Chat state adapter does not support atomic record replacement".into())
+    }
     async fn delete(&self, key: &str) -> Result<(), BoxError>;
 
     async fn append_to_list(&self, key: &str, value: JsonValue) -> Result<(), BoxError>;

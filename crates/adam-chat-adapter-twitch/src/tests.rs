@@ -273,8 +273,9 @@ async fn cold_start_reuses_encrypted_app_token_and_does_not_store_credentials_in
 }
 
 #[tokio::test]
-async fn expired_rotated_user_token_refreshes_with_the_persisted_refresh_token() {
+async fn expired_bound_user_token_refreshes_with_the_persisted_rotated_refresh_token() {
     use adam_chat_adapter::StateAdapter;
+    use sha2::{Digest, Sha256};
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth2/token"))
@@ -290,6 +291,7 @@ async fn expired_rotated_user_token_refreshes_with_the_persisted_refresh_token()
     let state = std::sync::Arc::new(adam_chat_adapter::MemoryState::new());
     let mut adapter = adapter(&server);
     adapter.config.encryption_key = None;
+    adapter.config.refresh_token = Some("initial-test".into());
     let adapter = std::sync::Arc::new(adapter);
     adapter
         .initialize(chat(adapter.clone(), state.clone()))
@@ -298,7 +300,7 @@ async fn expired_rotated_user_token_refreshes_with_the_persisted_refresh_token()
     state
         .set(
             &adapter.token_key(true),
-            json!({"access_token":"expired-test","expires_at":1,"refresh_token":"rotated-test"}),
+            json!({"access_token":"expired-test","expires_at":1,"refresh_token":"rotated-test","seed":format!("{:x}",Sha256::digest(b"initial-test"))}),
         )
         .await
         .unwrap();

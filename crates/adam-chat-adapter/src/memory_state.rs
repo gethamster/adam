@@ -57,6 +57,27 @@ impl StateAdapter for MemoryState {
         Ok(())
     }
 
+    async fn compare_exchange(
+        &self,
+        key: &str,
+        expected: &JsonValue,
+        replacement: Option<JsonValue>,
+    ) -> Result<bool, BoxError> {
+        let mut store = self.store.lock();
+        if store.values.get(key) != Some(expected) {
+            return Ok(false);
+        }
+        match replacement {
+            Some(value) => {
+                store.values.insert(key.to_string(), value);
+            }
+            None => {
+                store.values.remove(key);
+            }
+        }
+        Ok(true)
+    }
+
     async fn append_to_list(&self, key: &str, value: JsonValue) -> Result<(), BoxError> {
         self.store
             .lock()
@@ -196,5 +217,134 @@ mod tests {
             Some(serde_json::json!("a"))
         );
         assert_eq!(state.dequeue("q").await.unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod compare_exchange_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    // Simulates an external backend compiled against the old trait, inheriting the new
+    // unsupported default instead of accidentally receiving a non-atomic emulation.
+    struct ExternalState(MemoryState);
+    #[async_trait]
+    impl StateAdapter for ExternalState {
+        async fn get(&self, key: &str) -> Result<Option<JsonValue>, BoxError> {
+            self.0.get(key).await
+        }
+        async fn set(&self, key: &str, value: JsonValue) -> Result<(), BoxError> {
+            self.0.set(key, value).await
+        }
+        async fn set_if_not_exists(&self, key: &str, value: JsonValue) -> Result<bool, BoxError> {
+            self.0.set_if_not_exists(key, value).await
+        }
+        async fn delete(&self, key: &str) -> Result<(), BoxError> {
+            self.0.delete(key).await
+        }
+        async fn append_to_list(&self, key: &str, value: JsonValue) -> Result<(), BoxError> {
+            self.0.append_to_list(key, value).await
+        }
+        async fn get_list(&self, key: &str) -> Result<Vec<JsonValue>, BoxError> {
+            self.0.get_list(key).await
+        }
+        async fn subscribe(&self, thread_id: &str) -> Result<(), BoxError> {
+            self.0.subscribe(thread_id).await
+        }
+        async fn unsubscribe(&self, thread_id: &str) -> Result<(), BoxError> {
+            self.0.unsubscribe(thread_id).await
+        }
+        async fn is_subscribed(&self, thread_id: &str) -> Result<bool, BoxError> {
+            self.0.is_subscribed(thread_id).await
+        }
+        async fn acquire_lock(&self, thread_id: &str) -> Result<Lock, BoxError> {
+            self.0.acquire_lock(thread_id).await
+        }
+        async fn extend_lock(&self, lock: &Lock) -> Result<bool, BoxError> {
+            self.0.extend_lock(lock).await
+        }
+        async fn release_lock(&self, lock: &Lock) -> Result<(), BoxError> {
+            self.0.release_lock(lock).await
+        }
+        async fn force_release_lock(&self, thread_id: &str) -> Result<(), BoxError> {
+            self.0.force_release_lock(thread_id).await
+        }
+        async fn enqueue(&self, key: &str, value: JsonValue) -> Result<u64, BoxError> {
+            self.0.enqueue(key, value).await
+        }
+        async fn dequeue(&self, key: &str) -> Result<Option<JsonValue>, BoxError> {
+            self.0.dequeue(key).await
+        }
+        async fn queue_depth(&self, key: &str) -> Result<u64, BoxError> {
+            self.0.queue_depth(key).await
+        }
+    }
+    #[tokio::test]
+    async fn external_backends_inherit_a_closed_atomic_capability() {
+        let state = ExternalState(MemoryState::new());
+        let original = json!({"generation":1});
+        state.set("scope", original.clone()).await.unwrap();
+        assert!(
+            state
+                .compare_exchange("scope", &original, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(state.get("scope").await.unwrap(), Some(original));
+    }
+
+    #[tokio::test]
+    async fn competing_replacements_claim_the_exact_existing_record_once() {
+        let state = Arc::new(MemoryState::new());
+        state.set("scope", json!({"generation":1})).await.unwrap();
+        let mut tasks = Vec::new();
+        for generation in 2..12 {
+            let state = state.clone();
+            tasks.push(tokio::spawn(async move {
+                state
+                    .compare_exchange(
+                        "scope",
+                        &json!({"generation":1}),
+                        Some(json!({"generation":generation})),
+                    )
+                    .await
+                    .unwrap()
+            }));
+        }
+        let mut winners = 0;
+        for task in tasks {
+            if task.await.unwrap() {
+                winners += 1;
+            }
+        }
+        assert_eq!(winners, 1);
+        let winner = state.get("scope").await.unwrap().unwrap();
+        assert!(
+            !state
+                .compare_exchange("scope", &json!({"generation":1}), None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !state
+                .compare_exchange("other-scope", &winner, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(state.get("scope").await.unwrap(), Some(winner.clone()));
+        assert!(
+            state
+                .compare_exchange("scope", &winner, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(state.get("scope").await.unwrap(), None);
+        assert!(
+            !state
+                .compare_exchange("scope", &serde_json::Value::Null, Some(json!("unexpected")))
+                .await
+                .unwrap()
+        );
     }
 }
