@@ -326,6 +326,23 @@ fn project_manifest(input: ProjectManifestInput<'_>) -> CompileResult<()> {
         push_module(out, config_module, override_path)?;
     }
     for source in &manifest.extensions {
+        let relative = source
+            .logical_path
+            .strip_prefix("extensions/")
+            .unwrap_or(&source.logical_path);
+        let namespace = match relative.split_once('/') {
+            Some((namespace, _)) => namespace.to_string(),
+            None => strip_logical_path_extension(relative),
+        };
+        // Discovery already diagnosed an unresolved mount. Selecting its declaration would
+        // mask that diagnosis with an unused-binding failure before diagnostics are emitted.
+        if !manifest
+            .resolved_extensions
+            .iter()
+            .any(|mount| mount.namespace == namespace)
+        {
+            continue;
+        }
         push_module(out, source, None)?;
     }
     for source in &manifest.channels {
