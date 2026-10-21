@@ -25,7 +25,7 @@ use crate::model_auth::transport::{
 };
 use crate::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL;
 use crate::providers::{
-    AnthropicModel, GatewayModel, GoogleModel, OpenAiChatModel, OpenAiResponsesModel,
+    AnthropicModel, DeepSeekModel, GatewayModel, GoogleModel, OpenAiChatModel, OpenAiResponsesModel,
 };
 
 /// Context key name under which the runtime binds the model resolver.
@@ -40,6 +40,8 @@ context_key!(
 /// Environment variables holding provider keys (`internal/model-auth/api-key.ts`).
 pub const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+pub const DEEPSEEK_API_KEY_ENV: &str = "DEEPSEEK_API_KEY";
+pub const AZURE_API_KEY_ENV: &str = "AZURE_API_KEY";
 pub const GOOGLE_API_KEY_ENV: &str = "GOOGLE_GENERATIVE_AI_API_KEY";
 pub const GOOGLE_VERTEX_ACCESS_TOKEN_ENV: &str = "GOOGLE_VERTEX_ACCESS_TOKEN";
 pub const AI_GATEWAY_API_KEY_ENV: &str = "AI_GATEWAY_API_KEY";
@@ -248,6 +250,7 @@ impl DefaultModelResolver {
         let direct_key = match provider {
             "anthropic" => self.credentials.anthropic_api_key.clone(),
             "openai" => self.credentials.openai_api_key.clone(),
+            "deepseek" => self.credentials.var(DEEPSEEK_API_KEY_ENV),
             "google" => self
                 .credentials
                 .var(GOOGLE_API_KEY_ENV)
@@ -262,6 +265,10 @@ impl DefaultModelResolver {
             )));
         }
         match provider {
+            "deepseek" => match self.direct_auth(DEEPSEEK_API_KEY_ENV) {
+                Some(auth) => Ok(Arc::new(DeepSeekModel::new(model_id, auth))),
+                None => Err(self.missing_key("DeepSeek", DEEPSEEK_API_KEY_ENV)),
+            },
             "google" => match self
                 .direct_auth(GOOGLE_API_KEY_ENV)
                 .or_else(|| self.direct_auth("GOOGLE_API_KEY"))
@@ -303,6 +310,24 @@ impl DefaultModelResolver {
                     .ok_or_else(|| self.missing_key(&instance.provider, default_env)),
             }
         };
+        if instance.provider == "azure.deepseek" {
+            if instance
+                .api
+                .is_some_and(|api| api != ModelApi::ChatCompletions)
+            {
+                return Err(ModelError::config(
+                    "Azure DeepSeek requires the ChatCompletions API.",
+                ));
+            }
+            let base_url = instance.base_url.as_ref().ok_or_else(|| {
+                ModelError::config("Azure DeepSeek requires an explicit Chat API base URL.")
+            })?;
+            return Ok(Arc::new(DeepSeekModel::azure(
+                &instance.model_id,
+                key(AZURE_API_KEY_ENV)?,
+                base_url,
+            )));
+        }
         let vertex = matches!(
             instance.provider.as_str(),
             "google.vertex.chat" | "googleVertex" | "vertex" | "vertex.chat"
@@ -338,6 +363,14 @@ impl DefaultModelResolver {
                 if let Some(url) = &instance.base_url {
                     model = model.with_base_url(url);
                 }
+                Arc::new(model)
+            }
+            "deepseek" => {
+                if !matches!(instance.provider.as_str(), "deepseek" | "deepseek.chat") || instance.api.is_some_and(|api| api != ModelApi::ChatCompletions) {
+                    return Err(ModelError::config("DeepSeek requires the ChatCompletions API."));
+                }
+                let mut model = DeepSeekModel::new(&instance.model_id, key(DEEPSEEK_API_KEY_ENV)?);
+                if let Some(base_url) = &instance.base_url { model = model.with_base_url(base_url); }
                 Arc::new(model)
             }
             "anthropic" => {

@@ -12,6 +12,7 @@ mod anthropic_system;
 mod chat_completion;
 mod chat_tool_tracker;
 pub mod convert;
+pub mod deepseek;
 pub mod gateway;
 pub mod gateway_evaluation;
 pub mod google;
@@ -29,6 +30,7 @@ mod openai_web_search;
 mod responses_completion;
 
 pub use anthropic::AnthropicModel;
+pub use deepseek::DeepSeekModel;
 pub use gateway::GatewayModel;
 pub use gateway_evaluation::GatewayEvaluationModel;
 pub use google::GoogleModel;

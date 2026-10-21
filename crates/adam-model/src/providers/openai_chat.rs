@@ -115,10 +115,13 @@ impl OpenAiChatModel {
             &self.auth,
             request.abort.as_ref(),
             |credential| {
-                let mut builder = apply_bearer(
-                    http::credential_client().post(format!("{}/chat/completions", self.base_url)),
-                    credential,
-                )
+                let builder =
+                    http::credential_client().post(format!("{}/chat/completions", self.base_url));
+                let mut builder = if self.provider == "azure.deepseek" {
+                    builder.header("api-key", &credential.token)
+                } else {
+                    apply_bearer(builder, credential)
+                }
                 .header("accept", accept)
                 .json(body);
                 for (name, value) in self.headers.iter().chain(request.headers.iter()) {
@@ -141,7 +144,7 @@ impl OpenAiChatModel {
         body.insert("model".into(), json!(self.model_id));
         body.insert(
             "messages".into(),
-            JsonValue::Array(convert_messages(request)?),
+            JsonValue::Array(convert_messages(request, &self.provider, &self.model_id)?),
         );
         if !request.tools.is_empty() {
             let tools: Vec<JsonValue> = request
@@ -230,7 +233,9 @@ impl OpenAiChatModel {
         if self.provider == "moonshotai.chat" {
             super::moonshot_schema::normalize_body(&mut body)?;
         }
-        let warnings = if self.provider == "openai.chat" {
+        let warnings = if super::deepseek::is_provider(&self.provider) {
+            super::deepseek::normalize_body(&mut body, &self.provider, &self.model_id, request)?
+        } else if self.provider == "openai.chat" {
             let mut warnings = super::openai_schema::normalize_body(&mut body)?;
             if body
                 .remove("reasoningSummary")
@@ -246,12 +251,22 @@ impl OpenAiChatModel {
     }
 }
 
-fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
+fn convert_messages(
+    request: &ModelRequest,
+    provider: &str,
+    model_id: &str,
+) -> ModelResult<Vec<JsonValue>> {
+    let deepseek = super::deepseek::is_provider(provider);
+    let current_deepseek = deepseek && super::deepseek::current_reasoning_protocol(model_id);
+    let last_user = request
+        .messages
+        .iter()
+        .rposition(|message| matches!(message, ModelMessage::User { .. }));
     let mut out = Vec::new();
     for system in &request.system {
         out.push(json!({ "role": "system", "content": system.content }));
     }
-    for message in &request.messages {
+    for (index, message) in request.messages.iter().enumerate() {
         match message {
             ModelMessage::System { content, .. } => {
                 out.push(json!({ "role": "system", "content": content }));
@@ -270,6 +285,7 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
             }
             ModelMessage::Assistant { content, .. } => {
                 let mut text = String::new();
+                let mut reasoning: Option<String> = None;
                 let mut tool_calls = Vec::new();
                 match content {
                     AssistantMessageContent::Text(value) => text.push_str(value),
@@ -278,6 +294,13 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
                             match part {
                                 AssistantContentPart::Text { text: value, .. } => {
                                     text.push_str(value);
+                                }
+                                AssistantContentPart::Reasoning { text, .. }
+                                    if deepseek
+                                        && (current_deepseek
+                                            || last_user.is_none_or(|last| index > last)) =>
+                                {
+                                    reasoning.get_or_insert_with(String::new).push_str(text);
                                 }
                                 AssistantContentPart::ToolCall {
                                     tool_call_id,
@@ -310,11 +333,14 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
                     }
                 }
                 let mut message = json!({ "role": "assistant" });
-                message["content"] = if text.is_empty() {
+                message["content"] = if text.is_empty() && !deepseek {
                     JsonValue::Null
                 } else {
                     json!(text)
                 };
+                if current_deepseek || reasoning.is_some() {
+                    message["reasoning_content"] = json!(reasoning.unwrap_or_default());
+                }
                 if !tool_calls.is_empty() {
                     message["tool_calls"] = JsonValue::Array(tool_calls);
                 }
