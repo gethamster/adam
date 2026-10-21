@@ -97,10 +97,12 @@ pub trait ApprovalResponseAuth: Send + Sync {
 }
 
 /// Submitted decision passed to an approval response policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApprovalResponseKind {
+    #[default]
     Approve,
+    Cancel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

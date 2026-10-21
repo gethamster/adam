@@ -2,10 +2,9 @@
 //!
 //! | State | Input | Transition |
 //! | --- | --- | --- |
-//! | pending request | Approve | create responder-bound candidate |
-//! | pending request | Cancel | settle cancelled and stale candidates |
+//! | pending request | Approve or Cancel | create responder-bound candidate |
 //! | pending candidate | coordinator pass | run current authorizer |
-//! | pending candidate | allowed | settle approved and stale competitors |
+//! | pending candidate | allowed | settle its decision and stale competitors |
 //! | pending candidate | rejected/error/expiry | append terminal history |
 //! | pending candidate | authorization required | persist private challenge |
 //! | authorization required | matching callback | re-run current authorizer |
@@ -27,10 +26,11 @@ use adam_protocol::{InputRequest, InputResponse, SessionAuthContext, UserContent
 
 use crate::approval_candidates::{
     ActiveApprovalCandidate, ApprovalCandidateStatus, ApprovalSettlementAuditRecord,
-    ApprovalSettlementOutcome, CreateApprovalCandidateInput, create_approval_candidate,
-    expire_approval_candidates, finish_approval_candidate, get_active_approval_candidate,
-    get_approval_audit_state, mark_approval_candidate_authorization_required,
-    settle_allowed_candidate, settle_direct_approval_response,
+    ApprovalSettlementOutcome, CreateApprovalCandidateInput,
+    create_approval_candidate_for_decision, expire_approval_candidates, finish_approval_candidate,
+    get_active_approval_candidate, get_approval_audit_state,
+    mark_approval_candidate_authorization_required, settle_allowed_candidate,
+    settle_direct_approval_response,
 };
 use crate::authorization::{
     AuthorizationChallenge, clear_pending_authorization, get_authorization_result,
@@ -317,30 +317,11 @@ pub async fn coordinate_approval_delivery(
             continue;
         }
         consumed.insert(response.request_id.clone());
-        if response.option_id.as_deref() == Some("cancel") {
-            let responder = if attributed {
-                attributed_responder.clone()
-            } else {
-                callback_responder()
-            };
-            let Some(responder) = responder else {
-                feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
-                continue;
-            };
-            let settled = settle_direct_approval_response(
-                &responder,
-                ApprovalSettlementOutcome::Cancelled,
-                &response.request_id,
-                now,
-                session.state.as_ref(),
-            );
-            session = session.with_state(settled.state);
-            did_commit |= settled.changed;
-            continue;
-        }
-        if response.option_id.as_deref() != Some("approve") {
-            continue;
-        }
+        let decision = match response.option_id.as_deref() {
+            Some("approve") => ApprovalResponseKind::Approve,
+            Some("cancel") => ApprovalResponseKind::Cancel,
+            _ => continue,
+        };
         let responder = if attributed {
             attributed_responder.clone()
         } else {
@@ -350,14 +331,17 @@ pub async fn coordinate_approval_delivery(
             feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
             continue;
         };
-        let created = create_approval_candidate(CreateApprovalCandidateInput {
-            candidate_id_prefix: approval_candidate_id_prefix(&request.request_id, &responder),
-            created_at: now,
-            expires_at: now + APPROVAL_CANDIDATE_TTL_MS,
-            request_id: request.request_id.clone(),
-            responder,
-            state: session.state.as_ref(),
-        })?;
+        let created = create_approval_candidate_for_decision(
+            CreateApprovalCandidateInput {
+                candidate_id_prefix: approval_candidate_id_prefix(&request.request_id, &responder),
+                created_at: now,
+                expires_at: now + APPROVAL_CANDIDATE_TTL_MS,
+                request_id: request.request_id.clone(),
+                responder,
+                state: session.state.as_ref(),
+            },
+            decision,
+        )?;
         session = session.with_state(created.state);
         did_commit |= created.changed;
     }
@@ -490,13 +474,15 @@ async fn authorize_candidate(
 ) -> HarnessResult<AuthorizedCandidate> {
     // Expiry is checked again immediately before callback/policy execution.
     let session = session.with_state(expire_approval_candidates(now, session.state.as_ref()));
-    if get_active_approval_candidate(session.state.as_ref(), candidate_id).is_none() {
+    let Some(active_candidate) =
+        get_active_approval_candidate(session.state.as_ref(), candidate_id)
+    else {
         return Ok(AuthorizedCandidate {
             challenges: vec![],
             did_commit: false,
             session,
         });
-    }
+    };
     let Some(response_policy) = tools
         .get(&request.action.tool_name)
         .and_then(|tool| tool.approval.as_ref())
@@ -524,7 +510,7 @@ async fn authorize_candidate(
             tool_name: request.action.tool_name.clone(),
         },
         response: ApprovalResponse {
-            decision: ApprovalResponseKind::Approve,
+            decision: active_candidate.decision,
         },
         responder: responder.clone(),
         session: ApprovalResponseSession {

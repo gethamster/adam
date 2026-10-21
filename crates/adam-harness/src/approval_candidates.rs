@@ -1,5 +1,6 @@
 //! Durable approval candidate state (`harness/approval-candidates.ts`).
 
+use adam_definitions::approval::ApprovalResponseKind;
 use adam_protocol::{JsonValue, SessionAuthContext};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,10 @@ use crate::error::{HarnessError, HarnessResult};
 use crate::types::{SessionStateMap, state_entry, write_state_entry};
 
 pub const APPROVAL_STATE_KEY: &str = "eve.runtime.hitl.approvalState";
+
+fn is_approve(decision: &ApprovalResponseKind) -> bool {
+    *decision == ApprovalResponseKind::Approve
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -35,6 +40,8 @@ pub struct ApprovalResponderIdentity {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalCandidateAuditRecord {
+    #[serde(default, skip_serializing_if = "is_approve")]
+    pub decision: ApprovalResponseKind,
     pub candidate_id: String,
     pub request_id: String,
     pub responder: ApprovalResponderIdentity,
@@ -73,6 +80,9 @@ pub struct ApprovalSettlementAuditRecord {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveApprovalCandidate {
+    /// Old records only represented approval; omission retains that meaning and wire shape.
+    #[serde(default, skip_serializing_if = "is_approve")]
+    pub decision: ApprovalResponseKind,
     pub candidate_id: String,
     pub request_id: String,
     pub responder: SessionAuthContext,
@@ -117,6 +127,14 @@ pub struct CreateApprovalCandidateInput<'a> {
 pub fn create_approval_candidate(
     input: CreateApprovalCandidateInput<'_>,
 ) -> HarnessResult<ApprovalStateTransition> {
+    create_approval_candidate_for_decision(input, ApprovalResponseKind::Approve)
+}
+
+/// Persist the submitted decision before its response policy runs.
+pub fn create_approval_candidate_for_decision(
+    input: CreateApprovalCandidateInput<'_>,
+    decision: ApprovalResponseKind,
+) -> HarnessResult<ApprovalStateTransition> {
     let expired_state = expire_approval_candidates(input.created_at, input.state);
     let approval_state = read_approval_state(expired_state.as_ref());
     if approval_state.settlements.contains_key(&input.request_id) {
@@ -127,6 +145,7 @@ pub fn create_approval_candidate(
     }
     let duplicate = approval_state.active_candidates.values().any(|candidate| {
         candidate.request_id == input.request_id
+            && candidate.decision == decision
             && same_responder(&candidate.responder, &input.responder)
     });
     if duplicate {
@@ -162,6 +181,7 @@ pub fn create_approval_candidate(
         )));
     }
     let candidate = ActiveApprovalCandidate {
+        decision,
         candidate_id: candidate_id.clone(),
         created_at: input.created_at,
         expires_at: input.expires_at,
@@ -336,7 +356,10 @@ pub fn settle_allowed_candidate(
     Ok(settle_request(
         project_responder(&candidate.responder),
         Some(candidate.candidate_id.clone()),
-        ApprovalSettlementOutcome::Allowed,
+        match candidate.decision {
+            ApprovalResponseKind::Approve => ApprovalSettlementOutcome::Allowed,
+            ApprovalResponseKind::Cancel => ApprovalSettlementOutcome::Cancelled,
+        },
         candidate.request_id.clone(),
         settled_at,
         expired_state.as_ref(),
@@ -449,6 +472,7 @@ fn to_candidate_audit_record(
     status: ApprovalCandidateStatus,
 ) -> ApprovalCandidateAuditRecord {
     ApprovalCandidateAuditRecord {
+        decision: candidate.decision,
         candidate_id: candidate.candidate_id.clone(),
         request_id: candidate.request_id.clone(),
         responder: project_responder(&candidate.responder),
@@ -577,6 +601,7 @@ mod tests {
         assert_eq!(
             get_approval_audit_state(transition.state.as_ref()).active_candidates,
             vec![ActiveApprovalCandidate {
+                decision: ApprovalResponseKind::Approve,
                 candidate_id: "candidate-1".into(),
                 created_at: 100,
                 expires_at: 700,
@@ -596,6 +621,31 @@ mod tests {
 
         assert!(!duplicate.changed);
         assert_eq!(duplicate.state, first.state);
+    }
+
+    #[test]
+    fn legacy_approve_candidates_keep_their_wire_shape_and_cancellations_recover() {
+        let created = create("candidate-legacy", "U1", None, None);
+        let candidate = get_approval_audit_state(created.state.as_ref())
+            .active_candidates
+            .into_iter()
+            .next()
+            .unwrap();
+        let old_wire = serde_json::to_value(&candidate).unwrap();
+        assert!(old_wire.get("decision").is_none());
+        let recovered: ActiveApprovalCandidate = serde_json::from_value(old_wire.clone()).unwrap();
+        assert_eq!(recovered.decision, ApprovalResponseKind::Approve);
+        assert_eq!(serde_json::to_value(recovered).unwrap(), old_wire);
+        let cancellation = ActiveApprovalCandidate {
+            decision: ApprovalResponseKind::Cancel,
+            ..candidate
+        };
+        let wire = serde_json::to_value(&cancellation).unwrap();
+        assert_eq!(wire["decision"], "cancel");
+        assert_eq!(
+            serde_json::from_value::<ActiveApprovalCandidate>(wire).unwrap(),
+            cancellation
+        );
     }
 
     #[test]
