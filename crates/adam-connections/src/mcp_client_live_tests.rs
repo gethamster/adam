@@ -1806,3 +1806,6 @@ async fn native_tool_response_adapter_preserves_modern_request_metadata_and_head
 
 #[path = "mcp_auth_challenge_tests.rs"]
 mod auth_challenge_tests;
+
+#[path = "mcp_session_lifecycle_tests.rs"]
+mod session_lifecycle_tests;

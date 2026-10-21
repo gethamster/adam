@@ -1,0 +1,278 @@
+//! Eve #4794 / #4797: stateful legacy Streamable HTTP session and GET ownership.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+use tokio::sync::watch;
+use tokio::time::{Duration, timeout};
+
+#[derive(Clone, Debug)]
+struct SessionRequest {
+    method: String,
+    rpc: Option<String>,
+    session: Option<String>,
+    status: u16,
+}
+#[derive(Default)]
+struct SessionState {
+    next: u64,
+    live: BTreeSet<String>,
+    inbound: BTreeSet<String>,
+    requests: Vec<SessionRequest>,
+}
+struct StatefulServer {
+    url: String,
+    state: Arc<Mutex<SessionState>>,
+    changed: watch::Sender<u64>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for StatefulServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl StatefulServer {
+    async fn start(stall_delete: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let state = Arc::new(Mutex::new(SessionState::default()));
+        let (changed, _) = watch::channel(0);
+        let task = tokio::spawn({
+            let state = state.clone();
+            let changed = changed.clone();
+            async move {
+                let mut children = tokio::task::JoinSet::new();
+                loop {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    children.spawn(serve(socket, state.clone(), changed.clone(), stall_delete));
+                }
+            }
+        });
+        Self {
+            url,
+            state,
+            changed,
+            task,
+        }
+    }
+    fn client(&self, discovery: Option<bool>) -> McpConnectionClient {
+        McpConnectionClient::new(make_connection(
+            &self.url,
+            Overrides {
+                protocol_version_discovery: discovery,
+                ..Default::default()
+            },
+        ))
+    }
+    async fn wait(&self, predicate: impl Fn(&SessionState) -> bool) {
+        let mut changes = self.changed.subscribe();
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if predicate(&self.state.lock()) {
+                    return;
+                }
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("stateful server request");
+    }
+}
+
+async fn read_request(
+    socket: &mut tokio::net::TcpStream,
+) -> (String, BTreeMap<String, String>, JsonValue) {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        assert!(head.len() < 16 * 1024);
+        head.push(socket.read_u8().await.unwrap());
+    }
+    let text = std::str::from_utf8(&head).unwrap();
+    let mut lines = text.split("\r\n");
+    let method = lines.next().unwrap().split(' ').next().unwrap().to_owned();
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(key, value)| (key.to_ascii_lowercase(), value.trim().to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    assert!(length <= 64 * 1024);
+    let mut body = vec![0; length];
+    socket.read_exact(&mut body).await.unwrap();
+    (
+        method,
+        headers,
+        serde_json::from_slice(&body).unwrap_or(JsonValue::Null),
+    )
+}
+
+async fn serve(
+    mut socket: tokio::net::TcpStream,
+    state: Arc<Mutex<SessionState>>,
+    changed: watch::Sender<u64>,
+    stall_delete: bool,
+) {
+    let (method, headers, body) = read_request(&mut socket).await;
+    let session = headers.get("mcp-session-id").cloned();
+    let rpc = body["method"].as_str().map(str::to_owned);
+    let (status, result, new_session) = {
+        let mut state = state.lock();
+        let initialized = method == "POST" && rpc.as_deref() == Some("initialize");
+        let known = session.as_ref().is_some_and(|id| state.live.contains(id));
+        if initialized {
+            state.next += 1;
+            let id = format!("stateful-{}", state.next);
+            state.live.insert(id.clone());
+            (
+                200,
+                json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"stateful","version":"1"}}),
+                Some(id),
+            )
+        } else if !known {
+            (
+                if session.is_some() { 404 } else { 400 },
+                JsonValue::Null,
+                None,
+            )
+        } else if method == "GET" {
+            let status = if state.inbound.insert(session.clone().unwrap()) {
+                200
+            } else {
+                409
+            };
+            (status, JsonValue::Null, None)
+        } else if method == "DELETE" {
+            if !stall_delete {
+                state.live.remove(session.as_ref().unwrap());
+            }
+            (200, JsonValue::Null, None)
+        } else if rpc.as_deref() == Some("notifications/initialized") {
+            (202, JsonValue::Null, None)
+        } else if rpc.as_deref() == Some("tools/list") {
+            (200, json!({"tools":lookup_tool()}), None)
+        } else {
+            (400, JsonValue::Null, None)
+        }
+    };
+    state.lock().requests.push(SessionRequest {
+        method: method.clone(),
+        rpc,
+        session: session.clone(),
+        status,
+    });
+    changed.send_modify(|revision| *revision += 1);
+    let (mut reader, mut writer) = socket.into_split();
+    if (method == "GET" && status == 200) || (method == "DELETE" && stall_delete) {
+        if method == "GET" {
+            writer.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n: ready\n\n\r\n").await.unwrap();
+        }
+        let mut byte = [0];
+        let _ = reader.read(&mut byte).await;
+        if method == "GET" {
+            state.lock().inbound.remove(session.as_ref().unwrap());
+        }
+        return;
+    }
+    let mut extra = vec![("connection", "close")];
+    if let Some(id) = new_session.as_deref() {
+        extra.push(("mcp-session-id", id));
+    }
+    let response =
+        serde_json::to_vec(&json!({"jsonrpc":"2.0","id":body["id"],"result":result})).unwrap();
+    write_response(&mut writer, status, "application/json", &extra, &response).await;
+}
+
+#[tokio::test]
+async fn default_discovery_connects_to_a_stateful_legacy_http_server() {
+    let server = StatefulServer::start(false).await;
+    let client = server.client(None);
+    let metadata = client.get_tool_metadata().await;
+    assert!(metadata.is_ok(), "{metadata:?}");
+    client.close().await;
+    let requests = server.state.lock().requests.clone();
+    assert_eq!(requests[0].rpc.as_deref(), Some("server/discover"));
+    assert_eq!(requests[0].status, 400);
+    assert_eq!(requests[1].rpc.as_deref(), Some("initialize"));
+    assert!(requests.iter().all(|request| request.status != 409));
+}
+
+#[tokio::test]
+async fn closing_distinct_clients_deletes_each_stateful_session_exactly_once() {
+    let server = StatefulServer::start(false).await;
+    for _ in 0..2 {
+        let client = server.client(Some(false));
+        assert_eq!(client.get_tool_metadata().await.unwrap().len(), 1);
+        client.close().await;
+    }
+    let state = server.state.lock();
+    let deletes = state
+        .requests
+        .iter()
+        .filter(|request| request.method == "DELETE")
+        .collect::<Vec<_>>();
+    assert_eq!(deletes.len(), 2);
+    assert!(deletes.iter().all(|request| request.status == 200));
+    assert_ne!(deletes[0].session, deletes[1].session);
+    assert!(state.live.is_empty());
+}
+
+#[tokio::test]
+async fn inbound_get_starts_after_initialization_and_stays_single_flight() {
+    let server = StatefulServer::start(false).await;
+    let client = server.client(Some(false));
+    client.get_tool_metadata().await.unwrap();
+    server
+        .wait(|state| state.requests.iter().any(|request| request.method == "GET"))
+        .await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let requests = server.state.lock().requests.clone();
+    let gets = requests
+        .iter()
+        .filter(|request| request.method == "GET")
+        .collect::<Vec<_>>();
+    assert_eq!(gets.len(), 1, "{requests:?}");
+    assert_eq!(gets[0].status, 200);
+    assert!(gets[0].session.is_some());
+    assert!(
+        requests
+            .iter()
+            .position(|request| request.rpc.as_deref() == Some("notifications/initialized"))
+            .unwrap()
+            < requests
+                .iter()
+                .position(|request| request.method == "GET")
+                .unwrap()
+    );
+    tokio::time::resume();
+    client.close().await;
+}
+
+#[tokio::test]
+async fn stalled_session_delete_is_bounded_by_the_native_five_second_deadline() {
+    let server = StatefulServer::start(true).await;
+    let client = Arc::new(server.client(Some(false)));
+    client.get_tool_metadata().await.unwrap();
+    let close = tokio::spawn({
+        let client = client.clone();
+        async move { client.close().await }
+    });
+    server
+        .wait(|state| {
+            state
+                .requests
+                .iter()
+                .any(|request| request.method == "DELETE")
+        })
+        .await;
+    tokio::time::pause();
+    assert!(!close.is_finished());
+    // Network arrival follows the library's timer creation; assert the upper bound
+    // without assuming that real I/O consumed less than one millisecond beforehand.
+    tokio::time::advance(Duration::from_secs(5)).await;
+    timeout(Duration::from_secs(1), close)
+        .await
+        .expect("five-second cleanup must settle")
+        .unwrap();
+    tokio::time::resume();
+}

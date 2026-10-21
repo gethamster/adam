@@ -434,3 +434,59 @@ lifecycle, bounded webhook processing and callbacks are separate work. Managed
 adapter context, nullable TTLs, Eve session callbacks/recovery and owning
 admission also remain pending. This prerequisite creates no public ingress,
 subscription, authorization grant, agent dispatch or advertised server extension.
+
+## Stateful HTTP session lifecycle qualification
+
+Eve #4794 (`932a56169b7ea6bc3780791ece39349309969aef`) and #4797
+(`24cf2b848438e8121663811999de3fdbf21ce4f7`) include a real stateful
+2025-era server, per-step disposal, bounded session termination, and one inbound
+GET stream. Native context disposal is the runtime-owned `34df758` implementation
+(canonical integration `f6ad27c7`), rather than TypeScript dependency patching.
+The pinned `rmcp` 3.4.0 worker opens its common stream only after the legacy
+initialize/initialized exchange and serializes session transitions. Its session
+cleanup uses a five-second timeout. A sessionless non-authentication discovery
+4xx is converted to a correlated legacy signal by that dependency; a native
+loopback regression proves a bare 400 proceeds to initialize on the same HTTP
+endpoint without changing production fallback policy.
+
+`mcp_session_lifecycle_tests.rs` verifies two distinct clients terminate two
+sessions exactly once, no GET precedes initialization, a live stream remains
+single flight after advancing the clock, and a stalled DELETE settles under the
+native deadline. The test observes DELETE arrival before advancing five seconds;
+it does not assume real network arrival happened within one millisecond of timer
+creation. `adam-session/tests/mcp_step_sessions.rs` joins actual framework
+compilation and bundle resolution to ConnectionProvider, with_context_scope and
+a real TCP server. Success/error/success scopes preserve registry definitions,
+create distinct sessions and delete every live session. Removing only the
+provider's dispose call reproduced a leaked-session assertion, and restoring it
+passed. Its stalled DELETE case also bounds completion of the whole scope.
+
+The reproducible external fixture is
+`examples/mcp_stateful_reference_server.mjs`, run beside pinned
+`@modelcontextprotocol/server` 2.0.0. The native `mcp_reference_client` example
+passed default discovery, tool listing/call, raw/model projection and close
+using the synthetic reference bearer. The server recorded discover400,
+initialize200, initialized202, one session-bound GET200, list200, call200 and
+DELETE200, ending with zero live sessions. The fixture follows the upstream
+session router and uses the actual reference SDK transport. It runs only on
+loopback, bounds request bodies and creates no real authorization grant.
+
+Focused commands (with the isolated target and debug/incremental settings used
+above): `cargo test -p adam-connections --lib session_lifecycle_tests` and
+`cargo test -p adam-session --test mcp_step_sessions`. The external check copies
+the new `.mjs` fixture beside the existing pinned SDK installation, runs `node
+mcp_stateful_reference_server.mjs`, then invokes `cargo run -p adam-connections
+--example mcp_reference_client -- <printed-loopback-url>` with
+`ADAM_MCP_TEST_BEARER=synthetic-reference-test`.
+All 411 connection library tests, 31 connection integrations and both joined
+scope tests pass. All-target connection/session clippy with denied warnings also
+passes in the isolated MCP target. Independent runtime source review covers the
+joined fixture; no installed consumer or paid model was used.
+
+This qualifies successful initial common-stream ownership and scope cleanup.
+It does not claim recovery from an initial GET network failure: the native
+worker logs that failed optional open without scheduling a retry. Its
+GET-after-initialized architecture excludes the upstream pre-initialized
+GET/202/stale-timer race, but that broader recovery guarantee remains separately
+unqualified. Full #4794/#4797 closure must reconcile this limitation; package
+release and installed-consumer qualification remain separate gates.
