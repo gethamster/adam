@@ -116,6 +116,12 @@ pub trait ChatAdapter: Send + Sync {
         None
     }
 
+    /// Optional native text-stream capability, selected before attempting remote effects.
+    /// Once selected, failures propagate; callers never retry them through post/edit fallback.
+    fn text_streamer(&self) -> Option<&dyn crate::ChatTextStreamer> {
+        None
+    }
+
     /// Whether a channel should publish model deltas by editing an anchor message. Adapters
     /// with buffered-only streams return false, so the canonical completed answer posts once.
     fn streams_with_edits(&self) -> bool {
@@ -203,6 +209,27 @@ pub trait ChatAdapter: Send + Sync {
         Err(ChatAdapterError::NotImplemented {
             feature: "fetchMessages",
         })
+    }
+
+    /// Informational parent subject for an already normalized message. No caller authority is
+    /// inferred from its fields; implementations enforce current provider visibility/scope.
+    async fn fetch_message_subject(
+        &self,
+        _message: &Message,
+    ) -> ChatResult<Option<crate::MessageSubject>> {
+        Ok(None)
+    }
+
+    /// A populated cache never waives access checks. Providers may reuse only after a fresh
+    /// access/scope check; default behavior refreshes through the current credential context.
+    async fn revalidate_message_subject(
+        &self,
+        message: &Message,
+        _cached: &crate::MessageSubject,
+    ) -> ChatResult<crate::SubjectCacheValidation> {
+        self.fetch_message_subject(message)
+            .await
+            .map(|subject| crate::SubjectCacheValidation::Refreshed(subject.map(Box::new)))
     }
 
     /// Looks up a thread's channel id and visibility (`fetchThread`).

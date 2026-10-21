@@ -15,6 +15,7 @@ use crate::{GitLabSubject, GitLabThreadId, GitLabWebhookVerification};
 mod operations;
 mod profiles;
 mod reactions;
+mod subjects;
 pub use operations::{GitLabFile, GitLabThreadPage};
 
 #[derive(Debug, thiserror::Error)]
@@ -174,7 +175,7 @@ impl GitLabAdapter {
 
     pub async fn fetch_subject(&self, thread_id: &str) -> Result<GitLabSubject, GitLabError> {
         let thread = GitLabThreadId::parse(thread_id)?;
-        let raw = self.request(Method::GET, &thread.path(), None).await?;
+        let raw = self.subject_body(&thread.path()).await?;
         if raw["confidential"] == true {
             return Err(GitLabError::Api(403));
         }
@@ -350,6 +351,13 @@ impl ChatAdapter for GitLabAdapter {
         GitLabThreadId::parse(thread_id)
             .map(|t| format!("gitlab:{}", t.project_id))
             .unwrap_or_default()
+    }
+
+    async fn fetch_message_subject(
+        &self,
+        message: &Message,
+    ) -> ChatResult<Option<adam_chat_adapter::MessageSubject>> {
+        subjects::lookup(self, message).await
     }
 
     fn parse_message(&self, raw: &Value) -> ChatResult<Message> {

@@ -383,6 +383,23 @@ fn resolve_package_root(
         return has_manifest(specifier).then(|| specifier.to_string());
     }
 
+    // Package self-reference precedes dependency lookup, including when no external Cargo
+    // package map was supplied. Read the authored manifest rather than guessing from a path.
+    let package_name = cx
+        .source
+        .read_text_file(&path::join2(app_root, manifest_file_name))
+        .ok()
+        .and_then(|text| PackageManifest::parse(cx.grammar, &text).ok())
+        .and_then(|manifest| manifest.name().map(str::to_owned));
+    let package_subpath = bare_specifier_package_path(cx.grammar, specifier);
+    let matches_self = package_name.is_some_and(|name| match cx.grammar.layout {
+        PackageLayout::Node => name == package_subpath,
+        PackageLayout::Cargo { .. } => name.replace('-', "_") == package_subpath.replace('-', "_"),
+    });
+    if matches_self {
+        return Some(path::resolve(app_root));
+    }
+
     match &cx.grammar.layout {
         PackageLayout::Node => {
             let package_subpath = bare_specifier_package_path(cx.grammar, specifier);
@@ -452,6 +469,125 @@ mod tests {
     use super::*;
     use crate::manifest::create_module_source_ref;
     use crate::project_source::MemoryProjectSource;
+
+    #[test]
+    fn package_self_reference_uses_the_authored_package_not_a_shadow_dependency() {
+        for grammar in [
+            ModuleGrammar::eve(),
+            ModuleGrammar::rust_with_packages(std::collections::BTreeMap::from([(
+                "acme_framework".to_string(),
+                "/shadow".to_string(),
+            )])),
+        ] {
+            let root = "/repo/framework";
+            let manifest = match grammar.layout {
+                PackageLayout::Node => r#"{"name":"@acme/framework"}"#,
+                PackageLayout::Cargo { .. } => "[package]\nname=\"acme-framework\"\n",
+            };
+            let specifier = match grammar.layout {
+                PackageLayout::Node => "@acme/framework/extensions/code",
+                PackageLayout::Cargo { .. } => "acme_framework::extensions::code",
+            };
+            let source = MemoryProjectSource::from_files([
+                (
+                    path::join2(root, grammar.package_manifest_file_name),
+                    manifest.to_string(),
+                ),
+                (
+                    path::join2("/shadow", grammar.package_manifest_file_name),
+                    manifest.to_string(),
+                ),
+                (
+                    path::join2(
+                        "/repo/framework/node_modules/@acme/framework",
+                        grammar.package_manifest_file_name,
+                    ),
+                    manifest.to_string(),
+                ),
+            ]);
+            let cx = DiscoverContext::new(&source, &grammar);
+            assert_eq!(
+                resolve_package_root(cx, root, "/repo/framework/agent/extensions", specifier)
+                    .as_deref(),
+                Some(root)
+            );
+            assert_eq!(
+                resolve_package_root(
+                    cx,
+                    root,
+                    "/repo/framework/agent/extensions",
+                    "different_package"
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn self_referenced_builtin_mount_keeps_its_compiled_source_root() {
+        for grammar in [ModuleGrammar::eve(), ModuleGrammar::rust()] {
+            let root = "/repo/framework";
+            let agent_root = "/repo/framework/src/example/subagents/coder";
+            let (manifest, mount) = match grammar.layout {
+                PackageLayout::Node => (
+                    r#"{"name":"@acme/framework","eve":{"builtInExtensions":{"./extensions/code":{"dist":"dist/src/extensions/code/extension"}}}}"#,
+                    "import code from \"@acme/framework/extensions/code\";const code_default=code({});export{code_default as default};",
+                ),
+                PackageLayout::Cargo { .. } => (
+                    "[package]\nname=\"acme-framework\"\n[package.metadata.adam.builtInExtensions.\"./extensions/code\"]\ndist=\"dist/src/extensions/code/extension\"\n",
+                    "pub use acme_framework::extensions::code as __adam_default;",
+                ),
+            };
+            let mount_path = format!("extensions/code{}", grammar.primary_extension);
+            let source = MemoryProjectSource::from_files([
+                (
+                    path::join2(root, grammar.package_manifest_file_name),
+                    manifest.to_string(),
+                ),
+                (path::join2(agent_root, &mount_path), mount.to_string()),
+            ]);
+            let result = locate_extension_mount(
+                DiscoverContext::new(&source, &grammar),
+                agent_root,
+                root,
+                &create_module_source_ref(&mount_path),
+                "code",
+            )
+            .unwrap();
+            assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+            let location = result.location.unwrap();
+            assert_eq!(location.package_root, root);
+            assert_eq!(
+                location.source_root,
+                "/repo/framework/dist/src/extensions/code/extension"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_or_nameless_self_manifest_preserves_dependency_resolution() {
+        let root = "/repo/framework";
+        for text in ["not json", "{}", r#"{"name":""}"#, r#"{"name":42}"#] {
+            let grammar = ModuleGrammar::eve();
+            let source = MemoryProjectSource::from_files([
+                (format!("{root}/package.json"), text.to_string()),
+                (
+                    format!("{root}/node_modules/acme/package.json"),
+                    r#"{"name":"acme"}"#.to_string(),
+                ),
+            ]);
+            let resolved = resolve_package_root(
+                DiscoverContext::new(&source, &grammar),
+                root,
+                root,
+                "acme/code",
+            );
+            assert_eq!(
+                resolved.as_deref(),
+                Some("/repo/framework/node_modules/acme")
+            );
+        }
+    }
 
     #[test]
     fn derives_the_namespace_from_the_mount_filename() {

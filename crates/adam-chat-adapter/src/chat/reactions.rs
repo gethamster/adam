@@ -53,14 +53,16 @@ impl Chat {
         }) {
             return Err("Reaction target is outside its thread scope.".into());
         }
-        let thread = Thread {
+        let serialized = crate::SerializedThread {
+            type_marker: crate::SERIALIZED_THREAD_TYPE.into(),
+            adapter_name: input.adapter_name.clone(),
             channel_id: adapter.channel_id_from_thread_id(&input.thread_id),
             channel_visibility: adapter.get_channel_visibility(Some(&input.thread_id)),
             is_dm: adapter.is_dm(Some(&input.thread_id)),
             id: input.thread_id.clone(),
-            adapter,
             current_message: input.message.clone(),
         };
+        let thread = self.restore_thread_with_adapter(adapter, &serialized)?;
         let event = ReactionEvent {
             adapter_name: input.adapter_name,
             added: input.added,

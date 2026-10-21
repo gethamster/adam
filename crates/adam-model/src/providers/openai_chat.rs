@@ -236,7 +236,8 @@ impl OpenAiChatModel {
         let warnings = if super::deepseek::is_provider(&self.provider) {
             super::deepseek::normalize_body(&mut body, &self.provider, &self.model_id, request)?
         } else if self.provider == "openai.chat" {
-            let mut warnings = super::openai_schema::normalize_body(&mut body)?;
+            let mut warnings = super::openai_capabilities::chat(&self.model_id, &mut body)?;
+            warnings.extend(super::openai_schema::normalize_body(&mut body)?);
             if body
                 .remove("reasoningSummary")
                 .is_some_and(|value| !value.is_null())
@@ -698,7 +699,7 @@ mod tests {
             json!({"type": "object"}).as_object().cloned().unwrap(),
         )];
         let body = model.build_body(&request).unwrap();
-        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["role"], "developer");
         assert_eq!(body["reasoning_effort"], "high");
         assert_eq!(body["tools"][0]["function"]["name"], "bash");
         assert_eq!(body["stream_options"]["include_usage"], json!(true));

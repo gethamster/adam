@@ -315,6 +315,12 @@ adam::export!(adam::ToolDefinition {
 
 Remove the file to remove the tool. `adam::disable_tool!()` is unnecessary because `grep` is not added by default.
 
+`limit` bounds result lines across all searched files, including context lines.
+Search output also has a 50 KiB producer budget. Traversal diagnostics retain at
+most 8 KiB separately, so an unreadable entry does not discard useful matches
+from readable files. Invalid patterns and searches that produce only diagnostics
+still fail. Narrow the path or pattern when the result reports truncation.
+
 ### `sleep`
 
 `sleep` pauses and durably resumes the current turn. The model calls it with `{ seconds }`; the wait does not hold an application runtime open. Concurrent calls run in parallel, and the turn resumes after the longest wait. Add it:

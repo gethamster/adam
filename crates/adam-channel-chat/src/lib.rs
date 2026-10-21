@@ -10,6 +10,7 @@
 pub mod audience;
 pub mod authorization;
 pub mod channel;
+mod message_restoration;
 pub mod message_to_user_content;
 pub mod not_implemented;
 pub mod reply_context;

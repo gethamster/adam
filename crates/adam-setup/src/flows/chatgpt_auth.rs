@@ -726,6 +726,9 @@ pub async fn start_device_authorization(
     request_device_code(http, device_authorization_endpoint, client_id, scopes).await
 }
 
+mod device_transport;
+pub use device_transport::{poll_once_with_transport, start_device_authorization_with_transport};
+
 #[cfg(test)]
 mod tests {
     use super::*;

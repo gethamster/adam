@@ -11,10 +11,11 @@
         "evidence": [
           "docs/upstream-mcp.md",
           "crates/adam-connections/src/openapi_operations.rs::tests::collision_suffixes_stay_within_the_sixty_four_character_limit",
-          "crates/adam-connections/src/openapi_followup_tests.rs::colliding_operation_ids_expose_distinct_provider_legal_metadata_names"
+          "crates/adam-connections/src/openapi_followup_tests.rs::colliding_operation_ids_expose_distinct_provider_legal_metadata_names",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "50b4aaa1ae710d5a899218c67a743439c928fa9d",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -28,10 +29,11 @@
           "docs/upstream-mcp.md",
           "crates/adam-connections/src/openapi_followup_tests.rs::rejects_exact_dot_path_segments_before_any_http_request",
           "crates/adam-connections/src/openapi_followup_tests.rs::rejects_resolved_application_provided_dot_path_segments_before_dispatch",
-          "crates/adam-connections/src/openapi_followup_tests.rs::preserves_encoded_provided_path_segments_and_dot_query_values"
+          "crates/adam-connections/src/openapi_followup_tests.rs::preserves_encoded_provided_path_segments_and_dot_query_values",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "50b4aaa1ae710d5a899218c67a743439c928fa9d",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -47,10 +49,11 @@
           "crates/adam-definitions/src/connection_identity_tests.rs",
           "crates/adam-runtime/src/resolve_agent.rs::resolve_connection_definition",
           "crates/adam-runtime/tests/connection_result_identity.rs::runtime_resolution_distinguishes_fresh_same_host_mcp_and_openapi_imports",
-          "crates/adam-runtime/tests/connection_result_identity.rs::runtime_resolution_matches_a_fresh_spec_only_openapi_import"
+          "crates/adam-runtime/tests/connection_result_identity.rs::runtime_resolution_matches_a_fresh_spec_only_openapi_import",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "1f1a0ab09aecbc84b43cd7252c9063ad1d0aa104",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     }
   ]

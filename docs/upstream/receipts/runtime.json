@@ -174,10 +174,11 @@
           "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_subagent",
           "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_tool",
           "crates/adam-subagents/src/execute_workflow.rs::register_subagent_tool_execute_workflow",
-          "docs/upstream/runtime-evidence.json::empty_continuation_4822_4823"
+          "docs/upstream/runtime-evidence.json::empty_continuation_4822_4823",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "285e97b6f78caf8d6cf41b63b37896e1491058ca",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -192,10 +193,11 @@
           "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_subagent",
           "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_tool",
           "crates/adam-subagents/src/execute_workflow.rs::register_subagent_tool_execute_workflow",
-          "docs/upstream/runtime-evidence.json::empty_continuation_4822_4823"
+          "docs/upstream/runtime-evidence.json::empty_continuation_4822_4823",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "285e97b6f78caf8d6cf41b63b37896e1491058ca",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {

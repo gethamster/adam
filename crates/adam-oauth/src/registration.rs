@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::OAuthError;
+use crate::http_client::OAuthHttpClient;
 
 /// The registration request the broker sends (RFC 7591 §2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,21 +78,36 @@ impl RegisteredClient {
 }
 
 /// Registers a client at an RFC 7591 registration endpoint.
+/// Legacy custom-client path; the caller owns DNS, proxy and redirect safety.
 pub async fn register_client(
     http: &reqwest::Client,
     registration_endpoint: &str,
     request: &ClientRegistrationRequest,
 ) -> Result<RegisteredClient, OAuthError> {
+    register_client_with_transport(
+        &OAuthHttpClient::custom(http.clone()),
+        registration_endpoint,
+        request,
+    )
+    .await
+}
+
+/// Registers through validated, pinned native OAuth I/O without following redirects.
+pub async fn register_client_with_transport(
+    http: &OAuthHttpClient,
+    registration_endpoint: &str,
+    request: &ClientRegistrationRequest,
+) -> Result<RegisteredClient, OAuthError> {
     let response = http
-        .post(registration_endpoint)
-        .header("accept", "application/json")
-        .json(request)
-        .send()
+        .send(
+            http.request(reqwest::Method::POST, registration_endpoint)
+                .header("accept", "application/json")
+                .json(request),
+        )
         .await
         .map_err(|error| OAuthError::Registration(format!("{registration_endpoint}: {error}")))?;
     let status = response.status();
-    let body = response
-        .text()
+    let body = crate::http_client::read_text(response)
         .await
         .map_err(|error| OAuthError::Registration(format!("{registration_endpoint}: {error}")))?;
     if !status.is_success() {

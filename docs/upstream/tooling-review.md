@@ -205,3 +205,12 @@ The same scan found 60 additional PRs touching scripts/workflows/tsdown config t
 ## Validation
 
 Validation binds the 24 exact IDs and merge SHAs to the frozen ledgers, verifies complete diff hashes/path sets, confirms no overlap with existing complete receipts, checks 15 complete inapplicable/nine partial pending entries and null Adam/release fields, and runs the existing deterministic upstream integrity checker. Only the two new documentation paths are written. All prior receipts, ledgers and watermarks remain unchanged. No build, model call, live state, credentials, provider dispatch or benchmark run is involved.
+
+
+## Vendor reporting contacts
+
+Full immutable review of AI SDK [#21676](https://github.com/vercel/ai/commit/33602bb4c6290fbef14fd8b179a35bec662e4835) and [#21677](https://github.com/vercel/ai/commit/b216a7d4c0c937b3f8165fa82a9fae9aac67e4e7) found only one-line edits to `.github/SECURITY.md`: Vercel changes its reporting-program URL, then adds its own disclosure email. These vendor destinations do not define Adam's private reporting ownership. The two contact-only rows are inapplicable; neither disposition excludes any runtime security behavior.
+
+Chat [#964](https://github.com/vercel/chat/commit/208a5ec2062a213acc64eed878ecfcb9fcd5b4bd) and [#970](https://github.com/vercel/chat/commit/86b2fa4b97102d084100c463e3290c21f4675b4c) remain partial/pending after full primary-diff review. Their portable guidance distinguishes webhook authenticity from application authorization, bot access from user access, and review scope from bounty eligibility. Adam still needs its own reporting policy and reconciliation of generic adapter contribution examples with explicit published-package placeholders. Missing adapters, unsafe examples, and misleading security guidance are not exclusions. No reporting address or bounty promise is invented from the upstream policies.
+
+This follow-up writes source evidence and two scoped dispositions only. It runs ledger integrity, without a build or live service change, and does not complete the broader tooling/security review.

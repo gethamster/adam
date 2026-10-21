@@ -87,11 +87,17 @@ pub struct Thread {
     pub channel_visibility: Option<ChannelVisibility>,
     pub is_dm: bool,
     pub current_message: Option<Message>,
+    pub(crate) owner: Option<crate::restoration::ThreadOwner>,
+    pub(crate) streaming_overrides: crate::TextStreamOptions,
+    pub(crate) serialized_adapter_name: String,
 }
 
 impl Thread {
     pub fn from_serialized(adapter: Arc<dyn ChatAdapter>, serialized: &SerializedThread) -> Self {
         Self {
+            serialized_adapter_name: serialized.adapter_name.clone(),
+            owner: None,
+            streaming_overrides: crate::TextStreamOptions::default(),
             adapter,
             id: serialized.id.clone(),
             channel_id: serialized.channel_id.clone(),
@@ -105,7 +111,7 @@ impl Thread {
     pub fn to_json(&self) -> SerializedThread {
         SerializedThread {
             type_marker: SERIALIZED_THREAD_TYPE.to_string(),
-            adapter_name: self.adapter.name().to_string(),
+            adapter_name: self.serialized_adapter_name.clone(),
             channel_id: self.channel_id.clone(),
             channel_visibility: self.channel_visibility,
             id: self.id.clone(),

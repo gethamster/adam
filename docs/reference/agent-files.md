@@ -76,6 +76,13 @@ paths marked **Yes**.
 | `schedules/` | Recurring jobs | No | `adam::schedule!` modules or Markdown prompts with `cron` frontmatter; recursive nesting is supported. |
 | `subagents/` | Specialist child agents | Yes | Local directories, `adam::subagent_remote!`, or `adam::subagent_workspace!`; nested subagents are supported. |
 
+An extension mounted from its own package resolves against that package's
+manifest before dependency lookup. Cargo package names normalize `-` to `_` for
+crate paths. Built-in extension subpaths keep their declared distribution root;
+they do not require a second installed copy of the package. The compatibility
+discovery grammar also recognizes compiled JavaScript default-export bindings
+without importing or executing those modules.
+
 ## Colocated tests
 
 Automatic source discovery skips `*.test.rs`, `*.spec.rs`, and exact `__tests__/`

@@ -1020,3 +1020,239 @@ builds or writing caches. Source code commit
 `64e9215b753eaf996739ebc3167b82ce7f7a7fe5` awaits integration and immutable
 publication qualification. The new `models-followup.json` overlay records #21186
 as source-complete adapted and #21989 as partial/pending, both with `release:null`.
+
+### Google and common JSON-tool follow-on for #21989
+
+This isolated batch starts at `f97366309a9b02593b5b2d0b4f7502739a0bcf33`,
+which includes the earlier Groq follow-on. The complete immutable ten-file
+[#21989 diff](https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417)
+was reviewed, including both provider implementations/regressions, the shared
+converter and its tests/export, the two examples and the changeset. It changes no
+published release or existing complete receipt.
+
+Google's prior direct conversion merged explanation text with JSON and replaced
+provider response-call IDs with generated text IDs. Both the provider and actual
+harness regressions reproduced the text leak before implementation. The native
+Google parser now emits its normal function-call stream, and the common converter
+performs the response-tool conversion exactly once. The former Groq converter,
+including its tests, moves byte-for-byte apart from its module comment into
+`json_response_tool.rs`; `groq_json.rs` remains a compatibility/evidence shim.
+Native provider modules link this shared primitive directly, adapting the source
+provider-utils barrel registration to Rust module composition.
+
+The request condition now matches the source Gemini-name boundary: only a model
+segment starting with `gemini-` participates. Pre-Gemini-3 falls back with function
+tools; modern/future models keep native JSON under automatic choice and use the
+response tool for required or named choice. Collision handling, None/name choice,
+native JSON without functions and ordinary caller functions named `json` retain
+their distinct contracts. Custom non-Gemini IDs do not acquire this fallback.
+
+A dedicated bounded JSON GenerateContent route now complements the existing SSE
+route. `generate_nonstream` selects it explicitly; namespace `stream:false` also
+selects it for native generation. Ordinary generation continues collecting SSE.
+Both routes use the same redirect-disabled credential client, Google API-key or
+Vertex bearer selection, request cancellation, validated usage parser and common
+response-tool converter. JSON reads reuse the bounded/cancellable native reader.
+The existing exact-input/all-output budget capability stays false.
+
+The common converter suppresses explanation text, preserves internal response-call
+IDs as text IDs and retains the signature/opaque metadata on completed native text.
+Native ToolInputStart has no metadata field, so completion metadata is the durable
+boundary; no shared protocol shape changes are introduced. String, object, empty
+and array inputs preserve their JSON representation. Application calls before or
+after the response remain executable calls and retain ToolCalls; hosted calls do
+not force that finish reason. Length, reasoning, provider errors, terminal usage
+metadata and cancellation retain their existing controls. No synthetic internal
+call reaches harness tool execution.
+
+Five provider scenario functions and a real two-request harness journey were
+semantic REDs before the fix. Eight Google HTTP scenario functions now pass,
+covering 50 model/choice/transport combinations, collision/order/truncation,
+empty input/IDs/signatures, plain-tool/native-output controls, string/array/hosted
+calls, error/reasoning pass-through and JSON redirect/cancellation/receipt fences.
+The new JSON route is exercised over actual HTTP rather than a constructed stream.
+All 29 previous Google regressions and all ten Groq HTTP scenarios also pass.
+
+Both added upstream example behaviors run through the public native harness:
+a caller-owned model wrapper supplies array output and per-step choice, while
+`run_model_step` receives actual provider wire data, executes the application tool
+exactly once, serializes/restores its response messages, sends a second actual POST,
+and returns only the expected JSON array. Google thought signatures and Groq
+opaque call metadata survive recovered history; internal response metadata survives
+on durable assistant text. Two harness journeys and the two unchanged common
+converter units pass. Model and harness all-target Clippy pass with warnings denied.
+No production harness code or dependency manifest changes were needed.
+
+These are local source-derived qualifications. They do not qualify database-backed
+session recovery, live vendor models, assembled System consumers or an immutable
+release. Broader Google/Groq media, tool-result metadata, catalog, transcription
+and other ledger rows retain their separate unfinished work and are not promoted
+by this batch. The integration owner must record the assembled merge SHA and
+release identity after their gates pass.
+
+Independent MCP-lane source/security review clears the full ten-file #21989 scope
+against the combined Groq baseline and this Google/common-converter batch. The
+public TypeScript utility export is adapted to an internal shared Rust module
+consumed by both native providers; no new public Rust converter API is claimed.
+The reviewer read the source and fixtures without running builds or writing caches.
+Source code commit `5cc7b7393c4730a8d38ce70a20da7f4755fcbde3` is recorded as
+source-complete adapted in the new `models-google-followup.json` overlay, with
+`release:null`. Integration, required CI, consumer qualification and immutable
+publication remain the delivery owner's responsibility.
+
+### OpenAI Sol/Luna catalog and direct capability request follow-on
+
+This isolated batch starts at `893b32d9f442084bd75ef8f104e9295ae54fc0e6`.
+It reviews the full primary and branch-backport diffs for
+[#21305](https://github.com/vercel/ai/commit/618dc1148169a41644c1a82d8726c51ad9792a29),
+[#21306](https://github.com/vercel/ai/commit/391ad4a4143c35d52a60c913f806f32832000950),
+[#21307](https://github.com/vercel/ai/commit/0b9d00b9d40edff5ea99140f3308a5b756dbf5e3),
+[#21747](https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480),
+[#21748](https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9), and
+[#21749](https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062).
+The review includes the actual request tests, capability assertion, examples,
+model IDs, documentation and package change notes. The frozen capability helper
+and its Chat/Responses callers establish the native request dependencies.
+
+The new direct-OpenAI helper projects authored `reasoningEffort` into each API's
+native field, with provider-option precedence over typed reasoning. Exact GPT-6
+Sol/Luna IDs retain `none`; other recognized GPT-6 and later models omit unsupported
+`none`/`minimal` with warnings. ASCII numeric family parsing matches the upstream
+version predicate, including accepted nonempty variant suffixes; fine-tuned,
+provider-qualified and malformed model IDs do not acquire invented capabilities.
+Developer-role defaults, explicit system-message modes, service-tier aliases and
+flex/priority gates now apply at the direct Chat/Responses request boundary.
+Sampling follows the effective positioned effort and exact source exceptions.
+Responses Function tools project the native OpenAI `async` option, warning and
+omitting unsupported true values while retaining explicit false.
+
+Five source-derived semantic regressions failed before implementation: raw Chat
+reasoning alias, unsupported request effort, developer-role projection, service-tier
+alias and reasoning-model sampling. Nine scenario functions now pass across both
+APIs and local JSON/SSE responses. These include the source Sol/Luna disabled
+reasoning examples with output limit 128 and observed usage, all effort values
+against four model IDs, positioned configuration plus async Function dispatch,
+invalid-option rejection before I/O, exact role/tier/name boundaries, and unchanged
+Tuara opaque Google tool-signature history. Five Gateway IDs reach an actual local
+Chat endpoint unchanged; all three new direct IDs retain existing inline image,
+JSON-schema and function-tool request conversion. The latter validates wire
+projection only and does not claim that the synthetic text fixture conforms to a
+requested JSON schema or that a live vendor accepts every modality.
+
+The six existing reasoning, two opaque-history, three JSON audio, seven DeepSeek
+and ten Groq integration scenarios pass, as do seven Responses budget/receipt
+units. Model all-target Clippy passes with warnings denied. Tests use synthetic
+local servers and the lane-owned scoped target; no live models, credentials,
+shared protocol, authorization, budget capability or transport changes are part
+of this batch. Direct OpenAI rules do not rewrite compatible-provider requests;
+existing Tuara identity and signed history remain separate controls.
+
+The Sol/Luna primary and its two backports have source-complete native behavior:
+Rust's existing string model IDs adapt the TypeScript literal additions, the exact
+request regressions are implemented, and the changed catalog features use existing
+native converters. GPT-6.1 Sol and its backports remain partial: Function async
+and the observed request capability matrix are implemented, but custom-provider
+tool async preparation/name/defer semantics are not qualified by this batch.
+Host `ModelRequest.system` retains native Responses `instructions`; the explicit
+system-message mode controls typed history entries. This does not certify every
+broader source system-prompt/custom-tool surface. No new complete #21989 receipt
+is added; that earlier combined Google/Groq disposition remains authoritative.
+
+Independent security-lane source review clears the stable batch against all six
+full immutable diffs, regenerated from the pinned reference clone. The reviewer
+read production and fixtures without running builds or writing caches. Source
+commit `46c018865af09bb0de25e726d77fff1561d9bda7` and the new
+`models-openai-capabilities.json` overlay record three source-complete adapted
+Sol/Luna rows and three partial GPT-6.1 Sol rows. All retain `release:null`;
+assembled CI, System consumer and immutable release qualification belong to the
+integration owner.
+
+### Explicit Vercel Gateway capability-filter wire contract
+
+This batch starts at `12b7d7c1`. Full earlier source deltas `20dd00abba618d5a516e0fee40ccd3e18a2bd1fb`,
+`5f2d0789d231c0415cab8ffbd400d4f6467e427c` and
+`d22c28b788a277b7ee478eaae78aba220ebfe06f` add reasoning/tool-use filters;
+the main branch delta is a TypeScript type/doc/example change, while the two
+backports also change runtime schema validation. Their version-consuming ledger
+rows remain umbrella reviews; this source-specific work does not complete all
+other changes consumed by those releases. The new
+`docs/upstream/gateway-prebaseline-review.md` records exact source hashes and
+native evidence without fabricating pre-cutoff PR rows.
+
+Full frozen #18960/#21409/#21415 quantization and #21467/#21473/#21477
+structured-output diffs were also reviewed, including every example, schema/type,
+changeset and type-level regression. This dependency review prevents a four-tag
+validator from rejecting later frozen capabilities. The native validator accepts
+all five frozen tags and positive/negative weight-format conditions with the
+source's documented ASCII format bound, preserving the original spelling. A
+service, rather than Adam, interprets intersections, case-insensitive weight
+comparison, missing recorded formats and credential eligibility. Native validation
+is bounded to these frozen capabilities; it does not predict every newer
+service-owned extension.
+
+Upstream's SDK transport sends call options to `/language-model` with model headers.
+That is not Adam's Chat-compatible wire. Vercel's official
+[REST examples](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/rest-api),
+[model filtering reference](https://vercel.com/docs/ai-gateway/models-and-providers/model-filtering)
+and [BYOK examples](https://vercel.com/docs/ai-gateway/authentication-and-byok/byok)
+independently establish the Chat endpoint's `providerOptions.gateway` envelope.
+The Vercel-native adapter now moves authored `has` and `byok` into that envelope,
+validates both canonical and pre-existing raw-envelope locations before I/O, and
+rejects conflicting duplicates. It retains existing native Chat body controls and
+an explicitly authored raw `providerOptions` object. This is a narrow projection,
+not a migration of all Gateway or provider-specific options.
+
+Wire selection is explicit. `GatewayModel::new` remains generic even at the Vercel
+hostname; `::vercel` and the additive `with_vercel_options` builder select Vercel.
+Bare-model resolution using AI Gateway credentials/local Vercel authentication,
+and a Gateway instance without its own `base_url`, use that selection. Their
+`ADAM_GATEWAY_URL`/global endpoint override remains a Vercel proxy/test override.
+An explicit instance `base_url` retains generic behavior; custom constructor users
+can opt in with the builder. No hostname/model-ID heuristic, new credential lookup,
+provider wire identifier or strict-budget capability is introduced.
+
+Filters and explicit BYOK records travel together, retaining the existing outer
+Gateway bearer credential. Invalid native capabilities, malformed credential-record
+shapes and ambiguous duplicates fail with static errors before effects. Credential
+values remain opaque. The adapter never determines eligible providers locally,
+chooses alternate credentials, or retries with the filter removed. Representative
+HTTP denials remain failures with the original status; synthetic fixture error
+shapes are not advertised as a live Vercel response contract.
+
+Vercel BYOK errors can reflect secrets. On that path, the adapter withholds all
+untrusted diagnostic bodies/messages/parameters/IDs/provider attempts and retains
+only fixed public error/quota discriminators through a bounded projection. This
+preserves HTTP error variant, status and existing retry classification, including
+409 and insufficient-quota controls. SSE Chat provider errors remain terminal
+`Other` errors; this batch adds no SSE transient classification. Cancellation keeps
+`Aborted`. Without request-scoped credentials, existing diagnostic behavior stays
+unchanged. No shared parser, authentication or HTTP implementation is modified.
+
+Six model HTTP scenarios failed before projection, validation or privacy handling;
+an additional RED caught a first privacy draft changing HTTP retry classification.
+Eleven HTTP scenario functions now pass, covering exact valid/invalid filters,
+canonical/raw options, credential modes, conflict/error privacy, explicit resolver
+selection, foreign-origin 307, cancellation, strict-budget refusal and unchanged
+Tuara signed history. Three Gateway units pass. Twenty-nine existing direct OpenAI,
+opaque-history, Groq and Google JSON scenarios pass, and model all-target Clippy
+passes with warnings denied.
+
+Two new public-harness journeys initially rejected the old generic request envelope,
+then passed with explicit Vercel construction. Actual local HTTP supplies a weather
+call; the real native executor runs once, response messages serialize and restore,
+and a second POST retains the filter, optional BYOK, signed call and tool-result
+identity. Credential options never enter that serialized history. The fixture
+checks wire shape, not actual provider eligibility. Both journeys and their test
+target Clippy pass. This qualifies serde-history recovery, not database/process
+restart recovery. No production harness, manifests, versions, live provider calls
+or credentials are changed.
+
+Independent OAuth-lane source/security review clears the stable production,
+model tests and both final harness journeys against all nine source deltas. The
+three quantization rows are source-complete native adaptations; the three
+structured-output rows remain partial because the added typed incremental object
+output example is not qualified by wire-only support. Modern service selection,
+assembled consumer validation, required integrated CI and immutable release remain
+separate qualification stages. Code commit
+`688965c9254cb8503924813e31c75d838c155c58` and `release:null` are recorded in
+the new `models-gateway-filtering.json` receipt.

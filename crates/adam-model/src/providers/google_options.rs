@@ -230,7 +230,12 @@ pub(super) fn prepare(id: &str, vertex: bool, request: &ModelRequest) -> ModelRe
         description,
     }) = &request.response_format
     {
-        let fallback = schema.is_some()
+        let gemini = id
+            .to_ascii_lowercase()
+            .split('/')
+            .any(|part| part.starts_with("gemini-"));
+        let fallback = gemini
+            && schema.is_some()
             && tools.iter().any(|t| matches!(t, ToolSpec::Function { .. }))
             && (!modern || matches!(choice, Some(ToolChoice::Required | ToolChoice::Tool { .. })));
         if fallback {

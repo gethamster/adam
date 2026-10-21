@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use adam_definitions::BoxFuture;
+use futures::StreamExt;
 
 use crate::error::ModelResult;
 use crate::http::USER_AGENT;
@@ -23,6 +24,7 @@ pub const AI_GATEWAY_MODELS_URL: &str = "https://ai-gateway.vercel.sh/v1/models"
 #[derive(Clone, Debug)]
 pub struct GatewayModel {
     inner: OpenAiChatModel,
+    vercel_options: bool,
 }
 
 impl GatewayModel {
@@ -36,13 +38,23 @@ impl GatewayModel {
             .with_base_url(base_url)
             .with_provider("gateway", "gateway")
             .with_header("user-agent", USER_AGENT);
-        Self { inner }
+        Self {
+            inner,
+            vercel_options: false,
+        }
     }
     pub fn vercel(
         model_id: impl Into<String>,
         api_key: impl Into<crate::model_auth::transport::ModelAuth>,
     ) -> Self {
-        Self::new(model_id, api_key, AI_GATEWAY_OPENAI_COMPAT_URL)
+        Self::new(model_id, api_key, AI_GATEWAY_OPENAI_COMPAT_URL).with_vercel_options()
+    }
+    /// Selects Vercel's documented provider-options envelope at an explicit endpoint.
+    pub fn with_vercel_options(self) -> Self {
+        Self {
+            vercel_options: true,
+            ..self
+        }
     }
     pub fn with_headers(mut self, headers: BTreeMap<String, String>) -> Self {
         for (name, value) in headers {
@@ -69,7 +81,27 @@ impl LanguageModel for GatewayModel {
         self.inner.model_id()
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
-        self.inner.stream(request)
+        if !self.vercel_options {
+            return self.inner.stream(request);
+        }
+        Box::pin(async move {
+            if request.is_aborted() {
+                return Err(crate::ModelError::Aborted);
+            }
+            let (request, byok) = super::gateway_options::prepare(request)?;
+            let stream = self.inner.stream(request).await.map_err(|error| {
+                if byok {
+                    super::gateway_options::private_error(error)
+                } else {
+                    error
+                }
+            })?;
+            if byok {
+                Ok(stream.map(super::gateway_options::private_part).boxed())
+            } else {
+                Ok(stream)
+            }
+        })
     }
 }
 
@@ -81,6 +113,17 @@ mod tests {
 
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn only_explicit_vercel_construction_selects_its_wire_contract() {
+        assert!(GatewayModel::vercel("test", "fixture").vercel_options);
+        assert!(!GatewayModel::new("test", "fixture", AI_GATEWAY_OPENAI_COMPAT_URL).vercel_options);
+        assert!(
+            GatewayModel::new("test", "fixture", "http://127.0.0.1:1")
+                .with_vercel_options()
+                .vercel_options
+        );
+    }
 
     #[test]
     fn point_at_the_gateway_origin() {

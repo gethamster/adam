@@ -147,6 +147,9 @@ pub struct ChatSdkChannelConfig {
     pub input_action_prefix: Option<String>,
     pub streaming: Option<bool>,
     pub streaming_edit_interval_ms: Option<i64>,
+    /// Receiving-thread fallback placeholder: None inherits the standard default, Some(None)
+    /// disables it, and Some(Some("")) preserves an intentionally empty placeholder.
+    pub fallback_streaming_placeholder: Option<Option<String>>,
     pub concurrency: adam_chat_adapter::chat::Concurrency,
 }
 
@@ -163,6 +166,7 @@ impl ChatSdkChannelConfig {
             input_action_prefix: None,
             streaming: None,
             streaming_edit_interval_ms: None,
+            fallback_streaming_placeholder: None,
             concurrency: adam_chat_adapter::chat::Concurrency::Sequential,
         }
     }
@@ -305,12 +309,18 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
         .streaming_edit_interval_ms
         .unwrap_or(DEFAULT_STREAMING_EDIT_INTERVAL_MS);
 
-    let bot = Chat::new(ChatConfig {
-        user_name: config.user_name.clone(),
-        adapters: config.adapters.clone(),
-        state: config.state.clone(),
-        concurrency: config.concurrency,
-    });
+    let bot = Chat::new_with_streaming_options(
+        ChatConfig {
+            user_name: config.user_name.clone(),
+            adapters: config.adapters.clone(),
+            state: config.state.clone(),
+            concurrency: config.concurrency,
+        },
+        adam_chat_adapter::TextStreamOptions {
+            update_interval_ms: Some(streaming_edit_interval_ms.max(0) as u64),
+            fallback_placeholder: config.fallback_streaming_placeholder.clone(),
+        },
+    );
 
     {
         let bot_for_action = bot.clone();
@@ -390,11 +400,11 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
         .context(move |shared_state, _session| {
             let snapshot: ChatSdkChannelState =
                 serde_json::from_value(JsonValue::Object(shared_state.lock().clone()))?;
-            let thread = snapshot.thread.as_ref().and_then(|serialized| {
-                bot_for_context
-                    .try_get_adapter(&serialized.adapter_name)
-                    .map(|adapter| Thread::from_serialized(adapter, serialized))
-            });
+            let thread = snapshot
+                .thread
+                .as_ref()
+                .map(|serialized| bot_for_context.restore_thread(serialized))
+                .transpose()?;
             Ok(ChatSdkChannelContext {
                 bot: bot_for_context.clone(),
                 thread,
@@ -403,6 +413,12 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
                 streaming_edit_interval_ms,
             })
         })
+        .deliver(
+            |payload, channel: ChannelContext<ChatSdkChannelContext>| async move {
+                channel.channel.apply_message_delivery(&payload)?;
+                Ok(adam_channel::default_deliver_result(&payload))
+            },
+        )
         .receive(move |input, ctx| {
             let bot = bot_for_receive.clone();
             async move {
@@ -1119,3 +1135,7 @@ mod tests {
         assert_eq!(first_non_empty_line("   \n  "), None);
     }
 }
+
+#[cfg(test)]
+#[path = "stream_restoration_tests.rs"]
+mod stream_restoration_tests;

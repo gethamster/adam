@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::OAuthError;
+use crate::http_client::OAuthHttpClient;
 
 /// RFC 9728 protected-resource metadata.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,15 +183,27 @@ fn origin_of(url: &url::Url) -> String {
 }
 
 /// Fetches RFC 9728 protected-resource metadata for an MCP server URL.
+/// Legacy custom-client entry point; the caller owns DNS, proxy and redirect safety.
+/// Prefer [`discover_protected_resource_with_transport`] for native target pinning.
 pub async fn discover_protected_resource(
     http: &reqwest::Client,
     resource: &str,
 ) -> Result<ProtectedResourceMetadata, OAuthError> {
+    discover_protected_resource_with_transport(&OAuthHttpClient::custom(http.clone()), resource)
+        .await
+}
+
+/// Uses the policy-owned transport for every metadata and redirect request.
+pub async fn discover_protected_resource_with_transport(
+    http: &OAuthHttpClient,
+    resource: &str,
+) -> Result<ProtectedResourceMetadata, OAuthError> {
     let url = protected_resource_metadata_url(resource)?;
     let response = http
-        .get(&url)
-        .header("accept", "application/json")
-        .send()
+        .send(
+            http.request(reqwest::Method::GET, &url)
+                .header("accept", "application/json"),
+        )
         .await
         .map_err(|error| OAuthError::Discovery(format!("{url}: {error}")))?;
     if !response.status().is_success() {
@@ -199,27 +212,46 @@ pub async fn discover_protected_resource(
             response.status().as_u16()
         )));
     }
-    response
-        .json::<ProtectedResourceMetadata>()
+    crate::http_client::read_json::<ProtectedResourceMetadata>(response)
         .await
         .map_err(|error| OAuthError::Discovery(format!("{url}: {error}")))
 }
 
 /// Fetches authorization-server metadata, trying RFC 8414 then OpenID Connect discovery.
+/// Legacy custom-client entry point; the caller owns DNS, proxy and redirect safety.
+/// Prefer [`discover_authorization_server_with_transport`] for native target pinning.
 pub async fn discover_authorization_server(
     http: &reqwest::Client,
+    issuer: &str,
+) -> Result<AuthorizationServerMetadata, OAuthError> {
+    discover_authorization_server_with_transport(&OAuthHttpClient::custom(http.clone()), issuer)
+        .await
+}
+
+/// Uses the policy-owned transport for every metadata and redirect request.
+pub async fn discover_authorization_server_with_transport(
+    http: &OAuthHttpClient,
     issuer: &str,
 ) -> Result<AuthorizationServerMetadata, OAuthError> {
     let mut last = None;
     for url in authorization_server_metadata_urls(issuer)? {
         let response = match http
-            .get(&url)
-            .header("accept", "application/json")
-            .send()
+            .send(
+                http.request(reqwest::Method::GET, &url)
+                    .header("accept", "application/json"),
+            )
             .await
         {
             Ok(response) => response,
             Err(error) => {
+                if matches!(
+                    error,
+                    crate::OAuthHttpError::UnsafeTarget
+                        | crate::OAuthHttpError::InvalidTarget
+                        | crate::OAuthHttpError::MetadataRedirect
+                ) {
+                    return Err(OAuthError::Discovery(error.to_string()));
+                }
                 last = Some(format!("{url}: {error}"));
                 continue;
             }
@@ -228,7 +260,7 @@ pub async fn discover_authorization_server(
             last = Some(format!("{url}: HTTP {}", response.status().as_u16()));
             continue;
         }
-        match response.json::<AuthorizationServerMetadata>().await {
+        match crate::http_client::read_json::<AuthorizationServerMetadata>(response).await {
             Ok(metadata) => {
                 if metadata.issuer != issuer {
                     return Err(OAuthError::AuthorizationServerMismatch {
@@ -241,7 +273,7 @@ pub async fn discover_authorization_server(
             Err(error) => last = Some(format!("{url}: {error}")),
         }
     }
-    match discover_oidc_provider_metadata(http, issuer).await {
+    match discover_oidc_provider_metadata_with_transport(http, issuer).await {
         Ok(metadata) => Ok(metadata),
         Err(error) => Err(OAuthError::Discovery(
             last.unwrap_or_else(|| error.to_string()),
@@ -252,8 +284,19 @@ pub async fn discover_authorization_server(
 /// The last-resort OpenID Connect discovery path, validated by the `openidconnect` crate: it
 /// enforces the issuer match and fetches the provider's JWKS, so a provider that answers here is
 /// a real OpenID Provider rather than an arbitrary JSON document.
+/// Legacy custom-client entry point; the caller owns DNS, proxy and redirect safety.
+/// Prefer [`discover_oidc_provider_metadata_with_transport`] for native target pinning.
 pub async fn discover_oidc_provider_metadata(
     http: &reqwest::Client,
+    issuer: &str,
+) -> Result<AuthorizationServerMetadata, OAuthError> {
+    discover_oidc_provider_metadata_with_transport(&OAuthHttpClient::custom(http.clone()), issuer)
+        .await
+}
+
+/// Uses the policy-owned transport for every metadata and redirect request.
+pub async fn discover_oidc_provider_metadata_with_transport(
+    http: &OAuthHttpClient,
     issuer: &str,
 ) -> Result<AuthorizationServerMetadata, OAuthError> {
     use openidconnect::IssuerUrl;

@@ -459,3 +459,64 @@ async fn treats_exit_1_as_legitimate_no_matches() {
     assert_eq!(result.content, "No matches found");
     assert_eq!(result.match_count, 0);
 }
+
+// Pre-baseline AI a0f7700 regression scenarios, independent of the later PR ledger.
+#[tokio::test]
+async fn preserves_useful_matches_with_bounded_traversal_diagnostics() {
+    let diagnostic = format!("grep: Permission denied: {}", "x".repeat(20_000));
+    let sandbox = sandbox(
+        "traversal-matches",
+        false,
+        2,
+        "/workspace/match.txt:1:needle\n",
+        &diagnostic,
+    );
+    let result = grep(&sandbox, input("needle")).await;
+    assert_eq!(result.match_count, 1);
+    assert!(result.content.contains("match.txt:1:needle"));
+    let (_, diagnostic) = result.content.split_once('\n').unwrap();
+    assert!(diagnostic.len() <= 8192);
+    assert!(diagnostic.contains("Permission denied"));
+}
+
+#[tokio::test]
+async fn stderr_without_matches_is_an_error_even_when_exit_status_is_zero() {
+    let sandbox = sandbox("diagnostic-zero", true, 0, "", "rg: invalid option\n");
+    let error = grep_err(&sandbox, input("needle")).await;
+    assert!(error.contains("invalid option"));
+}
+
+#[tokio::test]
+async fn does_not_accept_unexplained_sigpipe_before_a_real_output_fence() {
+    let sandbox = sandbox(
+        "unexpected-sigpipe",
+        true,
+        141,
+        "/workspace/a:1:needle\n",
+        "",
+    );
+    let error = grep_err(&sandbox, input("needle")).await;
+    assert!(error.contains("141"));
+}
+
+#[tokio::test]
+async fn accepts_sigpipe_only_after_the_actual_global_result_fence() {
+    let sandbox = sandbox(
+        "budget-sigpipe",
+        true,
+        141,
+        "/workspace/a:1:needle\n/workspace/b:1:needle\n",
+        "",
+    );
+    let result = grep(
+        &sandbox,
+        GrepInput {
+            limit: Some(1),
+            ..input("needle")
+        },
+    )
+    .await;
+    assert_eq!(result.match_count, 1);
+    assert!(result.truncated);
+    assert!(!result.content.contains("/workspace/b"));
+}

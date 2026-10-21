@@ -3,7 +3,12 @@
 use std::sync::{Arc, LazyLock};
 
 use adam_definitions::sandbox::{SandboxRunOptions, SandboxSession};
+
+mod capture;
+#[cfg(test)]
+mod capture_tests;
 use adam_definitions::tool::{ToolDefinition, ToolError, ToolLabel, ToolOutcome};
+use capture::{CapturedSearch, MAX_DIAGNOSTIC_BYTES, bounded_utf8, capture_search};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -77,7 +82,7 @@ pub fn grep_input_schema() -> adam_protocol::JsonObject {
             "limit",
             described(
                 integer_range(1, 1000),
-                "Maximum number of matches to return per file. Defaults to 100.",
+                "Maximum number of result lines across all files. Defaults to 100.",
             ),
         ),
         optional(
@@ -146,21 +151,62 @@ pub async fn execute_grep_on_sandbox(
         normalized_path: &normalized_path,
         pattern: &input.pattern,
     };
-    let command = if ripgrep_is_available(sandbox).await {
-        build_ripgrep_command(&command_input)
-    } else {
-        build_posix_grep_command(&command_input)
-    };
-    let result = sandbox
-        .run(SandboxRunOptions::shell(&command))
+    let native = sandbox
+        .run(SandboxRunOptions::shell(
+            "command -v __adam_bounded_grep >/dev/null 2>&1",
+        ))
         .await
-        .map_err(ToolError::Other)?;
-    if (result.exit_code != 0 && result.exit_code != 1)
-        || (result.exit_code == 1 && !result.stderr.trim().is_empty())
-    {
+        .map(|result| result.exit_code == 0)
+        .unwrap_or(false);
+    let (command, result) = if native {
+        let request = GrepInput {
+            path: Some(normalized_path.clone()),
+            limit: Some(effective_limit),
+            ..input.clone()
+        };
+        let command = format!(
+            "__adam_bounded_grep {}",
+            shell_quote(
+                &serde_json::to_string(&request)
+                    .map_err(|error| ToolError::message(error.to_string()))?
+            )
+        );
+        let raw = sandbox
+            .run(SandboxRunOptions::shell(&command))
+            .await
+            .map_err(ToolError::Other)?;
+        let fenced = raw.exit_code == 141; // Private, bounded builtin's explicit producer-fence status.
+        (
+            command,
+            CapturedSearch {
+                exit_code: raw.exit_code,
+                stdout: bounded_utf8(raw.stdout.as_bytes(), MAX_OUTPUT_BYTES),
+                stderr: bounded_utf8(raw.stderr.as_bytes(), MAX_DIAGNOSTIC_BYTES),
+                fenced,
+            },
+        )
+    } else {
+        let ripgrep = ripgrep_is_available(sandbox).await;
+        let options = command_options(&command_input, ripgrep);
+        let command = display_command(&options);
+        let process = sandbox.spawn(options).await.map_err(ToolError::Other)?;
+        let result = capture_search(process, effective_limit)
+            .await
+            .map_err(ToolError::Other)?;
+        (command, result)
+    };
+    let has_matches = !result.stdout.trim().is_empty();
+    let has_diagnostics = !result.stderr.trim().is_empty();
+    let accepted = match result.exit_code {
+        0 | 1 => has_matches || !has_diagnostics,
+        2 => has_matches && has_diagnostics,
+        -1 | 137 | 141 | 143 => result.fenced,
+        _ => false,
+    };
+    if !accepted {
         return Err(execution_error(&command, result.exit_code, &result.stderr));
     }
-    if result.stdout.trim().is_empty() {
+    if !has_matches {
         return Ok(GrepResult {
             content: "No matches found".into(),
             match_count: 0,
@@ -168,65 +214,95 @@ pub async fn execute_grep_on_sandbox(
             truncated: false,
         });
     }
-    Ok(process_output(
-        effective_limit,
-        normalized_path,
-        &result.stdout,
-    ))
+    let mut output = process_output(effective_limit, normalized_path, &result.stdout);
+    if result.fenced && !output.truncated {
+        output.truncated = true;
+        output.content.push_str(
+            "\n\n[Output truncated at the producer budget. Use a more specific path or pattern.]",
+        );
+    }
+    if has_diagnostics {
+        output.content.push('\n');
+        output.content.push_str(result.stderr.trim());
+    }
+    Ok(output)
 }
 
-fn build_ripgrep_command(input: &CommandInput<'_>) -> String {
-    let mut parts = vec![
-        "rg".to_string(),
-        "--line-number".to_string(),
-        "--color=never".to_string(),
-        "--hidden".to_string(),
-        "--glob '!.git/*'".to_string(),
-    ];
-    if input.ignore_case {
-        parts.push("--ignore-case".into());
-    }
-    if input.literal {
-        parts.push("--fixed-strings".into());
-    }
-    if let Some(glob) = input.glob {
-        parts.push(format!("--glob {}", shell_quote(glob)));
-    }
-    if input.context_lines > 0 {
-        parts.push(format!("--context {}", input.context_lines));
-    }
-    parts.push(format!("--max-count {}", input.effective_limit));
-    parts.push("--".into());
-    parts.push(shell_quote(input.pattern));
-    parts.push(shell_quote(input.normalized_path));
-    parts.join(" ")
-}
-
-fn build_posix_grep_command(input: &CommandInput<'_>) -> String {
-    let mut parts = vec![
-        "grep".to_string(),
-        "-r".to_string(),
-        "-n".to_string(),
-        "--exclude-dir=.git".to_string(),
-    ];
-    if input.ignore_case {
-        parts.push("-i".into());
-    }
-    if input.literal {
-        parts.push("-F".into());
+// Remote backends receive typed argv; this never evaluates model text as shell code.
+fn command_options(input: &CommandInput<'_>, ripgrep: bool) -> SandboxRunOptions {
+    let mut args: Vec<String> = if ripgrep {
+        [
+            "--line-number",
+            "--with-filename",
+            "--color=never",
+            "--hidden",
+            "--glob",
+            "!.git/*",
+        ]
+        .map(str::to_owned)
+        .to_vec()
     } else {
-        parts.push("-E".into());
+        [
+            "-r",
+            "-n",
+            "-H",
+            "--exclude-dir=.git",
+            "--binary-files=without-match",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    if input.ignore_case {
+        args.push(if ripgrep { "--ignore-case" } else { "-i" }.into());
+    }
+    if input.literal {
+        args.push(if ripgrep { "--fixed-strings" } else { "-F" }.into());
+    } else if !ripgrep {
+        args.push("-E".into());
     }
     if let Some(glob) = input.glob {
-        parts.push(format!("--include={}", shell_quote(glob)));
+        if ripgrep {
+            args.extend(["--glob".into(), glob.into()]);
+        } else {
+            args.push(format!("--include={glob}"));
+        }
     }
     if input.context_lines > 0 {
-        parts.push(format!("-C {}", input.context_lines));
+        args.extend([
+            if ripgrep { "--context" } else { "-C" }.into(),
+            input.context_lines.to_string(),
+        ]);
     }
-    parts.push(format!("-m {}", input.effective_limit));
-    parts.push(format!("-e {}", shell_quote(input.pattern)));
-    parts.push(shell_quote(input.normalized_path));
-    parts.join(" ")
+    args.extend([
+        if ripgrep { "--max-count" } else { "-m" }.into(),
+        input.effective_limit.to_string(),
+    ]);
+    if ripgrep {
+        args.push("--".into());
+    } else {
+        args.push("-e".into());
+    }
+    args.extend([input.pattern.into(), input.normalized_path.into()]);
+    SandboxRunOptions {
+        cmd: if ripgrep { "rg" } else { "grep" }.into(),
+        args,
+        ..Default::default()
+    }
+}
+
+fn display_command(options: &SandboxRunOptions) -> String {
+    std::iter::once(options.cmd.clone())
+        .chain(options.args.iter().map(|arg| {
+            if (arg.starts_with('-') || arg.chars().all(|c| c.is_ascii_digit()))
+                && !arg.contains([' ', '\'', '\n'])
+            {
+                arg.clone()
+            } else {
+                shell_quote(arg)
+            }
+        }))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 static MATCH_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^.+:\d+:").expect("regex"));
@@ -327,12 +403,12 @@ mod tests {
             pattern: "log.*Error",
         };
         assert_eq!(
-            build_ripgrep_command(&input),
-            "rg --line-number --color=never --hidden --glob '!.git/*' --ignore-case --glob '*.ts' --context 2 --max-count 50 -- 'log.*Error' '/workspace'"
+            display_command(&command_options(&input, true)),
+            "rg --line-number --with-filename --color=never --hidden --glob '!.git/*' --ignore-case --glob '*.ts' --context 2 --max-count 50 -- 'log.*Error' '/workspace'"
         );
         assert_eq!(
-            build_posix_grep_command(&input),
-            "grep -r -n --exclude-dir=.git -i -E --include='*.ts' -C 2 -m 50 -e 'log.*Error' '/workspace'"
+            display_command(&command_options(&input, false)),
+            "grep -r -n -H --exclude-dir=.git --binary-files=without-match -i -E --include=*.ts -C 2 -m 50 -e 'log.*Error' '/workspace'"
         );
     }
 

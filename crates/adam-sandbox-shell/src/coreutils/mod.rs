@@ -22,6 +22,7 @@
 //! "simulated shell" rather than a byte-for-byte GNU coreutils reimplementation.
 
 mod basename;
+mod bounded_grep;
 mod cat;
 mod cp;
 mod cut;
@@ -52,10 +53,14 @@ pub use support::JAIL_ROOT_VAR;
 /// provides (`cd`/`pwd`/`echo`/... stay untouched here; [`crate::interpreter`] separately
 /// overrides `cd` for jailing).
 pub fn register<SE: ShellExtensions>(shell: &mut brush_core::Shell<SE>) {
-    let entries: [(&str, Registration<SE>); 20] = [
+    let entries: [(&str, Registration<SE>); 21] = [
         ("ls", builtins::builtin::<ls::LsCommand, SE>()),
         ("cat", builtins::builtin::<cat::CatCommand, SE>()),
         ("grep", builtins::builtin::<grep::GrepCommand, SE>()),
+        (
+            "__adam_bounded_grep",
+            builtins::builtin::<bounded_grep::BoundedGrepCommand, SE>(),
+        ),
         ("find", builtins::builtin::<find::FindCommand, SE>()),
         ("sed", builtins::builtin::<sed::SedCommand, SE>()),
         ("head", builtins::builtin::<head::HeadCommand, SE>()),

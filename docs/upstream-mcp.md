@@ -22,6 +22,17 @@ and the MCP `2026-07-28` transport contract, including header mismatch errors,
 Base64 routing names, nested annotated parameter headers, and modern HTTP 404 for
 unknown methods. A future protocol revision is rejected before dispatch.
 
+The official [2026-07-28 per-era wire codecs guide](https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28#per-era-wire-codecs)
+removes `ping` from the modern method registry. Adam's authenticated HTTP handler
+now routes a validated modern `ping` through its ordinary unsupported-method
+response: HTTP 404 with JSON-RPC `-32601` and the original request identity.
+No success discriminator or result metadata is added to that error. Legacy
+requests, including every supported negotiated revision, retain HTTP 200 and
+the empty SSE-framed result. The modern regression reproduced the prior HTTP 200
+before the fix; separate controls preserve authentication before method/header
+validation. This is a protocol regression correction, not a newly completed
+frozen upstream PR or additional extension/named-client qualification.
+
 AI SDK [#22042](https://github.com/vercel/ai/pull/22042) and Eve
 [#4334](https://github.com/vercel/eve/pull/4334) establish that an HTTP discovery
 probe's latency must not trigger a legacy handshake. Adam's HTTP path now uses
@@ -795,3 +806,219 @@ native diff and fixtures. New release fields remain unset: integration, protecte
 CI, immutable publication and consumer qualification are still delivery-owner
 gates. Other pending MCP/OAuth/events/skills capabilities are not changed by this
 follow-up. No live credential, model, runtime dispatch or public ingress was used.
+
+## OAuth target pinning follow-up (AI #21833 / #21835)
+
+This isolated batch starts from `f97366309a9b02593b5b2d0b4f7502739a0bcf33`.
+Both complete immutable backport diffs were reviewed, including MCP production
+and regression changes, the shared validated-endpoint/redirect helpers,
+connect-time lookup/pinning, real-socket wrapped-fetch tests, runtime selection,
+download fixture changes, changesets and deployment-tracer setup:
+
+| Upstream PR | Frozen merge commit | Current whole-PR disposition |
+| --- | --- | --- |
+| AI #21833 (release-v6) | `a9cea742389b987c7e48349defebc967ded1ff3b` | Partial/pending: native OAuth target transport implemented; general AI/provider downloads still require qualification. |
+| AI #21835 (release-v5) | `2b1c2df9a948ee4bd0a0b86706b5a8804ed58610` | Partial/pending: same shared transport, including this branch's credential-endpoint guard/redirect changes; broader downloads remain pending. |
+
+`OAuthHttpClient` owns its native HTTP policy. Before each hop it checks the
+HTTP(S) URL, user information, hostname and literal IP. For hostname connections,
+a custom reqwest `Resolve` implementation checks **every** address from one OS
+lookup and returns exactly that validated answer to the connector. An empty or
+mixed public/private answer fails. The original URL remains intact for Host,
+TLS hostname and certificate verification; the implementation never rewrites a
+hostname URL to an IP or disables certificate checks. Each hop builds its own
+client/pool with `no_proxy()` and redirects disabled. A process-isolated proxy
+fixture observes one target request and zero proxy requests. The actual HTTP
+Host is asserted; this is not a separate external TLS-provider canary.
+
+The native classifier reuses Adam's conservative shared reserved-network policy
+and adds the pinned AI source's site-local IPv6 and embedded IPv4-translated
+checks. Adam deliberately also rejects its existing documentation, multicast,
+transition and reserved ranges, including public-looking addresses inside those
+prefixes; this is not a claim that its allowed-address set is byte-for-byte
+identical to JavaScript's classifier. Inline `data:` download handling belongs to
+the remaining general-download work, not OAuth endpoints.
+
+Only owning application configuration grants access to private origins. The
+broker derives exact origins from its authored resource/static endpoints.
+Applications configure additional origins with
+`OAuthHttpClient::with_configured_origin` and supply that transport through
+`OAuthBroker::with_http_transport`; `BrokerConfig` retains its existing source
+shape. Origins include scheme, host and
+effective port. Unlike the pinned JavaScript local-loopback convenience rule,
+a metadata-selected authorization server at another private/loopback port must
+be configured explicitly. This is a deliberate tighter native adaptation:
+metadata, redirects, pending authorizations and stored credentials never add
+trusted origins. A blocked private target reports that its exact origin needs
+configuration. Existing same-origin local OAuth works, and regressions prove
+that a second private server works only with that explicit grant. Recreating a
+broker after removing the extra origin prevents a previously persisted pending
+attempt from sending credentials there.
+
+The default broker uses only policy-owned discovery and registration helpers.
+OAuth2 code exchange/refresh and OpenID discovery/JWKS use the same transport's
+`AsyncHttpClient` implementation. Standalone safe APIs have the
+`*_with_transport` suffix, including generic device authorization/polling;
+`adam-setup` reexports additive safe RFC 8628 wrappers. Its bespoke subscription
+login transports are outside this port. Metadata GETs follow at most ten
+redirects, validating every target before I/O and clearing headers when the
+origin changes. Credential POSTs reject redirects, including same-origin
+302/307/308, without replaying the code, verifier, refresh token or client
+metadata. Retained response bodies are capped at 4 MiB before extending the
+buffer, including OAuth2, OpenID/JWKS and direct safe helpers. There is no new
+retry or request deadline; caller cancellation drops its pending request/DNS
+future. This does not claim graceful joining of the OS resolver's internals.
+
+Existing APIs taking an explicit raw `reqwest::Client`, and
+`OAuthBroker::with_http_client`, remain source-compatible custom-transport paths.
+They execute the supplied client rather than silently ignoring it; a regression
+observes its authored default header. They delegate DNS, proxy and redirect
+safety to that caller and have **no native target-pinning qualification**. Prefer
+`OAuthBroker::with_http_transport` and the safe helpers. The default broker never
+falls back to a raw/custom path, and this is not a model-selectable policy option.
+The shared body-size cap also applies to the retained compatibility wrappers.
+
+Regression qualification includes actual malicious registration and code/PKCE
+journeys, a failed-refresh private target, mixed/empty/private DNS, canonical
+literal encodings and IPv6 embedding, per-hop redirects, original Host,
+exact-port/scheme trust, OpenID's response-selected JWKS, device helpers,
+configured-origin removal and cancellation. The malicious metadata fixture
+asserts the exact selected endpoint before making the call. Restoring only the
+original broker made both registration and code/PKCE security assertions fail;
+removing only the DNS guard made the public-hostname/private-address socket
+fixture fail. Removing `no_proxy()` also failed the isolated child by observing
+the proxy response instead of the target response. All mutations were restored
+before final checks. The implementation is
+`93c77631e3f6d80e89ae422d072094de9e1853e5`. All credentials
+are synthetic loopback fixtures; no live account or remote model was used.
+
+Focused checks use this worktree's own target with
+`CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`:
+
+```sh
+cargo test -p adam-oauth --lib
+cargo test -p adam-setup --lib flows::chatgpt_auth
+cargo clippy -p adam-oauth -p adam-setup --all-targets -- -D warnings
+cargo fmt -p adam-oauth -p adam-setup -- --check
+cargo xtask upstream check
+```
+
+The 150 OAuth library tests and six scoped setup tests pass. Independent source
+and security review examined the full native transport/default callers and the
+pinned primary patches. Release and assembled-consumer qualification remain
+unset and belong to the integration owner.
+
+Whole AI #21833/#21835 remain pending: this batch does not qualify the default
+transport for every AI/provider download surface, JavaScript runtime/global-fetch
+wrapper compatibility, or npm/Undici deployment packaging. Rust's policy-owned
+transport adapts the OAuth boundary without pretending those other surfaces are
+implemented. The separate AI #21862 generation-conditional refresh recovery
+and compound #22065/#23581 were not credited to target pinning. Their subsequent
+source review and native qualification are recorded below.
+
+
+## Refresh rejection and concurrent credential replacement
+
+The complete immutable AI #21862
+(`4d0500e320d63aede7db2b7bdcdf96dd04539f70`), #22065
+(`5267a7a5390968e2d70b5d9ea944cd16df8a7d8c`) and #23581
+(`b7927f67e1a442485c0d3ab2e4015cece4cbcc15`) patches were read, including
+production code, regression tests, docs, examples and Changesets. #22065 is a
+compound release-v6 backport: its callback-code protection and refresh recovery
+must both be accounted for. The callback-invalidates-storage behavior appearing
+in the older #21862 test is superseded by #22055/#22065; Adam retains the later
+behavior rather than restoring that bug.
+
+Rejected-refresh implementation `bd07a8cb44395c667f49365e44c099fcbc3e1fe8`
+captures an owned access-token, refresh-token and authorization-server-binding
+snapshot before sending the refresh. On a typed OAuth `invalid_grant`, the vault
+compares all three against the stored credential at the same scope/principal.
+After reading that current encrypted row, its atomic UPDATE also compares the
+nonce and ciphertext, so a write between that read and UPDATE defeats retirement.
+The original encrypted row is **not** captured before HTTP. Different token or
+binding identities survive; an expiry-only change or re-encryption of identical
+access/refresh/binding values intentionally remains the same rejected generation.
+The existing per-broker single-flight lock reduces duplicate work, while the SQL
+predicate supplies cross-broker arbitration independently of that lock.
+
+Retirement removes access/refresh material but retains the validated issuer and
+token endpoint in an expired row. It neither inserts a missing row nor changes an
+unrelated principal/scope. This reuses the existing encrypted `StoredToken` JSON
+fields with empty access, absent refresh and expiry zero; it adds a tombstone-like
+internal state, not a new schema/version or credential wire field. A real SQLite
+close/reopen fixture starts from old JSON without an authorization-server field,
+retires it through authored static endpoints, and verifies the retained issuer
+fence after restart. An older field-only reader still decodes the retired JSON as
+expired without a refresh token; this does not claim a separately executed old
+binary. An unbound legacy grant is retired without inventing an issuer pin or
+sending it to a metadata-selected token endpoint.
+
+After the first rejection, the broker rereads storage. A live winner at the same
+issuer and token endpoint is returned directly. A genuinely new expired winner
+may be refreshed once. A rewrite of the same rejected credentials is never spent
+again, even when its new expiry claims it is live. An absent or retired credential
+requires sign-in. A changed/missing issuer binding fences recovery before a live
+return or another HTTP request. A second new-generation `invalid_grant` returns a
+failure and leaves that newer row intact; there is no third refresh attempt or
+promise of eventual `Required` in that case. Other provider errors and malformed
+responses preserve the stored generation. Callback code errors preserve existing,
+newer and absent grants, including a grant saved while that code request was in
+flight; they do not automatically retry or create another pending authorization.
+
+This adapts the upstream optional provider invalidation context to Adam's owned
+Rust snapshot and encrypted vault, instead of exposing a JavaScript callback API.
+The sample in-memory provider's mutable-object hazard becomes an owned-value
+regression, with actual independent broker requests sharing the same vault.
+AI #21862 and compound #22065 have source-complete native adapted dispositions,
+independent of publication. The refreshed grant still undergoes the existing
+current authored-origin and issuer checks; recovery does not confer new network
+or credential authority. BrokerConfig, explicit custom transport behavior and
+existing callback/history identifiers retain their previous interfaces.
+
+AI #23581 stays **partial/pending**. Its retained validated authorization-server
+information across invalidation/retry is covered, including same-server fresh
+sign-in and rejection of a changed server after reopen. Existing #23579 app-owned
+binding of static confidential credentials remains intact. The full backport also
+contains `client_secret_post` and custom `addClientAuthentication`/allowlist cases.
+Adam's current BasicClient path has no equivalent qualified custom-authentication
+handler; these are remaining capabilities, not inapplicable packaging.
+
+A separate native follow-up, `59a5359989ffd7236f81cebe821134467182c3c6`,
+also arbitrates successful refresh saves. A delayed successful response may
+update only the attempted token/binding identity through
+the same encrypted-row conditional UPDATE. It cannot overwrite a completed
+callback grant, recreate a deleted row or restore retired credentials. On losing
+that save, it rereads a live same-bound winner; an absent or same-bound retired
+row returns no token,
+changed binding fails, and a newer expired refreshable row returns a failure
+without automatically spending another grant. The next ordinary invocation may
+resolve that current generation. This extra successful-save fix is not credited
+to #21862/#22065, whose reviewed source changes concern failed refresh recovery.
+
+Qualification uses synthetic loopback credentials and actual code/refresh HTTP
+requests. The original two-broker refresh-loser and current-rejection tests were
+RED before implementation. Removing the encrypted-row SQL predicate makes the
+stale-write fixture fail; removing the same-rejected-generation guard spends the
+forbidden old refresh token. Both mutations were restored before final checks.
+The separate successful-save regression pauses an old successful refresh while
+another broker completes a real authorization-code callback, then proves the
+callback grant survives and is returned. Deletion, retirement, changed binding
+and expired replacement controls assert no implicit second request. These are
+native OAuth/SQLite journeys, not live-provider, PostgreSQL or external MCP-client
+qualification. Integration, immutable publication and consumer gates remain open
+with `release: null`.
+
+The final lane checks pass all 164 OAuth library tests and all-target Clippy.
+An independent read-only source/security review cleared the final successful-save
+delta and its actual HTTP controls. Replacing its conditional save with the prior
+unconditional `vault.put` makes the callback-winner assertion fail; restoration
+was verified byte-for-byte before rerunning the full 164 tests and Clippy.
+
+Focused checks (using the lane's own target and debug/incremental settings above):
+
+```sh
+cargo test -p adam-oauth --lib
+cargo clippy -p adam-oauth --all-targets -- -D warnings
+cargo fmt -p adam-oauth -- --check
+cargo xtask upstream check
+```

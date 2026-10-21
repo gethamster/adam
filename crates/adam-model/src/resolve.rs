@@ -240,11 +240,9 @@ impl DefaultModelResolver {
         }
         let (provider, model_id) = id.split_once('/').unwrap_or(("", id));
         if let Some(key) = &self.credentials.gateway_api_key {
-            return Ok(Arc::new(GatewayModel::new(
-                id,
-                key,
-                self.gateway_base_url(),
-            )));
+            return Ok(Arc::new(
+                GatewayModel::new(id, key, self.gateway_base_url()).with_vercel_options(),
+            ));
         }
         // `localGatewayModel`: under `adam dev` a bare id reads the current gateway connection on
         // every request. adam keeps its direct-provider fallback for a provider whose own key is
@@ -261,11 +259,14 @@ impl DefaultModelResolver {
             _ => None,
         };
         if self.credentials.local_gateway && direct_key.is_none() {
-            return Ok(Arc::new(GatewayModel::new(
-                id,
-                ModelAuth::Source(Arc::new(LocalGatewaySource::default())),
-                self.gateway_base_url(),
-            )));
+            return Ok(Arc::new(
+                GatewayModel::new(
+                    id,
+                    ModelAuth::Source(Arc::new(LocalGatewaySource::default())),
+                    self.gateway_base_url(),
+                )
+                .with_vercel_options(),
+            ));
         }
         match provider {
             "groq" => match self.direct_auth(GROQ_API_KEY_ENV) {
@@ -427,7 +428,12 @@ impl DefaultModelResolver {
                     .base_url
                     .clone()
                     .unwrap_or_else(|| self.gateway_base_url());
-                Arc::new(GatewayModel::new(&instance.model_id, api_key, base_url))
+                let model = GatewayModel::new(&instance.model_id, api_key, base_url);
+                Arc::new(if instance.base_url.is_none() {
+                    model.with_vercel_options()
+                } else {
+                    model
+                })
             }
             "ollama" => {
                 let base_url = instance

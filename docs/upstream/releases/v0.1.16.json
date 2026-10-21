@@ -1,0 +1,81 @@
+{
+  "releaseId": 419172869,
+  "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16",
+  "immutable": true,
+  "sourceCommit": "9ba76b929ed3211f9ff237dbcb61bd3598749c88",
+  "assets": {
+    "adam-v0.1.16-aarch64-apple-darwin.tar.gz": {
+      "id": 661392730,
+      "sha256": "362f712bd38ff6f4fd0b4610c61461956a191c910993d20707f16fb4acbc5a6c",
+      "bytes": 16968778
+    },
+    "adam-v0.1.16-aarch64-apple-darwin.tar.gz.sha256": {
+      "id": 661392727,
+      "sha256": "8023936f1e436506e4334e517542f24748c37d236a8f7968d6df203bc940a5ef",
+      "bytes": 107
+    },
+    "adam-v0.1.16-aarch64-unknown-linux-gnu.tar.gz": {
+      "id": 661392728,
+      "sha256": "3ff3f5dedc64c66179928972e2f3a67d7d3459d1774322aa40ab448abccebf06",
+      "bytes": 19875625
+    },
+    "adam-v0.1.16-aarch64-unknown-linux-gnu.tar.gz.sha256": {
+      "id": 661392740,
+      "sha256": "1038c519d3e095e9ef53d10a96e90300babb21510d844cc3e06e41bc12de1531",
+      "bytes": 112
+    },
+    "adam-v0.1.16-x86_64-apple-darwin.tar.gz": {
+      "id": 661392725,
+      "sha256": "ca2560c929d83e59f427a0e7b5f803c3fc092ccb1edf56b6b78977f7d21df52e",
+      "bytes": 18026747
+    },
+    "adam-v0.1.16-x86_64-apple-darwin.tar.gz.sha256": {
+      "id": 661392766,
+      "sha256": "6b636bb2b0d5c0c27260e9cc4c8b84d979f25d9a66f2c44c05b53e0383ff0276",
+      "bytes": 106
+    },
+    "adam-v0.1.16-x86_64-unknown-linux-gnu.tar.gz": {
+      "id": 661392723,
+      "sha256": "b421a421eba52096fc2db72dcac9c9b8d82ea1d5e4b48a1ed5daad257e443381",
+      "bytes": 19840079
+    },
+    "adam-v0.1.16-x86_64-unknown-linux-gnu.tar.gz.sha256": {
+      "id": 661392790,
+      "sha256": "dadbc8a0ac64bb2c093dc18c595439a079629be2265f50c3c0795dab2988414a",
+      "bytes": 111
+    },
+    "SHA256SUMS": {
+      "id": 661392794,
+      "sha256": "dd16f6eed426f0fa4a749742004b366e1af845b0a42ee5f83d6e8450f9a7eb8f",
+      "bytes": 436
+    }
+  },
+  "platforms": {
+    "x86_64-apple-darwin": {
+      "binarySha256": "73ebc5107ab3baa9b71c0fce53c6f76e55f56b92394ee4fff509c81f4ab5135e",
+      "architectureVerified": true
+    },
+    "aarch64-apple-darwin": {
+      "binarySha256": "efc4e010d894e95669453d664a9852042972aef4dc9acaef6a40bbd426cd0db7",
+      "architectureVerified": true,
+      "nativeVersion": "0.1.16"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "binarySha256": "6aa6959d011452824ce8c8045a6ac3033712188a7ac04e5928c2b115a760604d",
+      "architectureVerified": true
+    },
+    "aarch64-unknown-linux-gnu": {
+      "binarySha256": "e3fbf6c1d4103138db608f47f17c0a2b1f6338892f8c6082b7f52e4234da2187",
+      "architectureVerified": true,
+      "nativeVersion": "0.1.16",
+      "probeContainerImage": "sha256:dfb5cb2f43f78d3b70b97da8d44c742d4b3dbbee0011f2e91e70c757569445ea"
+    }
+  },
+  "releaseAttestationVerified": true,
+  "assetAttestationsPending": false,
+  "assetAttestationsVerified": 9,
+  "assembledConsumerQualified": false,
+  "verificationRecovery": "Original full verifier completed archive, architecture and all ten attestation checks; Linux version probe encountered stopped OrbStack. Restarted existing daemon, reran both native version probes and reconciled unchanged release/asset identities.",
+  "sourceTree": "cca0a8fc9bdc27ebfeda960bcaa530da2b9019a9",
+  "scope": "Verified immutable Adam component publication. System assembled consumer, external authenticated MCP-to-Horde journey, historical catch-up and nightly occurrence remain unqualified."
+}

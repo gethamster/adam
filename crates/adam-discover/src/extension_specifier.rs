@@ -52,7 +52,8 @@ pub fn parse_typescript_mount_specifier(source: &str) -> Option<String> {
 
     let bound_name = FACTORY
         .captures(source)
-        .map(|captures| captures[1].to_string())?;
+        .map(|captures| captures[1].to_string())
+        .or_else(|| emitted_default_binding(source))?;
 
     let default_import = Regex::new(&format!(
         r#"import\s+{}\s*(?:,\s*\{{[^}}]*\}})?\s*from\s*['"]([^'"]+)['"]"#,
@@ -74,6 +75,34 @@ pub fn parse_typescript_mount_specifier(source: &str) -> Option<String> {
         }
     }
 
+    None
+}
+
+/// Resolves a compiled default export's own factory/import binding. This does not evaluate
+/// authored code or select another, unrelated factory call in the same module.
+fn emitted_default_binding(source: &str) -> Option<String> {
+    static EXPORTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"export\s*\{([^}]*)\}\s*(?:;|$)").expect("valid regex"));
+    static DEFAULT_ALIAS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^([A-Za-z_$][\w$]*)\s+as\s+default$").expect("valid regex"));
+    for exports in EXPORTS.captures_iter(source) {
+        for entry in exports[1].split(',') {
+            let Some(alias) = DEFAULT_ALIAS.captures(entry.trim()) else {
+                continue;
+            };
+            let name = &alias[1];
+            let declaration = Regex::new(&format!(
+                r"\b(?:const|let|var)\s+{}\s*=\s*([A-Za-z_$][\w$]*)\s*(?:[;(]|$)",
+                regex::escape(name)
+            ))
+            .expect("valid regex");
+            return Some(
+                declaration
+                    .captures(source)
+                    .map_or_else(|| name.to_string(), |value| value[1].to_string()),
+            );
+        }
+    }
     None
 }
 
@@ -99,6 +128,39 @@ pub fn parse_rust_mount_specifier(source: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emitted_default_exports_resolve_the_exported_binding_only() {
+        for kind in ["const", "let", "var"] {
+            let source = format!(
+                "import{{config}}from\"./config.js\";import code from\"eve/extensions/code\";{kind} code_default=code({{github:config()}});export{{code_default as default}};"
+            );
+            assert_eq!(
+                parse_typescript_mount_specifier(&source).as_deref(),
+                Some("eve/extensions/code")
+            );
+        }
+        assert_eq!(parse_typescript_mount_specifier("import{crm as mount}from\"@acme/crm\";const crm_default=mount({});export{crm_default as default};").as_deref(), Some("@acme/crm"));
+        assert_eq!(
+            parse_typescript_mount_specifier(
+                "import crm from\"@acme/crm\";const other=crm({});const exported={};export{exported as default};"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn emitted_identifier_defaults_follow_the_import_without_executing_it() {
+        for source in [
+            "import b from \"@acme/b\";\nvar b_default = b;\nexport { b_default as default };",
+            "import b_default from \"@acme/b\";\nexport { b_default as default };",
+        ] {
+            assert_eq!(
+                parse_typescript_mount_specifier(source).as_deref(),
+                Some("@acme/b")
+            );
+        }
+    }
 
     #[test]
     fn reads_a_bare_default_re_export() {
