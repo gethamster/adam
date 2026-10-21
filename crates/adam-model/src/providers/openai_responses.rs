@@ -48,6 +48,24 @@ impl std::fmt::Debug for OpenAiResponsesModel {
 }
 
 impl OpenAiResponsesModel {
+    /// Executes a native JSON Responses request. Ordinary `generate` keeps stream collection
+    /// unless the caller explicitly selects `openai.stream:false`.
+    pub fn generate_nonstream(
+        &self,
+        request: ModelRequest,
+    ) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        Box::pin(async move {
+            if request.is_aborted() {
+                return Err(ModelError::Aborted);
+            }
+            let (mut body, warnings) = self.prepare_body(&request)?;
+            body.insert("stream".into(), json!(false));
+            let response = self
+                .send_response(&request, &body, "application/json")
+                .await?;
+            super::responses_completion::collect_response(response, &request, warnings).await
+        })
+    }
     pub fn new(model_id: impl Into<String>, api_key: impl Into<ModelAuth>) -> Self {
         Self {
             model_id: model_id.into(),
@@ -409,6 +427,16 @@ fn unsupported_file() -> ModelError {
 }
 
 impl LanguageModel for OpenAiResponsesModel {
+    fn generate(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        if request
+            .provider_namespace("openai")
+            .and_then(|options| options.get("stream"))
+            == Some(&json!(false))
+        {
+            return self.generate_nonstream(request);
+        }
+        Box::pin(async move { crate::model::collect_stream(self.stream(request).await?).await })
+    }
     fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<ModelUsage> {
         crate::model::verified_terminal_usage(part)
     }
@@ -436,7 +464,8 @@ impl LanguageModel for OpenAiResponsesModel {
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
-            let body = self.build_body(&request)?;
+            let mut body = self.build_body(&request)?;
+            body.insert("stream".into(), json!(true));
             self.send_body(request, body).await
         })
     }
@@ -447,25 +476,34 @@ impl OpenAiResponsesModel {
             return Err(ModelError::Aborted);
         }
         let (_, warnings) = self.prepare_body(&request)?;
-        let response =
-            send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
-                let mut builder = apply_bearer(
-                    http::credential_client().post(format!("{}/responses", self.base_url)),
-                    credential,
-                )
-                .header("accept", "text/event-stream")
-                .json(&body);
-                for (name, value) in self.headers.iter().chain(request.headers.iter()) {
-                    builder = builder.header(name, value);
-                }
-                builder
-            })
+        let response = self
+            .send_response(&request, &body, "text/event-stream")
             .await?;
         let events = sse_events(http::body_stream(PROVIDER, response));
         Ok(super::convert::stream_warnings(
             parse_responses_stream_with_tools(events, request.abort.clone(), request.tools.clone()),
             warnings,
         ))
+    }
+    async fn send_response(
+        &self,
+        request: &ModelRequest,
+        body: &JsonObject,
+        accept: &str,
+    ) -> ModelResult<reqwest::Response> {
+        send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
+            let mut builder = apply_bearer(
+                http::credential_client().post(format!("{}/responses", self.base_url)),
+                credential,
+            )
+            .header("accept", accept)
+            .json(body);
+            for (name, value) in self.headers.iter().chain(request.headers.iter()) {
+                builder = builder.header(name, value);
+            }
+            builder
+        })
+        .await
     }
 }
 
@@ -583,6 +621,31 @@ fn parse_error(message: impl Into<String>) -> ModelError {
         provider: PROVIDER.to_string(),
         message: message.into(),
     }
+}
+
+/// Reuse terminal usage validation for an actual, complete HTTP JSON response. JSON API
+/// failures are terminal (upstream `doGenerate` never classifies a body error as retryable).
+pub(super) fn json_finish(
+    response: &JsonValue,
+    function_calls: bool,
+) -> ModelResult<Vec<ModelStreamPart>> {
+    let mut state = ResponsesState {
+        output_started: true,
+        finish_reason: function_calls.then_some(FinishReason::ToolCalls),
+        ..Default::default()
+    };
+    let kind = if response["incomplete_details"].is_object() {
+        "response.incomplete"
+    } else {
+        "response.completed"
+    };
+    handle_event(
+        &mut state,
+        &SseEvent {
+            data: json!({"type":kind,"response":response}).to_string(),
+            ..Default::default()
+        },
+    )
 }
 
 fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec<ModelStreamPart>> {

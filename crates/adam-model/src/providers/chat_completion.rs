@@ -2,11 +2,7 @@
 use crate::{GenerateResult, ModelError, ModelResult};
 use adam_definitions::context::CancelToken;
 use adam_protocol::JsonValue;
-use futures::StreamExt;
 use serde_json::json;
-
-// JSON completions may include encoded audio. Bound retained wire bytes without fetching media.
-const MAX_JSON_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) async fn collect_response(
     provider: &str,
@@ -14,28 +10,7 @@ pub(super) async fn collect_response(
     abort: Option<&CancelToken>,
     warnings: Vec<String>,
 ) -> ModelResult<GenerateResult> {
-    let mut stream = crate::http::body_stream(provider, response);
-    let mut bytes = Vec::new();
-    loop {
-        let next = match abort {
-            Some(token) => {
-                tokio::select! {next=stream.next()=>next,_=token.cancelled()=>return Err(ModelError::Aborted)}
-            }
-            None => stream.next().await,
-        };
-        let Some(chunk) = next else {
-            break;
-        };
-        let chunk = chunk?;
-        if chunk.len() > MAX_JSON_RESPONSE_BYTES.saturating_sub(bytes.len()) {
-            return Err(ModelError::Parse {
-                provider: provider.into(),
-                message: "Chat JSON completion exceeds the response size limit.".into(),
-            });
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let value = serde_json::from_slice(&bytes).map_err(|_| invalid(provider))?;
+    let value = super::json_completion::read(provider, response, abort).await?;
     let event = completion_chunk(provider, value)?;
     // The complete HTTP JSON response is the terminal provider receipt. Reuse the validated
     // native usage/tool collector; no usage is inferred from audio or arbitrary metadata.

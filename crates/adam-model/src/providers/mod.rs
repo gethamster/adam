@@ -18,12 +18,14 @@ pub mod google;
 mod google_messages;
 mod google_options;
 mod google_stream;
+mod json_completion;
 pub mod openai_chat;
 mod openai_reasoning;
 pub mod openai_responses;
 mod openai_schema;
 mod openai_stream_error;
 mod openai_web_search;
+mod responses_completion;
 
 pub use anthropic::AnthropicModel;
 pub use gateway::GatewayModel;
