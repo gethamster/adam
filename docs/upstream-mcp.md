@@ -293,3 +293,55 @@ review found no blocker. Validation error collection stops after 16 errors and
 reference/default traversal has depth/cycle guards; validator construction and
 schema cloning are not claimed globally allocation-bounded or cached. The fixed
 tool call sites, approval pins, and runtime integration remain separate work.
+
+## Fixed connection search and execution tool slice
+
+The framework adds `tools/connection_tools` alongside the existing compiled
+`tools/connection_search` path. Its two model definitions do not include the
+connection catalog or discovered schemas; registry presence exposes both tools
+when the current catalog is empty. Search returns ranked, paged signatures and
+an unpaged total. Plain discovery reports sign-in availability without prompting;
+explicit sign-in requires one named connection. Pending callbacks are completed
+only for targeted connections, and freshly rejected grants stop the prompt loop.
+Changed pending instance bindings fail even if the current strategy disappeared.
+
+Execute resolves the exact connection/tool, validates before applying defaults,
+and forwards the originating call identity and cancellation token. It converts
+MCP results to the programmatic contract from Eve #4023, preserves OpenAPI JSON,
+and records nested success/error observations through the context seam. This
+contract intentionally differs from the older content-only model projection of
+raw MCP envelopes. Authorization-required effects are not automatically retried
+or misreported as completed nested failures. Model projection and action labels
+carry callbacks with the exact durable replay signatures.
+
+Connection policies receive the qualified target, its actual input, and an
+approved-tools view derived from collision-free JSON pair keys. Parked calls
+retain their first connection/tool/instance pin. Response validation preserves
+the actual responder; rechecks mark missing or changed pins, and execution checks
+pins before authorization or remote effects. The pin map retains the upstream
+50-entry bound. Native adaptation also retains two serialized callback-phase
+provenance flags after configuration removes a policy; they grant no approval.
+This fixes an upstream early-return edge: after pin eviction and policy removal,
+a restored parked callback must still rebind, mark its missing pin invalid, and
+fail before execution. A fresh unconfigured context keeps ordinary approval
+controls. The regression first failed at missing callback registration, then
+passed through serialized context restoration and a rebuilt factory.
+
+Source behavior is pinned to Eve #4023 commit
+`cc14b3d8461fff828a3ff42c6867b8c2ced6cb23`, with explicit sign-in behavior from
+#4135 commit `ddc8e12ff9ef613e0a9428e008a16b79bd77561f`. Sixteen fixed-tool
+regressions, the new framework-slot test, and the changed-pending-instance test
+cover these seams; initial failures preceded implementation for fixed exposure,
+search, execution, projection, approval identity, replay provenance, and callback
+binding. The isolated complete `adam-tools` and `adam-connections` suites pass
+666 tests; both packages pass all-target clippy with denied warnings. Runtime's
+independent source review found no blocker in the tool/approval slice, including
+the serialized callback-phase adaptation. External JSON Schema retrieval is
+explicitly disabled even if a consumer enables additional dependency features.
+
+This is partial upstream coverage. Compiler defaults, runtime catalog
+announcements, nested observation emission, actual recovered harness approvals,
+and the full parked MCP turn must be integrated and qualified together before
+claiming complete #4023/#4415 behavior. No immutable release, consumer adoption,
+installed-host journey, production OAuth, or Horde execution is established by
+this isolated batch.

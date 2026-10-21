@@ -16,6 +16,7 @@ pub fn validate_connection_input(
     let validator = normalized.as_ref().ok().and_then(|schema| {
         jsonschema::options()
             .with_draft(jsonschema::Draft::Draft202012)
+            .with_retriever(NoExternalSchema)
             .should_validate_formats(false)
             .build(schema)
             .ok()
@@ -41,6 +42,17 @@ pub fn validate_connection_input(
         .as_object()
         .expect("defaults retain object input")
         .clone())
+}
+
+// Keep validation local even if a consuming crate enables jsonschema network/file features.
+struct NoExternalSchema;
+impl jsonschema::Retrieve for NoExternalSchema {
+    fn retrieve(
+        &self,
+        _uri: &jsonschema::Uri<String>,
+    ) -> Result<JsonValue, adam_definitions::BoxError> {
+        Err("External connection schemas are not retrieved locally".into())
+    }
 }
 
 // Only schema-bearing keywords are walked; defaults/examples remain arbitrary user data.

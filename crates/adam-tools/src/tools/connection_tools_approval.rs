@@ -1,0 +1,236 @@
+//! Approval belongs to the exact connection/tool pair and the originally parked instance.
+use super::{
+    execution::{ExecuteTarget, read_target},
+    registry,
+};
+use crate::connections::{ConnectionRegistryAccess, ConnectionSummary};
+use adam_context::{ContextReaderExt, context_key, current_context, get_context};
+use adam_definitions::{
+    BoxError, BoxFuture,
+    approval::{
+        Approval, ApprovalContext, ApprovalResponseContext, ApprovalResponseDecision,
+        ApprovalStatus,
+    },
+    durable_callbacks::StampedDurableDynamicCallback,
+    tool::ToolDefinition,
+};
+use adam_protocol::{JsonObject, JsonValue};
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+const CHANGED: &str = "The connection for this tool call changed or is unavailable. Request a new tool call and approval.";
+const MAX_PINS: usize = 50;
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pin {
+    connection: String,
+    tool: String,
+    instance_id: Option<String>,
+    changed: bool,
+}
+context_key!(static PINS:IndexMap<String,Pin>="eve.connectionApprovalPins");
+// Persist code-rebind provenance, never an approval decision or grant. A recovered
+// parked callback must still resolve after current configuration removes a policy.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct CallbackPhases {
+    request: bool,
+    response: bool,
+}
+context_key!(static PHASES:CallbackPhases="eve.connectionApprovalCallbackPhases");
+
+fn target_key(target: &ExecuteTarget) -> String {
+    serde_json::to_string(&[&target.connection, &target.tool]).expect("string pair serializes")
+}
+fn key(input: &JsonValue) -> String {
+    read_target(input).map_or_else(|| "connection_execute".into(), |t| target_key(&t))
+}
+fn matches(call: &str, target: &ExecuteTarget, connection: &ConnectionSummary) -> bool {
+    get_context(&PINS)
+        .ok()
+        .flatten()
+        .and_then(|p| p.get(call).cloned())
+        .is_some_and(|p| {
+            !p.changed
+                && p.connection == target.connection
+                && p.tool == target.tool
+                && p.instance_id == connection.instance_id
+        })
+}
+fn record(call: &str, target: &ExecuteTarget, connection: &ConnectionSummary, changed: bool) {
+    let Some(ctx) = current_context() else { return };
+    let mut ctx = ctx.lock();
+    let mut pins = ctx.get(&PINS).cloned().unwrap_or_default();
+    if pins.contains_key(call) && !changed {
+        return;
+    }
+    if !pins.contains_key(call) && pins.len() >= MAX_PINS {
+        pins.shift_remove_index(0);
+    }
+    pins.insert(
+        call.into(),
+        Pin {
+            connection: target.connection.clone(),
+            tool: target.tool.clone(),
+            instance_id: connection.instance_id.clone(),
+            changed,
+        },
+    );
+    ctx.set(&PINS, pins);
+}
+pub(super) fn release(
+    call: &str,
+    target: &ExecuteTarget,
+    connection: &ConnectionSummary,
+) -> Result<(), adam_definitions::tool::ToolError> {
+    let Some(ctx) = current_context() else {
+        return Ok(());
+    };
+    let mut ctx = ctx.lock();
+    let mut pins = ctx.get(&PINS).cloned().unwrap_or_default();
+    let pinned = pins.shift_remove(call);
+    ctx.set(&PINS, pins);
+    if pinned.is_some_and(|p| {
+        p.changed
+            || p.connection != target.connection
+            || p.tool != target.tool
+            || p.instance_id != connection.instance_id
+    }) {
+        return Err(adam_definitions::tool::ToolError::message(CHANGED));
+    }
+    Ok(())
+}
+async fn request(mut context: ApprovalContext) -> Result<ApprovalStatus, BoxError> {
+    let Some(target) = context.tool_input.as_ref().and_then(read_target) else {
+        return Ok(ApprovalStatus::NotApplicable);
+    };
+    let registry = registry().map_err(|e| Box::new(e) as BoxError)?;
+    let Some(connection) = registry
+        .connections()
+        .into_iter()
+        .find(|c| c.connection_name == target.connection)
+    else {
+        return Ok(ApprovalStatus::NotApplicable);
+    };
+    let recheck = adam_context::approval_recheck::is_approval_recheck();
+    if recheck && !matches(&context.call_id, &target, &connection) {
+        record(&context.call_id, &target, &connection, true);
+    }
+    let Some(approval) = registry.connection_approval(&target.connection) else {
+        return Ok(ApprovalStatus::NotApplicable);
+    };
+    let qualified = target.qualified_name();
+    let exact = context.approved_tools.contains(&target_key(&target));
+    context.approved_tools.remove(&qualified);
+    if exact {
+        context.approved_tools.insert(qualified.clone());
+    }
+    context.tool_name = qualified;
+    context.tool_input = Some(JsonValue::Object(target.input.clone()));
+    let call = context.call_id.clone();
+    let status = (approval.request_policy())(context).await?;
+    if !recheck && status == ApprovalStatus::UserApproval {
+        record(&call, &target, &connection, false);
+    }
+    Ok(status)
+}
+async fn response(
+    mut context: ApprovalResponseContext,
+) -> Result<ApprovalResponseDecision, BoxError> {
+    let Some(target) = context.request.tool_input.as_ref().and_then(read_target) else {
+        return Ok(rejected(
+            "The connection for this tool call is unavailable.",
+        ));
+    };
+    let Ok(registry) = registry() else {
+        return Ok(rejected(
+            "The connection for this tool call is unavailable.",
+        ));
+    };
+    let Some(connection) = registry
+        .connections()
+        .into_iter()
+        .find(|c| c.connection_name == target.connection)
+    else {
+        return Ok(rejected(
+            "The connection for this tool call is unavailable.",
+        ));
+    };
+    if !matches(&context.request.call_id, &target, &connection) {
+        return Ok(rejected(CHANGED));
+    }
+    let Some(policy) = registry
+        .connection_approval(&target.connection)
+        .and_then(|a| a.response_policy().cloned())
+    else {
+        return Ok(ApprovalResponseDecision::Allowed);
+    };
+    context.request.tool_name = target.qualified_name();
+    context.request.tool_input = Some(JsonValue::Object(target.input));
+    policy(context).await
+}
+fn rejected(reason: &str) -> ApprovalResponseDecision {
+    ApprovalResponseDecision::Rejected {
+        reason: reason.into(),
+    }
+}
+type RequestCallback = Arc<
+    dyn Fn(JsonObject, ApprovalContext) -> BoxFuture<'static, Result<ApprovalStatus, BoxError>>
+        + Send
+        + Sync,
+>;
+type ResponseCallback = Arc<
+    dyn Fn(
+            JsonObject,
+            ApprovalResponseContext,
+        ) -> BoxFuture<'static, Result<ApprovalResponseDecision, BoxError>>
+        + Send
+        + Sync,
+>;
+type KeyCallback = Arc<dyn Fn(JsonObject, &JsonValue) -> Result<String, BoxError> + Send + Sync>;
+pub(super) fn configure(tool: &mut ToolDefinition, registry: &dyn ConnectionRegistryAccess) {
+    let approvals: Vec<_> = registry
+        .connections()
+        .iter()
+        .filter_map(|c| registry.connection_approval(&c.connection_name))
+        .collect();
+    let current_response = approvals.iter().any(|a| a.response_policy().is_some());
+    let mut phases = get_context(&PHASES).ok().flatten().unwrap_or_default();
+    phases.request |= !approvals.is_empty();
+    phases.response |= current_response;
+    if !phases.request {
+        return;
+    }
+    let has_response = phases.response;
+    if let Some(ctx) = current_context() {
+        ctx.lock().set(&PHASES, phases);
+    }
+
+    tool.approval = Some(Approval::Configured {
+        request: Arc::new(|ctx| Box::pin(request(ctx))),
+        response: has_response.then(|| {
+            Arc::new(|ctx| {
+                Box::pin(response(ctx))
+                    as BoxFuture<'static, Result<ApprovalResponseDecision, BoxError>>
+            }) as adam_definitions::approval::ApprovalResponsePolicy
+        }),
+    });
+    tool.approval_key = Some(Arc::new(key));
+    let request: RequestCallback = Arc::new(|_, ctx| Box::pin(request(ctx)));
+    let response: ResponseCallback = Arc::new(|_, ctx| Box::pin(response(ctx)));
+    let key: KeyCallback = Arc::new(|_, input| Ok(key(input)));
+    let callbacks = tool
+        .durable_callbacks
+        .as_mut()
+        .expect("native tool has callbacks");
+    callbacks.approval_request = Some(StampedDurableDynamicCallback::new(
+        request,
+        JsonObject::new(),
+    ));
+    callbacks.approval_key = Some(StampedDurableDynamicCallback::new(key, JsonObject::new()));
+    if has_response {
+        callbacks.approval_response = Some(StampedDurableDynamicCallback::new(
+            response,
+            JsonObject::new(),
+        ));
+    }
+}

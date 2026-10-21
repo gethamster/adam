@@ -60,6 +60,8 @@ fn unsupported_schemas_pass_to_the_remote_authority_without_local_default_fillin
     for schema in [
         json!({"type":"invalid-native-type"}),
         json!({"$ref":"#/missing"}),
+        json!({"$ref":"https://127.0.0.1:1/private-schema"}),
+        json!({"$ref":"file:///private-schema"}),
         json!({"type":"object","properties":{"a":{"type":"string","pattern":"["}}}),
     ] {
         let input = json!({"a":"value"});

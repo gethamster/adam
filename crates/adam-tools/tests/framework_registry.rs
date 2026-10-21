@@ -61,3 +61,16 @@ fn compiles_real_framework_tools() {
     // TODO(golden): verify against a recorded eve compiled manifest once one is captured.
     insta::assert_json_snapshot!("framework_tools", tools);
 }
+
+#[test]
+fn new_fixed_connection_slot_coexists_with_the_legacy_discovery_slot() {
+    for slot in ["tools/connection_tools", "tools/connection_search"] {
+        assert!(
+            matches!(
+                adam_tools::framework::framework_slot_export(slot),
+                Some(adam_definitions::Export::DynamicTools(_))
+            ),
+            "missing {slot}"
+        );
+    }
+}
