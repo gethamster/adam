@@ -238,6 +238,22 @@
         "adam_commit": "ee6f34c3d7c304892739e48fbf32509dc5abbddb",
         "release": null
       }
+    },
+    {
+      "id": "vercel/ai#22155",
+      "source_merge_commit": "ac505482a6a63df2c357977730fe0823d60f4871",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native Standard Webhooks v1 signing-secret generation, bounded decoding and exact-body constant-time HMAC verification are implemented and independently compared with pinned @ai-sdk/mcp2.0.80 verification responses. The full PR also includes event schemas, subscription/store lifecycle and webhook dispatch/callbacks; these are not implemented by this helper prerequisite. No mounted event route, durable deduplication, subscription journey, authorization/admission or advertised events capability is claimed.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/mcp_events/signature_tests.rs",
+          "crates/adam-connections/examples/mcp_event_signature_reference.mjs"
+        ],
+        "adam_commit": "1b61d0e5fc524dd968d87278d240d6f312dd6c20",
+        "release": null
+      }
     }
   ]
 }
