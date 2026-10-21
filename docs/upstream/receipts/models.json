@@ -1,0 +1,590 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#15889",
+      "source_merge_commit": "2abd503e955cc44b2147fe6621894f535ef67418",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21037",
+      "source_merge_commit": "411b3f295e525c8722ccc2724455a47f7d77da1d",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`openai_schema.rs` removes unsupported regex lookaround and string property-name constraints, preserves literal/escaped patterns and instance data, and unwraps singleton reference `allOf` schemas. `upstream_openai_schemas.rs` checks Chat/Responses tools and output schemas, nested recursion, reference resolution, untouched gateway behavior, and warnings through Codex. Caller schemas are not mutated. Remaining: Live-provider qualification and broader schema compatibility beyond these changes.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21178",
+      "source_merge_commit": "5b8e63bad8209a8e86c1de8d352daaf3c14e2671",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Direct Chat Completions omits the Responses-only `reasoningSummary` option and emits an actionable warning when non-null. `upstream_openai_chat_options.rs` verifies outgoing HTTP and warning/null behavior. Remaining: Verified release and live-provider qualification.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21247",
+      "source_merge_commit": "f7b7b2a6654091088893933cb791f5d93408ab17",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`anthropic_safeguards.rs` validates classifier configuration, maps `classifierContext`, and merges the automatic classifier beta with authored betas. The stream retains the last non-null verdict with extra wire fields intact. `upstream_anthropic_safeguards.rs` checks outgoing HTTP, final metadata, malformed configuration, and the empty/no-verdict case. These verdicts are metadata; they do not replace existing execution authorization. Remaining: Other Anthropic host adapters and live classifier qualification.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21254",
+      "source_merge_commit": "3733d6edb2414ce098715a2c155dfee48a37ea28",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Empty assistant text was already omitted during native replay. Collection and durable projection now also omit empty/null compaction results. `upstream_anthropic_compaction.rs` and `signed_compaction.rs` pin both directions, ordinary empty text from other providers, and omission of empty assistant blocks. Remaining: Batch conversion and verified release.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21264",
+      "source_merge_commit": "154221fd0a12b42d79e82da76e6501bf212c5c23",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`anthropic_compaction.rs` validates on-demand options, rejects context-management conflicts, and adds the beta for generation/signed replay. The Anthropic parser emits complete signed blocks and streaming compaction deltas. `GeneratedPart::Text` and harness projections retain provider metadata. `upstream_anthropic_compaction.rs` verifies exact content/signature replay, header merging, old serialized-text compatibility, and compaction token accounting; helper tests cover advisor/fallback totals and overflow rejection. `signed_compaction.rs` round-trips a native session through serialization and verifies metadata in the following model request. Remaining: Message Batches, raw finish reasons, UI qualification, live server continuation with history replacement, and full compaction workflow semantics. A caller must preserve the signed text and remove the history it summarizes before replay.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21267",
+      "source_merge_commit": "ffb0e762cf51acf15972eda8960b57307757c6c6",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`google_messages.rs` and `vertex_preserves_literal_gcs_files_and_omits_function_ids` retain literal GCS strings and modern Vertex function-result file allowlists. Remaining: Backport reconciliation; remote result downloading and unsupported media shapes.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21279",
+      "source_merge_commit": "bc49f786f0547e97753138e0a55233886120d78c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`google_messages.rs` and `vertex_preserves_literal_gcs_files_and_omits_function_ids` retain literal GCS strings and modern Vertex function-result file allowlists. Remaining: Backport reconciliation; remote result downloading and unsupported media shapes.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21286",
+      "source_merge_commit": "49295bbf5f34dd4d249388fa2e6135d6a1bc1f3c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`anthropic_reasoning.rs` selects adaptive/between-tools/disabled thinking, removes rejected sampling, converts manual budgets, preserves explicit effort, lowers unsupported disabled/between-tools effort, and adapts forced tools/native JSON. `upstream_anthropic_reasoning.rs` inspects all three 5.5 families, provider overrides, invalid options, and warnings from an HTTP stream. Remaining: Computer toolsets, effort-update controls, other provider adapters, batches, model-default output ceilings, and complete model-capability coverage. Existing native default output budgets are retained.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21353",
+      "source_merge_commit": "ad8de8d3e98678dd0ea7d0fbf4caf13ac732d2d9",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21362",
+      "source_merge_commit": "4cf5a99287d33cdf3c3e0d5f55102f460236f7ad",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`openai_stream_error.rs` accepts null error codes and classifies early errors. `upstream_provider_errors.rs` checks retryable early failures, quota refusal, and irreversible output preventing retries after item completion. Remaining: Whole-provider/release qualification; these tests use synthetic Responses frames.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21402",
+      "source_merge_commit": "2db56211b0906aa6c86baa784357dac797ef5ba8",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native code input/result schemas accept object or serialized input, strip unknown fields, and replay provider parts. Recursive `$ref` result values are stringified; errors/denials use the error slot. Message tests inspect actual wire parts. Remaining: Full hosted-tool naming/replay and media surfaces.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21418",
+      "source_merge_commit": "ca31b890a6a55f1f084bc807266bcdd2663a06e1",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`openai_reasoning.rs` preserves positioned configuration updates, the initial effort, request-level deduplication, supported `none`, and sampling based on the final effective effort. `upstream_openai_reasoning.rs` checks ordering, rejection of invalid controls/modes/adjacency, unsupported-model warnings, and malformed options. Remaining: Azure capability/deployment handling and full other-provider parity. Codex retains its existing final wire-body normalization.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21459",
+      "source_merge_commit": "8beac3e3adc24c02fbebf4a6ee89bc3008f9b769",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native code input/result schemas accept object or serialized input, strip unknown fields, and replay provider parts. Recursive `$ref` result values are stringified; errors/denials use the error slot. Message tests inspect actual wire parts. Remaining: Full hosted-tool naming/replay and media surfaces.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21484",
+      "source_merge_commit": "67f800090a9c3fdd3e9e97242066272dd807500f",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`anthropic_system.rs` preserves ordered initial and later effort-only controls, hoists initial instructions, retains positioned system instructions/turn reminders, and adds documented beta headers. `upstream_anthropic_effort_updates.rs` covers the five initial arrangements from upstream, consecutive later updates, request-level effort independence, and ignored initial control warnings over HTTP. Remaining: Tool-change controls, other Anthropic adapters, batch paths, and live cache/server qualification.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21518",
+      "source_merge_commit": "94d5d6d3e607f5cdaf112ca8674a86f1da03f8b7",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`openai_reasoning.rs` preserves positioned configuration updates, the initial effort, request-level deduplication, supported `none`, and sampling based on the final effective effort. `upstream_openai_reasoning.rs` checks ordering, rejection of invalid controls/modes/adjacency, unsupported-model warnings, and malformed options. Remaining: Azure capability/deployment handling and full other-provider parity. Codex retains its existing final wire-body normalization.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21623",
+      "source_merge_commit": "8373a22603caa4b5e71df0540d1c86f7c231a188",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native historical-only orphan caller normalization, active/direct retention, emitted source resolution, custom tool naming, cache preservation and deduplicated warnings pass source-derived regressions. Complete nonstream/batch provider pathways and full provider-result metadata remain unqualified; retain pending whole-item disposition.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_anthropic_history.rs",
+          "crates/adam-model/src/providers/anthropic_history.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "bcc8c61b390d82a19622e41ccbd82c86413cd780",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21631",
+      "source_merge_commit": "e361d39285adf56f6a50ce112156513710a1af0a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`anthropic_reasoning.rs` selects adaptive/between-tools/disabled thinking, removes rejected sampling, converts manual budgets, preserves explicit effort, lowers unsupported disabled/between-tools effort, and adapts forced tools/native JSON. `upstream_anthropic_reasoning.rs` inspects all three 5.5 families, provider overrides, invalid options, and warnings from an HTTP stream. Remaining: Computer toolsets, effort-update controls, other provider adapters, batches, model-default output ceilings, and complete model-capability coverage. Existing native default output budgets are retained.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21678",
+      "source_merge_commit": "4e94782655bfd581ae1e27103cc9d42fa4de0d0d",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`openai_schema.rs` removes unsupported regex lookaround and string property-name constraints, preserves literal/escaped patterns and instance data, and unwraps singleton reference `allOf` schemas. `upstream_openai_schemas.rs` checks Chat/Responses tools and output schemas, nested recursion, reference resolution, untouched gateway behavior, and warnings through Codex. Caller schemas are not mutated. Remaining: Live-provider qualification and broader schema compatibility beyond these changes.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21736",
+      "source_merge_commit": "a587f554f79c46f45e405b9d62ded0a18413b0f5",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native typed Custom fallback boundary survives stream collection and serialized reasoning history; explicit Anthropic projection preserves exact signed reasoning positions and rejects malformed recognized metadata without arbitrary wire injection. Native dedicated nonstream/batch fallback paths, live fallback, Store recovery, and integration-owned harness consumer qualification remain unfinished.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_anthropic_custom.rs",
+          "crates/adam-model/tests/upstream_custom_content.rs",
+          "crates/adam-model/src/providers/anthropic_custom.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "788f8cc9d941779d6a18c6e0c888c3050a7738b2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21875",
+      "source_merge_commit": "c35458eac5b6178c65fbaed89a2f7557c565476c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native malformed computer-toolset input and error-result retention, action/member naming and configuration validation pass source-derived regressions. Complete provider toolset/schema capability and durable consumer qualification remain unfinished.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_anthropic_history.rs",
+          "crates/adam-model/src/providers/anthropic_history.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "bcc8c61b390d82a19622e41ccbd82c86413cd780",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21979",
+      "source_merge_commit": "b5dfea15a5f63079ed86f05591fd9be6e6f30004",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Actual merged and frozen source, unlike the PR body, unconditionally emits typed anthropic.message_start. Native event preserves raw initial usage as observation, cannot certify terminal usage, and is omitted on replay. Model regression verifies final output accounting and two-request serialized history; runtime-owned harness observer, message_start.content and assembled consumer remain unfinished.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_anthropic_custom.rs",
+          "crates/adam-model/tests/upstream_custom_content.rs",
+          "crates/adam-model/src/providers/anthropic_custom.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "788f8cc9d941779d6a18c6e0c888c3050a7738b2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21989",
+      "source_merge_commit": "59116e6952784647bcf50f493319b52fc9463417",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Forced tools plus JSON output use a collision-free synthetic JSON response tool. Ordinary JSON output sanitizes schema-position `const`, including nested definitions/tuple schemas, while preserving instance data. `structuredOutputs:false` omits the schema. Remaining: Full hosted-tool/strict-tool combinations and all model families.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22007",
+      "source_merge_commit": "686cca923dcb037eb2d7ef6a6ba03e3172bdd3d0",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Replayed fallback blocks automatically select server-side-fallback-2026-06-01 even without a newly configured fallback chain; synthetic second HTTP request verifies exact header and payload and no fallback cache_control. Full provider consumer and immutable-release qualification remain unfinished.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_anthropic_custom.rs",
+          "crates/adam-model/tests/upstream_custom_content.rs",
+          "crates/adam-model/src/providers/anthropic_custom.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "788f8cc9d941779d6a18c6e0c888c3050a7738b2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22045",
+      "source_merge_commit": "268225c9657606a1f625b29617f4d55557ae0239",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`Reasoning::Max` retains the `max` wire spelling and sends a distinct effort to native Anthropic/OpenAI. Manual Anthropic max reasoning uses a model-specific 95% budget. `upstream_anthropic_reasoning.rs` verifies parsing, serialization, and request output. Remaining: All other providers, batch APIs, and the full upstream reasoning matrix. Additional native lane: Regional/forward Gemini classification, exclusive explicit budget/level precedence, modern minimum levels, legacy max budgets and Gemini 2.5 penalty omission. Integer version components avoid treating `3.10` as `3.1`. Remaining: Complete option warning parity and unsupported-family coverage.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22175",
+      "source_merge_commit": "8c0e6990b1a31a1215a8224a527195468e3d9448",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Automatic continuation requires `CONTINUATION` plus a token. Requests retain the original prompt/output budget; MAX_TOKENS exposes a resume token without expanding the budget. Scalar and modality usage totals are checked; per-hop cache receipts are validated. Grounding snapshots preserve null positions, repeated queries, and zero/empty custom metadata. Failure/repeated-token tests retain accounting and stop additional requests. Remaining: Dedicated nonstream GenerateContent semantics, full source events, generated media, rich/signed server-tool-result metadata, and live long-decode qualification.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22209",
+      "source_merge_commit": "32ff7ad300654f82d44e5519e9d42fe95b55a38f",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native Chat and Responses function outputs encode error text/JSON with an error marker; successful output is unchanged. `upstream_provider_errors.rs` compares both wire shapes. Remaining: Google, custom-tool outputs, and omitted provider surfaces. Additional native lane: Native code input/result schemas accept object or serialized input, strip unknown fields, and replay provider parts. Recursive `$ref` result values are stringified; errors/denials use the error slot. Message tests inspect actual wire parts. Remaining: Full hosted-tool naming/replay and media surfaces.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22214",
+      "source_merge_commit": "bccc1b7b77ff9d97b05746f8ce532245dd8a21e6",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22239",
+      "source_merge_commit": "866e884645407d17aa439d7ffa92c5283e677f69",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`anthropic_reasoning.rs` selects adaptive/between-tools/disabled thinking, removes rejected sampling, converts manual budgets, preserves explicit effort, lowers unsupported disabled/between-tools effort, and adapts forced tools/native JSON. `upstream_anthropic_reasoning.rs` inspects all three 5.5 families, provider overrides, invalid options, and warnings from an HTTP stream. Remaining: Computer toolsets, effort-update controls, other provider adapters, batches, model-default output ceilings, and complete model-capability coverage. Existing native default output budgets are retained.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22304",
+      "source_merge_commit": "6c59fb1d65b0d39cf96acc991733642579e7749a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`openai_reasoning.rs` preserves positioned configuration updates, the initial effort, request-level deduplication, supported `none`, and sampling based on the final effective effort. `upstream_openai_reasoning.rs` checks ordering, rejection of invalid controls/modes/adjacency, unsupported-model warnings, and malformed options. Remaining: Azure capability/deployment handling and full other-provider parity. Codex retains its existing final wire-body normalization.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22394",
+      "source_merge_commit": "2060ab96f9d39490b19115146be42358c0e0a6bf",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Regional/forward Gemini classification, exclusive explicit budget/level precedence, modern minimum levels, legacy max budgets and Gemini 2.5 penalty omission. Integer version components avoid treating `3.10` as `3.1`. Remaining: Complete option warning parity and unsupported-family coverage.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22438",
+      "source_merge_commit": "c91c8576372e80757ed90bb4c3329c4061c4d937",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native regex/BM25 search error JSON/string conversion, original error code through SSE and next-step replay, default unavailable and custom alias definitions pass regressions. Broader successful tool-reference result validation and complete provider tool-result metadata remain unfinished.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_anthropic_history.rs",
+          "crates/adam-model/src/providers/anthropic_history.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "bcc8c61b390d82a19622e41ccbd82c86413cd780",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22440",
+      "source_merge_commit": "1ccc7fb8c38ccd76fc7c0a24a3a2e98d6db8a352",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Existing native None choice retains both client and server definitions for history replay; regression compares two model families and exact request tool_choice. Whole-provider consumer and release qualification remain unfinished.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_anthropic_history.rs",
+          "crates/adam-model/src/providers/anthropic_history.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "bcc8c61b390d82a19622e41ccbd82c86413cd780",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23123",
+      "source_merge_commit": "216e2c90b1fa4955c11cbb18709052a2d50a0451",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23261",
+      "source_merge_commit": "bdbeba367da761c7150ca44cf2fae9e5554e68d7",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Automatic continuation requires `CONTINUATION` plus a token. Requests retain the original prompt/output budget; MAX_TOKENS exposes a resume token without expanding the budget. Scalar and modality usage totals are checked; per-hop cache receipts are validated. Grounding snapshots preserve null positions, repeated queries, and zero/empty custom metadata. Failure/repeated-token tests retain accounting and stop additional requests. Remaining: Dedicated nonstream GenerateContent semantics, full source events, generated media, rich/signed server-tool-result metadata, and live long-decode qualification.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23271",
+      "source_merge_commit": "d86a7b05fcdbdb5e6dfd02c9695fe64007330342",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Automatic continuation requires `CONTINUATION` plus a token. Requests retain the original prompt/output budget; MAX_TOKENS exposes a resume token without expanding the budget. Scalar and modality usage totals are checked; per-hop cache receipts are validated. Grounding snapshots preserve null positions, repeated queries, and zero/empty custom metadata. Failure/repeated-token tests retain accounting and stop additional requests. Remaining: Dedicated nonstream GenerateContent semantics, full source events, generated media, rich/signed server-tool-result metadata, and live long-decode qualification.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23332",
+      "source_merge_commit": "40a4ce1c661c82db41e4d27abb7fd13e587a3e24",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Manual Anthropic thinking falls back to automatic choice; a named forced tool restricts the advertised tool set. Tests exercise typed and raw budgets, JSON-tool responses, parallel-use flags, and emitted warnings. Remaining: Broader provider and live-model qualification.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23459",
+      "source_merge_commit": "ae426997b00a947b1bfc551390cfd66ea132d142",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Stream errors preserve preceding parts, emit an error, prevent a later STOP from changing the terminal error, and do not certify usage. Cancellation fences queued parts, including a queued Finish. Remaining: Native typed midstream error code/retry semantics; the current shared error vocabulary retains message/status only.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23513",
+      "source_merge_commit": "d08bb664284fefe1201076626781dfe4e416a9b9",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Automatic continuation requires `CONTINUATION` plus a token. Requests retain the original prompt/output budget; MAX_TOKENS exposes a resume token without expanding the budget. Scalar and modality usage totals are checked; per-hop cache receipts are validated. Grounding snapshots preserve null positions, repeated queries, and zero/empty custom metadata. Failure/repeated-token tests retain accounting and stop additional requests. Remaining: Dedicated nonstream GenerateContent semantics, full source events, generated media, rich/signed server-tool-result metadata, and live long-decode qualification.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_google_messages.rs",
+          "crates/adam-model/tests/upstream_google_stream.rs"
+        ],
+        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "release": null
+      }
+    }
+  ]
+}
