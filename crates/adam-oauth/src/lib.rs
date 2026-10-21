@@ -23,12 +23,14 @@ pub mod db;
 pub mod device_code;
 pub mod discovery;
 pub mod error;
+pub mod http_client;
 pub mod pending;
 pub mod pkce;
 pub mod provider;
 pub mod refresh;
 pub mod registration;
 pub mod routes;
+mod target_policy;
 pub mod vault;
 
 pub use broker::{BrokerConfig, OAuthBroker, ProviderEndpoints};
@@ -42,3 +44,5 @@ pub use routes::{
     oauth_callback_redirect_uri,
 };
 pub use vault::{AuthorizationServerBinding, StoredToken, TokenVault, VaultKey};
+
+pub use http_client::{OAuthHttpClient, OAuthHttpError};

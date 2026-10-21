@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::OAuthError;
+use crate::http_client::OAuthHttpClient;
 use crate::vault::StoredToken;
 
 /// RFC 8628 §3.2 device authorization response.
@@ -59,8 +60,25 @@ pub enum DevicePollOutcome {
 }
 
 /// Starts a device authorization.
+/// Legacy custom-client path; the caller owns DNS, proxy and redirect safety.
 pub async fn request_device_code(
     http: &reqwest::Client,
+    device_authorization_endpoint: &str,
+    client_id: &str,
+    scopes: &[String],
+) -> Result<DeviceAuthorization, OAuthError> {
+    request_device_code_with_transport(
+        &OAuthHttpClient::custom(http.clone()),
+        device_authorization_endpoint,
+        client_id,
+        scopes,
+    )
+    .await
+}
+
+/// Executes through policy-owned OAuth I/O; credential POSTs cannot redirect.
+pub async fn request_device_code_with_transport(
+    http: &OAuthHttpClient,
     device_authorization_endpoint: &str,
     client_id: &str,
     scopes: &[String],
@@ -70,15 +88,15 @@ pub async fn request_device_code(
         form.push(("scope", scopes.join(" ")));
     }
     let response = http
-        .post(device_authorization_endpoint)
-        .header("accept", "application/json")
-        .form(&form)
-        .send()
+        .send(
+            http.request(reqwest::Method::POST, device_authorization_endpoint)
+                .header("accept", "application/json")
+                .form(&form),
+        )
         .await
         .map_err(|error| OAuthError::Token(format!("{device_authorization_endpoint}: {error}")))?;
     let status = response.status();
-    let body = response
-        .text()
+    let body = crate::http_client::read_text(response)
         .await
         .map_err(|error| OAuthError::Token(error.to_string()))?;
     if !status.is_success() {
@@ -93,8 +111,27 @@ pub async fn request_device_code(
 }
 
 /// Polls the token endpoint once for a device code.
+/// Legacy custom-client path; the caller owns DNS, proxy and redirect safety.
 pub async fn poll_device_token(
     http: &reqwest::Client,
+    token_endpoint: &str,
+    client_id: &str,
+    device_code: &str,
+    now_ms: u64,
+) -> Result<DevicePollOutcome, OAuthError> {
+    poll_device_token_with_transport(
+        &OAuthHttpClient::custom(http.clone()),
+        token_endpoint,
+        client_id,
+        device_code,
+        now_ms,
+    )
+    .await
+}
+
+/// Executes through policy-owned OAuth I/O; credential POSTs cannot redirect.
+pub async fn poll_device_token_with_transport(
+    http: &OAuthHttpClient,
     token_endpoint: &str,
     client_id: &str,
     device_code: &str,
@@ -109,15 +146,15 @@ pub async fn poll_device_token(
         ("client_id", client_id.to_string()),
     ];
     let response = http
-        .post(token_endpoint)
-        .header("accept", "application/json")
-        .form(&form)
-        .send()
+        .send(
+            http.request(reqwest::Method::POST, token_endpoint)
+                .header("accept", "application/json")
+                .form(&form),
+        )
         .await
         .map_err(|error| OAuthError::Token(format!("{token_endpoint}: {error}")))?;
     let status = response.status();
-    let body = response
-        .text()
+    let body = crate::http_client::read_text(response)
         .await
         .map_err(|error| OAuthError::Token(error.to_string()))?;
     let value: serde_json::Value = serde_json::from_str(&body)

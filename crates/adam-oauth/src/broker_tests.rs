@@ -535,3 +535,6 @@ mod security_tests;
 
 #[path = "broker_discovery_path_tests.rs"]
 mod discovery_path_tests;
+
+#[path = "broker_target_tests.rs"]
+mod target_tests;

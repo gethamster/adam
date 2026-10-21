@@ -24,12 +24,17 @@ use crate::broker_tokens::{assert_server_binding, server_binding};
 pub use crate::broker_tokens::{stored_token_from_oauth2, stored_token_from_response, to_iso8601};
 use crate::clock::{Clock, system_clock};
 use crate::db::OAuthPool;
-use crate::discovery::{discover_authorization_server, discover_protected_resource};
+use crate::discovery::{
+    discover_authorization_server_with_transport, discover_protected_resource_with_transport,
+};
 use crate::error::OAuthError;
+use crate::http_client::OAuthHttpClient;
 use crate::pending::{PendingAuthorization, PendingStore};
 use crate::pkce::random_token;
 use crate::refresh::SingleFlight;
-use crate::registration::{ClientRegistrationRequest, RegisteredClient, register_client};
+use crate::registration::{
+    ClientRegistrationRequest, RegisteredClient, register_client_with_transport,
+};
 use crate::vault::{AuthorizationServerBinding, StoredToken, TokenVault};
 
 pub use crate::broker_config::{BrokerConfig, BrokerResume, ProviderEndpoints};
@@ -39,10 +44,27 @@ pub struct OAuthBroker {
     config: BrokerConfig,
     vault: Arc<TokenVault>,
     pending: Arc<PendingStore>,
-    http: reqwest::Client,
+    http: OAuthHttpClient,
     clock: Arc<dyn Clock>,
     refresh: SingleFlight,
     endpoints: tokio::sync::Mutex<Option<ProviderEndpoints>>,
+}
+
+// Only authored configuration establishes trust. Invalid URLs are still rejected at send;
+// they cannot accidentally expand this set. Pending/metadata/credential rows never enter it.
+fn configured_transport(config: &BrokerConfig, mut http: OAuthHttpClient) -> OAuthHttpClient {
+    let mut origins = config.resource.iter().cloned().collect::<Vec<_>>();
+    if let Some(endpoints) = &config.endpoints {
+        origins.extend([endpoints.issuer.clone(), endpoints.token_endpoint.clone()]);
+        origins.extend(endpoints.registration_endpoint.iter().cloned());
+        origins.extend(endpoints.device_authorization_endpoint.iter().cloned());
+    }
+    for origin in origins {
+        if let Ok(configured) = http.clone().with_configured_origin(&origin) {
+            http = configured;
+        }
+    }
+    http
 }
 
 impl std::fmt::Debug for OAuthBroker {
@@ -58,22 +80,28 @@ impl OAuthBroker {
     /// Builds a broker over an existing pool, sharing one vault and pending table.
     pub fn new(config: BrokerConfig, vault: Arc<TokenVault>, pending: Arc<PendingStore>) -> Self {
         let endpoints = config.endpoints.clone();
+        let http = configured_transport(&config, OAuthHttpClient::new());
         Self {
             config,
             vault,
             pending,
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("OAuth HTTP client configuration is valid"),
+            http,
             clock: system_clock(),
             refresh: SingleFlight::new(),
             endpoints: tokio::sync::Mutex::new(endpoints),
         }
     }
 
+    /// Explicit legacy custom transport. The supplied client's DNS, proxy and redirect
+    /// policies are retained; this path has no native target-pinning guarantee.
+    /// Prefer `with_http_transport` for policy-owned native I/O.
     pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
-        self.http = http;
+        self.http = OAuthHttpClient::custom(http);
+        self
+    }
+
+    pub fn with_http_transport(mut self, http: OAuthHttpClient) -> Self {
+        self.http = configured_transport(&self.config, http);
         self
     }
 
@@ -111,13 +139,13 @@ impl OAuthBroker {
                 self.config.scope
             )));
         };
-        let protected = discover_protected_resource(&self.http, resource).await?;
+        let protected = discover_protected_resource_with_transport(&self.http, resource).await?;
         let Some(issuer) = protected.authorization_servers.first() else {
             return Err(OAuthError::Discovery(format!(
                 "{resource}: the protected-resource metadata lists no authorization server"
             )));
         };
-        let metadata = discover_authorization_server(&self.http, issuer).await?;
+        let metadata = discover_authorization_server_with_transport(&self.http, issuer).await?;
         let endpoints = ProviderEndpoints {
             issuer: if metadata.issuer.is_empty() {
                 issuer.clone()
@@ -218,7 +246,8 @@ impl OAuthBroker {
             redirect_uri.clone(),
         )
         .with_scope((!endpoints.scopes.is_empty()).then(|| endpoints.scopes.clone()));
-        let registered = register_client(&self.http, registration_endpoint, &request).await?;
+        let registered =
+            register_client_with_transport(&self.http, registration_endpoint, &request).await?;
         self.vault
             .put_client(&endpoints.issuer, &redirect_uri, &registered, self.now_ms())
             .await?;
