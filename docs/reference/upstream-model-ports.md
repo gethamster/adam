@@ -568,3 +568,24 @@ implementation awaits independent source review. It does not advertise a full na
 Moonshot provider: the broader API/options/media/hosted-tool vocabulary and live
 consumer qualification remain unfinished. The v5 generic positional policy also
 remains separately unqualified; it is not silently applied to modern generic streams.
+
+### Existing native Responses backport behavior
+
+Full immutable diffs for #21354 (`0f8e4fed74b5274aaa81b87a7f056ef98baf4075`),
+#21913 (`d131a3bb06cf44c33c6826e57c59e71a9a33d12a`), #23127
+(`347b939171ad656150416dcecbf488d6f3f51c30`) and #23129
+(`c883c476963d56218ee177ffe52c31bd1c2311d4`) were reconciled independently,
+including examples and branch-specific text/function-call ID rules. No new provider
+mutation was needed: incomplete function-call items preserve raw partial arguments,
+report invalid JSON and finish with length; singleton recursive `allOf` wrappers
+are rewritten on provider copies while local schemas/defaults remain intact.
+
+Adam replays assistant text and client calls inline without stored item IDs, including
+when reasoning has been pruned. That native adaptation avoids both message and function
+orphan-reference failures across store modes; the stored-ID payload optimization remains
+separate work. A new six-case matrix explicitly verifies the v5 function-call difference
+and text together for GPT-5.1/5.5/6-Sol with storage enabled/disabled. It was GREEN on
+existing native code; no RED or new implementation is claimed. All four history and
+seven schema regression functions plus model all-target Clippy pass. Live equivalent
+examples, recovered runtime/database journeys, assembled consumers and verified release
+qualification remain pending in each backport receipt.

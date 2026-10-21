@@ -180,6 +180,21 @@
       }
     },
     {
+      "id": "vercel/ai#21354",
+      "source_merge_commit": "0f8e4fed74b5274aaa81b87a7f056ef98baf4075",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable v5 schema/test/changeset diff reviewed against #21353. Existing native Responses parser accepts truncated incomplete function calls, preserves partial raw arguments with invalid-JSON annotation and finishes with length. The source-derived regression already passed; no new implementation or RED is claimed. Native recovered runtime/database, live equivalent example, assembled consumer and release qualification remain pending.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_openai_history.rs::incomplete_function_calls_keep_partial_arguments_and_finish_with_length",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#21362",
       "source_merge_commit": "4cf5a99287d33cdf3c3e0d5f55102f460236f7ad",
       "coverage": "partial",
@@ -408,6 +423,22 @@
           "docs/reference/upstream-model-ports.md"
         ],
         "adam_commit": "bcc8c61b390d82a19622e41ccbd82c86413cd780",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21913",
+      "source_merge_commit": "d131a3bb06cf44c33c6826e57c59e71a9a33d12a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable v6 example/helper/test/adapter/changeset diff reviewed against #21678. Existing native provider-copy normalization rewrites nested singleton references and expands local root references while preserving authored schemas/defaults and real intersections. Seven schema regressions pass; no new implementation is claimed. Live equivalent structured-output example, recovered runtime, assembled consumer and release qualification remain pending.",
+        "evidence": [
+          "crates/adam-model/src/providers/openai_schema.rs",
+          "crates/adam-model/tests/upstream_openai_schemas.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
         "release": null
       }
     },
@@ -698,6 +729,36 @@
           "docs/reference/upstream-model-ports.md"
         ],
         "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23127",
+      "source_merge_commit": "347b939171ad656150416dcecbf488d6f3f51c30",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable v6 converter/adapter/test/example/changeset diff reviewed against #23123. Native always-inline assistant text avoids orphan IDs after reasoning removal in either store mode; source branch stored-ID optimization is not claimed. Added six-case native test matrix covers text and function calls on GPT-5.1/5.5/6-Sol with store true/false and passed existing code without implementation changes. Four history and seven schema tests plus all-target Clippy pass. Live equivalent example, recovered runtime/database, assembled consumers and release qualification remain pending.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_openai_history.rs::pruned_reasoning_keeps_text_and_client_calls_inline_without_orphan_item_ids",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "61a6255994bc2996dcdc14c354a32c8ca41d8809",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23129",
+      "source_merge_commit": "c883c476963d56218ee177ffe52c31bd1c2311d4",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable v5 converter/adapter/test/example/changeset diff reviewed separately, including its extra client-function-call ID behavior absent from main/v6. Existing native always-inline text/client calls contain their content and operation call ID, with neither stored item ID nor item_reference after reasoning removal. Six-case native model/store matrix was GREEN before any production changes; no RED or new implementation is claimed. Four history and seven schema tests plus all-target Clippy pass. Stored-ID payload optimization, live equivalent example, recovered runtime/database, assembled consumer and release qualification remain pending.",
+        "evidence": [
+          "crates/adam-model/tests/upstream_openai_history.rs::pruned_reasoning_keeps_text_and_client_calls_inline_without_orphan_item_ids",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "61a6255994bc2996dcdc14c354a32c8ca41d8809",
         "release": null
       }
     },
