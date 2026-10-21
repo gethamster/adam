@@ -1,0 +1,1104 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/chat#918",
+      "source_merge_commit": "228b30d28abb324a92571058f4d5df64ab73f43f",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Current-message typing context and native send_twilio_typing_indicator WhatsApp/RCS Messaging v3 JSON calls are implemented. Automatic provider-adapter thread/history resolution remains pending.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/228b30d28abb324a92571058f4d5df64ab73f43f"
+        ],
+        "adam_commit": "e420465e0a17bbb09250e61cc9bea1a5e183d50c",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#921",
+      "source_merge_commit": "feafdb6ea5f2569e8885052762f324808c4b375e",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `feafdb6ea5f2569e8885052762f324808c4b375e`: Next 16.2.11→16.3.3 in the Next.js example manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/feafdb6ea5f2569e8885052762f324808c4b375e",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#923",
+      "source_merge_commit": "81e1a8c4f750ae7805643f215ccf51176a640261",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full source/test diff `81e1a8c4f750ae7805643f215ccf51176a640261` reviewed: snapshot Discord gateway JSON before awaits so discord.js cannot mutate the forwarded member.user. Adam Discord currently implements signed interactions only (`src/lib.rs`), with no native gateway listener/forwarder. The portable gateway path and wire-fidelity regressions remain an implementation gap; absence is not exclusion.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/81e1a8c4f750ae7805643f215ccf51176a640261"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#949",
+      "source_merge_commit": "1e7a61e69edfe8a922fe4064eb2b6fccac3d06ca",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full six-file source diff reviewed (`1e7a61e69edfe8a922fe4064eb2b6fccac3d06ca`). Native send_twilio_template sends approved Content SIDs with explicit From or MessagingServiceSid routing, exact object/serialized variables, status callbacks and no Body field. Invalid SID/variables fail before credential resolution/HTTP; failed delivery now returns a redacted error. Native host text hooks retain raw external-template tap fields without implicit authority. Source scenarios pass within 68 Twilio tests; publication is separate.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/1e7a61e69edfe8a922fe4064eb2b6fccac3d06ca",
+          "crates/adam-channel-twilio/src/messaging.rs",
+          "crates/adam-channel-twilio/src/messaging_upstream_tests.rs::template_routes_and_callbacks_preserve_object_serialized_and_omitted_variables",
+          "crates/adam-channel-twilio/src/messaging_upstream_tests.rs::template_delivery_errors_are_not_reported_as_success_or_reflected_in_errors",
+          "crates/adam-channel-twilio/src/messaging_upstream_tests.rs::external_template_taps_remain_raw_for_native_host_hooks_without_implicit_authority"
+        ],
+        "adam_commit": "43d1f951ff7b9280ece6d071dbaca1fd3f1b70c1",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#957",
+      "source_merge_commit": "b37a550e35010c637c3ec5c845333ea612ccef92",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full five-file source diff reviewed (`b37a550e35010c637c3ec5c845333ea612ccef92`). Native formatter preserves literal/emphasized/code text, ignores protected inner delimiters when pairing outer emphasis, and retains escaped contact-link labels/destinations. Complete changed-case matrix plus long malformed/code inputs pass; source-derived outer-emphasis regression first failed. Native Markdown preserves the source AST rendering intent; frozen Eve still preserves complete code segments. All 490 Slack tests and all-target Clippy pass; publication is separate.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/b37a550e35010c637c3ec5c845333ea612ccef92",
+          "crates/adam-channel-slack/src/chat_adapter_slack/format.rs",
+          "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::literal_emphasis_contacts_and_masked_delimiters_follow_the_source_formatter",
+          "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::standalone_fence_normalization_preserves_literals_and_defuses_moved_block_markers",
+          "crates/adam-channel-slack/src/mrkdwn.rs"
+        ],
+        "adam_commit": "580e6a7c09a86108e276ccb9bb534cfe9f9f8a15",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#959",
+      "source_merge_commit": "fd291b8c9b4926ad0dd547ee90a3aa01c233e358",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/fd291b8c9b4926ad0dd547ee90a3aa01c233e358"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#960",
+      "source_merge_commit": "44423bdc9ca71f5447154c3494497baa5f939502",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full four-file source diff reviewed (`44423bdc9ca71f5447154c3494497baa5f939502`). Native broadcast/group mentions respect inline/paired-code and angle-token boundaries, preserve escaped literals, and retain surrounding emphasis. The link-label backtick regression first failed, then the changed-case matrix, standalone fence normalization and frozen consumer controls pass within 490 Slack tests. Publication is separate.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/44423bdc9ca71f5447154c3494497baa5f939502",
+          "crates/adam-channel-slack/src/chat_adapter_slack/format.rs",
+          "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::special_mentions_respect_code_angle_boundaries_and_escaped_literals",
+          "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::standalone_fence_normalization_preserves_literals_and_defuses_moved_block_markers"
+        ],
+        "adam_commit": "580e6a7c09a86108e276ccb9bb534cfe9f9f8a15",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#964",
+      "source_merge_commit": "208a5ec2062a213acc64eed878ecfcb9fcd5b4bd",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/208a5ec2062a213acc64eed878ecfcb9fcd5b4bd"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#965",
+      "source_merge_commit": "d7aa75b1d8b8fdc075a4241e7350813c01c85151",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/d7aa75b1d8b8fdc075a4241e7350813c01c85151"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#967",
+      "source_merge_commit": "6f17495b2e703fcffbd0c328c7f759088b5fb150",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source runtime/ownership diff `6f17495b2e703fcffbd0c328c7f759088b5fb150` reviewed. Native Thread carries an explicit Arc adapter and channel restoration resolves through its owning configured bot, without a global singleton. Full upstream serialization-test audit plus portable stream-placeholder/default/per-call precedence behavior remain open; partial architecture similarity is not final parity.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/6f17495b2e703fcffbd0c328c7f759088b5fb150"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#970",
+      "source_merge_commit": "86b2fa4b97102d084100c463e3290c21f4675b4c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/86b2fa4b97102d084100c463e3290c21f4675b4c"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#972",
+      "source_merge_commit": "636da1932706e89eaa8830a21d01754129405d8d",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/636da1932706e89eaa8830a21d01754129405d8d"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#973",
+      "source_merge_commit": "f690af3c26a3bd7649387cccad12d215463ed22c",
+      "coverage": "complete",
+      "review": {
+        "status": "duplicate_superseded",
+        "reason": "Source `f690af3c26a3bd7649387cccad12d215463ed22c` changes only changeset files, package manifests and generated changelogs. Functional changes retain their own independent rows and unfinished work remains pending. Adam publishes its own versioned Rust artifacts through native release qualification.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/f690af3c26a3bd7649387cccad12d215463ed22c",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#974",
+      "source_merge_commit": "2d2b933a412b5c3aacc6aa09700097517a2e872e",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/2d2b933a412b5c3aacc6aa09700097517a2e872e"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#975",
+      "source_merge_commit": "d7cdc224bd59f2f55f5de797570a674e3e49dcac",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/d7cdc224bd59f2f55f5de797570a674e3e49dcac"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#976",
+      "source_merge_commit": "1871ee082b3e00b50864998d8342377a1a9259af",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/1871ee082b3e00b50864998d8342377a1a9259af"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#977",
+      "source_merge_commit": "d5ed846b9c786f72bea2c61b7262832918f4f462",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/d5ed846b9c786f72bea2c61b7262832918f4f462"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#978",
+      "source_merge_commit": "80e7bae1c035bfa8d54e4fd0e13b10b88c0e7b27",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/80e7bae1c035bfa8d54e4fd0e13b10b88c0e7b27"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#980",
+      "source_merge_commit": "7d496a744da2d90b48fdf809932fc7d72d708b9d",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete five-file source/regression diff reviewed (`7d496a744da2d90b48fdf809932fc7d72d708b9d`). Native default dispatch already accepts ordinary reply threads, but mention metadata only checks explicit username/commands, forum-topic root replies remain unguarded, and there is no matching `mentionOnReply` policy/current-bot ID surface. Preserve legacy native behavior while adding explicit reply policy, topic-root and self/foreign-bot controls; do not claim parity from ordinary replies alone.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/7d496a744da2d90b48fdf809932fc7d72d708b9d"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#981",
+      "source_merge_commit": "ecc16b457275b2819b694f39491bbd020a395b40",
+      "coverage": "complete",
+      "review": {
+        "status": "duplicate_superseded",
+        "reason": "Source `ecc16b457275b2819b694f39491bbd020a395b40` changes only changeset files, package manifests and generated changelogs. Functional changes retain their own independent rows and unfinished work remains pending. Adam publishes its own versioned Rust artifacts through native release qualification.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/ecc16b457275b2819b694f39491bbd020a395b40",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#984",
+      "source_merge_commit": "4b458b4c345ee61056fa4d4d6877593dc2a38107",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/4b458b4c345ee61056fa4d4d6877593dc2a38107"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#990",
+      "source_merge_commit": "8f4a30d7ae75b70355856ca4845a9b584684ca90",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `8f4a30d7ae75b70355856ca4845a9b584684ca90`: Next 16.3.3→16.3.6 in documentation/example manifests and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/8f4a30d7ae75b70355856ca4845a9b584684ca90",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#992",
+      "source_merge_commit": "3aca83c5ab27824bf6f09f0e7f17710963828c90",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/3aca83c5ab27824bf6f09f0e7f17710963828c90"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#995",
+      "source_merge_commit": "018466eccd69eb67e3eae5428e7416e8917f225a",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `018466eccd69eb67e3eae5428e7416e8917f225a`: Geistdocs 1.25.2→1.28.1 and TanStack router/start patch versions in documentation/example manifests. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/018466eccd69eb67e3eae5428e7416e8917f225a",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#996",
+      "source_merge_commit": "9234b3f23daf1a7d978ad3702e511fddd0fdcbd3",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `9234b3f23daf1a7d978ad3702e511fddd0fdcbd3`: Geistdocs 1.28.1→2.9.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/9234b3f23daf1a7d978ad3702e511fddd0fdcbd3",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#997",
+      "source_merge_commit": "c6f983dcf26d53b2669cf994e4461cfd74db738e",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/c6f983dcf26d53b2669cf994e4461cfd74db738e"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#998",
+      "source_merge_commit": "a9d4b482979b6789519db1fce06af6ff4422ec6c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/a9d4b482979b6789519db1fce06af6ff4422ec6c"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#999",
+      "source_merge_commit": "f923b1ca10979f3ad50e2ceeb78208e493748a8e",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full source, two upstream regressions, docs and changeset reviewed (`f923b1ca10979f3ad50e2ceeb78208e493748a8e`). Optional native upload `blocks` reach `files.completeUploadExternal`; any simultaneous `initial_comment` fails before HTTP, including explicit empty values/file lists. RED missing field and accepted conflict → GREEN two HTTP regressions; 485 Slack tests plus all-target Clippy pass.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/f923b1ca10979f3ad50e2ceeb78208e493748a8e",
+          "crates/adam-channel-slack/src/api_tests.rs::slack_upload_blocks_caption_reaches_the_file_completion_body",
+          "crates/adam-channel-slack/src/api_tests.rs::slack_upload_blocks_and_comments_fail_before_any_upload_even_for_empty_files",
+          "crates/adam-channel-slack/src/chat_adapter_slack/api.rs"
+        ],
+        "adam_commit": "e9b7091572996bec5572a2c73a1d5e61b7d80f92",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1000",
+      "source_merge_commit": "8178fdb6cde2f6042313933c829f8ae7f6572f2d",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete three-file diff reviewed (`8178fdb6cde2f6042313933c829f8ae7f6572f2d`). Native `SerializedThread`/`Thread::from_serialized` performs plain serde/Arc field construction without module-level host globals, so the JS VM startup crash has no native trigger. However native `Thread` has no caller-provided/default handler abort-signal API; that portable capability remains with the broader cancellation gap rather than being hidden by the absence of JavaScript.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/8178fdb6cde2f6042313933c829f8ae7f6572f2d"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1005",
+      "source_merge_commit": "f635dbeed499112be4a7433028b1436e7d5c088c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native adam-chat-adapter-twitch implements signed EventSub routing/replay fences, Unicode-limited chat/whispers, replies, guarded delete, subscriptions, buffered streaming, OAuth refresh, encrypted durable token cache, fresh async user-token providers, authenticated profiles, explicit async bot-identity discovery and configuration defaults from a host-supplied environment map. Forty-two Twitch fixtures pass, including signed mention/copy handling, immediate reply parents, identity-bound subsequent sends, bounded grants and seed-bound recovery/CAS fences. Durable provider-history fallback, distributed refresh publication coordination, complete catalog/scaffolding and live Twitch qualification remain open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/f635dbeed499112be4a7433028b1436e7d5c088c",
+          "crates/adam-chat-adapter-twitch/src/lib.rs"
+        ],
+        "adam_commit": "8bfe715b29ae8957b62d41ca74b0b71ccafe4d19",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1006",
+      "source_merge_commit": "115cd399b649a0f0af28514910aab126e97c77e7",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native adam-chat-adapter-gitlab implements authenticated public Note Hook routing, scoped discussions and writes, filtered paginated history, own-award reactions, multipart files, buffered streams and public user profiles. Thirteen fixtures pass, including signed reaction delivery, current-parent confidentiality and public-email/identity controls. Complete catalog/scaffolding, broader API parity and live GitLab qualification remain open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/115cd399b649a0f0af28514910aab126e97c77e7",
+          "crates/adam-chat-adapter-gitlab/src/lib.rs"
+        ],
+        "adam_commit": "3bb24d8d59a11418e55b551bf3269fcac1c48fd7",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1008",
+      "source_merge_commit": "a8aca3eee75ecf1fb0da749a35778fd03da29cb0",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/a8aca3eee75ecf1fb0da749a35778fd03da29cb0"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1009",
+      "source_merge_commit": "2f1cfa2e766f700d4dcac321e904f6b0509378db",
+      "coverage": "complete",
+      "review": {
+        "status": "already_present",
+        "reason": "Full six-file diff reviewed (`2f1cfa2e766f700d4dcac321e904f6b0509378db`): only TypeScript optional-getter assignability and its compiler fixtures change. Native `ChatAdapter::bot_user_id(&self) -> Option<&str>` already explicitly permits absent IDs through the object-safe trait; `TestAdapter` implements that exact signature. Existing generic adapter compilation/mention tests establish the native contract; no JS compiler setting is introduced.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/2f1cfa2e766f700d4dcac321e904f6b0509378db",
+          "crates/adam-chat-adapter/src/adapter.rs::bot_user_id",
+          "crates/adam-chat-adapter/src/test_adapter.rs::bot_user_id"
+        ],
+        "adam_commit": "cd10189fa71a42e294c66640f6911512f010286d",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1010",
+      "source_merge_commit": "7b7d73c4f6a6582f5fedf5c4b8ab128c821e5ea9",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full eight-file source diff reviewed (`7b7d73c4f6a6582f5fedf5c4b8ab128c821e5ea9`). Native Slack ButtonElement and LinkButtonElement preserve optional visibleTo through serde card round trips; both render nonempty visible_to_user_ids, omit absent/empty values, and retain stable link action IDs. This display metadata never authorizes actions. Source-derived native card/Block Kit fixture passes within 486 Slack tests; release qualification is separate.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/7b7d73c4f6a6582f5fedf5c4b8ab128c821e5ea9",
+          "crates/adam-channel-slack/src/blocks.rs::button_visibility_is_optional_display_metadata_and_omits_empty_lists",
+          "crates/adam-channel-slack/src/card.rs"
+        ],
+        "adam_commit": "335786254047e021b38fc793d7d859f34440381a",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1011",
+      "source_merge_commit": "daaa0ac3aea287405a5c74c712a39b8847e789a5",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/daaa0ac3aea287405a5c74c712a39b8847e789a5"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1012",
+      "source_merge_commit": "63ad5ea2a74501f79c4afff2b5160595792bde9d",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full six-file diff reviewed (`63ad5ea2a74501f79c4afff2b5160595792bde9d`). Native `post_channel_message` returns a credential-bound typed receipt thread, so follow-up posts/edits address the created text/card root and another channel post starts a fresh root. Explicit types override suffix heuristics; group/personal/missing-ID targets retain their conversation address. Four source-derived HTTP regression functions cover receipt routing, classification, proactive group state and invalid root inputs; 96 Teams tests and all-target Clippy pass. Release/live qualification remains separate.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/63ad5ea2a74501f79c4afff2b5160595792bde9d",
+          "crates/adam-channel-teams/src/teams_channel/receipts.rs",
+          "crates/adam-channel-teams/src/teams_receipt_tests.rs::channel_root_receipts_reply_to_the_created_text_or_card_root",
+          "crates/adam-channel-teams/src/teams_receipt_tests.rs::receipts_respect_explicit_types_and_preserve_missing_ids",
+          "crates/adam-channel-teams/src/teams_receipt_tests.rs::proactive_group_messages_keep_the_conversation_address_after_an_initial_post"
+        ],
+        "adam_commit": "5a4a3c317266c6e906a4f91ee3b4ff9f09bd29e0",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1013",
+      "source_merge_commit": "7f7d155a6b1057830e8217de3343f21624c6788a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/7f7d155a6b1057830e8217de3343f21624c6788a"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1017",
+      "source_merge_commit": "03e7b5fd104d6c85478a47eab1b802a732b57a44",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Native TeamsActivityBase::is_bot_sender recognizes bot roles case-insensitively, Teams 28: account IDs and self identity. Both default auth classification and dispatch use it; custom hooks still receive bot activity. RED routing fixture reproduced unwanted turn creation; all 91 Teams tests pass.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/03e7b5fd104d6c85478a47eab1b802a732b57a44",
+          "crates/adam-channel-teams/src/teams_route_tests.rs::bot_account_ids_and_case_insensitive_bot_roles_do_not_start_turns",
+          "crates/adam-channel-teams/src/inbound.rs"
+        ],
+        "adam_commit": "81e888842eb18f522e57cece7c3a7629295354cd",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1019",
+      "source_merge_commit": "14c812e4498316f253136b572ac16a823b9eb990",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `14c812e4498316f253136b572ac16a823b9eb990`: Geistdocs 2.9.2→2.9.3 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/14c812e4498316f253136b572ac16a823b9eb990",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1020",
+      "source_merge_commit": "ec6edb8edb31ea17292ddcd9d69a1e8a124a8a9d",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Native backward replies traverse all provider cursors before selecting the newest limit, retaining limit+1 raw messages; typed older-page and forward native-cursor APIs preserve bound credentials and cache. Source-derived 425/1205-message, repeated-parent, empty-page and failed-later-page controls pass within 482 Slack tests. Source `ec6edb8edb31ea17292ddcd9d69a1e8a124a8a9d`; release and live qualification are separate.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/ec6edb8edb31ea17292ddcd9d69a1e8a124a8a9d",
+          "crates/adam-channel-slack/src/history_tests.rs::thread_refresh_reads_the_actual_newest_replies_across_native_api_pages",
+          "crates/adam-channel-slack/src/history_tests.rs::backward_timestamp_pages_have_no_gaps_duplicates_or_false_terminal_cursor",
+          "crates/adam-channel-slack/src/history_tests.rs::empty_pages_with_continuation_are_followed_but_later_failures_discard_partial_history",
+          "crates/adam-channel-slack/src/history_tests.rs::bound_thread_history_keeps_its_owner_and_recent_cache_while_reading_older_pages"
+        ],
+        "adam_commit": "018a985baae342ed756ffa70b9f5cd47a78f499d",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1022",
+      "source_merge_commit": "70cd1a04e47f4050cd1fb95c26f78d8db9297720",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/70cd1a04e47f4050cd1fb95c26f78d8db9297720"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1028",
+      "source_merge_commit": "f8527b278a829abea9023083ffa1908959b08d42",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/f8527b278a829abea9023083ffa1908959b08d42"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1030",
+      "source_merge_commit": "403b6ea1fe58f45cc0b3cfab37b7f33573897493",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/403b6ea1fe58f45cc0b3cfab37b7f33573897493"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1031",
+      "source_merge_commit": "eef0bd4b49d0f01ddd8461c6b13670d518f14b47",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/eef0bd4b49d0f01ddd8461c6b13670d518f14b47"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1032",
+      "source_merge_commit": "10764f96e1881ec5a5a3534803b916b0f85b7943",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/10764f96e1881ec5a5a3534803b916b0f85b7943"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1035",
+      "source_merge_commit": "19c7aa240aa8364604939a7c37682c6f1f62b80f",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full ten-file source diff reviewed (`19c7aa240aa8364604939a7c37682c6f1f62b80f`). Native on_any_new_message handles empty/attachment-only text without taking DM, mention or subscribed tiers. Pattern callbacks now invoke and await in registration order even under Concurrent configuration; an earlier failure fences later callback construction. Native typed registration rejects invalid argument shapes at compile time and immutable Regex has no global/sticky lastIndex. Source-derived order/failure regressions first failed, then all 40 core tests pass. Publication is separate.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/19c7aa240aa8364604939a7c37682c6f1f62b80f",
+          "crates/adam-chat-adapter/src/chat.rs",
+          "crates/adam-chat-adapter/src/upstream_tests.rs::pattern_callbacks_await_in_order_even_with_concurrent_handler_configuration",
+          "crates/adam-chat-adapter/src/upstream_tests.rs::failed_pattern_handlers_fence_later_callback_construction_and_effects",
+          "crates/adam-chat-adapter/src/upstream_tests.rs::catch_all_skips_unhandled_mentions_and_dms_without_falling_through"
+        ],
+        "adam_commit": "335786254047e021b38fc793d7d859f34440381a",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1037",
+      "source_merge_commit": "9dcc3c716ab60e105534a77c38f4018929af68ba",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `9dcc3c716ab60e105534a77c38f4018929af68ba`: Geistdocs 2.9.3→2.9.5 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/9dcc3c716ab60e105534a77c38f4018929af68ba",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1038",
+      "source_merge_commit": "0fff9d1d264f26358b61ef9df400793584769618",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/0fff9d1d264f26358b61ef9df400793584769618"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1039",
+      "source_merge_commit": "a32470ec3f23abca2737880ba87739aa73669225",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/a32470ec3f23abca2737880ba87739aa73669225"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1040",
+      "source_merge_commit": "c70379be852c36ba68175a1d2dc0d37e2f58e01f",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native card text guards implemented with UTF-16 limits, intact mrkdwn tokens and fences; stream message-ID aggregation and rotation task cleanup remain open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/c70379be852c36ba68175a1d2dc0d37e2f58e01f"
+        ],
+        "adam_commit": "3d5e26761cbf23c309e45e1b9f2cd3b975d6fa3d",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1041",
+      "source_merge_commit": "9ff253793ec1599dea37d4ad5f61644a71082c4b",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/9ff253793ec1599dea37d4ad5f61644a71082c4b"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1042",
+      "source_merge_commit": "d398b5c29a2f683e8770ae45e71ef5fe06edb005",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/d398b5c29a2f683e8770ae45e71ef5fe06edb005"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1043",
+      "source_merge_commit": "0990f08754d1ebc27efc1fc8ccb2dc3ed729619c",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full six-file source diff reviewed (`0990f08754d1ebc27efc1fc8ccb2dc3ed729619c`). Signed/custom-verified issue and review comments enforce optional installation scope before dispatch; absent/null IDs preserve legacy admission, malformed IDs never become stored installation identity, and integral numeric encodings match. Explicit host environment normalization preserves native credential selection; ACK-only events and signed form payloads retain compatibility. Source-derived regressions pass within 93 GitHub tests; publication is separate.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/0990f08754d1ebc27efc1fc8ccb2dc3ed729619c",
+          "crates/adam-channel-github/src/installation_scope.rs",
+          "crates/adam-channel-github/src/installation_scope_tests.rs::fixed_scope_preserves_absent_ids_and_accepts_only_the_matching_numeric_id",
+          "crates/adam-channel-github/src/installation_scope_tests.rs::unscoped_webhooks_never_persist_invalid_installation_identity",
+          "crates/adam-channel-github/src/installation_scope_tests.rs::scope_is_checked_after_verification_and_on_the_verified_replacement_body",
+          "crates/adam-channel-github/src/installation_scope_tests.rs::installation_scope_preserves_existing_signed_form_encoded_webhooks"
+        ],
+        "adam_commit": "1d802ead24dc1db531cc52a0c66f2a89a66fad4d",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1045",
+      "source_merge_commit": "59c38fd637333e0cbc66334bbf7a16cb92c80214",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/59c38fd637333e0cbc66334bbf7a16cb92c80214"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1046",
+      "source_merge_commit": "2e7e0ef550bdcdca3c0ef832fac70935d5dd1156",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/2e7e0ef550bdcdca3c0ef832fac70935d5dd1156"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1047",
+      "source_merge_commit": "becef390a1b0fd5db56f8f025fba4280c36ba6fe",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/becef390a1b0fd5db56f8f025fba4280c36ba6fe"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1050",
+      "source_merge_commit": "08081fa7ede035089e7520a2129527c6fc925f9e",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Source metadata collected; full behavioral reconciliation remains open.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/08081fa7ede035089e7520a2129527c6fc925f9e"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1051",
+      "source_merge_commit": "c59b305a219733a2405142f3e21fde592a9242d8",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `c59b305a219733a2405142f3e21fde592a9242d8`: Geistdocs 2.9.5→2.9.6 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/c59b305a219733a2405142f3e21fde592a9242d8",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1052",
+      "source_merge_commit": "9a83b22f97fabd5fa9fd5fc4929acdff58f71c95",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full runtime, unit, integration and installation-context source reviewed (`9a83b22f97fabd5fa9fd5fc4929acdff58f71c95`). Signed overlapping native handlers retain their own installation bearer after an await, including Slack Connect actor/installation disagreement. Independent concurrent-handler dedup/queues/abort semantics have no existing native equivalent and remain pending; shared durable session addresses alone do not prove a credential or cancellation defect.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/9a83b22f97fabd5fa9fd5fc4929acdff58f71c95"
+        ],
+        "adam_commit": "499744189ff80589bdf6718375655e5f0e8a1076",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1053",
+      "source_merge_commit": "b690d8b0a66ebb73cbe6a03d8a9cc8a916810f1b",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `b690d8b0a66ebb73cbe6a03d8a9cc8a916810f1b`: Geistdocs 2.9.6→2.9.7 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/b690d8b0a66ebb73cbe6a03d8a9cc8a916810f1b",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1054",
+      "source_merge_commit": "a11a17faa77f484d42b7677dcdecfca78f5b829f",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `a11a17faa77f484d42b7677dcdecfca78f5b829f`: Geistdocs 2.9.7→2.9.8 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/a11a17faa77f484d42b7677dcdecfca78f5b829f",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1056",
+      "source_merge_commit": "ea449a642c087c7a03a4d82751e02a26b2cc0207",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `ea449a642c087c7a03a4d82751e02a26b2cc0207`: Geistdocs 2.9.8→2.10.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/ea449a642c087c7a03a4d82751e02a26b2cc0207",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1059",
+      "source_merge_commit": "7881071bf7e61e76598e60bcf99b6f5f2705ae2c",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full four-file source diff reviewed (`7881071bf7e61e76598e60bcf99b6f5f2705ae2c`). Complete changed mention cases and author-attachment precedence run through native classifiers and signed callbacks: literal/code references reach only authored generic handlers, real/unknown Grid mentions invoke, hidden fallback and foreign unfurls cannot invoke. Per-ID layout evidence preserves a separate real mention; fields and literal/linked titles follow rendered precedence. Explicit legacy Eve events without tokens/blocks/attachments retain their historical signal. All 493 Slack tests and all-target Clippy pass; publication is separate.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/7881071bf7e61e76598e60bcf99b6f5f2705ae2c",
+          "crates/adam-channel-slack/src/inbound_mentions.rs",
+          "crates/adam-channel-slack/src/inbound_attachment_mentions.rs",
+          "crates/adam-channel-slack/src/inbound_mentions_upstream_tests.rs::complete_source_mention_matrix_and_attachment_precedence",
+          "crates/adam-channel-slack/src/slack_mention_upstream_route_tests.rs::signed_source_matrix_routes_only_rendered_bot_invocations"
+        ],
+        "adam_commit": "a04fef4d16611e07f18e881615cedff5a9795048",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1060",
+      "source_merge_commit": "36325f30c9a3c2e25b68ab58bd5d879723d376e0",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete two-file diff reviewed (`36325f30c9a3c2e25b68ab58bd5d879723d376e0`). Native Slack code masking uses a bounded regex instead of per-span suffix-wide newline searches; a 50,000-span regression verifies literal/actual mention and cross-line outcomes. Shared bare-mention rewriting across other adapters still needs reconciliation; this subset is not full PR qualification.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/36325f30c9a3c2e25b68ab58bd5d879723d376e0"
+        ],
+        "adam_commit": "3bb24d8d59a11418e55b551bf3269fcac1c48fd7",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1061",
+      "source_merge_commit": "7c351d2f87377dd9e638c3cbdf71d31519775e84",
+      "coverage": "complete",
+      "review": {
+        "status": "duplicate_superseded",
+        "reason": "Source `7c351d2f87377dd9e638c3cbdf71d31519775e84` changes only changeset files, package manifests and generated changelogs. Functional changes retain their own independent rows and unfinished work remains pending. Adam publishes its own versioned Rust artifacts through native release qualification.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/7c351d2f87377dd9e638c3cbdf71d31519775e84",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1062",
+      "source_merge_commit": "48bb9052a37eef462cdd86bf2906dfc1bed2ffc5",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full four-file source diff reviewed (`48bb9052a37eef462cdd86bf2906dfc1bed2ffc5`). Typed native layout primitive now preserves literal text/entities, visible titles, table order, mention resolution boundaries and body link sources; parsed/history/model Markdown consumes it while retaining Eve controls/descriptions. All 506 Slack tests pass. Native raw text still follows Eve enriched fallback, and standalone SDK parse/channel-history/single-message/link metadata surfaces are not fully present; whole-PR parity remains pending.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/48bb9052a37eef462cdd86bf2906dfc1bed2ffc5",
+          "crates/adam-channel-slack/src/chat_adapter_slack/layout.rs",
+          "crates/adam-channel-slack/src/chat_adapter_slack/layout_tests.rs",
+          "crates/adam-channel-slack/src/inbound_layout_consumer_tests.rs::native_message_markdown_preserves_literal_layout_text_and_eve_context_extensions",
+          "crates/adam-channel-slack/src/slack_layout_history_tests.rs::refresh_and_both_history_directions_share_typed_layout_markdown",
+          "crates/adam-channel-slack/src/slack_mention_upstream_route_tests.rs::signed_layout_body_reaches_the_model_with_literal_text_and_stable_user_tokens"
+        ],
+        "adam_commit": "8b48bb8bff2840a765c7be0c3d1fac6ebd46c2df",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1064",
+      "source_merge_commit": "c5b5816d353c51729e069e78ca3b46b52ab0ca68",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `c5b5816d353c51729e069e78ca3b46b52ab0ca68`: Geistdocs 2.10.0→2.11.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/c5b5816d353c51729e069e78ca3b46b52ab0ca68",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1066",
+      "source_merge_commit": "d5e930ceda569f567e865a2ddc44b43c35c65d27",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `d5e930ceda569f567e865a2ddc44b43c35c65d27`: Next 16.3.6→16.3.8 in documentation/example manifests and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/d5e930ceda569f567e865a2ddc44b43c35c65d27",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1067",
+      "source_merge_commit": "81d4e1e17c6355e2a0781d98f9dad437275c3331",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Packaging-only source `81d4e1e17c6355e2a0781d98f9dad437275c3331`: pnpm-only tsup/postcss and vite/esbuild snapshot repair, without package-version or runtime-source changes. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/81d4e1e17c6355e2a0781d98f9dad437275c3331",
+          "Cargo.toml"
+        ],
+        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "release": null
+      }
+    }
+  ]
+}
