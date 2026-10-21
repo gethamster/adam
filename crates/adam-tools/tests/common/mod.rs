@@ -18,6 +18,7 @@ use adam_definitions::tool::ToolContext;
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
 use adam_protocol::{SessionAuth, SessionTurn};
 use bytes::Bytes;
+use futures::StreamExt;
 use parking_lot::Mutex;
 
 /// An in-memory sandbox whose shell only knows the probe commands and canned outputs.
@@ -120,9 +121,29 @@ impl SandboxSession for FakeSandbox {
     }
     fn spawn(
         &self,
-        _options: SandboxSpawnOptions,
+        options: SandboxSpawnOptions,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
-        Box::pin(async { Err("spawn unsupported".into()) })
+        Box::pin(async move {
+            let command = options
+                .shell_command()
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    std::iter::once(options.cmd.clone())
+                        .chain(options.args.iter().map(|arg| {
+                            if (arg.starts_with('-') || arg.chars().all(|c| c.is_ascii_digit()))
+                                && !arg.contains([' ', '\'', '\n'])
+                            {
+                                arg.clone()
+                            } else {
+                                adam_tools::shell_quote::shell_quote(arg)
+                            }
+                        }))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+            let result = self.run(SandboxRunOptions::shell(command)).await?;
+            Ok(Box::new(FakeProcess(result)) as Box<dyn SandboxProcess>)
+        })
     }
     fn read_file(
         &self,
@@ -263,6 +284,28 @@ impl RuntimeSandboxSession for FakeSandbox {
         Box::pin(async { Ok(()) })
     }
     fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct FakeProcess(SandboxCommandResult);
+impl SandboxProcess for FakeProcess {
+    fn stdout(&self) -> BoxStream<'_, Result<Bytes, BoxError>> {
+        futures::stream::once(async move { Ok(Bytes::from(self.0.stdout.clone())) }).boxed()
+    }
+    fn stderr(&self) -> BoxStream<'_, Result<Bytes, BoxError>> {
+        futures::stream::once(async move { Ok(Bytes::from(self.0.stderr.clone())) }).boxed()
+    }
+    fn write_stdin(&self, _: Bytes) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn close_stdin(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn wait(&self) -> BoxFuture<'_, Result<i32, BoxError>> {
+        Box::pin(async { Ok(self.0.exit_code) })
+    }
+    fn kill(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async { Ok(()) })
     }
 }

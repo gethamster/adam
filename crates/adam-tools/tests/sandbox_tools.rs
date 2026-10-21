@@ -143,17 +143,28 @@ async fn glob_and_grep_fall_back_to_posix() {
             .unwrap();
         assert_eq!(value["matchCount"], 1);
         assert_eq!(value["truncated"], false);
+        assert_eq!(value["content"], "/workspace/src/a.ts:1:hello");
         let commands = sandbox.commands.lock().clone();
         assert!(
             commands
                 .iter()
                 .any(|c| c.starts_with("find '/workspace' -type f"))
         );
-        assert!(
-            commands
-                .iter()
-                .any(|c| c.starts_with("grep -r -n --exclude-dir=.git -E"))
-        );
+        let grep = commands.iter().find(|c| c.starts_with("grep ")).unwrap();
+        for flag in [
+            "-r",
+            "-n",
+            "-H",
+            "--exclude-dir=.git",
+            "--binary-files=without-match",
+            "-E",
+        ] {
+            assert!(
+                grep.split_whitespace().any(|arg| arg == flag),
+                "{flag}: {grep}"
+            );
+        }
+        assert!(grep.contains("-e 'hello' '/workspace'"), "{grep}");
     })
     .await;
 }
