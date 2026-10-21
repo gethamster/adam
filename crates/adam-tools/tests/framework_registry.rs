@@ -33,7 +33,9 @@ fn compiles_real_framework_tools() {
         .iter()
         .map(|tool| tool.slug.as_str())
         .collect();
-    assert_eq!(dynamic, vec!["connection_search"]);
+    // Eve #4023 installs the fixed pair through one framework module. The legacy
+    // discovery module remains an explicit compatibility export, not a default slot.
+    assert_eq!(dynamic, vec!["connection_tools"]);
     let mut tools: Vec<serde_json::Value> = resources
         .tools
         .iter()
