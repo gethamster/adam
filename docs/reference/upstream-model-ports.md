@@ -699,3 +699,46 @@ usage. All four Custom scenarios and model all-target Clippy pass. MCP peer sour
 review clears the supplemental matrix and changed-source scope, in addition to the
 earlier coherent Custom review. Source disposition is implemented and complete,
 with `release:null` and the future regression integration prerequisite explicit.
+
+### DeepSeek current and future reasoning protocol
+
+The complete immutable code/tests/changeset diffs for
+[#22493](https://github.com/vercel/ai/commit/7b33cb0987a225b8996cdd562781da73a2fcb478),
+[#22517](https://github.com/vercel/ai/commit/fd1b82b5fa547dab03525458a4657c0572e155d4)
+and [#22519](https://github.com/vercel/ai/commit/e2e6cc67dc7ce38f620825c9b0aa77745726e2c1)
+were reviewed separately. All three replace an allowlist with known legacy
+exceptions. Unknown model IDs inherit the current reasoning protocol; known
+chat/reasoner aliases and pre-V4 versions retain their earlier turn handling.
+The same helper affects thinking-default sampling. Azure uses the message
+conversion but explicitly disables thinking configuration.
+
+Future source-only commit `7e94d17ce7539287c19af67fda2c1b93f5c2efb9` adds
+`DeepSeekModel`, direct `DEEPSEEK_API_KEY` resolution, and an explicit-base Azure
+API-key constructor/resolver retaining `azure.deepseek` and the `azure` options
+namespace. Existing generic Azure/OpenAI identities are unchanged. The shared
+Chat converter preserves concatenated reasoning and backfills required empty
+fields only for the dedicated identities. Legacy history strips reasoning before
+the latest user turn while retaining active tool-continuation reasoning. No
+authored history is mutated. Azure sends `api-key`; direct DeepSeek sends bearer
+auth. Both retain shared credential lookup/retry and deny redirects.
+
+`upstream_deepseek_reasoning.rs` contains seven scenario functions: 34 direct/Azure
+model-ID cases, thinking/sampling overrides and Azure suppression, mapped portable
+effort and invalid options, native constructor/resolver/API/header separation,
+a generic negative control, actual two-POST serialized generated-reasoning recovery,
+and synthetic foreign-origin redirects receiving zero requests. Initial missing
+reasoning, unremoved sampling and missing direct resolution were observed semantic
+REDs before implementation. All seven are GREEN. Nine identity, two opaque-call,
+three Chat audio, three Moonshot schema, two credential redirect and twelve broker
+regressions plus six resolver unit tests and all-target model Clippy pass.
+
+The three receipts remain partial pending peer review and integration. This is a
+bounded foundation, with no strict-token-budget claim. Direct DeepSeek structured
+JSON defaults, richer media/reference-file and message options, complete dedicated
+usage/error metadata, beta prefixes/strict tools and model-auth login integration
+remain unfinished. Azure resource/deployment URL discovery and Entra bearer auth
+are unimplemented; its constructor requires an explicit Chat API root before
+`/chat/completions`. Images from tools (#21177), Azure/legacy cache normalization
+(#21811/#21812/#21815/#21817), and other ledger entries retain their own review/port
+work. No live hypothetical-model, database, assembled-consumer or immutable-release
+qualification follows from the local fixtures.
