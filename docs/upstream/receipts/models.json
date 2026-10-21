@@ -7,7 +7,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence.",
+        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence. Concrete native gap confirmed by full-diff audit: ToolSpec::Function has no explicit strict flag and Responses always emits strict:false, so explicit per-tool strict:true opt-in is not preserved; retain partial.",
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
@@ -38,7 +38,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "`openai_schema.rs` removes unsupported regex lookaround and string property-name constraints, preserves literal/escaped patterns and instance data, and unwraps singleton reference `allOf` schemas. `upstream_openai_schemas.rs` checks Chat/Responses tools and output schemas, nested recursion, reference resolution, untouched gateway behavior, and warnings through Codex. Caller schemas are not mutated. Remaining: Live-provider qualification and broader schema compatibility beyond these changes.",
+        "reason": "`openai_schema.rs` removes unsupported regex lookaround and string property-name constraints, preserves literal/escaped patterns and instance data, and unwraps singleton reference `allOf` schemas. `upstream_openai_schemas.rs` checks Chat/Responses tools and output schemas, nested recursion, reference resolution, untouched gateway behavior, and warnings through Codex. Caller schemas are not mutated. Remaining: Live-provider qualification and broader schema compatibility beyond these changes. Direct OpenAI transformation is complete; configured native Azure generic Chat skips openai_schema, and Azure Responses resolver/options foundation remains missing. Keep full affected-route coverage partial.",
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
@@ -52,7 +52,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Direct Chat Completions omits the Responses-only `reasoningSummary` option and emits an actionable warning when non-null. `upstream_openai_chat_options.rs` verifies outgoing HTTP and warning/null behavior. Remaining: Verified release and live-provider qualification.",
+        "reason": "Direct Chat Completions omits the Responses-only `reasoningSummary` option and emits an actionable warning when non-null. `upstream_openai_chat_options.rs` verifies outgoing HTTP and warning/null behavior. Remaining: Verified release and live-provider qualification. Full-diff audit: source explicitly includes Azure shared-class behavior, but native azure.chat takes the generic identity and skips the provider==openai.chat warning branch. Azure resolver/options foundation remains a genuine portable implementation gap.",
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
@@ -151,17 +151,20 @@
     {
       "id": "vercel/ai#21338",
       "source_merge_commit": "6d1f88113f9d5805aaa46343cfa7df5499e8a9ea",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Complete source/schema/regression diff reviewed. Native dedicated generate_nonstream entry and explicit stream:false generation execute actual JSON Chat endpoint, preserve regular text or nullable audio transcript fallback plus coexisting tool calls/opaque signatures; malformed response shapes fail explicitly. Two source-derived HTTP regression functions RED-to-GREEN and explicit-entry redirect/preflight cancellation fixture pass, along with12 credential-broker regressions and existing identity/opaque tests. Ordinary Adam generate remains stream-collected unless explicitly selected, a documented native architecture adaptation. Live audio/consumer qualification and immutable release remain pending. Independent runtime-lane source review is clear for the coherent tracker/JSON generation batches; integration-owner whole-item and release qualification remain pending.",
+        "status": "adapted",
+        "reason": "Complete pinned source/schema/test diff reviewed. Native JSON Chat explicitly exposes generate_nonstream and stream:false; nonempty text wins, null/empty content falls back to nullable audio transcript, and coexisting function calls/opaque signatures survive. Native ordinary generation remains stream-collected, an approved Rust architecture adaptation; explicit stream always requests SSE. Actual HTTP source scenarios, malformed-shape and transport/cancellation negatives pass, with independent runtime-lane review clear. FUTURE INTEGRATION PREREQUISITES: 935983eb404b5f3332f18b8ebcf5f3a0056fb0d6 and shared-reader/refactor fixes through b192a0b0d8bf45f5d9d59b338bc8913deceb8a9c +8a706508dbae80cb24ab2cbc089b18202ad66632; adam_commit is source-only until the integration owner maps it to the actual merge SHA. Vendor live audio, assembled consumer and immutable release qualification are separate publication progress, not remaining source behavior.",
         "evidence": [
           "crates/adam-model/src/providers/chat_completion.rs",
           "crates/adam-model/tests/upstream_chat_audio.rs",
           "crates/adam-model/tests/model_auth_development_broker.rs",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_chat_audio.rs::actual_audio_transcript_falls_back_for_null_or_empty_content_and_keeps_tools",
+          "crates/adam-model/tests/upstream_chat_audio.rs::malformed_json_completion_choices_and_audio_transcripts_fail_explicitly",
+          "https://github.com/vercel/ai/commit/6d1f88113f9d5805aaa46343cfa7df5499e8a9ea"
         ],
-        "adam_commit": "935983eb404b5f3332f18b8ebcf5f3a0056fb0d6",
+        "adam_commit": "8a706508dbae80cb24ab2cbc089b18202ad66632",
         "release": null
       }
     },
@@ -171,7 +174,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence.",
+        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence. The full pinned v6 diff also changes incomplete custom_tool_call items; the native custom-tool parser/input vocabulary remains missing. The v5 function-only backport #21354 is separately source-complete; this item stays partial.",
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
@@ -182,45 +185,51 @@
     {
       "id": "vercel/ai#21354",
       "source_merge_commit": "0f8e4fed74b5274aaa81b87a7f056ef98baf4075",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Full immutable v5 schema/test/changeset diff reviewed against #21353. Existing native Responses parser accepts truncated incomplete function calls, preserves partial raw arguments with invalid-JSON annotation and finishes with length. The source-derived regression already passed; no new implementation or RED is claimed. Native recovered runtime/database, live equivalent example, assembled consumer and release qualification remain pending.",
+        "status": "already_present",
+        "reason": "Complete pinned v5 schema/test/changeset diff reviewed separately from v6 #21353. This branch changes function_call only. Existing native Responses parsing accepts incomplete function calls, retains exact partial raw arguments and an invalid-JSON annotation, and finishes with length. The native source-derived regression was already GREEN; no new implementation or RED is claimed. Code and regression are integrated in 4744cae8e1a94b7d096ab18d97a45d84fe68db6b. Live vendor/database/consumer journeys and immutable release evidence are separate qualification progress, with no remaining changed source behavior.",
         "evidence": [
           "crates/adam-model/tests/upstream_openai_history.rs::incomplete_function_calls_keep_partial_arguments_and_finish_with_length",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "https://github.com/vercel/ai/commit/0f8e4fed74b5274aaa81b87a7f056ef98baf4075"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
     {
       "id": "vercel/ai#21362",
       "source_merge_commit": "4cf5a99287d33cdf3c3e0d5f55102f460236f7ad",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "`openai_stream_error.rs` accepts null error codes and classifies early errors. `upstream_provider_errors.rs` checks retryable early failures, quota refusal, and irreversible output preventing retries after item completion. Remaining: Whole-provider/release qualification; these tests use synthetic Responses frames.",
+        "status": "implemented",
+        "reason": "Complete pinned null-error schema and regression diff reviewed. Native Responses classifies a nested server_error with code:null before output as status500 retryable; emitted output and exhausted quota fence retries. Rust exposes failure through the native part stream instead of a JavaScript doStream rejection, preserving retry classification and the effect boundary. All changed portable behavior is implemented with source-derived regressions in integrated 4744cae8e1a94b7d096ab18d97a45d84fe68db6b. Vendor live/assembled consumer and immutable publication evidence remain separate qualification progress.",
         "evidence": [
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_stream_error.rs",
+          "crates/adam-model/tests/upstream_provider_errors.rs::responses_nested_null_error_codes_before_output_are_retryable",
+          "crates/adam-model/tests/upstream_provider_errors.rs::responses_do_not_retry_errors_after_output_or_exhausted_quota",
+          "https://github.com/vercel/ai/commit/4cf5a99287d33cdf3c3e0d5f55102f460236f7ad"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
     {
       "id": "vercel/ai#21377",
       "source_merge_commit": "a3e970be92754423e4386e0319bc2c8a90591015",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Complete immutable v6 source schema/converter/test/changeset diff reviewed against #21338. Native JSON Chat transcript fallback and coexisting tool calls share the reviewed common implementation; actual HTTP null/empty/regular-text and tool/opaque-metadata fixtures pass. Whole-item release/live/assembled-consumer qualification remains pending.",
+        "status": "adapted",
+        "reason": "Complete v6 pinned schema/converter/test/changeset diff compared against #21338; the portable audio-transcript behavior uses the same native JSON implementation with no duplicated port. Actual HTTP null/empty/regular text plus coexisting tools preserve all changed source behavior. Explicit JSON entry versus ordinary SSE-collected generation is an approved Rust architecture adaptation. Independent runtime-lane review is clear. FUTURE INTEGRATION PREREQUISITES: common JSON code 935983eb404b5f3332f18b8ebcf5f3a0056fb0d6 and shared reader/refactor through b192a0b0d8bf45f5d9d59b338bc8913deceb8a9c +8a706508dbae80cb24ab2cbc089b18202ad66632; source-only adam_commit must be mapped to the actual integration merge before publication. Live audio, consumer and immutable release qualification remain separate publication progress.",
         "evidence": [
           "crates/adam-model/src/providers/chat_completion.rs",
           "crates/adam-model/tests/upstream_chat_audio.rs",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "https://github.com/vercel/ai/commit/a3e970be92754423e4386e0319bc2c8a90591015"
         ],
-        "adam_commit": "935983eb404b5f3332f18b8ebcf5f3a0056fb0d6",
+        "adam_commit": "8a706508dbae80cb24ab2cbc089b18202ad66632",
         "release": null
       }
     },
@@ -384,7 +393,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "`openai_schema.rs` removes unsupported regex lookaround and string property-name constraints, preserves literal/escaped patterns and instance data, and unwraps singleton reference `allOf` schemas. `upstream_openai_schemas.rs` checks Chat/Responses tools and output schemas, nested recursion, reference resolution, untouched gateway behavior, and warnings through Codex. Caller schemas are not mutated. Remaining: Live-provider qualification and broader schema compatibility beyond these changes.",
+        "reason": "`openai_schema.rs` removes unsupported regex lookaround and string property-name constraints, preserves literal/escaped patterns and instance data, and unwraps singleton reference `allOf` schemas. `upstream_openai_schemas.rs` checks Chat/Responses tools and output schemas, nested recursion, reference resolution, untouched gateway behavior, and warnings through Codex. Caller schemas are not mutated. Remaining: Live-provider qualification and broader schema compatibility beyond these changes. Direct OpenAI transformation is complete; configured native Azure generic Chat skips openai_schema, and Azure Responses resolver/options foundation remains missing. Keep full affected-route coverage partial.",
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
@@ -432,7 +441,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Full immutable v6 example/helper/test/adapter/changeset diff reviewed against #21678. Existing native provider-copy normalization rewrites nested singleton references and expands local root references while preserving authored schemas/defaults and real intersections. Seven schema regressions pass; no new implementation is claimed. Live equivalent structured-output example, recovered runtime, assembled consumer and release qualification remain pending.",
+        "reason": "Full immutable v6 example/helper/test/adapter/changeset diff reviewed against #21678. Existing native provider-copy normalization rewrites nested singleton references and expands local root references while preserving authored schemas/defaults and real intersections. Seven schema regressions pass; no new implementation is claimed. Live equivalent structured-output example, recovered runtime, assembled consumer and release qualification remain pending. Direct OpenAI transformation is complete; configured native Azure generic Chat skips openai_schema, and Azure Responses resolver/options foundation remains missing. Keep full affected-route coverage partial.",
         "evidence": [
           "crates/adam-model/src/providers/openai_schema.rs",
           "crates/adam-model/tests/upstream_openai_schemas.rs",
@@ -479,18 +488,22 @@
     {
       "id": "vercel/ai#22007",
       "source_merge_commit": "686cca923dcb037eb2d7ef6a6ba03e3172bdd3d0",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Replayed fallback blocks automatically select server-side-fallback-2026-06-01 even without a newly configured fallback chain; synthetic second HTTP request verifies exact header and payload and no fallback cache_control. Full provider consumer and immutable-release qualification remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Independent coherent Custom source review is clear; integration-owner whole-item disposition, consumer qualification and immutable release evidence remain pending.",
+        "status": "implemented",
+        "reason": "Complete pinned converter/model regression/changeset diff reviewed. Replaying an allowlisted fallback block enables server-side-fallback-2026-06-01 without a newly authored fallback chain. Exact boundary order, omitted cache controls and beta header survive actual native two-POST model and serialized recovered-harness fixtures. Coherent Custom/model/harness source review is clear. Code and fixtures are integrated in 4744cae8e1a94b7d096ab18d97a45d84fe68db6b; source review is complete. Real vendor fallback, database/consumer and immutable release qualification remain separate publication progress, not missing changes in this narrow beta fix.",
         "evidence": [
           "crates/adam-model/tests/upstream_anthropic_custom.rs",
           "crates/adam-model/tests/upstream_custom_content.rs",
           "crates/adam-model/src/providers/anthropic_custom.rs",
           "docs/reference/upstream-model-ports.md",
-          "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs::native_anthropic_signed_fallback_survives_harness_serialization_and_http_replay"
+          "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs::native_anthropic_signed_fallback_survives_harness_serialization_and_http_replay",
+          "crates/adam-model/tests/upstream_anthropic_custom.rs::signed_fallback_and_initial_usage_survive_collection_serialization_and_next_http_request",
+          "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs",
+          "crates/adam-model/src/providers/anthropic_compaction.rs",
+          "https://github.com/vercel/ai/commit/686cca923dcb037eb2d7ef6a6ba03e3172bdd3d0"
         ],
-        "adam_commit": "788f8cc9d941779d6a18c6e0c888c3050a7738b2",
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
@@ -511,15 +524,18 @@
     {
       "id": "vercel/ai#22149",
       "source_merge_commit": "5094ebda22dfc4f82b2eb5e53ab4cd869e71c0ae",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Native resolution separates named empty openings with unseen IDs after structured completion, retains incomplete alias changes, and routes unlabeled arguments only to the sole viable incomplete call. Source-derived matrices pass for repeated/omitted continuation labels. Assembled consumer/release qualification remains pending. Independent runtime-lane source review is clear for the coherent tracker/JSON generation batches; integration-owner whole-item and release qualification remain pending.",
+        "status": "implemented",
+        "reason": "Complete pinned tracker/helper regression/changeset diff reviewed. Native correlation recognizes named empty openings with unseen IDs after structured completion, keeps incomplete aliases on their original call, and routes unlabeled fragments only to the sole viable incomplete call. All changed source matrices are ported; independent runtime-lane source review is clear. FUTURE INTEGRATION PREREQUISITE: 5c0fa4e31e18e9f13b90226b4791f88a0151caec common tracker and its source-derived regressions; source-only adam_commit must be mapped to the actual merge before publication. Other provider foundation gaps outside this narrow helper change remain tracked separately. Live/consumer and immutable release qualification remain separate publication progress.",
         "evidence": [
           "crates/adam-model/src/providers/chat_tool_tracker.rs",
           "crates/adam-model/tests/upstream_chat_tool_identity.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_chat_tool_identity.rs::completed_and_incomplete_same_name_calls_with_empty_openings_and_aliases_stay_distinct",
+          "crates/adam-model/tests/upstream_chat_tool_identity.rs::unlabeled_deltas_only_reach_the_sole_incomplete_call_and_ambiguity_is_ignored",
+          "https://github.com/vercel/ai/commit/5094ebda22dfc4f82b2eb5e53ab4cd869e71c0ae"
         ],
         "adam_commit": "5c0fa4e31e18e9f13b90226b4791f88a0151caec",
         "release": null
@@ -558,14 +574,16 @@
     {
       "id": "vercel/ai#22214",
       "source_merge_commit": "bccc1b7b77ff9d97b05746f8ce532245dd8a21e6",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence.",
+        "status": "adapted",
+        "reason": "Complete pinned converter/model/test/example/changeset diff reviewed, including branch-specific differences. Native Rust always replays assistant text and client calls inline with their content and operation call_id, omitting stored item IDs and item_reference. This approved native architecture adaptation avoids duplicate multipart references and orphan message/function IDs after reasoning pruning across storage modes; it intentionally does not add the upstream payload-reference optimization. All affected portable correctness scenarios are implemented in integrated 4744cae8e1a94b7d096ab18d97a45d84fe68db6b. Live equivalent examples, database/assembled consumer and immutable release qualification are separate publication progress, not remaining changed source behavior.",
         "evidence": [
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_openai_history.rs::multipart_stored_text_is_replayed_inline_without_duplicate_or_orphan_references",
+          "https://github.com/vercel/ai/commit/bccc1b7b77ff9d97b05746f8ce532245dd8a21e6"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
@@ -669,16 +687,18 @@
     {
       "id": "vercel/ai#22440",
       "source_merge_commit": "1ccc7fb8c38ccd76fc7c0a24a3a2e98d6db8a352",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Existing native None choice retains both client and server definitions for history replay; regression compares two model families and exact request tool_choice. Whole-provider consumer and release qualification remain unfinished.",
+        "status": "already_present",
+        "reason": "Complete pinned Anthropic tool-choice type/preparation/test/changeset diff reviewed. Native none emits {type:none} while retaining prepared client and server definitions, including the model families that reject forced use. The source-derived two-family exact-body regression was GREEN on existing behavior; no new implementation is claimed. Code/test are integrated in 4744cae8e1a94b7d096ab18d97a45d84fe68db6b and independent history source review is clear. Whole-provider tenant and immutable publication qualification remain separate progress, with no missing behavior from this narrow fix.",
         "evidence": [
           "crates/adam-model/tests/upstream_anthropic_history.rs",
           "crates/adam-model/src/providers/anthropic_history.rs",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_anthropic_history.rs::none_keeps_client_and_server_tool_definitions_for_replayed_history",
+          "https://github.com/vercel/ai/commit/1ccc7fb8c38ccd76fc7c0a24a3a2e98d6db8a352"
         ],
-        "adam_commit": "bcc8c61b390d82a19622e41ccbd82c86413cd780",
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
@@ -719,46 +739,103 @@
       }
     },
     {
-      "id": "vercel/ai#23123",
-      "source_merge_commit": "216e2c90b1fa4955c11cbb18709052a2d50a0451",
+      "id": "vercel/ai#22497",
+      "source_merge_commit": "c3b03a229919649bdbca4940dcb02f876046cf26",
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "`upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. Remaining: Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence.",
+        "reason": "Complete immutable main/v6/v5 code/schema/test/docs/changeset diffs reviewed separately. Native moonshotai.chat retains requested JSON schema for arbitrary future model IDs, uses strict:true by default or an explicit validated bool, strips output-only $schema from a wire copy, and normalizes the frozen MFJS tuple/anyOf dependencies without changing authored schemas/data. Three source-derived scenario functions were RED before implementation and now pass, including nine actual HTTP future-ID/strict combinations, schema-free JSON, invalid options/roots and generic negative controls. Nine identity, two opaque-signature and three audio regressions plus all-target model Clippy pass. FUTURE INTEGRATION PREREQUISITE: c248900730504050198dc877b44ea1df5c2989cd and source peer review are pending; broader Moonshot provider/reasoning/options/media foundation remains separately unfinished. No live hypothetical-model or release qualification is claimed.",
         "evidence": [
+          "https://github.com/vercel/ai/commit/c3b03a229919649bdbca4940dcb02f876046cf26",
+          "crates/adam-model/src/providers/moonshot_schema.rs",
+          "crates/adam-model/tests/upstream_moonshot_json.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "c248900730504050198dc877b44ea1df5c2989cd",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22523",
+      "source_merge_commit": "a8b07a4a37a6d7db1ec21adea8080adb7b759b83",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable main/v6/v5 code/schema/test/docs/changeset diffs reviewed separately. Native moonshotai.chat retains requested JSON schema for arbitrary future model IDs, uses strict:true by default or an explicit validated bool, strips output-only $schema from a wire copy, and normalizes the frozen MFJS tuple/anyOf dependencies without changing authored schemas/data. Three source-derived scenario functions were RED before implementation and now pass, including nine actual HTTP future-ID/strict combinations, schema-free JSON, invalid options/roots and generic negative controls. Nine identity, two opaque-signature and three audio regressions plus all-target model Clippy pass. FUTURE INTEGRATION PREREQUISITE: c248900730504050198dc877b44ea1df5c2989cd and source peer review are pending; broader Moonshot provider/reasoning/options/media foundation remains separately unfinished. No live hypothetical-model or release qualification is claimed.",
+        "evidence": [
+          "https://github.com/vercel/ai/commit/a8b07a4a37a6d7db1ec21adea8080adb7b759b83",
+          "crates/adam-model/src/providers/moonshot_schema.rs",
+          "crates/adam-model/tests/upstream_moonshot_json.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c248900730504050198dc877b44ea1df5c2989cd",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22525",
+      "source_merge_commit": "655c6397cce0b22dfb070155fdfebad5d0784f07",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable main/v6/v5 code/schema/test/docs/changeset diffs reviewed separately. Native moonshotai.chat retains requested JSON schema for arbitrary future model IDs, uses strict:true by default or an explicit validated bool, strips output-only $schema from a wire copy, and normalizes the frozen MFJS tuple/anyOf dependencies without changing authored schemas/data. Three source-derived scenario functions were RED before implementation and now pass, including nine actual HTTP future-ID/strict combinations, schema-free JSON, invalid options/roots and generic negative controls. Nine identity, two opaque-signature and three audio regressions plus all-target model Clippy pass. FUTURE INTEGRATION PREREQUISITE: c248900730504050198dc877b44ea1df5c2989cd and source peer review are pending; broader Moonshot provider/reasoning/options/media foundation remains separately unfinished. No live hypothetical-model or release qualification is claimed.",
+        "evidence": [
+          "https://github.com/vercel/ai/commit/655c6397cce0b22dfb070155fdfebad5d0784f07",
+          "crates/adam-model/src/providers/moonshot_schema.rs",
+          "crates/adam-model/tests/upstream_moonshot_json.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "c248900730504050198dc877b44ea1df5c2989cd",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23123",
+      "source_merge_commit": "216e2c90b1fa4955c11cbb18709052a2d50a0451",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Complete pinned converter/model/test/example/changeset diff reviewed, including branch-specific differences. Native Rust always replays assistant text and client calls inline with their content and operation call_id, omitting stored item IDs and item_reference. This approved native architecture adaptation avoids duplicate multipart references and orphan message/function IDs after reasoning pruning across storage modes; it intentionally does not add the upstream payload-reference optimization. All affected portable correctness scenarios are implemented in integrated 4744cae8e1a94b7d096ab18d97a45d84fe68db6b. Live equivalent examples, database/assembled consumer and immutable release qualification are separate publication progress, not remaining changed source behavior.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_openai_history.rs::multipart_stored_text_is_replayed_inline_without_duplicate_or_orphan_references",
+          "https://github.com/vercel/ai/commit/216e2c90b1fa4955c11cbb18709052a2d50a0451"
+        ],
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
     {
       "id": "vercel/ai#23127",
       "source_merge_commit": "347b939171ad656150416dcecbf488d6f3f51c30",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Full immutable v6 converter/adapter/test/example/changeset diff reviewed against #23123. Native always-inline assistant text avoids orphan IDs after reasoning removal in either store mode; source branch stored-ID optimization is not claimed. Added six-case native test matrix covers text and function calls on GPT-5.1/5.5/6-Sol with store true/false and passed existing code without implementation changes. Four history and seven schema tests plus all-target Clippy pass. Live equivalent example, recovered runtime/database, assembled consumers and release qualification remain pending.",
+        "status": "adapted",
+        "reason": "Complete pinned converter/model/test/example/changeset diff reviewed, including branch-specific differences. Native Rust always replays assistant text and client calls inline with their content and operation call_id, omitting stored item IDs and item_reference. This approved native architecture adaptation avoids duplicate multipart references and orphan message/function IDs after reasoning pruning across storage modes; it intentionally does not add the upstream payload-reference optimization. All affected portable correctness scenarios are implemented in integrated 4744cae8e1a94b7d096ab18d97a45d84fe68db6b. FUTURE INTEGRATION PREREQUISITE: source-only regression commit 61a6255994bc2996dcdc14c354a32c8ca41d8809 adds the six-case GPT5.1/5.5/6Sol x store true/false text-and-client-call matrix (already GREEN on preexisting code). Live equivalent examples, database/assembled consumer and immutable release qualification are separate publication progress, not remaining changed source behavior.",
         "evidence": [
           "crates/adam-model/tests/upstream_openai_history.rs::pruned_reasoning_keeps_text_and_client_calls_inline_without_orphan_item_ids",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_openai_history.rs::multipart_stored_text_is_replayed_inline_without_duplicate_or_orphan_references",
+          "https://github.com/vercel/ai/commit/347b939171ad656150416dcecbf488d6f3f51c30"
         ],
-        "adam_commit": "61a6255994bc2996dcdc14c354a32c8ca41d8809",
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
     {
       "id": "vercel/ai#23129",
       "source_merge_commit": "c883c476963d56218ee177ffe52c31bd1c2311d4",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Full immutable v5 converter/adapter/test/example/changeset diff reviewed separately, including its extra client-function-call ID behavior absent from main/v6. Existing native always-inline text/client calls contain their content and operation call ID, with neither stored item ID nor item_reference after reasoning removal. Six-case native model/store matrix was GREEN before any production changes; no RED or new implementation is claimed. Four history and seven schema tests plus all-target Clippy pass. Stored-ID payload optimization, live equivalent example, recovered runtime/database, assembled consumer and release qualification remain pending.",
+        "status": "adapted",
+        "reason": "Complete pinned converter/model/test/example/changeset diff reviewed, including branch-specific differences. Native Rust always replays assistant text and client calls inline with their content and operation call_id, omitting stored item IDs and item_reference. This approved native architecture adaptation avoids duplicate multipart references and orphan message/function IDs after reasoning pruning across storage modes; it intentionally does not add the upstream payload-reference optimization. All affected portable correctness scenarios are implemented in integrated 4744cae8e1a94b7d096ab18d97a45d84fe68db6b. FUTURE INTEGRATION PREREQUISITE: source-only regression commit 61a6255994bc2996dcdc14c354a32c8ca41d8809 adds the six-case GPT5.1/5.5/6Sol x store true/false text-and-client-call matrix (already GREEN on preexisting code). Live equivalent examples, database/assembled consumer and immutable release qualification are separate publication progress, not remaining changed source behavior.",
         "evidence": [
           "crates/adam-model/tests/upstream_openai_history.rs::pruned_reasoning_keeps_text_and_client_calls_inline_without_orphan_item_ids",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_openai_history.rs::multipart_stored_text_is_replayed_inline_without_duplicate_or_orphan_references",
+          "https://github.com/vercel/ai/commit/c883c476963d56218ee177ffe52c31bd1c2311d4"
         ],
-        "adam_commit": "61a6255994bc2996dcdc14c354a32c8ca41d8809",
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
@@ -800,7 +877,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Manual Anthropic thinking falls back to automatic choice; a named forced tool restricts the advertised tool set. Tests exercise typed and raw budgets, JSON-tool responses, parallel-use flags, and emitted warnings. Remaining: Broader provider and live-model qualification.",
+        "reason": "Manual Anthropic thinking falls back to automatic choice; a named forced tool restricts the advertised tool set. Tests exercise typed and raw budgets, JSON-tool responses, parallel-use flags, and emitted warnings. Remaining: Broader provider and live-model qualification. Full-diff audit found a concrete remaining source scenario: general Anthropic generate should unwrap the internal JSON response tool to generated Text/Stop. Native model parsing returns a json ToolCall (only the evaluator unwraps it); request-body tests alone do not close this gap.",
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
@@ -811,18 +888,22 @@
     {
       "id": "vercel/ai#23335",
       "source_merge_commit": "e254e96c12faffcaa9348e59fb5b8d208ad74960",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Full source fix reviewed. Native typed authored reference files normalize and survive serialization; Anthropic image/document references select their own opaque file ID and Files API beta without warning, static errors reject wrong-provider/malformed IDs, and old inline encoding remains unchanged. Model/normalizer/serde/compaction focused regressions pass and independent File source review is clear. Integration-owner whole-item disposition, assembled consumer qualification and immutable release evidence remain pending; no uploaded-file lifecycle or live provider journey is inferred.",
+        "status": "implemented",
+        "reason": "Complete pinned referenced-file converter/test/changeset diff reviewed. Native authored reference files resolve the Anthropic ID, project image versus document (including source text/plain), request the Files API beta, and emit no unsupported-content warning. Additive typed protocol/definition normalization preserves old inline wire/API, rejects malformed or wrong-provider IDs without echoing them, and survives serialization/compaction. Independent coherent File source review is clear. Code and regressions are integrated in 4744cae8e1a94b7d096ab18d97a45d84fe68db6b. Upload lifecycle is outside this conversion-only source diff; actual vendor upload/consumer/database and immutable release qualification remain separate progress.",
         "evidence": [
           "crates/adam-definitions/src/tool.rs::reference_file_builder_retains_file_wire_and_inline_source_compatibility",
           "crates/adam-model/tests/upstream_anthropic_files.rs",
           "crates/adam-harness/src/tool_model_output.rs::provider_references_survive_normalization_and_durable_serialization",
           "crates/adam-harness/src/compaction_prompt.rs::reference_file_compaction_keeps_attachment_identity_without_provider_ids",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_anthropic_files.rs::referenced_documents_and_images_are_sent_with_files_beta",
+          "crates/adam-model/tests/upstream_anthropic_files.rs::missing_provider_reference_is_rejected_without_echoing_private_values",
+          "crates/adam-model/src/providers/anthropic_files.rs",
+          "https://github.com/vercel/ai/commit/e254e96c12faffcaa9348e59fb5b8d208ad74960"
         ],
-        "adam_commit": "f928e376941ff0f7d57859d0419d7ace8f712358",
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
