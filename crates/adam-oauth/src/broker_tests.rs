@@ -532,3 +532,6 @@ mod token_tests;
 
 #[path = "broker_security_tests.rs"]
 mod security_tests;
+
+#[path = "broker_discovery_path_tests.rs"]
+mod discovery_path_tests;

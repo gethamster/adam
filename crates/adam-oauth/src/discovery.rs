@@ -76,19 +76,47 @@ pub fn protected_resource_metadata_url(resource: &str) -> Result<String, OAuthEr
 pub fn authorization_server_metadata_urls(issuer: &str) -> Result<Vec<String>, OAuthError> {
     let url = url::Url::parse(issuer)
         .map_err(|error| OAuthError::Discovery(format!("invalid issuer URL: {error}")))?;
-    let origin = origin_of(&url);
-    let path = url.path().trim_end_matches('/');
-    if path.is_empty() {
-        return Ok(vec![
-            format!("{origin}/.well-known/oauth-authorization-server"),
-            format!("{origin}/.well-known/openid-configuration"),
-        ]);
+    if !matches!(url.scheme(), "https" | "http") || !url.has_host() {
+        return Err(OAuthError::Discovery(
+            "issuer must have an HTTP authorization-server origin".into(),
+        ));
     }
-    Ok(vec![
-        format!("{origin}/.well-known/oauth-authorization-server{path}"),
-        format!("{origin}/.well-known/openid-configuration{path}"),
-        format!("{origin}{path}/.well-known/openid-configuration"),
-    ])
+    let origin = url.origin();
+    let root = url::Url::parse(&origin.ascii_serialization())
+        .map_err(|_| OAuthError::Discovery("invalid authorization-server origin".into()))?;
+    // Remove only the trailing separator. Repeated slashes are meaningful path bytes.
+    let path = url.path().strip_suffix('/').unwrap_or(url.path());
+    let paths = if path.is_empty() {
+        vec![
+            "/.well-known/oauth-authorization-server".to_owned(),
+            "/.well-known/openid-configuration".to_owned(),
+        ]
+    } else {
+        vec![
+            format!("/.well-known/oauth-authorization-server{path}"),
+            format!("/.well-known/openid-configuration{path}"),
+            format!("{path}/.well-known/openid-configuration"),
+        ]
+    };
+    let candidates = paths
+        .iter()
+        .map(|path| {
+            let mut candidate = root.clone();
+            // A URL reference beginning with // would replace the authority with the path.
+            candidate.set_path(path);
+            candidate
+        })
+        .collect::<Vec<_>>();
+    // Validate the entire candidate set before the caller can issue its first request.
+    if candidates
+        .iter()
+        .any(|candidate| candidate.origin() != origin)
+    {
+        return Err(OAuthError::Discovery(
+            "OAuth discovery URL changed authorization-server origin".into(),
+        ));
+    }
+    Ok(candidates.into_iter().map(String::from).collect())
 }
 
 /// Reads the `resource_metadata` parameter from a `WWW-Authenticate: Bearer ...` challenge.
@@ -427,6 +455,10 @@ mod tests {
         assert!(error.to_string().contains("HTTP 404"), "{error}");
     }
 }
+
+#[cfg(test)]
+#[path = "discovery_path_tests.rs"]
+mod discovery_path_tests;
 
 #[cfg(test)]
 mod issuer_binding_tests {

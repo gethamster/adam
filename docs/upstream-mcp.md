@@ -345,3 +345,34 @@ and the full parked MCP turn must be integrated and qualified together before
 claiming complete #4023/#4415 behavior. No immutable release, consumer adoption,
 installed-host journey, production OAuth, or Horde execution is established by
 this isolated batch.
+
+## Authorization-server discovery with repeated slashes
+
+AI #22248 (`d8e4b513585309c957e36a5ef407ad772f3f51ab`) and its #22249
+backport (`ff05827d59959839b42076574624b27fc64f9605`) prevent an OIDC suffix
+path beginning with `//` from replacing the approved authorization-server host.
+Adam's prior string concatenation already retained that host, but removed every
+trailing slash and therefore fetched the wrong document for an issuer ending in
+`//` or `///`. It now removes only one separator, assigns candidate paths on a
+parsed origin-root URL, and checks every candidate origin before discovery can
+send its first request. Issuers without an HTTP(S) origin fail before I/O. Query
+and fragment components never enter the candidate paths.
+
+The source-derived path matrix includes authority-looking paths, userinfo-looking
+paths, backslashes, escaped slashes, nondefault ports, and repeated trailing
+slashes. A real loopback test first failed to discover the repeated-slash suffix,
+then passed and verified the three requests remain on the original server with
+no authorization header. A further broker regression completes discovery, PKCE
+authorization and code exchange for both public and confidential clients. It
+checks the pending and encrypted grant issuer/token-endpoint binding, one exact
+token POST, and synthetic credentials only on that token request. Adam retains
+its existing HTTP Basic authentication for confidential clients. Five new
+regressions and all 134 OAuth tests pass with `cargo test -p adam-oauth --quiet`;
+all-target OAuth clippy with denied warnings also passes under the isolated MCP
+target/profile settings.
+
+This adapts the origin-preservation fix and backport to Adam's existing discovery
+order and exact issuer checks. It does not add AI SDK's separate root-issuer
+fallback candidate, redirect handling, DNS pinning, or a production OAuth claim.
+The TypeScript changeset/package publication is represented by native Rust code
+and qualification rather than an npm package change.
