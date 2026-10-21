@@ -162,16 +162,32 @@ impl AnthropicModel {
                 json!({ "type": "enabled", "budget_tokens": budget }),
             );
         }
+        let structured_mode = request
+            .provider_namespace("anthropic")
+            .and_then(|options| options.get("structuredOutputMode"));
+        let structured_mode = match structured_mode {
+            None => "auto",
+            Some(JsonValue::String(mode))
+                if matches!(mode.as_str(), "auto" | "jsonTool" | "outputFormat") =>
+            {
+                mode
+            }
+            Some(_) => {
+                return Err(ModelError::config(
+                    "Anthropic structuredOutputMode must be auto, jsonTool, or outputFormat.",
+                ));
+            }
+        };
         if let Some(ResponseFormat::Json { schema, .. }) = &request.response_format {
-            // Anthropic has no native JSON mode; the caller's schema is advertised as a tool
-            // the model must call, which `evaluate` unwraps.
+            // Native structured output retains ordinary text blocks; the internal JSON
+            // response tool is projected to text by the request-aware stream parser.
             let schema = schema.clone().unwrap_or_else(|| {
                 json!({ "type": "object" })
                     .as_object()
                     .cloned()
                     .unwrap_or_default()
             });
-            if capabilities.rejects_forced {
+            if capabilities.rejects_forced || structured_mode == "outputFormat" {
                 body.entry("output_config").or_insert_with(|| json!({}))["format"] =
                     json!({"type":"json_schema", "schema":schema});
             } else {
@@ -188,7 +204,7 @@ impl AnthropicModel {
         body.insert("stream".into(), json!(true));
         if let Some(options) = request.provider_namespace("anthropic") {
             for (key, value) in options {
-                if key == "cacheControl" {
+                if matches!(key.as_str(), "cacheControl" | "structuredOutputMode") {
                     continue;
                 }
                 let value = if key == "metadata" {
@@ -523,6 +539,16 @@ impl LanguageModel for AnthropicModel {
                 return Err(ModelError::Aborted);
             }
             let (body, warnings) = self.prepare_body(&request)?;
+            let json_response_tool =
+                matches!(request.response_format, Some(ResponseFormat::Json { .. }))
+                    && body
+                        .get("tools")
+                        .and_then(JsonValue::as_array)
+                        .is_some_and(|tools| tools.len() == 1 && tools[0]["name"] == "json")
+                    && body
+                        .get("output_config")
+                        .and_then(|config| config.get("format"))
+                        .is_none_or(JsonValue::is_null);
             let betas = super::anthropic_compaction::beta_header(
                 &body,
                 self.headers.iter().chain(request.headers.iter()),
@@ -551,10 +577,11 @@ impl LanguageModel for AnthropicModel {
                 .await?;
             let events = sse_events(http::body_stream(PROVIDER, response));
             Ok(super::convert::stream_warnings(
-                super::anthropic_stream::parse_with_tools(
+                super::anthropic_stream::parse_with_response_tool(
                     events,
                     request.abort.clone(),
                     request.tools.clone(),
+                    json_response_tool,
                 ),
                 warnings,
             ))
