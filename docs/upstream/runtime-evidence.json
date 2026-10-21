@@ -321,5 +321,51 @@
     ],
     "qualification_target": "/Users/andrew/.codex/worktrees/adam-runtime-qualification/target",
     "disposition": "Maintenance refactor only; no additional upstream PR closed or release qualification claimed."
+  },
+  "worker_cleanup_qualification": {
+    "base_adam_commit": "8f28ada4f60dfe513781224db39dc648b23fa695",
+    "change": "Executor exit still aborts in-flight step tasks under existing at-least-once rules, then joins cancellation so worker shutdown includes callback-future destruction. TestRuntime Drop queues its stopped worker before releasing the process fixture lock; the next fixture joins retired workers before compiling or replacing shared host state.",
+    "red_evidence": [
+      {
+        "test": "joins_dropped_worker_callbacks_before_compiling_the_next_app",
+        "result": "FAILED with queue alone: next compile observed prior callback still active during its blocked destructor; fetch_or preserves any observed overlap",
+        "log": "/tmp/adam-runtime-fixture-handoff-queue-check.log"
+      },
+      {
+        "test": "workflow_tool_run --test-threads=30",
+        "result": "29 passed,1 failed: background_true_retry timed out before first boundary, saw []; reproduces original symptom but does not establish its root cause",
+        "log": "/tmp/adam-runtime-workflow-fixture-green.log"
+      }
+    ],
+    "green_evidence": [
+      {
+        "test": "runtime_handoff",
+        "result": "1 passed after executor abort-and-join drain",
+        "log": "/tmp/adam-runtime-fixture-handoff-drained.log"
+      },
+      {
+        "test": "workflow_tool_run --test-threads=30",
+        "result": "30 passed in24.91s; assertions and30s capture timeout unchanged",
+        "log": "/tmp/adam-runtime-workflow-fixture-drained.log"
+      },
+      {
+        "test": "adam-workflow --test engine",
+        "result": "24 passed, including cooperative shutdown, parked cancellation, multi-worker leases and append-failure replay",
+        "log": "/tmp/adam-runtime-engine-drained.log"
+      },
+      {
+        "test": "adam-test-runtime --lib",
+        "result": "19 passed",
+        "log": "/tmp/adam-runtime-fixture-lib-drained.log"
+      },
+      {
+        "test": "cargo clippy -p adam-workflow -p adam-test-runtime --all-targets -- -D warnings",
+        "result": "passed",
+        "log": "/tmp/adam-runtime-fixture-drain-clippy.log"
+      }
+    ],
+    "diagnostics": "TurnCapture failure retains its30s deadline, then attempts one store snapshot with250ms timeout and100run limit. Reports run/workflow identifiers, registration, status, error code/name only; test excludes private input, output, error message, stack and data. Store failures are static messages.",
+    "source_review": "Independent MCP worker reviewed the executor exit, process-lock queue and actual-destructor regression; no source blocker. Existing lease release, cancellation decision, durable replay and task ownership are unchanged.",
+    "limits": "Original intermittent workflow_tool_run timeout root cause remains unproven. No full-workspace or release qualification claimed; no additional upstream PR disposition closed."
   }
 }

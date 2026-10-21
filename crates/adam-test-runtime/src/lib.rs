@@ -58,7 +58,9 @@ use futures::StreamExt;
 pub mod authored;
 pub mod memory_sandbox;
 pub mod mocks;
+mod run_diagnostics;
 pub mod slow_stream_store;
+mod worker_cleanup;
 
 pub use adam_session::tools::workflow::start::workflow_tool_run_workflow_id;
 pub use memory_sandbox::MemorySandboxBackend;
@@ -235,6 +237,7 @@ impl TestRuntime {
     /// Compiles `app`, installs it, and boots a fresh engine and session runtime for it.
     pub async fn start(app: TestApp) -> Self {
         let lock = PROCESS_LOCK.clone().lock_owned().await;
+        worker_cleanup::join_retired().await;
         let grammar = adam_discover::module_grammar::ModuleGrammar::rust();
         let framework =
             adam_tools::framework_registry(grammar.primary_extension, &framework_channels)
@@ -354,10 +357,15 @@ impl TestRuntime {
             .create_session(input)
             .await
             .expect("create session");
+        let mut capture = TurnCapture::new(events);
+        capture.diagnostics = Some(run_diagnostics::RunDiagnostics {
+            engine: self.engine.clone(),
+            session_id: session_id.clone(),
+        });
         TestSession {
             engine: self.engine.clone(),
             session_id,
-            capture: TurnCapture::new(events),
+            capture,
         }
     }
 
@@ -572,8 +580,8 @@ impl TestRuntime {
 
 impl Drop for TestRuntime {
     fn drop(&mut self) {
-        if let Some(worker) = &self.worker {
-            worker.stop();
+        if let Some(worker) = self.worker.take() {
+            worker_cleanup::retire(worker);
         }
     }
 }
@@ -615,6 +623,7 @@ impl TestSession {
 pub struct TurnCapture {
     events: EventStream,
     disposed: bool,
+    diagnostics: Option<run_diagnostics::RunDiagnostics>,
 }
 
 impl TurnCapture {
@@ -622,6 +631,7 @@ impl TurnCapture {
         Self {
             events,
             disposed: false,
+            diagnostics: None,
         }
     }
 
@@ -680,7 +690,11 @@ impl TurnCapture {
             }
         };
         if tokio::time::timeout(DEFAULT_WAIT, read).await.is_err() {
-            panic!("timed out waiting for {label}; saw {events:#?}");
+            let diagnostics = match &self.diagnostics {
+                Some(diagnostics) => diagnostics.describe().await,
+                None => "run diagnostics unavailable".into(),
+            };
+            panic!("timed out waiting for {label}; saw {events:#?}; lifecycle: {diagnostics}");
         }
         events
     }
