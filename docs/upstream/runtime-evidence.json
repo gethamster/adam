@@ -268,5 +268,31 @@
       ],
       "finding": "A durable startWorkflowToolRun boundary exists, but modern task.started event/coordination publication surface is absent. A durable start step alone does not establish the upstream crash-during-task.started regression is covered."
     }
-  ]
+  ],
+  "candidate_qualification_repair": {
+    "base_adam_commit": "8f28ada4f60dfe513781224db39dc648b23fa695",
+    "regression": "The integrated session_runtime binary replaces a process-wide model resolver in each parallel test and records channel hook observations in a shared vector. Parallel tests can observe a different model or another session hook; the active-model test then never enters its own model.",
+    "red_evidence": [
+      {
+        "command": "session_runtime-b1fa115ead72d9f1 --test-threads=23",
+        "result": "20 passed,3 failed: existing hook states3vs2; keyed counter31vs1; active-model5s watchdog elapsed",
+        "log": "/tmp/adam-runtime-candidate-parallel-red.log"
+      },
+      {
+        "command": "session_runtime-b1fa115ead72d9f1 --test-threads=1",
+        "result": "23 passed in2.66s on the same compiled candidate",
+        "log": "/tmp/adam-runtime-candidate-serial.log"
+      }
+    ],
+    "fix": "Every session_runtime test holds an async process-global fixture guard returned by install_bundle for its entire test lifetime, including engine-owned tasks. Production code, assertions, and watchdog durations are unchanged.",
+    "green_evidence": {
+      "command": "cargo test -p adam-session --test session_runtime -- --test-threads=23",
+      "target": "/Users/andrew/.codex/worktrees/adam-runtime-qualification/target",
+      "result": "23 passed; isolated coherent8f28ad plus fixture-lifetime fix",
+      "log": "/tmp/adam-runtime-candidate-parallel-green.log",
+      "repeat_result": "Same fixed compiled binary repeated with23 test threads:23 passed in2.62s; /tmp/adam-runtime-candidate-parallel-repeat-green.log",
+      "lint": "cargo clippy -p adam-session --test session_runtime -- -D warnings passed; cargo fmt --all -- --check and git diff --check passed"
+    },
+    "source_review": "Independent MCP worker reviewed exact test diff and reported no source blocker; runtime/cache globals isolated for entire test lifetime."
+  }
 }
