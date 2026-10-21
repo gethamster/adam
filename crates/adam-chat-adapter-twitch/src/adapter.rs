@@ -1,16 +1,16 @@
 use adam_channel::http::{ChannelRequest, ChannelResponse};
 use adam_chat_adapter::{
-    AdapterPostableMessage, Author, ChatAdapter, ChatAdapterError, ChatInstance, ChatResult,
-    FetchMessagesOptions, FetchResult, FormattedContent, IsBot, Message, MessageMetadata,
-    RawMessage, ThreadInfo, WebhookOptions,
+    AdapterPostableMessage, ChatAdapter, ChatAdapterError, ChatInstance, ChatResult,
+    FetchMessagesOptions, FetchResult, Message, RawMessage, ThreadInfo, WebhookOptions,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 mod config;
 mod discovery;
+mod messages;
 pub use config::TwitchConfigOverrides;
 
 pub(crate) type TwitchUserTokenProvider =
@@ -98,6 +98,7 @@ fn base(value: &str) -> Result<url::Url, TwitchError> {
 
 fn identifier(value: &str) -> bool {
     !value.is_empty()
+        && value.len() <= 64
         && value.bytes().all(|c| c.is_ascii_digit())
         && value.bytes().any(|c| c != b'0')
 }
@@ -524,79 +525,7 @@ impl ChatAdapter for TwitchAdapter {
         Ok(())
     }
     fn parse_message(&self, raw: &Value) -> ChatResult<Message> {
-        let event = &raw["event"];
-        let whisper = raw["kind"] == "whisper";
-        let (sender, login, name, id, text, thread_id) = if whisper {
-            let sender = event["from_user_id"]
-                .as_str()
-                .ok_or_else(|| error(TwitchError::InvalidResponse))?;
-            (
-                sender,
-                event["from_user_login"].as_str().unwrap_or(sender),
-                event["from_user_name"].as_str().unwrap_or(sender),
-                event["whisper_id"].as_str(),
-                event["whisper"]["text"].as_str(),
-                format!("twitch:whisper:{sender}"),
-            )
-        } else {
-            let sender = event["chatter_user_id"]
-                .as_str()
-                .ok_or_else(|| error(TwitchError::InvalidResponse))?;
-            let broadcaster = event["broadcaster_user_id"]
-                .as_str()
-                .ok_or_else(|| error(TwitchError::InvalidResponse))?;
-            (
-                sender,
-                event["chatter_user_login"].as_str().unwrap_or(sender),
-                event["chatter_user_name"].as_str().unwrap_or(sender),
-                event["message_id"].as_str(),
-                event["message"]["text"].as_str(),
-                format!("twitch:{broadcaster}"),
-            )
-        };
-        thread(&thread_id).map_err(error)?;
-        if !identifier(sender) {
-            return Err(error(TwitchError::InvalidResponse));
-        }
-        let text = text.ok_or_else(|| error(TwitchError::InvalidResponse))?;
-        let mention = !whisper
-            && (event["reply"]["parent_user_id"] == self.config.bot_user_id
-                || event["message"]["fragments"]
-                    .as_array()
-                    .is_some_and(|fragments| {
-                        fragments.iter().any(|fragment| {
-                            fragment["type"] == "mention"
-                                && fragment["mention"]["user_id"] == self.config.bot_user_id
-                        })
-                    }));
-        Ok(Message {
-            id: id
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| error(TwitchError::InvalidResponse))?
-                .into(),
-            thread_id,
-            author: Author {
-                user_id: sender.into(),
-                user_name: login.into(),
-                full_name: name.into(),
-                is_me: sender == self.config.bot_user_id,
-                is_bot: IsBot::Unknown(adam_chat_adapter::IsBotUnknown),
-                ..Default::default()
-            },
-            text: text.into(),
-            formatted: FormattedContent(text.into()),
-            is_mention: Some(mention),
-            raw: raw.clone(),
-            metadata: MessageMetadata {
-                date_sent: raw["receivedAt"]
-                    .as_str()
-                    .and_then(|date| DateTime::parse_from_rfc3339(date).ok())
-                    .map(|date| date.with_timezone(&Utc))
-                    .unwrap_or_else(Utc::now),
-                edited: false,
-            },
-            ..Default::default()
-        })
+        self.parse_provider_message(raw).map_err(error)
     }
     async fn handle_webhook(
         &self,
@@ -628,7 +557,7 @@ impl ChatAdapter for TwitchAdapter {
             }
             Some("revocation") => return Ok(ChannelResponse::new(StatusCode::OK)),
             Some("notification") => {}
-            _ => return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST)),
+            _ => return Ok(ChannelResponse::new(StatusCode::OK)),
         }
         let whisper = match body["subscription"]["type"].as_str() {
             Some("channel.chat.message") => false,
@@ -644,6 +573,18 @@ impl ChatAdapter for TwitchAdapter {
             return Ok(ChannelResponse::new(StatusCode::OK));
         }
         if whisper && body["event"]["to_user_id"] != self.config.bot_user_id {
+            return Ok(ChannelResponse::new(StatusCode::OK));
+        }
+        // A shared-chat copy has its own provider message ID, so delivery-ID deduplication
+        // cannot suppress it. Only the source broadcaster processes the original message.
+        if !whisper
+            && body["event"]["source_broadcaster_user_id"]
+                .as_str()
+                .is_some_and(|source| {
+                    !source.is_empty()
+                        && Some(source) != body["event"]["broadcaster_user_id"].as_str()
+                })
+        {
             return Ok(ChannelResponse::new(StatusCode::OK));
         }
         let raw = json!({"kind":if whisper{"whisper"}else{"chat"},"event":body["event"],"receivedAt":request.header("twitch-eventsub-message-timestamp")});

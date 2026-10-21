@@ -64,6 +64,7 @@ pub(crate) fn parse(message: &Value, space: &Value) -> ChatResult<Message> {
         text,
         attachments,
         is_mention: Some(chat.contains(";-;")),
+        reply_to: None,
         metadata: MessageMetadata {
             date_sent: message["timestamp"]
                 .as_str()
