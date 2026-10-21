@@ -19,10 +19,11 @@
           "crates/adam-model/tests/upstream_openai_reasoning.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
           "https://github.com/vercel/ai/commit/618dc1148169a41644c1a82d8726c51ad9792a29",
-          "docs/upstream/integration/v0.1.17-source-map.json"
+          "docs/upstream/integration/v0.1.17-source-map.json",
+          "docs/upstream/releases/v0.1.17.json"
         ],
         "adam_commit": "967aae53a698cf4ec4326b41ac92384002afded3",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.17"
       }
     },
     {
@@ -43,10 +44,11 @@
           "crates/adam-model/tests/upstream_openai_reasoning.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
           "https://github.com/vercel/ai/commit/391ad4a4143c35d52a60c913f806f32832000950",
-          "docs/upstream/integration/v0.1.17-source-map.json"
+          "docs/upstream/integration/v0.1.17-source-map.json",
+          "docs/upstream/releases/v0.1.17.json"
         ],
         "adam_commit": "967aae53a698cf4ec4326b41ac92384002afded3",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.17"
       }
     },
     {
@@ -67,10 +69,11 @@
           "crates/adam-model/tests/upstream_openai_reasoning.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
           "https://github.com/vercel/ai/commit/0b9d00b9d40edff5ea99140f3308a5b756dbf5e3",
-          "docs/upstream/integration/v0.1.17-source-map.json"
+          "docs/upstream/integration/v0.1.17-source-map.json",
+          "docs/upstream/releases/v0.1.17.json"
         ],
         "adam_commit": "967aae53a698cf4ec4326b41ac92384002afded3",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.17"
       }
     },
     {

@@ -19,10 +19,11 @@
           "crates/adam-oauth/src/vault_generation.rs::tests::stale_encrypted_row_cas_cannot_replace_a_concurrent_winner",
           "crates/adam-oauth/src/broker_refresh_tests.rs::other_provider_errors_and_malformed_invalid_grant_preserve_generation",
           "crates/adam-oauth/src/broker_refresh_restart_tests.rs::legacy_row_retirement_reopens_and_keeps_issuer_fence_for_new_authorization",
-          "docs/upstream/integration/v0.1.17-source-map.json"
+          "docs/upstream/integration/v0.1.17-source-map.json",
+          "docs/upstream/releases/v0.1.17.json"
         ],
         "adam_commit": "a93a7fcc5648e0e39391d5af0f7caa3afd2c85e2",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.17"
       }
     },
     {
@@ -43,10 +44,11 @@
           "crates/adam-oauth/src/vault_generation.rs::tests::stale_encrypted_row_cas_cannot_replace_a_concurrent_winner",
           "crates/adam-oauth/src/broker_callback_preservation_tests.rs::rejected_code_preserves_existing_newer_or_absent_credential_without_retry",
           "crates/adam-oauth/src/broker_callback_preservation_tests.rs::rejected_inflight_code_cannot_erase_tokens_saved_by_another_broker",
-          "docs/upstream/integration/v0.1.17-source-map.json"
+          "docs/upstream/integration/v0.1.17-source-map.json",
+          "docs/upstream/releases/v0.1.17.json"
         ],
         "adam_commit": "a93a7fcc5648e0e39391d5af0f7caa3afd2c85e2",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.17"
       }
     },
     {

@@ -55,11 +55,12 @@ ledger structure and declared evidence consistency; it does not run behavioral
 tests, inspect live artifacts, or independently verify release claims.
 
 Component publication records live in `releases/`. The
-[`v0.1.15` record](releases/v0.1.15.json) and
-[`v0.1.16` record](releases/v0.1.16.json) bind the immutable release, source
-commit, asset IDs, sizes, digests and verified attestations. Its installed
-consumer qualification remains false. A source receipt can reference that
-component release without advancing the overall shipped watermark or claiming
+[`v0.1.15` record](releases/v0.1.15.json),
+[`v0.1.16` record](releases/v0.1.16.json), and
+[`v0.1.17` record](releases/v0.1.17.json) bind each immutable component release,
+source commit, asset IDs, sizes, digests, architectures and verified attestations.
+Their assembled consumer qualification remains false. A source receipt can
+reference that component release without advancing the overall shipped watermark or claiming
 the System application and external MCP-to-Horde journey have qualified.
 
 `integration/` maps reviewed worker commits to the actual integrated commits.
@@ -113,6 +114,11 @@ diagnostic retention, option-like filename handling and regression scenarios.
 This is an earlier-capability implementation; it does not create a fictitious
 frozen-ledger row or advance any collection/review/release watermark.
 Native implementation commit: `644cb52ace9986179b9e49b4c90e7bb85bbf1033`.
+The [v0.1.17 source map](integration/v0.1.17-source-map.json) maps that reviewed
+worker commit to integrated commit `074b4ea3ae4b371a57c9f5c8d5b1b8523d9f28ff`.
+Its native component behavior is published in the
+[v0.1.17 release](releases/v0.1.17.json); this does not add a frozen-ledger row
+or qualify the assembled System consumer.
 
 The native adaptation has two execution paths. Remote/process backends receive
 literal `rg` or GNU/BSD-compatible `grep` argv. The owned streaming capture in

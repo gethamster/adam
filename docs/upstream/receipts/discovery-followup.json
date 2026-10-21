@@ -14,10 +14,11 @@
           "crates/adam-discover/src/extension_specifier.rs::tests::emitted_default_exports_resolve_the_exported_binding_only",
           "crates/adam-discover/src/extensions.rs::tests::package_self_reference_uses_the_authored_package_not_a_shadow_dependency",
           "crates/adam-discover/src/extensions.rs::tests::self_referenced_builtin_mount_keeps_its_compiled_source_root",
-          "crates/adam-discover/src/extensions.rs::tests::malformed_or_nameless_self_manifest_preserves_dependency_resolution"
+          "crates/adam-discover/src/extensions.rs::tests::malformed_or_nameless_self_manifest_preserves_dependency_resolution",
+          "docs/upstream/releases/v0.1.17.json"
         ],
         "adam_commit": "93cda9cc660ffafb409f0200ebe1162b8e24ddd9",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.17"
       }
     },
     {
@@ -32,10 +33,11 @@
           "https://github.com/vercel/eve/commit/9313b3bbdc3780895e7d0db6569cb7c161bb3cdd",
           "crates/adam-discover/src/extension_specifier.rs::tests::emitted_identifier_defaults_follow_the_import_without_executing_it",
           "crates/adam-discover/src/extension_specifier.rs::tests::emitted_default_exports_resolve_the_exported_binding_only",
-          "crates/adam-discover/src/extensions.rs::tests::self_referenced_builtin_mount_keeps_its_compiled_source_root"
+          "crates/adam-discover/src/extensions.rs::tests::self_referenced_builtin_mount_keeps_its_compiled_source_root",
+          "docs/upstream/releases/v0.1.17.json"
         ],
         "adam_commit": "93cda9cc660ffafb409f0200ebe1162b8e24ddd9",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.17"
       }
     }
   ]
