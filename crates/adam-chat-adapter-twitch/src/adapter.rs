@@ -31,6 +31,8 @@ pub enum TwitchError {
     InvalidThread,
     #[error("Twitch message ID is required")]
     InvalidMessage,
+    #[error("Twitch user ID is invalid")]
+    InvalidUser,
     #[error("Twitch API response is invalid")]
     InvalidResponse,
     #[error("Twitch API failed with status {0}")]
@@ -404,6 +406,43 @@ impl ChatAdapter for TwitchAdapter {
             is_dm: whisper,
             ..Default::default()
         })
+    }
+    async fn get_user(&self, id: &str) -> ChatResult<Option<adam_chat_adapter::UserInfo>> {
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(error(TwitchError::InvalidUser));
+        }
+        let response = self
+            .api(Method::GET, "users", &[("id", id)], None, false)
+            .await
+            .map_err(error)?;
+        let users = response["data"]
+            .as_array()
+            .ok_or_else(|| error(TwitchError::InvalidResponse))?;
+        let Some(user) = users.first() else {
+            return Ok(None);
+        };
+        if user["id"].as_str() != Some(id) {
+            return Err(error(TwitchError::InvalidResponse));
+        }
+        let login = user["login"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| error(TwitchError::InvalidResponse))?;
+        Ok(Some(adam_chat_adapter::UserInfo {
+            user_id: id.to_string(),
+            user_name: login.to_string(),
+            full_name: user["display_name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(login)
+                .to_string(),
+            is_bot: false,
+            avatar_url: user["profile_image_url"]
+                .as_str()
+                .filter(|url| !url.is_empty())
+                .map(str::to_string),
+            email: None,
+        }))
     }
     async fn fetch_messages(&self, id: &str, _: FetchMessagesOptions) -> ChatResult<FetchResult> {
         thread(id).map_err(error)?;

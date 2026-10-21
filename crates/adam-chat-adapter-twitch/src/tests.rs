@@ -24,6 +24,71 @@ fn adapter(server: &MockServer) -> TwitchAdapter {
     .unwrap()
 }
 
+#[tokio::test]
+async fn helix_user_lookup_preserves_provider_identity_and_empty_results() {
+    use wiremock::matchers::query_param;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token":"app-test","expires_in":3600})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    for (id, data) in [
+        (
+            "42",
+            json!([{"id":"42","login":"alice","display_name":"Alice","profile_image_url":"https://example.com/alice.png"}]),
+        ),
+        (
+            "43",
+            json!([{"id":"43","login":"bob","display_name":"","profile_image_url":""}]),
+        ),
+        ("0", json!([])),
+        (
+            "44",
+            json!([{"id":"foreign","login":"private","display_name":"Private"}]),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/helix/users"))
+            .and(query_param("id", id))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":data})))
+            .mount(&server)
+            .await;
+    }
+    let adapter = adapter(&server);
+    let alice = adapter.get_user("42").await.unwrap().unwrap();
+    assert_eq!(alice.user_id, "42");
+    assert_eq!(alice.user_name, "alice");
+    assert_eq!(alice.full_name, "Alice");
+    assert_eq!(
+        alice.avatar_url.as_deref(),
+        Some("https://example.com/alice.png")
+    );
+    assert!(!alice.is_bot);
+    assert_eq!(alice.email, None);
+    assert_eq!(
+        serde_json::to_value(&alice).unwrap(),
+        json!({
+            "userId":"42", "userName":"alice", "fullName":"Alice", "isBot":false,
+            "avatarUrl":"https://example.com/alice.png"
+        })
+    );
+    let bob = adapter.get_user("43").await.unwrap().unwrap();
+    assert_eq!(bob.full_name, "bob");
+    assert_eq!(bob.avatar_url, None);
+    assert!(adapter.get_user("0").await.unwrap().is_none());
+    let error = adapter.get_user("44").await.unwrap_err().to_string();
+    assert!(!error.contains("foreign") && !error.contains("private"));
+    for id in ["", "42&login=private", "../users", "42\n"] {
+        assert!(adapter.get_user(id).await.is_err());
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 5);
+}
+
 fn signed(kind: &str, mut body: serde_json::Value) -> ChannelRequest {
     use hmac::{Hmac, Mac};
     let timestamp = chrono::Utc::now().to_rfc3339();

@@ -180,6 +180,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn dense_inline_code_keeps_mentions_literal_without_cross_line_masking() {
+        // Chat #1060's adversarial shape: many short inline spans followed by the
+        // token that forces code masking. No timing assertion is needed; the native
+        // bounded code-token regex has no repeated suffix-wide newline search.
+        let dense = "`a`a".repeat(50_000);
+        let literal = format!("{dense}`<@U_BOT>`");
+        assert!(!slack_event_mentions_bot(
+            &json!({"type":"app_mention","text":literal}),
+            Some("U_BOT")
+        ));
+        assert!(slack_event_mentions_bot(
+            &json!({"type":"app_mention","text":format!("{dense}`code\n<@U_BOT>`")}),
+            Some("U_BOT")
+        ));
+        assert!(slack_event_mentions_bot(
+            &json!({"type":"app_mention","text":format!("{dense}`<@U_BOT>` <@U_BOT>")}),
+            Some("U_BOT")
+        ));
+    }
+
+    #[test]
     fn literal_bot_references_do_not_invoke_even_when_slack_sends_app_mention() {
         for text in ["`<@U_BOT>`", "```\n<@U_BOT>\n```", "<@U_BOT>"] {
             let event = json!({"type":"app_mention","text":text,"blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"@helper","style":{"code":true}}]}]}]});

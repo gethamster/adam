@@ -208,6 +208,11 @@ pub trait ChatAdapter: Send + Sync {
     /// Looks up a thread's channel id and visibility (`fetchThread`).
     async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo>;
 
+    /// Looks up an informational provider user profile (`getUser`). Not an authentication API.
+    async fn get_user(&self, _user_id: &str) -> ChatResult<Option<crate::user::UserInfo>> {
+        Err(ChatAdapterError::NotImplemented { feature: "getUser" })
+    }
+
     /// Posts a new message to a thread (`postMessage`).
     async fn post_message(
         &self,

@@ -25,6 +25,7 @@ pub mod reaction;
 pub mod state;
 pub mod test_adapter;
 pub mod thread;
+pub mod user;
 
 pub use adapter::*;
 pub use chat::*;
@@ -35,6 +36,7 @@ pub use reaction::*;
 pub use state::*;
 pub use test_adapter::*;
 pub use thread::*;
+pub use user::*;
 
 #[cfg(test)]
 mod upstream_tests;
