@@ -527,5 +527,33 @@
     ],
     "compatibility": "Existing records load with unchanged Approve meaning/omission. Older binaries are not qualified to own new Cancel records; existing exact deployment admission remains the ownership boundary.",
     "release": null
+  },
+  "approval_duplicate_delivery_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "7ea3911008c6926bc8e3aca28a5166f8b37bd3ae",
+    "behavior": "Repeated policy-owned answers that deduplicate against a saved candidate, and direct sibling settlements, no longer skip that candidate’s current authorizer. Only newly created candidates force a persist-first coordination pass. Valid direct responses are consumed and final pending settlements are recomputed so the authoritative answer is appended once. Active candidates trigger callback preparation even when a delivery arrives; anonymous duplicate input cannot replace the saved responder and authentication feedback survives processing.",
+    "tests": [
+      "crates/adam-session/tests/approval_duplicate_delivery.rs::consumed_duplicate_authorizes_once_after_cold_recovery",
+      "crates/adam-session/tests/approval_duplicate_delivery.rs::direct_sibling_answer_does_not_skip_the_active_candidate",
+      "crates/adam-session/tests/approval_duplicate_delivery.rs::unauthenticated_duplicate_cannot_replace_the_persisted_responder",
+      "crates/adam-session/tests/approval_duplicate_delivery.rs::consumed_cancel_duplicate_prepares_the_saved_authorizer"
+    ],
+    "checks": "Duplicate and direct sibling regressions each reproduced RED (policy called zero times instead of once). Restoring only the former callback-preparation predicate reproduced a separate Cancel-duplicate RED. Restored source passes all four scenarios plus the existing four-case Cancel matrix, full harness 900 unit tests, and harness all-target/new session-target Clippy with denied warnings.",
+    "logs": [
+      "/tmp/adam-runtime-approval-duplicate-red.log",
+      "/tmp/adam-runtime-approval-duplicate-preparation-red.log",
+      "/tmp/adam-runtime-approval-duplicate-final.log",
+      "/tmp/adam-runtime-approval-duplicate-harness.log",
+      "/tmp/adam-runtime-approval-duplicate-clippy.log"
+    ],
+    "peer_review": "MCP worker independently reviewed the frozen coordinator and four recovery fixtures, including callback preparation, authoritative settlement collection, saved responder and feedback; no source blocker. Reviewer did not build.",
+    "remaining": [
+      "Duplicate-only Park shortcut with unrelated active work",
+      "Full first-answer/settlement-note semantics",
+      "Direct original-requester and anonymous response policy",
+      "Actual full dynamic callback-required cancellation journey"
+    ],
+    "release": null
   }
 }

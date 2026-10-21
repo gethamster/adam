@@ -231,13 +231,15 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "The inherited unauthorized cancellation veto is fixed: response-policy-owned Cancel now persists its responder and explicit decision before current authorization; only Allowed settles Cancelled, with cold recovery and legacy Approve omission qualified. Broader first-answer/repeated-answer behavior, direct requester/anonymous handling, settlement text and actual callback-required cancellation journeys remain unfinished portable work; this does not close the whole PR.",
+        "reason": "Policy-owned Cancel now persists its responder and decision before current authorization. Repeated duplicate and direct sibling deliveries also authorize existing candidates, preserving persist-first creation, saved responder, feedback and exactly-once settlements through cold recovery. The duplicate-only Park shortcut, full first-answer/note behavior, direct original-requester/anonymous handling and full callback-required cancellation journey remain unfinished portable work; this does not close the whole PR.",
         "evidence": [
           "crates/adam-session/tests/approval_response_policy.rs::cancellation_requires_authorization_after_cold_recovery",
           "crates/adam-harness/src/approval_candidates.rs::legacy_approve_candidates_keep_their_wire_shape_and_cancellations_recover",
-          "docs/upstream/runtime-evidence.json::approval_cancellation_4825_partial"
+          "docs/upstream/runtime-evidence.json::approval_cancellation_4825_partial",
+          "crates/adam-session/tests/approval_duplicate_delivery.rs",
+          "docs/upstream/runtime-evidence.json::approval_duplicate_delivery_4825_partial"
         ],
-        "adam_commit": "c6b0043b0266660b1e7a97392ab1c4909a40d95a",
+        "adam_commit": "7ea3911008c6926bc8e3aca28a5166f8b37bd3ae",
         "release": null
       }
     }
