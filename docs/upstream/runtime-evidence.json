@@ -571,5 +571,22 @@
     ],
     "peer_review": "MCP worker independently reviewed the one-line production guard and actual retired-batch recovery fixture; no source blocker. Reviewer did not build.",
     "release": null
+  },
+  "approval_response_attribution_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "8f8c1dbd5addf462d55aa2dd797ff501d216c42b",
+    "finding": "Native pre-ingestion settled-response dedup called a helper that flattened all remaining attributed responses. Actual coordinator settlement/cold-recovery replay replaced verified Alice with ambient Mallory on a sibling candidate. The identical helper exists in v0.1.14. No unauthorized tool execution was demonstrated. Pinned Eve removes the pre-ingestion dedup call; its flattening helper only runs after known approval responses are interpreted.",
+    "behavior": "Native filtering preserves complete attributed wrappers, including explicit absent authentication. Settled sibling replay cannot substitute ambient authorization for the verified sender; plain legacy responses retain their existing ambient lookup behavior.",
+    "test": "crates/adam-session/tests/approval_response_attribution.rs::a_settled_answer_replay_cannot_replace_a_siblings_explicit_sender",
+    "checks": "Actual verified-Alice versus ambient-Mallory candidate RED reproduced. Verified-Alice and explicit-anonymous controls GREEN; five duplicate cases and existing four-case Cancel policy matrix GREEN; full harness900 and harness-all-target/new-session-target Clippy GREEN.",
+    "logs": [
+      "/tmp/adam-runtime-approval-attribution-red.log",
+      "/tmp/adam-runtime-approval-attribution-green.log",
+      "/tmp/adam-runtime-approval-attribution-harness.log",
+      "/tmp/adam-runtime-approval-attribution-clippy.log"
+    ],
+    "peer_review": "Independent security reviewer read the filtering change, new actual-coordinator/cold-recovery fixture and both duplicate prerequisites; no scoped source blocker. Reviewer did not build. First-answer, note and requester work remains outside this claim.",
+    "release": null
   }
 }
