@@ -547,3 +547,158 @@ observes exactly one modern-version request. Authored Last-Event-ID remains a
 reserved-header error rejected by the pinned backend before I/O; its negative
 control observes zero requests, and explicit resumed GETs retain their prior
 retry behavior.
+
+## Remaining source audit after the lifecycle batch
+
+This read-only audit compares the frozen upstream merge commits below with Adam
+`322bd251e682a6049c6c8d5fb7067aa44470462d`. It records unfinished work; it
+adds no implementation, tests, release qualification or capability advertisement.
+The receipts remain `partial`/`pending`. The reviewed scope is the named primary
+production diff, unless explicitly stated otherwise. Other changed files,
+regressions, documentation and package behavior still need whole-PR review.
+Backport titles alone never establish duplicate coverage.
+
+### OAuth target validation and refresh recovery
+
+| PR | Frozen merge commit | Reviewed primary production paths |
+| --- | --- | --- |
+| AI #21833 | `a9cea742389b987c7e48349defebc967ded1ff3b` | `packages/mcp/src/tool/oauth.ts` |
+| AI #21835 | `2b1c2df9a948ee4bd0a0b86706b5a8804ed58610` | `packages/mcp/src/tool/oauth.ts` |
+| AI #21862 | `4d0500e320d63aede7db2b7bdcdf96dd04539f70` | `packages/mcp/src/tool/oauth.ts` |
+| AI #22065 | `5267a7a5390968e2d70b5d9ea944cd16df8a7d8c` | `packages/mcp/src/tool/oauth.ts` |
+| AI #23581 | `b7927f67e1a442485c0d3ab2e4015cece4cbcc15` | `packages/mcp/src/tool/oauth.ts`, `oauth-types.ts` |
+
+The #21833/#21835 MCP callers route metadata and credential requests through
+`fetchWithValidatedEndpoint`/`fetchWithValidatedRedirects`, and distinguish the
+configured target or trusted local origin from metadata-selected targets. The
+shared provider-utils implementation and its complete regressions have not been
+reviewed by this slice. Adam's `OAuthBroker::new` disables redirects, and its
+issuer/token-endpoint binding prevents credential reassignment; neither supplies
+DNS/IP validation and pinning for metadata-selected endpoints. Those native
+transport guards and source-derived DNS/loopback regressions remain work.
+Dependencies are the shared validated-fetch behavior in each pinned PR, then
+native discovery, registration, code exchange and refresh request coverage.
+AI #22248/#22249's completed same-origin URL construction does not close this
+separate resolved-network-target boundary.
+
+For #21862, `OAuthBroker::invalidate_rejected_token` and
+`TokenVault::invalidate_access_token` already compare the rejected access token
+and encrypted row before expiry, preserving a newer grant. However,
+`OAuthBroker::refresh_token` currently maps a failed refresh to `OAuthError::Token`;
+it does not identify an `invalid_grant` refresh generation, atomically invalidate
+only that rejected generation and restart authorization. The upstream production
+diff supplies that lifecycle as well as the conditional invalidation interface.
+The existing CAS regressions therefore support partial coverage only.
+
+The #22065 backport includes the refresh-attempt capture and conditional
+invalidation from #21862 in addition to callback-code preservation. Its completion
+depends on #21862 and whole-backport qualification. This does not change the
+completed AI #22055 callback receipt: the actual native
+`failed_callback_code_preserves_existing_tokens_and_client_registration` test
+covers that narrower original delta.
+
+The #23581 backport also retains validated authorization-server information
+across rejected-refresh invalidation and the authorization retry. Adam's static
+client issuer binding and persisted grant provenance are implemented, but the
+backport's retry path still depends on #21862, then a regression proving that
+invalidation/retry cannot lose the original issuer/token-endpoint binding. It is
+not promoted to duplicate coverage from #23579's credential-binding receipt.
+Its remaining changed tests/docs require whole-PR review.
+
+### OpenAPI identity and request boundaries
+
+| PR | Frozen merge commit | Reviewed primary production paths |
+| --- | --- | --- |
+| Eve #4785 | `d8414ad4aed35d90759736c68c9ad600c54aa13f` | `runtime/connections/openapi-operations.ts` |
+| Eve #4931 | `0857ff4ecade94f21b7f6a09ef6057a41d10b5cb` | `runtime/connections/openapi-client.ts` |
+| Eve #4745 | `57d4272b7a39c6a179c7b88aff3111bafaf99b2c` | `public/definitions/connections/{mcp,openapi}.ts`, `internal/authored-definition/source-identity.ts` |
+
+Eve paths in this table are relative to `packages/eve/src/`. Native
+`openapi_operations::sanitize_tool_name` truncates the initial name to 64
+characters, but `unique_name` appends `_2` and subsequent suffixes without
+reserving space. #4785 truncates the base for each suffix; collision cases at the
+limit still need a native regression and implementation.
+
+Native `OpenApiConnectionClient::request` URI-encodes path parameter values and
+then parses the assembled URL. It does not reject exact `.`/`..` values, which
+URL normalization can interpret as path traversal even when encoded. #4931 adds
+that rejection before replacement. Qualification must demonstrate refusal before
+HTTP dispatch and retention of ordinary encoded path segments. It depends on the
+existing OpenAPI request path, independently of the name-length fix.
+
+`ConnectionDefinition::definition_key` keys MCP definitions only by URL and
+OpenAPI definitions by base/spec URL or description fallback. #4745 instead uses
+a shared key derived from `[url, description]`, including both definition factories
+and the resolver, so same-host connections remain distinct for `toolResultFrom`.
+A native adaptation must preserve existing durable identifiers while qualifying
+definition resolution and result lookup for two connections sharing one host.
+The complete resolver/test delta has not been reviewed here; changing the factory
+alone would not establish parity. This identity work depends on the owning
+compiler/runtime lookup contract, not on declaring either connection absent.
+
+### Approval metadata and direct client API
+
+| PR | Frozen merge commit | Reviewed primary production paths |
+| --- | --- | --- |
+| Eve #4596 | `f5e5183ae40287c9c922b6b4591fb36b53950412` | `approval/definition.ts`, `execution/catalog/connection-entry.ts`, public approval exports and compiler compatibility changes |
+| AI #21964 | `bba39278b5d5930c5324a39cc6bd9da7e19c09c3` | Complete primary diff, including export, type/runtime regressions, example and docs |
+| AI #22484 | `2913c8c22fd3f5dcb6e05f5187d8b50d8243adcc` | `packages/mcp/src/tool/{mcp-client,types}.ts` |
+| AI #22513 | `d07f0d5bea11099fd20a482c78c1a80d28f73ecc` | `packages/mcp/src/tool/{mcp-client,types}.ts` |
+| AI #22518 | `c87913e46adf3d919618f3b69f868c7cd374d06e` | `packages/mcp/src/tool/{mcp-client,types}.ts` |
+
+#4596 forwards the called tool's server annotations to request-time approval,
+leaves them absent when listing fails or the server supplies none, and preserves
+the approval-recheck marker. Adam captures `ConnectionToolMetadata.annotations`,
+but `ApprovalContext` has no corresponding field and fixed connection approval
+does not forward it. This work depends on Eve #4023's catalog/approval seam and
+must preserve the current recovered-call recheck behavior. Server annotations
+remain untrusted hints, rather than authority. Other changed tests and whole-PR
+compatibility behavior remain unqualified.
+
+#21964 exports `MCPClientError` with optional JSON-RPC code and HTTP status, URL
+and response body, allowing typed retry classification from the package root.
+The complete pinned diff was read; its native regression has not been ported.
+Adam publicly exports `ConnectionToolError`, but its variants are authorization
+and `Other(BoxError)` rather than a supported typed MCP transport-context API.
+The public `mcp_client::read_http_status` helper already extracts a status from
+nested errors, but does not expose the full typed context contract. A native
+adaptation needs a documented typed interface, bounded/redacted retained context
+and a real failed-initialization classification regression. This is separate
+from OAuth's typed issuer-mismatch error and must not introduce automatic effect
+retries.
+
+#22484 and its #22513/#22518 backports permit direct tool execution without AI
+SDK execution options. Adam's `ConnectionClient::execute_tool` still requires a
+`ConnectionToolExecuteOptions` argument. Its `Default` implementation makes an
+explicit default possible but does not demonstrate the same direct-call surface.
+A source-compatible native convenience/API adaptation and call-without-authored-
+options regression remain pending. The complete test/type/package deltas of all
+three PRs still require reconciliation; their shared production behavior should
+be implemented once, then evidenced separately for each frozen source.
+
+### Missing stdio client surface
+
+| PR | Frozen merge commit | Reviewed primary production paths |
+| --- | --- | --- |
+| AI #21435 | `1ffd453bb3117d67fab41f88f7b8c08daf6cd634` | `packages/mcp/src/tool/mcp-stdio/get-environment.ts` |
+| AI #21465 | `86fcba3e32c3e04026e1a59298af826f29f06fd7` | Same environment helper in release-v6 |
+| AI #21470 | `98a5ad393cdf3517d1d10a143cddd84c5eb13a80` | Same environment helper in release-v5 |
+| AI #19430 | `fce9210c6405c0ad8452fee3f50717e8ea910b97` | `packages/mcp/src/tool/mcp-stdio/{create-child-process,mcp-stdio-transport}.ts`, `mcp-sse-transport.ts` |
+
+Adam's current `McpConnectionClient` creates HTTP and legacy HTTP+SSE sessions;
+there is no authored stdio client/process configuration in that surface. The
+#21435/#21465/#21470 diffs preserve explicit environment values over inherited
+allowlisted defaults, comparing keys case-insensitively on Windows. Missing
+stdio support does not make portable environment or process behavior
+inapplicable. A native stdio adapter and lifecycle/security contract are the
+prerequisite, followed by explicit-environment precedence and platform-specific
+key-comparison regressions. The full tests/package diffs remain unreviewed.
+
+#19430 additionally adds opt-in shell configuration (default remains disabled)
+and retains SSE HTTP error status/URL/body context. Its production edits were
+read, but neither the shell/process adapter nor the complete typed error-body
+contract is implemented by the current transport status error. Stdio work depends
+on the native adapter prerequisite; the error-context part overlaps #21964 and
+must retain bounded ingestion and safe diagnostics. The remaining tests and
+whole-PR portable disposition are pending. No process spawning, shell execution,
+new endpoint or external qualification occurred during this documentation audit.

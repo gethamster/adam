@@ -105,11 +105,12 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Exact rejected-access-token hook and encrypted-row CAS preserve newer access tokens and refresh grants. Full source-PR refresh-failure invalidation contract remains under review; no complete parity claim.",
+        "reason": "Rejected-access-token hook and encrypted-row CAS preserve newer tokens, but reviewed oauth.ts production diff also identifies a failed refresh generation for conditional invalid_grant invalidation and authorization restart. Native OAuthBroker::refresh_token returns OAuthError::Token without that lifecycle. Full tests/PR qualification remains pending; this is a prerequisite for AI #22065 and #23581 refresh recovery.",
         "evidence": [
           "crates/adam-oauth/src/vault.rs::tests::rejection_expires_only_the_matching_access_token_and_preserves_refresh",
           "crates/adam-connections/src/scoped_authorization_tests.rs::a_late_401_cannot_invalidate_a_newer_cached_token",
-          "docs/upstream-mcp.md"
+          "docs/upstream-mcp.md",
+          "crates/adam-oauth/src/broker.rs::OAuthBroker::refresh_token"
         ],
         "adam_commit": "31d4adb57d4c1885c44925ee2eefd958f4548a59",
         "release": null
@@ -296,6 +297,259 @@
           "crates/adam-connections/examples/mcp_stateful_reference_server.mjs"
         ],
         "adam_commit": "18e6a91a145d2580c5c6ce35dc594ab12d24a964",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21833",
+      "source_merge_commit": "a9cea742389b987c7e48349defebc967ded1ff3b",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed MCP oauth.ts caller diff only: validated endpoint/redirect helpers and trusted-origin/loopback handling require native DNS/IP target pinning beyond current redirect refusal and issuer binding. Shared provider-utils implementation, full regressions and whole-PR behavior remain pending. Dependency: validated-fetch helpers in this source, then native discovery/registration/exchange/refresh qualification; AI #22248/#22249 URL-origin construction does not close this boundary.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-oauth/src/broker.rs::OAuthBroker::new",
+          "crates/adam-oauth/src/discovery.rs"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21835",
+      "source_merge_commit": "2b1c2df9a948ee4bd0a0b86706b5a8804ed58610",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed release-v5 MCP oauth.ts caller diff only, including metadata-selected endpoint validation and trusted local origin. Native DNS/IP target validation/pinning is absent; redirect refusal and issuer provenance do not establish it. Depends on shared validated-fetch helpers and the same native transport work as AI #21833; full helper/tests/PR review remains pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-oauth/src/broker.rs::OAuthBroker::resolve_endpoints",
+          "crates/adam-oauth/src/registration.rs::register_client"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22065",
+      "source_merge_commit": "5267a7a5390968e2d70b5d9ea944cd16df8a7d8c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed oauth.ts production diff: this backport includes refresh-attempt capture and generation-conditional invalid_grant invalidation as well as callback-code preservation. Existing AI #22055 native callback regression covers its narrower original behavior, but does not complete this bundled backport. Depends on AI #21862 refresh recovery and whole-backport test/source reconciliation.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-oauth/src/broker_security_tests.rs::failed_callback_code_preserves_existing_tokens_and_client_registration",
+          "crates/adam-oauth/src/broker.rs::OAuthBroker::refresh_token"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23581",
+      "source_merge_commit": "b7927f67e1a442485c0d3ab2e4015cece4cbcc15",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed oauth.ts/oauth-types.ts production diff: issuer-bound credentials overlap completed AI #23579, but this backport also preserves validated authorization-server information across invalid_grant token invalidation and authorization retry. Depends on AI #21862 recovery plus a retry-binding regression; whole tests/docs/PR reconciliation remains pending. No duplicate completion inferred from credential-binding tests.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-oauth/src/broker.rs::OAuthBroker::refresh_token",
+          "crates/adam-oauth/src/broker_security_tests.rs::a_previous_public_grant_cannot_bind_new_confidential_client_credentials"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4785",
+      "source_merge_commit": "d8414ad4aed35d90759736c68c9ad600c54aa13f",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed openapi-operations.ts production diff. Native initial names truncate to64, but unique_name appends collision suffixes beyond that limit. Needs truncation that reserves each suffix and source-derived boundary/collision regressions; other changed files and whole-PR qualification remain pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/openapi_operations.rs::unique_name"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4931",
+      "source_merge_commit": "0857ff4ecade94f21b7f6a09ef6057a41d10b5cb",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed openapi-client.ts production diff. Native request encodes path parameter values then parses the URL without rejecting exact dot/dot-dot values, permitting path normalization to change the route. Needs pre-dispatch rejection and positive encoded-segment regressions in the existing OpenAPI request path; full tests/docs/PR review remains pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/openapi_client.rs::OpenApiConnectionClient::request"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4745",
+      "source_merge_commit": "57d4272b7a39c6a179c7b88aff3111bafaf99b2c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed MCP/OpenAPI definition factories and shared source-identity helper production diffs. Native ConnectionDefinition::definition_key still keys MCP by URL and OpenAPI by base/spec URL or fallback, without the upstream URL+description distinction. Depends on owning compiler/runtime definition/result lookup adaptation with durable-identity compatibility and same-host toolResultFrom regressions. Resolver/test and whole-PR review remain pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-definitions/src/connection.rs::ConnectionDefinition::definition_key",
+          "crates/adam-runtime/src/resolve_agent.rs"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4596",
+      "source_merge_commit": "f5e5183ae40287c9c922b6b4591fb36b53950412",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed approval definition, connection-entry, public exports and compiler compatibility production diffs plus the connection-entry annotation regression. Native tool metadata captures annotations, but ApprovalContext and fixed connection approval do not forward them. Depends on Eve #4023 catalog/approval integration, preserving recheck behavior, absent/listing-failure handling and untrusted-hint semantics. Remaining tests and whole-PR qualification are pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-definitions/src/approval.rs::ApprovalContext",
+          "crates/adam-connections/src/mcp_client.rs",
+          "crates/adam-tools/src/tools/connection_tools_approval.rs"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21964",
+      "source_merge_commit": "bba39278b5d5930c5324a39cc6bd9da7e19c09c3",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete primary diff was read, including package-root export, runtime/type regressions, example and docs. Native public ConnectionToolError exposes Authorization or Other(BoxError), without a supported typed MCP code/status/URL/body contract. Public typed context, bounded/redacted retention and source-derived failed-initialization classification regression remain pending; the public status-extraction helper and typed OAuth errors do not establish the complete context contract.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-tools/src/connections.rs::ConnectionToolError",
+          "crates/adam-connections/src/client.rs",
+          "crates/adam-connections/src/mcp_client.rs::read_http_status"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22484",
+      "source_merge_commit": "2913c8c22fd3f5dcb6e05f5187d8b50d8243adcc",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed mcp-client.ts/types.ts production diff allowing direct execute without execution options. Native ConnectionClient::execute_tool requires ConnectionToolExecuteOptions; Default does not demonstrate the same direct-call API. Needs source-compatible native API/convenience adaptation and no-authored-options regression, shared with AI #22513/#22518; whole tests/type/package review remains pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/client.rs::ConnectionClient::execute_tool",
+          "crates/adam-connections/src/client.rs::ConnectionToolExecuteOptions"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22513",
+      "source_merge_commit": "d07f0d5bea11099fd20a482c78c1a80d28f73ecc",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed release-v6 mcp-client.ts/types.ts production diff. Optional direct execution options share the AI #22484 behavior; native execute still requires its options argument. Depends on that single native API adaptation and separate frozen-backport test/type/package reconciliation. Whole PR remains pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/client.rs::ConnectionClient::execute_tool"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22518",
+      "source_merge_commit": "c87913e46adf3d919618f3b69f868c7cd374d06e",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed release-v5 mcp-client.ts/types.ts production diff. Optional direct execution options share the AI #22484 behavior despite older ToolCallOptions types; native execute requires options. Depends on the same native API adaptation and separate frozen-backport test/type/package reconciliation. Whole PR remains pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/client.rs::ConnectionClient::execute_tool"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21435",
+      "source_merge_commit": "1ffd453bb3117d67fab41f88f7b8c08daf6cd634",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed get-environment.ts production diff: explicit environment values override inherited allowlisted defaults, with Windows case-insensitive key comparison. Native MCP client has no authored stdio process surface; portable behavior is pending, not inapplicable. Depends on a native stdio adapter/lifecycle contract then precedence/platform regressions; full tests/package/PR review remains pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/mcp_client.rs::McpConnectionClient",
+          "crates/adam-definitions/src/connection.rs::McpClientConnectionDefinition"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21465",
+      "source_merge_commit": "86fcba3e32c3e04026e1a59298af826f29f06fd7",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed release-v6 get-environment.ts production diff, identical explicit-value and Windows key-precedence behavior to AI #21435. Depends on the missing native stdio adapter and that portable environment adaptation, then full backport tests/package review. No inapplicable or duplicate completion claim.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/mcp_client.rs::McpConnectionClient"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21470",
+      "source_merge_commit": "98a5ad393cdf3517d1d10a143cddd84c5eb13a80",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed release-v5 get-environment.ts production diff, identical explicit-value and Windows key-precedence behavior to AI #21435. Depends on the missing native stdio adapter and that portable environment adaptation, then full backport tests/package review. No inapplicable or duplicate completion claim.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/mcp_client.rs::McpConnectionClient"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#19430",
+      "source_merge_commit": "fce9210c6405c0ad8452fee3f50717e8ea910b97",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Reviewed stdio create-child-process/mcp-stdio-transport and SSE transport production diffs: opt-in shell (disabled by default) and retained HTTP error status/URL/body. Native stdio configuration is absent and current status errors do not establish the complete typed body-context contract. Depends on native stdio adapter work and AI #21964 typed error adaptation with bounded/safe ingestion; full tests/PR review remains pending.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/mcp_client.rs::McpConnectionClient",
+          "crates/adam-connections/src/mcp_sse_transport.rs::SseTransportError",
+          "crates/adam-connections/src/client.rs::ConnectionToolError"
+        ],
+        "adam_commit": null,
         "release": null
       }
     }
