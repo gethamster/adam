@@ -365,7 +365,7 @@ impl McpStreamableHttpServer {
             client_capabilities: envelope.client_capabilities,
             meta: envelope.meta,
         };
-        let reply = self.dispatch(method, id, message.get("params"), context);
+        let reply = self.dispatch(method, id, message.get("params"), context, envelope.modern);
         let server_info = self.server_info();
         let method = method.to_owned();
         let modern = envelope.modern;
@@ -393,6 +393,7 @@ impl McpStreamableHttpServer {
         id: JsonValue,
         params: Option<&JsonValue>,
         context: McpToolContext,
+        modern: bool,
     ) -> BoxFuture<'static, JsonValue> {
         fn ready(message: JsonValue) -> BoxFuture<'static, JsonValue> {
             Box::pin(std::future::ready(message))
@@ -426,7 +427,7 @@ impl McpStreamableHttpServer {
                 self.add_instructions(&mut result);
                 ready(json_rpc_success_message(id, result))
             }
-            "ping" => ready(json_rpc_success_message(id, json!({}))),
+            "ping" if !modern => ready(json_rpc_success_message(id, json!({}))),
             "tools/list" => {
                 let definitions = self.tools.iter().map(|tool| tool.definition().clone());
                 let tools = match &self.ui_resource {

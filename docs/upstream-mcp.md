@@ -22,6 +22,17 @@ and the MCP `2026-07-28` transport contract, including header mismatch errors,
 Base64 routing names, nested annotated parameter headers, and modern HTTP 404 for
 unknown methods. A future protocol revision is rejected before dispatch.
 
+The official [2026-07-28 per-era wire codecs guide](https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28#per-era-wire-codecs)
+removes `ping` from the modern method registry. Adam's authenticated HTTP handler
+now routes a validated modern `ping` through its ordinary unsupported-method
+response: HTTP 404 with JSON-RPC `-32601` and the original request identity.
+No success discriminator or result metadata is added to that error. Legacy
+requests, including every supported negotiated revision, retain HTTP 200 and
+the empty SSE-framed result. The modern regression reproduced the prior HTTP 200
+before the fix; separate controls preserve authentication before method/header
+validation. This is a protocol regression correction, not a newly completed
+frozen upstream PR or additional extension/named-client qualification.
+
 AI SDK [#22042](https://github.com/vercel/ai/pull/22042) and Eve
 [#4334](https://github.com/vercel/eve/pull/4334) establish that an HTTP discovery
 probe's latency must not trigger a legacy handshake. Adam's HTTP path now uses

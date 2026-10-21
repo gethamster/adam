@@ -100,6 +100,94 @@ async fn modern_unknown_methods_have_protocol_not_found_http_status() {
 }
 
 #[tokio::test]
+async fn modern_ping_uses_the_removed_method_error_without_success_metadata() {
+    let TestServer { handle, calls } = server();
+    for id in [json!("modern-ping"), json!(42)] {
+        for method in ["ping", "not/implemented"] {
+            let response = handle
+                .handle_buffered(negotiated_request(
+                    json!({"jsonrpc":"2.0","id":id,"method":method}),
+                    &[],
+                ))
+                .await;
+            assert_eq!(response.status, StatusCode::NOT_FOUND, "{method}");
+            assert_eq!(response.header("content-type"), Some("application/json"));
+            assert_eq!(response.header("mcp-session-id"), None);
+            assert_eq!(
+                json_rpc_response(&response),
+                json!({
+                    "jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}
+                })
+            );
+        }
+    }
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn legacy_ping_keeps_its_empty_sse_result_for_every_supported_revision() {
+    let handle = server().handle;
+    let versions = std::iter::once(None).chain(
+        SUPPORTED_PROTOCOL_VERSIONS
+            .iter()
+            .copied()
+            .filter(|version| *version != MCP_PROTOCOL_VERSION)
+            .map(Some),
+    );
+    for version in versions {
+        let headers: Vec<_> = version
+            .map(|version| ("mcp-protocol-version", version))
+            .into_iter()
+            .collect();
+        let response = handle
+            .handle_buffered(request(
+                &json!({"jsonrpc":"2.0","id":"legacy-ping","method":"ping"}),
+                &headers,
+            ))
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{version:?}");
+        assert_eq!(response.header("content-type"), Some("text/event-stream"));
+        assert_eq!(response.header("mcp-session-id"), None);
+        assert_eq!(
+            json_rpc_response(&response),
+            json!({"jsonrpc":"2.0","id":"legacy-ping","result":{}})
+        );
+    }
+}
+
+#[tokio::test]
+async fn modern_ping_authentication_still_precedes_method_and_header_validation() {
+    let handle = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
+        name: "private".into(),
+        version: "1".into(),
+        instructions: None,
+        tools: vec![],
+        authenticate: Arc::new(|_| {
+            Box::pin(async {
+                Outcome::Response(
+                    ChannelResponse::new(StatusCode::UNAUTHORIZED)
+                        .with_header("www-authenticate", "Bearer"),
+                )
+            })
+        }),
+    })
+    .unwrap();
+    for malformed in [false, true] {
+        let mut ping = negotiated_request(
+            json!({"jsonrpc":"2.0","id":"private-ping","method":"ping"}),
+            &[],
+        );
+        if malformed {
+            ping.headers.remove("mcp-method");
+        }
+        let response = handle.handle_buffered(ping).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(response.header("www-authenticate"), Some("Bearer"));
+        assert!(response.body_bytes().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn carries_only_request_scoped_capabilities_and_application_metadata_to_handlers() {
     let TestServer { handle, calls } = server();
     let mut request = negotiated_request(
