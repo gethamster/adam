@@ -443,6 +443,7 @@ struct ChatState {
     tool_calls: super::chat_tool_tracker::ChatToolTracker,
     finish_reason: Option<FinishReason>,
     usage: Option<ModelUsage>,
+    usage_metadata: Option<JsonObject>,
     usage_verified: bool,
     usage_invalid: bool,
     terminal_received: bool,
@@ -528,14 +529,18 @@ fn finish_parts(state: &mut ChatState) -> ModelResult<Vec<ModelStreamPart>> {
     }
     parts.extend(state.tool_calls.finish()?);
     let finish_reason = state.finish_reason.unwrap_or(FinishReason::Unknown);
+    let mut metadata = state.usage_metadata.take().unwrap_or_default();
+    if state.terminal_received
+        && state.finish_reason.is_some()
+        && state.usage_verified
+        && !state.usage_invalid
+    {
+        metadata.extend(crate::model::terminal_usage_metadata());
+    }
     parts.push(ModelStreamPart::Finish {
         finish_reason,
         usage: state.usage.unwrap_or_default(),
-        provider_metadata: (state.terminal_received
-            && state.finish_reason.is_some()
-            && state.usage_verified
-            && !state.usage_invalid)
-            .then(crate::model::terminal_usage_metadata),
+        provider_metadata: (!metadata.is_empty()).then_some(metadata),
     });
     Ok(parts)
 }
@@ -568,18 +573,26 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         }));
     }
     if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
-        let valid = usage["prompt_tokens"]
-            .as_u64()
-            .zip(usage["completion_tokens"].as_u64())
-            .is_some_and(|(input, output)| {
-                let cached = &usage["prompt_tokens_details"]["cached_tokens"];
-                let reasoning = &usage["completion_tokens_details"]["reasoning_tokens"];
-                (cached.is_null() || cached.as_u64().is_some_and(|n| n <= input))
-                    && (reasoning.is_null() || reasoning.as_u64().is_some_and(|n| n <= output))
-            });
-        state.usage_invalid |= !valid;
-        state.usage_verified = valid;
-        state.usage = Some(read_usage(usage));
+        if super::deepseek::is_provider(&state.provider) {
+            let (usage, valid, metadata) = super::deepseek_usage::read(&state.provider, usage);
+            state.usage_invalid |= !valid;
+            state.usage_verified = valid;
+            state.usage = Some(usage);
+            state.usage_metadata = Some(metadata);
+        } else {
+            let valid = usage["prompt_tokens"]
+                .as_u64()
+                .zip(usage["completion_tokens"].as_u64())
+                .is_some_and(|(input, output)| {
+                    let cached = &usage["prompt_tokens_details"]["cached_tokens"];
+                    let reasoning = &usage["completion_tokens_details"]["reasoning_tokens"];
+                    (cached.is_null() || cached.as_u64().is_some_and(|n| n <= input))
+                        && (reasoning.is_null() || reasoning.as_u64().is_some_and(|n| n <= output))
+                });
+            state.usage_invalid |= !valid;
+            state.usage_verified = valid;
+            state.usage = Some(read_usage(usage));
+        }
     }
     let Some(choice) = chunk["choices"]
         .as_array()

@@ -13,6 +13,7 @@ mod chat_completion;
 mod chat_tool_tracker;
 pub mod convert;
 pub mod deepseek;
+mod deepseek_usage;
 pub mod gateway;
 pub mod gateway_evaluation;
 pub mod google;
