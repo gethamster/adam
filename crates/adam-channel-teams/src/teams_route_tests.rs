@@ -17,6 +17,9 @@ use super::*;
 use crate::api::{TeamsAccessTokenResult, TeamsTokenProvider};
 use crate::verify::TeamsWebhookVerifierOutcome;
 
+#[path = "teams_receipt_tests.rs"]
+mod receipt_tests;
+
 async fn connector(activity_id: &str) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(any())

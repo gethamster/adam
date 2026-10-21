@@ -73,8 +73,9 @@ pub use teams_channel::{
     TeamsChannelContext, TeamsChannelCredentials, TeamsChannelEvents, TeamsChannelState,
     TeamsContext, TeamsHandle, TeamsInboundMessageContext, TeamsInboundResult,
     TeamsInboundResultValue, TeamsInputResponseResult, TeamsInputResponseResultValue,
-    TeamsInvokeResult, TeamsPendingApprovalCard, TeamsReceiveInitialMessage, TeamsReceiveTarget,
-    TeamsRequestOptions, TeamsThread, teams_channel, teams_mention_user, try_teams_channel,
+    TeamsInvokeResult, TeamsPendingApprovalCard, TeamsPostedThreadMessage,
+    TeamsReceiveInitialMessage, TeamsReceiveTarget, TeamsRequestOptions, TeamsThread,
+    teams_channel, teams_mention_user, try_teams_channel,
 };
 
 /// Error type used across the Teams channel surface.

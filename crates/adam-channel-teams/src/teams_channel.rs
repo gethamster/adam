@@ -53,6 +53,9 @@ use crate::inbound::{
 };
 use crate::verify::{TeamsVerifyOptions, TeamsWebhookVerifier, verify_teams_request};
 
+mod receipts;
+pub use receipts::TeamsPostedThreadMessage;
+
 /// Concrete return type of [`teams_channel`].
 pub type TeamsChannel = Channel;
 
@@ -325,9 +328,7 @@ impl TeamsHandle {
             return;
         }
         let current = read_teams_state(&self.state);
-        if current.reply_to_activity_id.is_some()
-            || current.conversation_type.as_deref() == Some("personal")
-        {
+        if current.reply_to_activity_id.is_some() || !receipts::is_channel(&current) {
             return;
         }
         let Some(conversation_id) = current.conversation_id.clone() else {
@@ -1292,7 +1293,7 @@ async fn teams_receive(
         let shared_state = new_state_handle(state.clone());
         let binding = build_teams_binding(&config, None, shared_state);
         let posted = binding.thread.post(initial_message).await?;
-        if state.conversation_type.as_deref() != Some("personal") && !posted.id.is_empty() {
+        if receipts::is_channel(&state) && !posted.id.is_empty() {
             state.reply_to_activity_id = Some(posted.id);
         }
     }
