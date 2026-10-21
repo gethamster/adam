@@ -699,7 +699,7 @@ mod tests {
             json!({"type": "object"}).as_object().cloned().unwrap(),
         )];
         let body = model.build_body(&request).unwrap();
-        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["role"], "developer");
         assert_eq!(body["reasoning_effort"], "high");
         assert_eq!(body["tools"][0]["function"]["name"], "bash");
         assert_eq!(body["stream_options"]["include_usage"], json!(true));
