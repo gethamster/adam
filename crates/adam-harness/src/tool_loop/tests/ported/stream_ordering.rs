@@ -205,3 +205,98 @@ async fn emits_each_tool_call_as_it_streams_across_multiple_assistant_groups() {
         vec![vec!["call-1".to_string()], vec!["call-2".to_string()]]
     );
 }
+
+#[tokio::test]
+async fn preserves_custom_boundaries_between_signed_reasoning_after_serialized_recovery() {
+    let model = ScriptedModel::new(|request, index| {
+        if index > 0 {
+            let expected=request.messages.iter().find_map(|message|match message {ModelMessage::Assistant {content:adam_protocol::AssistantMessageContent::Parts(parts),..} if parts.iter().any(|part|matches!(part,adam_protocol::AssistantContentPart::Custom {kind,..} if kind=="anthropic.fallback"))=>Some(parts),_=>None}).expect("recovered custom history must reach the second model request");
+            let wire = serde_json::to_value(expected).unwrap();
+            assert_eq!(
+                wire.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|part| part["type"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                vec![
+                    "custom",
+                    "reasoning",
+                    "custom",
+                    "reasoning",
+                    "custom",
+                    "text"
+                ]
+            );
+            assert_eq!(
+                wire[1]["providerOptions"]["anthropic"]["signature"],
+                "sig-a"
+            );
+            assert_eq!(wire[2]["kind"], "anthropic.fallback");
+            assert_eq!(
+                wire[3]["providerOptions"]["anthropic"]["signature"],
+                "sig-b"
+            );
+            assert_eq!(
+                wire[4]["providerOptions"]["future"]["opaque"],
+                json!([1, null, true])
+            );
+            return Ok(reply("Recovered", FinishReason::Stop));
+        }
+        let mut parts = vec![ModelStreamPart::Custom {
+            kind: "anthropic.message_start".into(),
+            provider_metadata: Some(object(
+                json!({"anthropic":{"usage":{"input_tokens":99999999}}}),
+            )),
+        }];
+        for (id, text, signature) in [("a", "first", "sig-a"), ("b", "second", "sig-b")] {
+            parts.extend([
+                ModelStreamPart::ReasoningStart {
+                    id: id.into(),
+                    provider_metadata: None,
+                },
+                ModelStreamPart::ReasoningDelta {
+                    id: id.into(),
+                    delta: text.into(),
+                },
+                ModelStreamPart::ReasoningEnd {
+                    id: id.into(),
+                    provider_metadata: Some(object(json!({"anthropic":{"signature":signature}}))),
+                },
+            ]);
+            if id == "a" {
+                parts.push(ModelStreamPart::Custom {kind:"anthropic.fallback".into(),provider_metadata:Some(object(json!({"anthropic":{"type":"fallback","from":{"model":"first"},"to":{"model":"second"}}})))});
+            }
+        }
+        parts.push(ModelStreamPart::Custom {
+            kind: "future.opaque".into(),
+            provider_metadata: Some(object(json!({"future":{"opaque":[1,null,true]}}))),
+        });
+        parts.extend(text_block("answer", "Done"));
+        parts.push(finish(FinishReason::Stop, usage(7, 3)));
+        Ok(parts)
+    });
+    let collector = EventCollector::new();
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+    let first = harness
+        .run_step(test_session(), Some(user_input("Start")))
+        .await
+        .unwrap();
+    assert_eq!(first.session.compaction.last_known_input_tokens, Some(7));
+    let serialized = serde_json::to_value(first.session).unwrap();
+    let restored: HarnessSession = serde_json::from_value(serialized.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), serialized);
+    harness
+        .run_step(restored, Some(user_input("Continue")))
+        .await
+        .unwrap();
+    assert_eq!(model.calls(), 2);
+    assert!(collector.events.lock().iter().all(|event| !matches!(
+        event,
+        StreamEventBody::ActionsRequested(_) | StreamEventBody::ActionResult(_)
+    )));
+}

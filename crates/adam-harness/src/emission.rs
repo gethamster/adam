@@ -437,6 +437,8 @@ async fn consume_stream_content(
             continue;
         }
         match part {
+            // Custom provider content has no product UI event or execution authority.
+            HarnessStreamPart::Custom { .. } => {}
             HarnessStreamPart::ReasoningDelta { text } => {
                 provider_batch.flush().await?;
                 current_reasoning.push_str(&text);

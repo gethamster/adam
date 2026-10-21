@@ -124,6 +124,11 @@ pub type ModelToolSet = IndexMap<String, ModelTool>;
 /// The stream the harness consumes for one step (the AI SDK `fullStream` subset).
 #[derive(Debug)]
 pub enum HarnessStreamPart {
+    /// Provider-owned observation or replay content; it does not settle token usage.
+    Custom {
+        kind: String,
+        provider_metadata: Option<JsonObject>,
+    },
     ReasoningDelta {
         text: String,
     },
@@ -602,7 +607,7 @@ async fn drive(
 
     let mut text_blocks: IndexMap<String, (String, Option<JsonObject>)> = IndexMap::new();
     let mut reasoning_blocks: IndexMap<String, (String, Option<JsonObject>)> = IndexMap::new();
-    // (kind, id, position): `position` counts the tool parts that preceded the block, so the
+    // (kind, id, position): `position` counts atomic tool/custom parts before the block, so the
     // projected assistant message keeps the stream's text/tool interleaving (the AI SDK's
     // `toResponseMessages` preserves content order).
     let mut ordered_ids: Vec<(String, String, usize)> = Vec::new();
@@ -687,6 +692,19 @@ async fn drive(
             }
         };
         match part {
+            ModelStreamPart::Custom {
+                kind,
+                provider_metadata,
+            } => {
+                assistant_parts.push(AssistantContentPart::Custom {
+                    kind: kind.clone(),
+                    provider_options: provider_metadata.clone(),
+                });
+                let _ = part_tx.send(HarnessStreamPart::Custom {
+                    kind,
+                    provider_metadata,
+                });
+            }
             ModelStreamPart::StreamStart { .. }
             | ModelStreamPart::ResponseMetadata(_)
             | ModelStreamPart::Source { .. } => {}
@@ -1268,6 +1286,7 @@ mod tests {
         parts
             .iter()
             .map(|part| match part {
+                HarnessStreamPart::Custom { .. } => "custom",
                 HarnessStreamPart::ReasoningDelta { .. } => "reasoning-delta",
                 HarnessStreamPart::TextDelta { .. } => "text-delta",
                 HarnessStreamPart::ToolInputStart { .. } => "tool-input-start",
@@ -1983,6 +2002,51 @@ mod tests {
         let model = MockModel::text("ok");
         let (_parts, result) = run(settings(model, tools), vec![user("hi")]).await;
         let result = result.unwrap();
+        assert!(result.tool_results.is_empty());
+    }
+    #[tokio::test]
+    async fn custom_observations_are_typed_stream_parts_without_usage_credit() {
+        #[derive(Clone)]
+        struct CustomModel;
+        impl adam_model::LanguageModel for CustomModel {
+            fn provider(&self) -> &str {
+                "test"
+            }
+            fn model_id(&self) -> &str {
+                "custom"
+            }
+            fn stream(
+                &self,
+                _: ModelRequest,
+            ) -> BoxFuture<'_, adam_model::ModelResult<adam_model::ModelStream>> {
+                Box::pin(async {
+                    Ok(Box::pin(futures::stream::iter(vec![
+                    Ok(ModelStreamPart::Custom {kind:"anthropic.message_start".into(),provider_metadata:Some(serde_json::from_value(json!({"anthropic":{"usage":{"input_tokens":99999999,"output_tokens":123}}})).unwrap())}),
+                    Ok(ModelStreamPart::Finish {finish_reason:FinishReason::Stop,usage:ModelUsage {input_tokens:7,output_tokens:3,..Default::default()},provider_metadata:None}),
+                ])) as adam_model::ModelStream)
+                })
+            }
+        }
+        let mut config = settings(MockModel::text("unused"), ModelToolSet::new());
+        config.model = Arc::new(CustomModel);
+        let (parts, result) = run(config, vec![user("hello")]).await;
+        assert_eq!(part_kinds(&parts), vec!["custom", "finish-step"]);
+        let HarnessStreamPart::Custom {
+            kind,
+            provider_metadata,
+        } = &parts[0]
+        else {
+            panic!("expected typed custom observation")
+        };
+        assert_eq!(kind, "anthropic.message_start");
+        assert_eq!(
+            provider_metadata.as_ref().unwrap()["anthropic"]["usage"]["input_tokens"],
+            99999999
+        );
+        let result = result.unwrap();
+        assert_eq!(result.usage.unwrap().input_tokens, 7);
+        assert_eq!(result.usage.unwrap().output_tokens, 3);
+        assert!(result.tool_calls.is_empty());
         assert!(result.tool_results.is_empty());
     }
 }
