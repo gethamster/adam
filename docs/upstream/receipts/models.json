@@ -283,12 +283,13 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Native typed Custom fallback boundary survives stream collection and serialized reasoning history; explicit Anthropic projection preserves exact signed reasoning positions and rejects malformed recognized metadata without arbitrary wire injection. Native dedicated nonstream/batch fallback paths, live fallback, Store recovery, and integration-owned harness consumer qualification remain unfinished.",
+        "reason": "Native typed Custom fallback boundary survives stream collection and serialized reasoning history; explicit Anthropic projection preserves exact signed reasoning positions and rejects malformed recognized metadata without arbitrary wire injection. Native dedicated nonstream/batch fallback paths, live fallback, Store recovery, and integration-owned harness consumer qualification remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Custom independent source review and integration qualification remain pending.",
         "evidence": [
           "crates/adam-model/tests/upstream_anthropic_custom.rs",
           "crates/adam-model/tests/upstream_custom_content.rs",
           "crates/adam-model/src/providers/anthropic_custom.rs",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs::native_anthropic_signed_fallback_survives_harness_serialization_and_http_replay"
         ],
         "adam_commit": "788f8cc9d941779d6a18c6e0c888c3050a7738b2",
         "release": null
@@ -316,12 +317,13 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Actual merged and frozen source, unlike the PR body, unconditionally emits typed anthropic.message_start. Native event preserves raw initial usage as observation, cannot certify terminal usage, and is omitted on replay. Model regression verifies final output accounting and two-request serialized history; runtime-owned harness observer, message_start.content and assembled consumer remain unfinished.",
+        "reason": "Actual merged and frozen source, unlike the PR body, unconditionally emits typed anthropic.message_start. Native event preserves raw initial usage as observation, cannot certify terminal usage, and is omitted on replay. Model regression verifies final output accounting and two-request serialized history; message_start.content and assembled consumer remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Custom independent source review and integration qualification remain pending.",
         "evidence": [
           "crates/adam-model/tests/upstream_anthropic_custom.rs",
           "crates/adam-model/tests/upstream_custom_content.rs",
           "crates/adam-model/src/providers/anthropic_custom.rs",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs::native_anthropic_signed_fallback_survives_harness_serialization_and_http_replay"
         ],
         "adam_commit": "788f8cc9d941779d6a18c6e0c888c3050a7738b2",
         "release": null
@@ -349,12 +351,13 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Replayed fallback blocks automatically select server-side-fallback-2026-06-01 even without a newly configured fallback chain; synthetic second HTTP request verifies exact header and payload and no fallback cache_control. Full provider consumer and immutable-release qualification remain unfinished.",
+        "reason": "Replayed fallback blocks automatically select server-side-fallback-2026-06-01 even without a newly configured fallback chain; synthetic second HTTP request verifies exact header and payload and no fallback cache_control. Full provider consumer and immutable-release qualification remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Custom independent source review and integration qualification remain pending.",
         "evidence": [
           "crates/adam-model/tests/upstream_anthropic_custom.rs",
           "crates/adam-model/tests/upstream_custom_content.rs",
           "crates/adam-model/src/providers/anthropic_custom.rs",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs::native_anthropic_signed_fallback_survives_harness_serialization_and_http_replay"
         ],
         "adam_commit": "788f8cc9d941779d6a18c6e0c888c3050a7738b2",
         "release": null
@@ -551,6 +554,24 @@
           "docs/reference/upstream-model-ports.md"
         ],
         "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23335",
+      "source_merge_commit": "e254e96c12faffcaa9348e59fb5b8d208ad74960",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full source fix reviewed. Native typed authored reference files normalize and survive serialization; Anthropic image/document references select their own opaque file ID and Files API beta without warning, static errors reject wrong-provider/malformed IDs, and old inline encoding remains unchanged. Model/normalizer/serde/compaction focused regressions pass and independent File source review is clear. Integration-owner whole-item disposition, assembled consumer qualification and immutable release evidence remain pending; no uploaded-file lifecycle or live provider journey is inferred.",
+        "evidence": [
+          "crates/adam-definitions/src/tool.rs::reference_file_builder_retains_file_wire_and_inline_source_compatibility",
+          "crates/adam-model/tests/upstream_anthropic_files.rs",
+          "crates/adam-harness/src/tool_model_output.rs::provider_references_survive_normalization_and_durable_serialization",
+          "crates/adam-harness/src/compaction_prompt.rs::reference_file_compaction_keeps_attachment_identity_without_provider_ids",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "f928e376941ff0f7d57859d0419d7ace8f712358",
         "release": null
       }
     },
