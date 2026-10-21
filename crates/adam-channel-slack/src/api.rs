@@ -11,6 +11,9 @@
 //! (`interactions.rs`) and the default event handlers (`defaults.rs`) can all share the same
 //! low-level helpers without depending on each other.
 
+mod history;
+pub use history::SlackThreadHistoryPage;
+
 use std::sync::Arc;
 
 use adam_protocol::{JsonObject, JsonValue};
@@ -34,7 +37,10 @@ use crate::limits::truncate_typing_status;
 use crate::mrkdwn::slack_mrkdwn_to_gfm;
 use crate::{BoxError, BoxFuture};
 
-pub use crate::chat_adapter_slack::api::SlackApiResponse as SlackApiResponseEnvelope;
+pub use crate::chat_adapter_slack::api::{
+    SlackApiResponse as SlackApiResponseEnvelope, SlackThreadRepliesPage,
+    fetch_slack_thread_replies_before,
+};
 
 /// Number of thread replies eve fetches per [`SlackThread::refresh`].
 pub const SLACK_THREAD_REPLY_LIMIT: u32 = 50;
@@ -411,6 +417,8 @@ impl From<CardElement> for SlackPostInput {
 /// Options for [`SlackHandle::upload_files`]. Defaults follow the bound thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlackUploadFilesOptions {
+    /// Block Kit caption above the shared files. Cannot be combined with `initial_comment`.
+    pub blocks: Option<Vec<JsonValue>>,
     /// Upload as snippets with this Slack syntax type (for example, `markdown`).
     pub snippet_type: Option<String>,
     /// Override the channel id. Defaults to the binding's `channel_id`.
@@ -721,6 +729,7 @@ impl SlackBindingInner {
         let result = upload_slack_files(
             &uploads,
             &SlackUploadOptions {
+                blocks: options.and_then(|options| options.blocks.clone()),
                 api: self.api_options(),
                 channel_id: Some(channel_id).filter(|id| !id.is_empty()),
                 thread_ts: Some(thread_ts).filter(|ts| !ts.is_empty()),
@@ -974,7 +983,8 @@ impl SlackThread {
     }
 
     /// Fetch the latest replies in this thread into [`Self::recent_messages`] through
-    /// `conversations.replies` (50-message cap). Overlapping calls share one request. Failures are
+    /// `conversations.replies` (newest 50 messages, traversing provider cursors). Overlapping calls
+    /// share one complete refresh. Failures are
     /// logged and swallowed without discarding the most recently loaded messages.
     pub async fn refresh(&self) {
         let shared = {

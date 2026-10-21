@@ -17,10 +17,11 @@ use adam_protocol::{ConnectionAuthorizationChallenge, JsonValue};
 use oauth2::basic::BasicClient;
 use oauth2::{
     AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, RefreshToken, Scope, TokenResponse, TokenUrl,
+    PkceCodeVerifier, RedirectUrl, RefreshToken, Scope, TokenUrl,
 };
-use serde::{Deserialize, Serialize};
 
+use crate::broker_tokens::{assert_server_binding, server_binding};
+pub use crate::broker_tokens::{stored_token_from_oauth2, stored_token_from_response, to_iso8601};
 use crate::clock::{Clock, system_clock};
 use crate::db::OAuthPool;
 use crate::discovery::{discover_authorization_server, discover_protected_resource};
@@ -29,112 +30,9 @@ use crate::pending::{PendingAuthorization, PendingStore};
 use crate::pkce::random_token;
 use crate::refresh::SingleFlight;
 use crate::registration::{ClientRegistrationRequest, RegisteredClient, register_client};
-use crate::routes::oauth_callback_redirect_uri;
-use crate::vault::{StoredToken, TokenVault};
+use crate::vault::{AuthorizationServerBinding, StoredToken, TokenVault};
 
-/// The endpoints one provider exposes, from static configuration or discovery.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderEndpoints {
-    pub issuer: String,
-    pub authorization_endpoint: String,
-    pub token_endpoint: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device_authorization_endpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registration_endpoint: Option<String>,
-    #[serde(default)]
-    pub scopes: Vec<String>,
-}
-
-/// How one broker instance is wired.
-#[derive(Clone, Debug)]
-pub struct BrokerConfig {
-    /// The authorization scope: a connection name, or a tool's auth key. Keys the token vault.
-    pub scope: String,
-    /// Human-readable provider name for the sign-in challenge.
-    pub display_name: Option<String>,
-    /// Deployment base URL; the stable redirect is derived from it.
-    pub public_url: String,
-    /// The protected resource (an MCP server URL) discovery starts from, and the RFC 8707
-    /// resource indicator sent with the grant.
-    pub resource: Option<String>,
-    /// Statically configured endpoints; discovery runs when this is `None`.
-    pub endpoints: Option<ProviderEndpoints>,
-    /// Pre-provisioned client credentials; dynamic client registration runs when this is `None`.
-    pub client_id: Option<String>,
-    pub client_secret: Option<String>,
-    pub scopes: Vec<String>,
-    pub credential_owner: CredentialOwner,
-    /// How long an authorization attempt stays pending. Defaults to ten minutes.
-    pub authorization_ttl_ms: u64,
-    /// Treat a token as expired this long before its stated expiry. Defaults to one minute.
-    pub expiry_skew_ms: u64,
-}
-
-impl BrokerConfig {
-    pub fn new(scope: impl Into<String>, public_url: impl Into<String>) -> Self {
-        Self {
-            scope: scope.into(),
-            display_name: None,
-            public_url: public_url.into(),
-            resource: None,
-            endpoints: None,
-            client_id: None,
-            client_secret: None,
-            scopes: Vec::new(),
-            credential_owner: CredentialOwner::User,
-            authorization_ttl_ms: 10 * 60 * 1_000,
-            expiry_skew_ms: 60 * 1_000,
-        }
-    }
-
-    pub fn with_display_name(mut self, display_name: impl Into<String>) -> Self {
-        self.display_name = Some(display_name.into());
-        self
-    }
-
-    pub fn with_resource(mut self, resource: impl Into<String>) -> Self {
-        self.resource = Some(resource.into());
-        self
-    }
-
-    pub fn with_endpoints(mut self, endpoints: ProviderEndpoints) -> Self {
-        self.endpoints = Some(endpoints);
-        self
-    }
-
-    pub fn with_client(
-        mut self,
-        client_id: impl Into<String>,
-        client_secret: Option<String>,
-    ) -> Self {
-        self.client_id = Some(client_id.into());
-        self.client_secret = client_secret;
-        self
-    }
-
-    pub fn with_scopes(mut self, scopes: Vec<String>) -> Self {
-        self.scopes = scopes;
-        self
-    }
-
-    pub fn with_credential_owner(mut self, credential_owner: CredentialOwner) -> Self {
-        self.credential_owner = credential_owner;
-        self
-    }
-
-    /// The stable redirect registered with the provider.
-    pub fn redirect_uri(&self) -> String {
-        oauth_callback_redirect_uri(&self.public_url)
-    }
-}
-
-/// The value journaled across the park so `complete_authorization` finds its pending row.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrokerResume {
-    pub state: String,
-}
+pub use crate::broker_config::{BrokerConfig, BrokerResume, ProviderEndpoints};
 
 /// One provider's broker.
 pub struct OAuthBroker {
@@ -164,7 +62,10 @@ impl OAuthBroker {
             config,
             vault,
             pending,
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("OAuth HTTP client configuration is valid"),
             clock: system_clock(),
             refresh: SingleFlight::new(),
             endpoints: tokio::sync::Mutex::new(endpoints),
@@ -250,7 +151,44 @@ impl OAuthBroker {
         &self,
         endpoints: &ProviderEndpoints,
     ) -> Result<RegisteredClient, OAuthError> {
+        self.resolve_bound_client(endpoints, None).await
+    }
+
+    async fn resolve_bound_client(
+        &self,
+        endpoints: &ProviderEndpoints,
+        stored: Option<&AuthorizationServerBinding>,
+    ) -> Result<RegisteredClient, OAuthError> {
+        let expected = self.resolve_endpoints().await?;
+        if endpoints.issuer != expected.issuer {
+            return Err(OAuthError::AuthorizationServerMismatch {
+                expected: expected.issuer,
+                actual: endpoints.issuer.clone(),
+            });
+        }
+        if let Some(binding) = stored {
+            assert_server_binding(binding, endpoints)?;
+        }
         if let Some(client_id) = self.config.client_id.clone() {
+            let configured_issuer = self.config.client_issuer.as_deref().or_else(|| {
+                self.config
+                    .endpoints
+                    .as_ref()
+                    .map(|configured| configured.issuer.as_str())
+            });
+            if let Some(issuer) = configured_issuer {
+                if issuer != endpoints.issuer {
+                    return Err(OAuthError::AuthorizationServerMismatch {
+                        expected: issuer.into(),
+                        actual: endpoints.issuer.clone(),
+                    });
+                }
+            } else if self.config.client_secret.is_some() {
+                return Err(OAuthError::AuthorizationServerMismatch {
+                    expected: "explicit client credential issuer".into(),
+                    actual: endpoints.issuer.clone(),
+                });
+            }
             return Ok(RegisteredClient {
                 client_id,
                 client_secret: self.config.client_secret.clone(),
@@ -327,7 +265,18 @@ impl OAuthBroker {
         callback_url: &str,
     ) -> Result<(ConnectionAuthorizationChallenge, BrokerResume), OAuthError> {
         let endpoints = self.resolve_endpoints().await?;
-        let client = self.resolve_client(&endpoints).await?;
+        let previous = self
+            .vault
+            .get(&self.config.scope, &Self::principal_key(principal))
+            .await?;
+        let client = self
+            .resolve_bound_client(
+                &endpoints,
+                previous
+                    .as_ref()
+                    .and_then(|token| token.authorization_server.as_ref()),
+            )
+            .await?;
         let oauth_client = self.oauth_client(&endpoints, &client)?;
 
         let state = random_token(32);
@@ -357,6 +306,7 @@ impl OAuthBroker {
                 instance_id: None,
                 code_verifier: Some(verifier.secret().clone()),
                 redirect_uri: self.config.redirect_uri(),
+                issuer: Some(endpoints.issuer.clone()),
                 authorization_endpoint: endpoints.authorization_endpoint.clone(),
                 token_endpoint: endpoints.token_endpoint.clone(),
                 client_id: client.client_id.clone(),
@@ -387,30 +337,77 @@ impl OAuthBroker {
         resume: Option<&JsonValue>,
         callback_params: &std::collections::BTreeMap<String, String>,
     ) -> Result<StoredToken, OAuthError> {
-        if let Some(error) = callback_params.get("error") {
-            if let Some(state) = callback_params.get("state") {
-                let _ = self.pending.remove(state).await;
-            }
-            return Err(OAuthError::Provider {
-                error: error.clone(),
-                description: callback_params.get("error_description").cloned(),
-            });
-        }
-
         let state = resume
             .and_then(|resume| serde_json::from_value::<BrokerResume>(resume.clone()).ok())
             .map(|resume| resume.state)
             .or_else(|| callback_params.get("state").cloned())
             .ok_or_else(|| OAuthError::UnknownState(String::new()))?;
+        if callback_params
+            .get("state")
+            .is_some_and(|callback| callback != &state)
+        {
+            return Err(OAuthError::AccessDenied);
+        }
+        if let Some(error) = callback_params.get("error") {
+            self.pending
+                .take_for(
+                    &state,
+                    self.now_ms(),
+                    &self.config.scope,
+                    &Self::principal_key(principal),
+                )
+                .await?;
+            return Err(OAuthError::Provider {
+                error: error.clone(),
+                description: callback_params.get("error_description").cloned(),
+            });
+        }
         let Some(code) = callback_params.get("code") else {
             return Err(OAuthError::Token(
                 "the authorization callback carried no code".into(),
             ));
         };
 
-        let pending = self.pending.take(&state, self.now_ms()).await?;
+        let pending = self
+            .pending
+            .take_for(
+                &state,
+                self.now_ms(),
+                &self.config.scope,
+                &Self::principal_key(principal),
+            )
+            .await?;
+        let trusted = self
+            .config
+            .endpoints
+            .as_ref()
+            .filter(|configured| configured.token_endpoint == pending.token_endpoint);
+        let issuer = pending
+            .issuer
+            .clone()
+            .or_else(|| trusted.map(|configured| configured.issuer.clone()))
+            .ok_or_else(|| OAuthError::AuthorizationServerMismatch {
+                expected: "bound pending authorization issuer".into(),
+                actual: "unbound legacy attempt".into(),
+            })?;
+        if let Some(configured) = self.config.client_issuer.as_deref()
+            && configured != issuer
+        {
+            return Err(OAuthError::AuthorizationServerMismatch {
+                expected: configured.into(),
+                actual: issuer,
+            });
+        }
+        if let Some(callback_issuer) = callback_params.get("iss")
+            && callback_issuer != &issuer
+        {
+            return Err(OAuthError::AuthorizationServerMismatch {
+                expected: issuer,
+                actual: callback_issuer.clone(),
+            });
+        }
         let endpoints = ProviderEndpoints {
-            issuer: String::new(),
+            issuer,
             authorization_endpoint: pending.authorization_endpoint.clone(),
             token_endpoint: pending.token_endpoint.clone(),
             device_authorization_endpoint: None,
@@ -436,7 +433,10 @@ impl OAuthBroker {
             .await
             .map_err(|error| OAuthError::Token(error.to_string()))?;
 
-        let token = stored_token_from_oauth2(&response, self.now_ms());
+        let token = StoredToken {
+            authorization_server: Some(server_binding(&endpoints)),
+            ..stored_token_from_oauth2(&response, self.now_ms())
+        };
         self.vault
             .put(
                 &self.config.scope,
@@ -463,6 +463,23 @@ impl OAuthBroker {
         let Some(refresh_token) = stored.refresh_token.clone() else {
             return Ok(None);
         };
+        let endpoints = self.resolve_endpoints().await?;
+        let binding = stored
+            .authorization_server
+            .clone()
+            .or_else(|| self.config.endpoints.as_ref().map(server_binding))
+            .or_else(|| {
+                self.config
+                    .client_issuer
+                    .as_ref()
+                    .filter(|issuer| *issuer == &endpoints.issuer)
+                    .map(|_| server_binding(&endpoints))
+            })
+            .ok_or_else(|| OAuthError::AuthorizationServerMismatch {
+                expected: "bound refresh grant issuer".into(),
+                actual: endpoints.issuer.clone(),
+            })?;
+        assert_server_binding(&binding, &endpoints)?;
 
         let flight_key = format!("{}::{principal_key}", self.config.scope);
         let refreshed = self
@@ -475,7 +492,10 @@ impl OAuthBroker {
                         !token.is_expired(self.now_ms(), self.config.expiry_skew_ms)
                     }))
                 },
-                async || self.refresh_token(&principal_key, &refresh_token).await,
+                async || {
+                    self.refresh_token(&principal_key, &refresh_token, &binding)
+                        .await
+                },
             )
             .await?;
         Ok(Some(refreshed))
@@ -485,9 +505,11 @@ impl OAuthBroker {
         &self,
         principal_key: &str,
         refresh_token: &str,
+        binding: &AuthorizationServerBinding,
     ) -> Result<StoredToken, OAuthError> {
         let endpoints = self.resolve_endpoints().await?;
-        let client = self.resolve_client(&endpoints).await?;
+        assert_server_binding(binding, &endpoints)?;
+        let client = self.resolve_bound_client(&endpoints, Some(binding)).await?;
         let oauth_client = self.oauth_client(&endpoints, &client)?;
         let refresh = RefreshToken::new(refresh_token.to_string());
         let mut request = oauth_client.exchange_refresh_token(&refresh);
@@ -499,7 +521,10 @@ impl OAuthBroker {
             .await
             .map_err(|error| OAuthError::Token(error.to_string()))?;
 
-        let mut token = stored_token_from_oauth2(&response, self.now_ms());
+        let mut token = StoredToken {
+            authorization_server: Some(binding.clone()),
+            ..stored_token_from_oauth2(&response, self.now_ms())
+        };
         // Providers that do not rotate refresh tokens omit it; keep the one we have.
         if token.refresh_token.is_none() {
             token.refresh_token = Some(refresh_token.to_string());
@@ -553,6 +578,30 @@ impl Authorization for OAuthBroker {
         })
     }
 
+    fn invalidate_rejected_token<'a>(
+        &'a self,
+        request: TokenRequest,
+        rejected: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Err(error) = self
+                .vault
+                .invalidate_access_token(
+                    &self.config.scope,
+                    &Self::principal_key(&request.principal),
+                    rejected,
+                    self.now_ms(),
+                )
+                .await
+            {
+                tracing::warn!(
+                    reason = error.reason(),
+                    "Failed to invalidate rejected OAuth access token"
+                );
+            }
+        })
+    }
+
     fn interactive(&self) -> Option<&dyn InteractiveAuthorization> {
         Some(self)
     }
@@ -597,71 +646,6 @@ impl InteractiveAuthorization for OAuthBroker {
             }
         })
     }
-}
-
-/// Projects an `oauth2` token response into a [`StoredToken`].
-pub fn stored_token_from_oauth2(
-    response: &oauth2::basic::BasicTokenResponse,
-    now_ms: u64,
-) -> StoredToken {
-    StoredToken {
-        access_token: response.access_token().secret().clone(),
-        refresh_token: response.refresh_token().map(|token| token.secret().clone()),
-        expires_at: response
-            .expires_in()
-            .map(|expires_in| now_ms + expires_in.as_millis() as u64),
-        scope: response.scopes().map(|scopes| {
-            scopes
-                .iter()
-                .map(|scope| scope.to_string())
-                .collect::<Vec<_>>()
-                .join(" ")
-        }),
-        provider_subject: None,
-        token_type: Some("Bearer".into()),
-    }
-}
-
-/// Projects a raw token-endpoint JSON body into a [`StoredToken`] (the device-code path).
-pub fn stored_token_from_response(
-    value: &JsonValue,
-    now_ms: u64,
-) -> Result<StoredToken, OAuthError> {
-    let Some(access_token) = value.get("access_token").and_then(JsonValue::as_str) else {
-        return Err(OAuthError::Token(
-            "the token response carried no access_token".into(),
-        ));
-    };
-    Ok(StoredToken {
-        access_token: access_token.to_string(),
-        refresh_token: value
-            .get("refresh_token")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string),
-        expires_at: value
-            .get("expires_in")
-            .and_then(JsonValue::as_u64)
-            .map(|expires_in| now_ms + expires_in * 1_000),
-        scope: value
-            .get("scope")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string),
-        provider_subject: value
-            .get("sub")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string),
-        token_type: value
-            .get("token_type")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string),
-    })
-}
-
-/// Formats an absolute millisecond timestamp as the ISO-8601 string challenges carry.
-pub fn to_iso8601(timestamp_ms: u64) -> String {
-    chrono::DateTime::from_timestamp_millis(timestamp_ms as i64)
-        .unwrap_or_else(|| chrono::DateTime::from_timestamp_millis(0).expect("the epoch"))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 #[cfg(test)]

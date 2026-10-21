@@ -20,12 +20,22 @@ async-trait.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
 hex.workspace = true
+chrono.workspace = true
 hmac = "0.12"
 parking_lot.workspace = true
 http = "1"
+url.workspace = true
+prost = "0.14.4"
+prost-types = "0.14.4"
+tonic = { version = "0.14.6", features = ["tls-native-roots", "tls-ring"] }
+tonic-prost = "0.14.6"
+uuid = { version = "1", features = ["v4"] }
+pulldown-cmark.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
 wiremock.workspace = true
-url = "2"
 bytes.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true

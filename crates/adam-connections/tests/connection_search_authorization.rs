@@ -1,6 +1,7 @@
 //! Port of `execution/tools/connection-search-authorization.integration.test.ts`: the real
 //! connection registry behind `connection_search`, with a private MCP connection whose provider
-//! requires sign-in and a public OpenAPI connection with an inline spec.
+//! explicitly challenges anonymous discovery over loopback HTTP, alongside a public OpenAPI
+//! connection with an inline spec.
 //!
 //! eve's `contextStorage.run(context, …)` becomes a context scope carrying the registry (as the
 //! framework tools see it), the session id, the callback base URL and the requester's auth.
@@ -47,15 +48,36 @@ use adam_tools::connections::{
 use adam_tools::tools::connection_search::{ConnectionSearchInput, execute_connection_search};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{method, path},
+};
 
 struct State {
     context: SharedContext,
     get_token: Arc<AtomicUsize>,
     start_authorization: Arc<AtomicUsize>,
     registry: Arc<ConnectionRegistry>,
+    server: MockServer,
 }
 
-fn setup() -> State {
+async fn setup() -> State {
+    // Missing local credentials do not prove that a server requires sign-in. Drive the
+    // actual modern HTTP rejection instead of depending on DNS for private.example.
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/mcp"))
+        .respond_with(|request: &wiremock::Request| {
+            if request.headers.get("authorization").map(|v|v.as_bytes()) != Some(b"Bearer fixture-token") {
+                return ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer realm=\"catalog\"");
+            }
+            let body: Value = serde_json::from_slice(&request.body).expect("JSON RPC request");
+            let result = match body["method"].as_str() {
+                Some("server/discover") => json!({"capabilities":{"tools":{}},"supportedVersions":["2026-07-28"],"resultType":"complete","ttlMs":0,"cacheScope":"private"}),
+                Some("tools/list") => json!({"tools":[{"name":"list_items","description":"List private items","inputSchema":{"type":"object","properties":{}}}],"resultType":"complete"}),
+                _ => return ResponseTemplate::new(400),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+        }).mount(&server).await;
     let get_token = Arc::new(AtomicUsize::new(0));
     let start_authorization = Arc::new(AtomicUsize::new(0));
     let authorization = {
@@ -96,7 +118,7 @@ fn setup() -> State {
         "private-catalog",
         "Private catalog",
         Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
-            url: "https://private.example/mcp".into(),
+            url: format!("{}/mcp", server.uri()),
             protocol_version_discovery: None,
             description: "Private catalog".into(),
             auth: Some(ConnectionAuthDefinition::Provider(authorization)),
@@ -124,7 +146,7 @@ fn setup() -> State {
                     },
                 },
             })),
-            base_url: Some("https://private.example".into()),
+            base_url: Some(server.uri()),
             description: "Public catalog".into(),
             auth: None,
             instance_key: None,
@@ -159,6 +181,7 @@ fn setup() -> State {
         get_token,
         start_authorization,
         registry,
+        server,
     }
 }
 
@@ -182,25 +205,108 @@ impl State {
     fn start_authorization_calls(&self) -> usize {
         self.start_authorization.load(Ordering::SeqCst)
     }
+
+    async fn assert_anonymous_discovery_challenged(&self) {
+        assert_eq!(
+            self.get_token_calls(),
+            2,
+            "preflight and actual request consult the provider; neither missing grant starts sign-in itself"
+        );
+        let requests = self.server.received_requests().await.unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "one anonymous server challenge, with no transport fallback or effect retry"
+        );
+        let request = &requests[0];
+        assert!(request.headers.get("authorization").is_none());
+        assert_eq!(request.headers["mcp-protocol-version"], "2026-07-28");
+        assert_eq!(request.headers["mcp-method"], "server/discover");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["method"], "server/discover");
+    }
 }
 
 // describe("connection search callback availability")
 
 #[tokio::test]
 async fn starts_authorization_when_session_identity_and_callback_origin_are_present() {
-    let state = setup();
+    let state = setup().await;
     let outcome = state.search(Some("private-catalog")).await.expect("search");
     assert!(
         matches!(outcome, ToolOutcome::Authorization(_)),
         "an authorization signal"
     );
-    assert_eq!(state.get_token_calls(), 1);
+    state.assert_anonymous_discovery_challenged().await;
     assert_eq!(state.start_authorization_calls(), 1);
     state.registry.dispose().await;
 }
 
+#[tokio::test]
+async fn resumes_the_real_modern_catalog_after_the_authorization_callback() {
+    let state = setup().await;
+    let ToolOutcome::Authorization(signal) = state.search(Some("private-catalog")).await.unwrap()
+    else {
+        panic!("the server's 401 must request authorization");
+    };
+    state.assert_anonymous_discovery_challenged().await;
+    let challenge = &signal.challenges[0];
+    state.context.lock().set(
+        &PENDING_AUTHORIZATION_RESULT_KEY,
+        vec![NamedAuthorizationResult {
+            name: "private-catalog".into(),
+            result: AuthorizationResult {
+                attempt_id: challenge.attempt_id.clone(),
+                instance_id: challenge.instance_id.clone(),
+                resume: challenge.resume.clone(),
+                callback: AuthorizationCallback {
+                    method: "GET".into(),
+                    params: [("code".into(), "synthetic-approved".into())].into(),
+                    body: None,
+                },
+                hook_url: challenge.hook_url.clone(),
+                principal: challenge.principal.clone(),
+            },
+        }],
+    );
+    let ToolOutcome::Value(Value::Array(results)) =
+        state.search(Some("private-catalog")).await.unwrap()
+    else {
+        panic!("the authenticated catalog must be available after the callback");
+    };
+    assert_eq!(results[0]["qualifiedName"], "private-catalog__list_items");
+    assert_eq!(
+        state.get_token_calls(),
+        2,
+        "callback token is served from the shared principal cache"
+    );
+    assert_eq!(
+        state.start_authorization_calls(),
+        1,
+        "no repeated sign-in prompt"
+    );
+    let requests = state.server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    let methods: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            body["method"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        methods,
+        ["server/discover", "server/discover", "tools/list"]
+    );
+    for request in &requests[1..] {
+        assert_eq!(request.headers["authorization"], "Bearer fixture-token");
+        assert_eq!(request.headers["mcp-protocol-version"], "2026-07-28");
+    }
+    state.registry.dispose().await;
+}
+
 async fn fails_a_private_only_search_when_missing(missing: &str) {
-    let state = setup();
+    let state = setup().await;
     if missing != "origin" {
         state.context.lock().delete(&SESSION_ID_KEY);
     }
@@ -216,7 +322,7 @@ async fn fails_a_private_only_search_when_missing(missing: &str) {
             .contains("no authorization callback URL could be minted"),
         "{error}"
     );
-    assert_eq!(state.get_token_calls(), 1);
+    state.assert_anonymous_discovery_challenged().await;
     assert_eq!(state.start_authorization_calls(), 0);
     state.registry.dispose().await;
 }
@@ -238,7 +344,7 @@ async fn fails_a_private_only_search_when_both_is_missing() {
 
 #[tokio::test]
 async fn keeps_public_tools_discoverable_alongside_the_private_connections_callback_error() {
-    let state = setup();
+    let state = setup().await;
     state.context.lock().delete(&CALLBACK_BASE_URL_KEY);
     let outcome = state.search(None).await.expect("search");
     let ToolOutcome::Value(Value::Array(results)) = outcome else {
@@ -255,7 +361,7 @@ async fn keeps_public_tools_discoverable_alongside_the_private_connections_callb
         "{results:#?}"
     );
     assert!(results[1].get("needsAuthorization").is_none());
-    assert_eq!(state.get_token_calls(), 1);
+    state.assert_anonymous_discovery_challenged().await;
     assert_eq!(state.start_authorization_calls(), 0);
     state.registry.dispose().await;
 }

@@ -133,6 +133,7 @@ impl SlackSessionOperations {
             .respond(
                 input_responses,
                 ChannelRespondOptions {
+                    idempotency_key: None,
                     auth: self.auth(options.auth),
                     context: options.context,
                     output_schema: options.output_schema,

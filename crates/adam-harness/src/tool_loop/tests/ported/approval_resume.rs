@@ -1143,7 +1143,8 @@ async fn emits_authorization_required_and_parks_when_an_approved_tool_returns_an
                 "userCode": "GFI-QLM",
             },
             "hookUrl": "https://app.example/callback",
-            "principal": { "type": "app" },
+            "principalIdentity": { "authenticator":"challenge-auth", "issuer":"corp", "principalId":"employee:challenge-owner", "principalType":"user" },
+            "principal": { "type": "user", "id": "employee:challenge-owner" },
             "resume": { "nonce": "n1" },
         }))
         .unwrap(),
@@ -1220,6 +1221,12 @@ async fn emits_authorization_required_and_parks_when_an_approved_tool_returns_an
         json!("Sign in to continue")
     );
     assert_eq!(data["authorization"]["userCode"], json!("GFI-QLM"));
+    assert_eq!(
+        data["principalIdentity"]["authenticator"],
+        json!("challenge-auth")
+    );
+    assert_eq!(data["principalIdentity"]["issuer"], json!("corp"));
+    assert_eq!(data["principalId"], json!("employee:challenge-owner"));
     assert_eq!(data["name"], json!("protected_action"));
     assert_eq!(data["webhookUrl"], json!("https://app.example/callback"));
     // The interrupted call never reports a result.

@@ -1,0 +1,73 @@
+use adam_channel::http::ChannelRequest;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use hmac::{Hmac, Mac};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+
+pub type GitLabWebhookVerifier = Arc<dyn Fn(&ChannelRequest) -> bool + Send + Sync>;
+
+/// A configured custom verifier replaces token verification. Credentials are deliberately
+/// excluded from Debug implementations and from diagnostic errors.
+#[derive(Clone)]
+pub enum GitLabWebhookVerification {
+    Secret(String),
+    SigningKey([u8; 32]),
+    Custom(GitLabWebhookVerifier),
+}
+
+impl GitLabWebhookVerification {
+    pub fn from_signing_token(token: &str) -> Result<Self, crate::GitLabError> {
+        let encoded = token.strip_prefix("whsec_").unwrap_or(token);
+        let key: [u8; 32] = STANDARD
+            .decode(encoded)
+            .ok()
+            .and_then(|k| k.try_into().ok())
+            .ok_or(crate::GitLabError::InvalidConfiguration)?;
+        Ok(Self::SigningKey(key))
+    }
+
+    pub fn verify_at(&self, request: &ChannelRequest, now: i64) -> bool {
+        match self {
+            Self::Custom(verify) => verify(request),
+            Self::Secret(secret) => request.header("x-gitlab-token").is_some_and(|received| {
+                !secret.is_empty()
+                    && bool::from(
+                        Sha256::digest(secret.as_bytes())
+                            .ct_eq(&Sha256::digest(received.as_bytes())),
+                    )
+            }),
+            Self::SigningKey(key) => {
+                let (Some(id), Some(timestamp), Some(signatures)) = (
+                    request.header("webhook-id"),
+                    request.header("webhook-timestamp"),
+                    request.header("webhook-signature"),
+                ) else {
+                    return false;
+                };
+                if id.is_empty()
+                    || timestamp
+                        .parse::<i64>()
+                        .ok()
+                        .is_none_or(|time| now.abs_diff(time) > 300)
+                {
+                    return false;
+                }
+                let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else {
+                    return false;
+                };
+                mac.update(id.as_bytes());
+                mac.update(b".");
+                mac.update(timestamp.as_bytes());
+                mac.update(b".");
+                mac.update(&request.body);
+                signatures.split_whitespace().any(|signature| {
+                    signature
+                        .strip_prefix("v1,")
+                        .and_then(|s| STANDARD.decode(s).ok())
+                        .is_some_and(|bytes| mac.clone().verify_slice(&bytes).is_ok())
+                })
+            }
+        }
+    }
+}

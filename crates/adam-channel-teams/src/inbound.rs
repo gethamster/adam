@@ -62,6 +62,23 @@ pub struct TeamsActivityBase {
     pub teams_channel_id: Option<String>,
 }
 
+impl TeamsActivityBase {
+    /// Bot Framework bot roles and Teams' bot account prefix are authoritative even when the
+    /// sender differs from this application's recipient (vercel/chat#1017).
+    pub fn is_bot_sender(&self) -> bool {
+        self.from
+            .role
+            .as_deref()
+            .is_some_and(|role| role.eq_ignore_ascii_case("bot"))
+            || self.from.id.starts_with("28:")
+            || self
+                .from
+                .id
+                .trim_start_matches("28:")
+                .eq_ignore_ascii_case(self.recipient.id.trim_start_matches("28:"))
+    }
+}
+
 /// Parsed Teams message activity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TeamsMessageActivity {

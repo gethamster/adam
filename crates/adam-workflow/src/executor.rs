@@ -153,6 +153,9 @@ async fn execute_run_inner(
     let outcome = executor.drive(&mut body).await;
     // Abort in-flight step tasks on every exit path; at-least-once semantics cover a lost attempt.
     executor.step_tasks.abort_all();
+    // Aborting schedules cancellation; joining also waits for callback futures to be dropped.
+    // A stopped worker must finish that cleanup before its shutdown handle resolves.
+    while executor.step_tasks.join_next().await.is_some() {}
     outcome
 }
 

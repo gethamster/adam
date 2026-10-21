@@ -106,6 +106,8 @@ mod tests {
                 child_session_id: child_session_id.into(),
                 event: SubagentAuthorizationEvent::AuthorizationRequired(
                     AuthorizationRequiredData {
+                        principal_identity: None,
+                        principal_id: None,
                         attempt_id: None,
                         authorization: None,
                         candidate_id: None,
@@ -185,6 +187,8 @@ mod tests {
 
     fn authorization_event(turn_id: &str) -> SubagentAuthorizationEvent {
         SubagentAuthorizationEvent::AuthorizationRequired(AuthorizationRequiredData {
+            principal_identity: None,
+            principal_id: None,
             attempt_id: None,
             authorization: None,
             candidate_id: None,

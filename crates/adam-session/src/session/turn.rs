@@ -78,7 +78,7 @@ impl SessionExecution {
             .and_then(|payload| payload.delivery.as_ref())
             .and_then(|delivery| delivery.caller.as_ref())
             .map(|caller| caller.call_id.clone());
-        let turn = ActiveTurn::new(&self.inbox, cursor, caller_call_id);
+        let turn = ActiveTurn::new(&self.inbox, cursor, caller_call_id, queue.admitted_keys());
         self.run_turn_steps(&turn, cursor, queue, payload).await
     }
 
@@ -647,6 +647,7 @@ struct ActiveTurn {
     expected_turn_id: String,
     caller_call_id: Option<String>,
     has_proxy_input_requests: bool,
+    admitted_keys: Arc<Mutex<indexmap::IndexSet<String>>>,
     _interrupts: InboxSubscription,
     _deliveries: Mutex<Option<InboxSubscription>>,
 }
@@ -656,6 +657,7 @@ impl ActiveTurn {
         inbox: &SessionInbox,
         cursor: &SessionStateCursor,
         caller_call_id: Option<String>,
+        admitted_keys: Arc<Mutex<indexmap::IndexSet<String>>>,
     ) -> Self {
         let abort = CancelToken::new();
         let steering = CancelToken::new();
@@ -676,6 +678,7 @@ impl ActiveTurn {
             expected_turn_id,
             caller_call_id: caller_call_id.clone(),
             has_proxy_input_requests: cursor.session_state().has_proxy_input_requests,
+            admitted_keys,
             _interrupts: interrupts,
             _deliveries: Mutex::new(None),
         };
@@ -691,6 +694,7 @@ impl ActiveTurn {
     ) -> InboxSubscription {
         let caller_call_id = self.caller_call_id.clone();
         let has_proxy_input_requests = self.has_proxy_input_requests;
+        let admitted_keys = self.admitted_keys.clone();
         inbox.on_delivery(Arc::new(move |payload| {
             if has_proxy_input_requests {
                 return;
@@ -701,6 +705,13 @@ impl ActiveTurn {
             let adam_protocol::DecodedSessionInbox::Deliver(delivery) = decoded else {
                 return;
             };
+            if delivery
+                .idempotency_key
+                .as_ref()
+                .is_some_and(|key| admitted_keys.lock().contains(key))
+            {
+                return;
+            }
             if is_steering_delivery(&delivery, caller_call_id.as_deref())
                 && delivery.payloads.iter().any(|payload| {
                     payload.message.is_some()
@@ -728,7 +739,10 @@ impl ActiveTurn {
 
 fn cancels_turn_payload(payload: &SessionInboxPayload, expected_turn_id: &str) -> bool {
     match payload_kind(payload) {
-        "reset" | "session-timeout" => true,
+        // Expiration is evaluated by the owner after a turn settles; it never interrupts
+        // model execution, workflow tasks, or a turn waiting for a person (Eve #5119).
+        "session-timeout" => false,
+        "reset" => true,
         _ => cancels_turn(payload, expected_turn_id),
     }
 }

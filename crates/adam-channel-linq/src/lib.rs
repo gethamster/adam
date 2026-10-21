@@ -21,7 +21,7 @@ use adam_chat_adapter_linq::adapter::{
     LinqAdapterConfig, LinqCredentialProvider, create_linq_adapter,
 };
 use adam_chat_adapter_linq::client::LinqCredentials;
-use adam_chat_adapter_linq::verify::{HmacWebhookVerifier, LinqWebhookVerifier};
+use adam_chat_adapter_linq::verify::{LinqWebhookVerifier, StandardWebhookVerifier};
 use adam_protocol::UserContent;
 use async_trait::async_trait;
 use regex::Regex;
@@ -181,7 +181,7 @@ fn normalize_credentials(
     let verifier: Arc<dyn LinqWebhookVerifier> = match webhook_verifier {
         Some(verifier) => verifier,
         None => match signing_secret {
-            Some(signing_secret) => Arc::new(LazyHmacWebhookVerifier { signing_secret }),
+            Some(signing_secret) => Arc::new(LazyStandardWebhookVerifier { signing_secret }),
             None => {
                 // eve's default here is `vercelOidc()`, a trusted-forwarder verifier for
                 // webhooks relayed by Vercel Connect.
@@ -193,18 +193,18 @@ fn normalize_credentials(
     (provider, verifier)
 }
 
-/// [`HmacWebhookVerifier`] over a signing secret resolved per request.
-struct LazyHmacWebhookVerifier {
+/// [`StandardWebhookVerifier`] over a signing secret resolved per request.
+struct LazyStandardWebhookVerifier {
     signing_secret: LinqCredentialValue,
 }
 
 #[async_trait]
-impl LinqWebhookVerifier for LazyHmacWebhookVerifier {
+impl LinqWebhookVerifier for LazyStandardWebhookVerifier {
     async fn verify(
         &self,
         request: &adam_channel::http::ChannelRequest,
     ) -> Result<bool, adam_chat_adapter_linq::BoxError> {
-        HmacWebhookVerifier {
+        StandardWebhookVerifier {
             signing_secret: self.signing_secret.resolve().await,
         }
         .verify(request)
@@ -295,19 +295,33 @@ async fn dispatch_message(
     let Some(result) = on_message(ctx, message.clone()).await else {
         return Ok(());
     };
-    mark_read_best_effort(&thread, &message).await;
     let content = message_to_user_content(&message);
+    let (_, quoted) = tokio::join!(mark_read_best_effort(&thread, &message), async {
+        if is_blank(&content) {
+            None
+        } else {
+            linq_quoted_message(thread.adapter.as_ref(), &message).await
+        }
+    });
     if is_blank(&content) {
         return Ok(());
+    }
+    let mut context = result.context;
+    if let Some(quoted) = quoted {
+        context.push(adam_channel_chat::format_reply_context(
+            &quoted,
+            &message.text,
+        ));
     }
     bridge
         .send(
             content,
             adam_channel_chat::channel::ChatSdkSendOptions {
+                idempotency_key: None,
                 task_delivery_policy: None,
                 auth: result.auth,
                 callback: None,
-                context: Some(result.context),
+                context: Some(context),
                 mode: None,
                 thread: thread.to_json(),
                 title: result.title,
@@ -316,6 +330,23 @@ async fn dispatch_message(
         )
         .await?;
     Ok(())
+}
+
+/// A failed, unsupported or slow lookup still tells the model which message was replied to.
+pub async fn linq_quoted_message(
+    adapter: &dyn ChatAdapter,
+    message: &Message,
+) -> Option<adam_channel_chat::QuotedMessage> {
+    let id = message.raw["reply_to"]["message_id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control))?;
+    let target =
+        adam_channel_chat::fetch_message_best_effort(adapter, &message.thread_id, id).await;
+    Some(adam_channel_chat::QuotedMessage {
+        id: id.into(),
+        text: target.as_ref().map(|m| m.text.clone()),
+        from_agent: target.map(|m| m.author.is_me),
+    })
 }
 
 fn is_blank(content: &UserContent) -> bool {

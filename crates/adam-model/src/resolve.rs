@@ -24,7 +24,9 @@ use crate::model_auth::transport::{
     DirectKeySource, LocalGatewaySource, ModelAuth, local_gateway_enabled,
 };
 use crate::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL;
-use crate::providers::{AnthropicModel, GatewayModel, OpenAiChatModel, OpenAiResponsesModel};
+use crate::providers::{
+    AnthropicModel, GatewayModel, GoogleModel, OpenAiChatModel, OpenAiResponsesModel,
+};
 
 /// Context key name under which the runtime binds the model resolver.
 pub const MODEL_RESOLVER_KEY_NAME: &str = adam_context::MODEL_RESOLVER_KEY_NAME;
@@ -38,6 +40,8 @@ context_key!(
 /// Environment variables holding provider keys (`internal/model-auth/api-key.ts`).
 pub const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+pub const GOOGLE_API_KEY_ENV: &str = "GOOGLE_GENERATIVE_AI_API_KEY";
+pub const GOOGLE_VERTEX_ACCESS_TOKEN_ENV: &str = "GOOGLE_VERTEX_ACCESS_TOKEN";
 pub const AI_GATEWAY_API_KEY_ENV: &str = "AI_GATEWAY_API_KEY";
 /// Overrides the OpenAI-compatible gateway root (`https://ai-gateway.vercel.sh/v1`).
 pub const GATEWAY_BASE_URL_ENV: &str = "ADAM_GATEWAY_URL";
@@ -242,8 +246,12 @@ impl DefaultModelResolver {
         // every request. adam keeps its direct-provider fallback for a provider whose own key is
         // in the environment.
         let direct_key = match provider {
-            "anthropic" => self.credentials.anthropic_api_key.as_ref(),
-            "openai" => self.credentials.openai_api_key.as_ref(),
+            "anthropic" => self.credentials.anthropic_api_key.clone(),
+            "openai" => self.credentials.openai_api_key.clone(),
+            "google" => self
+                .credentials
+                .var(GOOGLE_API_KEY_ENV)
+                .or_else(|| self.credentials.var("GOOGLE_API_KEY")),
             _ => None,
         };
         if self.credentials.local_gateway && direct_key.is_none() {
@@ -254,6 +262,13 @@ impl DefaultModelResolver {
             )));
         }
         match provider {
+            "google" => match self
+                .direct_auth(GOOGLE_API_KEY_ENV)
+                .or_else(|| self.direct_auth("GOOGLE_API_KEY"))
+            {
+                Some(auth) => Ok(Arc::new(GoogleModel::new(model_id, auth))),
+                None => Err(self.missing_key("Google", GOOGLE_API_KEY_ENV)),
+            },
             "anthropic" => match self.direct_auth(ANTHROPIC_API_KEY_ENV) {
                 Some(auth) => Ok(Arc::new(AnthropicModel::new(model_id, auth))),
                 None => Err(self.missing_key("Anthropic", ANTHROPIC_API_KEY_ENV)),
@@ -288,6 +303,21 @@ impl DefaultModelResolver {
                     .ok_or_else(|| self.missing_key(&instance.provider, default_env)),
             }
         };
+        let vertex = matches!(
+            instance.provider.as_str(),
+            "google.vertex.chat" | "googleVertex" | "vertex" | "vertex.chat"
+        );
+        if vertex {
+            let base_url = instance.base_url.as_ref().ok_or_else(|| {
+                ModelError::config(
+                    "Native Vertex models require an explicit project/location/publisher base URL.",
+                )
+            })?;
+            return Ok(Arc::new(
+                GoogleModel::new(&instance.model_id, key(GOOGLE_VERTEX_ACCESS_TOKEN_ENV)?)
+                    .with_vertex_base_url(base_url),
+            ));
+        }
         let provider = instance.provider.split('.').next().unwrap_or("");
         Ok(match provider {
             MOCK_DEFAULT_PROVIDER => Arc::new(registered_mock_model(&instance.model_id).ok_or_else(|| {
@@ -296,6 +326,20 @@ impl DefaultModelResolver {
                     instance.model_id
                 ))
             })?),
+            "google" if instance.api != Some(ModelApi::ChatCompletions) => {
+                let auth = if instance.api_key_env.is_some() {
+                    key(GOOGLE_API_KEY_ENV)?
+                } else {
+                    self.direct_auth(GOOGLE_API_KEY_ENV)
+                        .or_else(|| self.direct_auth("GOOGLE_API_KEY"))
+                        .ok_or_else(|| self.missing_key("Google", GOOGLE_API_KEY_ENV))?
+                };
+                let mut model = GoogleModel::new(&instance.model_id, auth);
+                if let Some(url) = &instance.base_url {
+                    model = model.with_base_url(url);
+                }
+                Arc::new(model)
+            }
             "anthropic" => {
                 let mut model = AnthropicModel::new(&instance.model_id, key(ANTHROPIC_API_KEY_ENV)?);
                 if let Some(base_url) = &instance.base_url {
@@ -485,6 +529,53 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.tag(), "config");
         assert!(error.to_string().contains(OPENAI_API_KEY_ENV));
+    }
+
+    #[test]
+    fn resolves_native_google_without_changing_gateway_priority() {
+        let extra = BTreeMap::from([("GOOGLE_API_KEY".into(), "google-fixture".into())]);
+        let direct = resolver(EnvCredentials {
+            extra: extra.clone(),
+            local_gateway: true,
+            ..Default::default()
+        });
+        let model = direct.resolve_gateway_id("google/gemini-4-argon").unwrap();
+        assert_eq!(model.provider(), "google.generative-ai");
+        assert_eq!(model.model_id(), "gemini-4-argon");
+        let gateway = resolver(EnvCredentials {
+            extra,
+            gateway_api_key: Some("gateway-fixture".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            gateway
+                .resolve_gateway_id("google/gemini-4-argon")
+                .unwrap()
+                .provider(),
+            "gateway"
+        );
+    }
+
+    #[test]
+    fn native_vertex_requires_an_explicit_endpoint_and_bearer_source() {
+        let resolver = resolver(EnvCredentials {
+            extra: BTreeMap::from([("GOOGLE_VERTEX_ACCESS_TOKEN".into(), "vertex-fixture".into())]),
+            ..Default::default()
+        });
+        let mut instance = ModelInstance {
+            provider: "google.vertex.chat".into(),
+            model_id: "gemini-4-argon".into(),
+            base_url: None,
+            api_key_env: None,
+            api: None,
+            provider_options: None,
+        };
+        assert!(resolver.resolve_instance(&instance).is_err());
+        instance.base_url=Some("https://us-aiplatform.googleapis.com/v1/projects/project/locations/us/publishers/google".into());
+        assert_eq!(
+            resolver.resolve_instance(&instance).unwrap().provider(),
+            "google.vertex.chat"
+        );
     }
 
     #[test]

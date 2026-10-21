@@ -19,6 +19,21 @@ pub trait ChildRuntimeFactory: Send + Sync {
         node_id: Option<&str>,
         dynamic_subagent_agent_config: Option<DynamicSubagentAgentConfig>,
     ) -> Arc<dyn Runtime>;
+    /// Creates a runtime with invocation-bound model configuration. Custom factories must
+    /// explicitly support overrides; the default never silently drops an authored selection.
+    fn child_runtime_with_overrides(
+        &self,
+        node_id: Option<&str>,
+        config: Option<DynamicSubagentAgentConfig>,
+        overrides: Option<adam_context::keys::AgentSessionRuntimeOverrides>,
+    ) -> Result<Arc<dyn Runtime>, adam_channel::BoxError> {
+        if overrides.is_some() {
+            return Err(
+                "This child runtime factory does not support session model overrides.".into(),
+            );
+        }
+        Ok(self.child_runtime(node_id, config))
+    }
 }
 
 /// Everything the subagent tier needs to reach the world: the durable engine that starts child
@@ -76,6 +91,22 @@ impl SubagentTierConfig {
             .clone()
             .or_else(adam_session::workflow_callback_url::callback_base_url)
     }
+    fn configured_child_runtime(
+        &self,
+        node_id: Option<&str>,
+        config: Option<DynamicSubagentAgentConfig>,
+    ) -> Arc<SessionRuntime> {
+        SessionRuntime::new(
+            self.engine.clone(),
+            SessionRuntimeConfig {
+                compiled_artifacts_source: self.compiled_artifacts_source.clone(),
+                node_id: node_id.map(str::to_string),
+                session_timeout_ms: self.session_timeout_ms,
+                model_calls_per_step: self.model_calls_per_step,
+            },
+        )
+        .with_dynamic_subagent_agent_config(config)
+    }
     pub fn with_http(mut self, http: Arc<dyn RemoteHttp>) -> Self {
         self.http = http;
         self
@@ -88,18 +119,16 @@ impl ChildRuntimeFactory for SubagentTierConfig {
         node_id: Option<&str>,
         dynamic_subagent_agent_config: Option<DynamicSubagentAgentConfig>,
     ) -> Arc<dyn Runtime> {
-        let runtime = SessionRuntime::new(
-            self.engine.clone(),
-            SessionRuntimeConfig {
-                compiled_artifacts_source: self.compiled_artifacts_source.clone(),
-                node_id: node_id.map(str::to_string),
-                session_timeout_ms: self.session_timeout_ms,
-                model_calls_per_step: self.model_calls_per_step,
-            },
-        );
-        match dynamic_subagent_agent_config {
-            None => runtime,
-            Some(config) => runtime.with_dynamic_subagent_agent_config(Some(config)),
-        }
+        self.configured_child_runtime(node_id, dynamic_subagent_agent_config)
+    }
+    fn child_runtime_with_overrides(
+        &self,
+        node_id: Option<&str>,
+        config: Option<DynamicSubagentAgentConfig>,
+        overrides: Option<adam_context::keys::AgentSessionRuntimeOverrides>,
+    ) -> Result<Arc<dyn Runtime>, adam_channel::BoxError> {
+        Ok(self
+            .configured_child_runtime(node_id, config)
+            .with_agent_session_runtime_overrides(overrides))
     }
 }

@@ -21,6 +21,8 @@ pub struct StartOptions {
     pub bind: Option<String>,
     /// Skip `cargo build`/`adam-compile` and run the binary that is already built.
     pub no_build: bool,
+    /// Disable authored schedules on this production replica (Eve #5056).
+    pub no_schedules: bool,
 }
 
 /// `adam start` at an `agents/` workspace root with no `--agent`: build the one workspace binary,
@@ -37,6 +39,15 @@ pub fn run_workspace(options: StartOptions) -> anyhow::Result<i32> {
     };
     let mut args = vec!["--workspace".to_string()];
     args.extend(listen_args(&options));
+    if options.no_schedules
+        || adam_definitions::schedule::schedules_disabled_value(
+            std::env::var(adam_definitions::schedule::SCHEDULES_DISABLED_ENV)
+                .ok()
+                .as_deref(),
+        )
+    {
+        eprintln!("schedules disabled");
+    }
     eprintln!(
         "{}",
         render_tagged_line(
@@ -57,6 +68,9 @@ pub fn run_workspace(options: StartOptions) -> anyhow::Result<i32> {
 /// to the production start host).
 pub fn listen_args(options: &StartOptions) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
+    if options.no_schedules {
+        args.push("--no-schedules".into());
+    }
     if let Some(host) = &options.host {
         args.push("--host".into());
         args.push(host.clone());
@@ -84,6 +98,15 @@ pub fn run(options: StartOptions) -> anyhow::Result<i32> {
         executable
     };
     let args = listen_args(&options);
+    if options.no_schedules
+        || adam_definitions::schedule::schedules_disabled_value(
+            std::env::var(adam_definitions::schedule::SCHEDULES_DISABLED_ENV)
+                .ok()
+                .as_deref(),
+        )
+    {
+        eprintln!("schedules disabled");
+    }
     eprintln!(
         "{}",
         render_tagged_line(

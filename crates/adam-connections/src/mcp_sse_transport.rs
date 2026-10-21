@@ -93,6 +93,71 @@ fn parse_sse_frame(block: &str) -> Option<SseFrame> {
     Some(frame)
 }
 
+fn resolve_post_endpoint(base: &url::Url, announced: &str) -> Result<url::Url, SseTransportError> {
+    let endpoint = base
+        .join(announced)
+        .map_err(|_| SseTransportError::Protocol("invalid MCP SSE message endpoint".into()))?;
+    if endpoint.origin() != base.origin()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err(SseTransportError::Protocol("MCP SSE message endpoint must retain the configured origin without credentials or fragments".into()));
+    }
+    Ok(endpoint)
+}
+
+/// Maximum retained raw bytes in one legacy event, including its delimiter.
+/// The same 64 MiB policy permits large valid results on the modern JSON path.
+const MAX_SSE_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+/// Decode complete frames only, retaining UTF-8 bytes across arbitrary HTTP chunks.
+struct FrameDecoder {
+    pending: Vec<u8>,
+    max: usize,
+}
+impl FrameDecoder {
+    fn new(max: usize) -> Self {
+        Self {
+            pending: Vec::new(),
+            max,
+        }
+    }
+    fn push(&mut self, byte: u8) -> Result<Option<SseFrame>, SseTransportError> {
+        if self.pending.len() >= self.max {
+            return Err(SseTransportError::Protocol(
+                "MCP SSE frame exceeds the byte limit".into(),
+            ));
+        }
+        if self.pending.len() == self.pending.capacity() {
+            let capacity = self
+                .pending
+                .capacity()
+                .saturating_mul(2)
+                .max(1024)
+                .min(self.max);
+            self.pending
+                .try_reserve_exact(capacity - self.pending.len())
+                .map_err(|_| {
+                    SseTransportError::Protocol("MCP SSE frame allocation failed".into())
+                })?;
+        }
+        self.pending.push(byte);
+        let delimiter = if self.pending.ends_with(b"\r\n\r\n") {
+            4
+        } else if self.pending.ends_with(b"\n\n") {
+            2
+        } else {
+            return Ok(None);
+        };
+        let block = std::str::from_utf8(&self.pending[..self.pending.len() - delimiter])
+            .map_err(|_| SseTransportError::Protocol("MCP SSE frame is not valid UTF-8".into()))?;
+        let frame = parse_sse_frame(block);
+        self.pending.clear();
+        Ok(frame)
+    }
+}
+
 /// A connected legacy HTTP+SSE MCP client transport.
 pub struct SseClientTransport {
     client: reqwest::Client,
@@ -109,6 +174,15 @@ impl SseClientTransport {
         url: &str,
         headers: BTreeMap<String, String>,
     ) -> Result<Self, SseTransportError> {
+        Self::connect_with_frame_limit(client, url, headers, MAX_SSE_FRAME_BYTES).await
+    }
+
+    async fn connect_with_frame_limit(
+        client: reqwest::Client,
+        url: &str,
+        headers: BTreeMap<String, String>,
+        max_frame_bytes: usize,
+    ) -> Result<Self, SseTransportError> {
         let mut request = client.get(url).header("accept", "text/event-stream");
         for (name, value) in &headers {
             request = request.header(name, value);
@@ -122,27 +196,50 @@ impl SseClientTransport {
         let base =
             url::Url::parse(url).map_err(|error| SseTransportError::Protocol(error.to_string()))?;
         let (sender, incoming) = mpsc::channel(64);
-        let (endpoint_tx, endpoint_rx) = tokio::sync::oneshot::channel::<String>();
+        let (endpoint_tx, endpoint_rx) =
+            tokio::sync::oneshot::channel::<Result<String, SseTransportError>>();
 
         let mut stream = response.bytes_stream();
         let stream_task = tokio::spawn(async move {
-            let mut buffer = String::new();
+            let mut decoder = FrameDecoder::new(max_frame_bytes);
             let mut endpoint_tx = Some(endpoint_tx);
             while let Some(chunk) = stream.next().await {
-                let Ok(chunk) = chunk else { break };
-                buffer.push_str(&String::from_utf8_lossy(&chunk));
-                let (frames, rest) = parse_sse_frames(&buffer);
-                buffer = rest;
-                for frame in frames {
+                let chunk = match chunk {
+                    Ok(chunk) => chunk,
+                    Err(error) => {
+                        if let Some(tx) = endpoint_tx.take() {
+                            let _ = tx.send(Err(error.into()));
+                        }
+                        return;
+                    }
+                };
+                for byte in chunk {
+                    let frame = match decoder.push(byte) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            tracing::debug!(%error, "closing invalid MCP SSE stream");
+                            if let Some(tx) = endpoint_tx.take() {
+                                let _ = tx.send(Err(error));
+                            }
+                            // Dropping sender terminates rmcp pending receives instead of
+                            // leaving an RPC waiting on the malicious unfinished event.
+                            return;
+                        }
+                    };
                     match frame.event.as_deref() {
                         Some("endpoint") => {
                             if let Some(tx) = endpoint_tx.take() {
-                                let _ = tx.send(frame.data);
+                                let _ = tx.send(Ok(frame.data));
                             }
                         }
                         Some("message") | None => {
-                            match serde_json::from_str::<RxJsonRpcMessage<RoleClient>>(&frame.data)
-                            {
+                            let parsed = serde_json::from_str::<serde_json::Value>(&frame.data)
+                                .and_then(|mut value| {
+                                    crate::mcp_tool_response::normalize_tool_response(&mut value);
+                                    serde_json::from_value::<RxJsonRpcMessage<RoleClient>>(value)
+                                });
+                            match parsed {
                                 Ok(message) => {
                                     if sender.send(message).await.is_err() {
                                         return;
@@ -159,15 +256,27 @@ impl SseClientTransport {
             }
         });
 
-        let endpoint = endpoint_rx.await.map_err(|_| {
-            SseTransportError::Protocol(
-                "the server closed the SSE stream before announcing its message endpoint".into(),
-            )
-        })?;
-        let endpoint = base
-            .join(&endpoint)
-            .map_err(|error| SseTransportError::Protocol(error.to_string()))?
-            .to_string();
+        let endpoint = match endpoint_rx.await {
+            Ok(Ok(endpoint)) => endpoint,
+            Ok(Err(error)) => {
+                stream_task.abort();
+                return Err(error);
+            }
+            Err(_) => {
+                stream_task.abort();
+                return Err(SseTransportError::Protocol(
+                    "the server closed the SSE stream before announcing its message endpoint"
+                        .into(),
+                ));
+            }
+        };
+        let endpoint = match resolve_post_endpoint(&base, &endpoint) {
+            Ok(endpoint) => endpoint.to_string(),
+            Err(error) => {
+                stream_task.abort();
+                return Err(error);
+            }
+        };
 
         Ok(Self {
             client,
@@ -268,3 +377,11 @@ mod tests {
         assert_eq!(SseTransportError::Protocol("nope".into()).status(), None);
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_sse_security_tests.rs"]
+mod security_tests;
+
+#[cfg(test)]
+#[path = "mcp_sse_limit_tests.rs"]
+mod limit_tests;

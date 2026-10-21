@@ -41,6 +41,7 @@ struct TestAdapterState {
     posted: Vec<PostedMessage>,
     edited: Vec<EditedMessage>,
     typing_statuses: Vec<Option<String>>,
+    typing_requests: Vec<(String, crate::adapter::TypingOptions)>,
     marked_read: Vec<(String, String)>,
     posted_count: u64,
 }
@@ -55,6 +56,7 @@ pub struct TestAdapter {
     channel_id: String,
     channel_visibility: ChannelVisibility,
     default_is_dm: bool,
+    streaming_edits: bool,
     pub start_typing_error: Mutex<Option<&'static str>>,
     pub edit_error: Mutex<Option<&'static str>>,
     state: Mutex<TestAdapterState>,
@@ -69,6 +71,7 @@ impl TestAdapter {
             channel_id: "C01".to_string(),
             channel_visibility: ChannelVisibility::Workspace,
             default_is_dm: false,
+            streaming_edits: true,
             start_typing_error: Mutex::new(None),
             edit_error: Mutex::new(None),
             state: Mutex::new(TestAdapterState::default()),
@@ -85,6 +88,11 @@ impl TestAdapter {
     /// per test rather than a thread-id heuristic.
     pub fn with_dm(mut self, is_dm: bool) -> Self {
         self.default_is_dm = is_dm;
+        self
+    }
+
+    pub fn with_streaming_edits(mut self, supported: bool) -> Self {
+        self.streaming_edits = supported;
         self
     }
 
@@ -112,6 +120,10 @@ impl TestAdapter {
         self.state.lock().typing_statuses.clone()
     }
 
+    pub fn typing_requests(&self) -> Vec<(String, crate::adapter::TypingOptions)> {
+        self.state.lock().typing_requests.clone()
+    }
+
     fn test_author() -> Author {
         Author {
             user_id: "user-1".to_string(),
@@ -127,6 +139,9 @@ impl TestAdapter {
 
 #[async_trait]
 impl ChatAdapter for TestAdapter {
+    fn streams_with_edits(&self) -> bool {
+        self.streaming_edits
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -310,6 +325,19 @@ impl ChatAdapter for TestAdapter {
             return Err(ChatAdapterError::NotImplemented { feature });
         }
         Ok(())
+    }
+
+    async fn start_typing_with_options(
+        &self,
+        thread_id: &str,
+        options: crate::adapter::TypingOptions,
+    ) -> ChatResult<()> {
+        self.state
+            .lock()
+            .typing_requests
+            .push((thread_id.into(), options.clone()));
+        self.start_typing(thread_id, options.status.as_deref())
+            .await
     }
 
     async fn mark_read(&self, thread_id: &str, message_id: &str) -> ChatResult<()> {

@@ -24,14 +24,14 @@ use crate::eve_workflow_attributes::{
     SessionIdentitySummary, SubagentRootAttributesInput, build_session_attributes,
     build_subagent_root_attributes, read_parent_lineage,
 };
-use crate::ndjson_stream::parse_ndjson_event_stream;
+use crate::ndjson_stream::{parse_ndjson_event_stream, snapshot_ndjson_events};
 use crate::runtime_context::build_run_context;
 use crate::session::entry_input::{WorkflowEntryInput, WorkflowEntryMessage};
 use crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
 use crate::session_inbox::address::{session_command_hook_token, session_inbox_hook_token};
 use crate::session_inbox::resume::{
-    SessionAddress, resolve_session_inbox, resume_session_inbox, wait_for_hook_release,
-    wait_for_run_settled,
+    SessionAddress, resolve_session_inbox, resume_session_inbox, wait_for_continuation_owner,
+    wait_for_hook_release, wait_for_run_settled,
 };
 
 /// Captured only at creation, before on_message's dispatch identity can become session auth.
@@ -97,6 +97,7 @@ pub struct SessionRuntime {
     /// (`createWorkflowRuntime({ dynamicSubagentAgentConfig })`). Set only on the child runtime a
     /// dynamic subagent dispatch builds.
     dynamic_subagent_agent_config: Option<adam_context::keys::DynamicSubagentAgentConfig>,
+    agent_session_runtime_overrides: Option<adam_context::keys::AgentSessionRuntimeOverrides>,
 }
 
 impl std::fmt::Debug for SessionRuntime {
@@ -116,6 +117,7 @@ impl SessionRuntime {
             engine,
             config,
             dynamic_subagent_agent_config: None,
+            agent_session_runtime_overrides: None,
         })
     }
 
@@ -131,6 +133,20 @@ impl SessionRuntime {
             engine: self.engine.clone(),
             config: self.config.clone(),
             dynamic_subagent_agent_config: config,
+            agent_session_runtime_overrides: self.agent_session_runtime_overrides.clone(),
+        })
+    }
+
+    /// Binds a normalized model to every session started by this local child runtime.
+    pub fn with_agent_session_runtime_overrides(
+        self: &Arc<Self>,
+        overrides: Option<adam_context::keys::AgentSessionRuntimeOverrides>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            engine: self.engine.clone(),
+            config: self.config.clone(),
+            dynamic_subagent_agent_config: self.dynamic_subagent_agent_config.clone(),
+            agent_session_runtime_overrides: overrides,
         })
     }
 
@@ -184,6 +200,8 @@ impl SessionRuntime {
     }
 
     async fn start_session(&self, input: RunInput) -> SessionResult<String> {
+        adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())
+            .map_err(|error| SessionError::message(error.to_string()))?;
         let submission_id = crate::invocation_start::submission_run_id(&input);
         if let (Some(run_id), Some(metadata)) = (&submission_id, &input.external_invocation)
             && let Some(existing) =
@@ -207,6 +225,12 @@ impl SessionRuntime {
             ctx.set(
                 &adam_context::keys::DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY,
                 config.clone(),
+            );
+        }
+        if let Some(overrides) = &self.agent_session_runtime_overrides {
+            ctx.set(
+                &adam_context::keys::AGENT_SESSION_RUNTIME_OVERRIDES_KEY,
+                overrides.clone(),
             );
         }
         // `initializeSessionInstrumentation({ agentName: effectiveAgent.turnAgent.id, ctx })`:
@@ -263,6 +287,7 @@ impl SessionRuntime {
             .clone()
             .or_else(|| input.callback.as_ref().and_then(|c| c.task_id.clone()));
         let entry_input = WorkflowEntryInput {
+            idempotency_key: input.idempotency_key.clone(),
             activity_collector_run_id: collector_run_id.clone(),
             continuation_conflict_command: input.continuation_conflict_command.clone(),
             input: WorkflowEntryMessage {
@@ -270,6 +295,7 @@ impl SessionRuntime {
                 context: input.input.context.clone(),
                 output_schema: input.input.output_schema.clone(),
                 client_context: input.input.client_context.clone(),
+                state: input.input.state.clone(),
             },
             limits: input.limits,
             owner_deployment_id: self.engine.deployment_id().to_string(),
@@ -387,6 +413,12 @@ impl SessionRuntime {
         address: SessionAddress,
         command: SessionCommand,
     ) -> SessionResult<SessionCommandResult> {
+        if let SessionCommand::Send(send) = &command {
+            adam_protocol::session::validate_delivery_idempotency_key(
+                send.idempotency_key.as_deref(),
+            )
+            .map_err(|error| SessionError::message(error.to_string()))?;
+        }
         let payload = serde_json::to_value(&command)?;
         match resume_session_inbox(&self.engine, &address, payload).await {
             Ok(resumed) => {
@@ -485,6 +517,10 @@ fn inactive_command_result(command: &SessionCommand) -> SessionCommandResult {
 #[async_trait::async_trait]
 impl Runtime for SessionRuntime {
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
+        let keyed_continuation = input
+            .idempotency_key
+            .as_ref()
+            .and(input.continuation_token.clone());
         let session_id = self.start_session(input).await.map_err(|error| {
             // Preserve the channel-layer error at the runtime seam. The transparent session
             // wrapper otherwise hides its type from MCP's structured error classification.
@@ -497,6 +533,14 @@ impl Runtime for SessionRuntime {
                 other => Box::new(other) as BoxError,
             }
         })?;
+        let session_id = match keyed_continuation {
+            Some(token) => {
+                wait_for_continuation_owner(&self.engine, &token)
+                    .await?
+                    .session_id
+            }
+            None => session_id,
+        };
         let events = parse_ndjson_event_stream(
             self.engine
                 .readable(&session_id, RunReadableOptions::default()),
@@ -552,6 +596,10 @@ impl Runtime for SessionRuntime {
                 ..Default::default()
             },
         )))
+    }
+
+    async fn get_event_snapshot(&self, session_id: &str) -> Result<EventStream, BoxError> {
+        snapshot_ndjson_events(self.engine.store().clone(), session_id).await
     }
 
     async fn get_stream_tail_index(&self, session_id: &str) -> Result<i64, BoxError> {

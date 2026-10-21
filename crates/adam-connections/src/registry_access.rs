@@ -61,6 +61,7 @@ pub fn scoped_for(
 ) -> ScopedAuthorization {
     ScopedAuthorization {
         bound_responder: None,
+        principal_binding: Default::default(),
         instance_id: connection.instance_id.clone(),
         scope: connection.connection_name.clone(),
         authorization,
@@ -135,6 +136,24 @@ impl ConnectionRegistryAccess for RegistryAccess {
         })
     }
 
+    fn projects_model_output(&self, connection_name: &str) -> bool {
+        self.registry
+            .get_connection(connection_name)
+            .is_some_and(|connection| {
+                connection.protocol() == adam_definitions::connection::ConnectionProtocol::Mcp
+            })
+    }
+
+    fn to_model_output(
+        &self,
+        connection_name: &str,
+        _tool_name: &str,
+        output: &JsonValue,
+    ) -> Option<adam_definitions::tool::ToolModelOutput> {
+        self.projects_model_output(connection_name)
+            .then(|| crate::mcp_model_output::mcp_result_model_output(output))
+    }
+
     fn connection_approval(&self, connection_name: &str) -> Option<Approval> {
         self.registry.get_connection_approval(connection_name)
     }
@@ -178,7 +197,18 @@ impl ConnectionRegistryAccess for RegistryAccess {
             let Some(scoped) = self.scoped(&connection_name).await? else {
                 return Ok(false);
             };
-            complete_scoped_authorization(&scoped).await
+            let completed = complete_scoped_authorization(&scoped).await?;
+            if completed {
+                // Anonymous discovery can cache a smaller tool catalog. A completed grant
+                // must reconnect and reload even when the step context itself is unchanged.
+                let client = self
+                    .registry
+                    .get_client(&connection_name)
+                    .await
+                    .map_err(ConnectionAuthError::Other)?;
+                client.close().await;
+            }
+            Ok(completed)
         })
     }
 }

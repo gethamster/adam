@@ -99,7 +99,12 @@ impl ChatSdkChannelContext {
     }
 
     fn can_stream(&self) -> bool {
-        self.streaming && self.state_snapshot().edit_supported != Some(false)
+        self.streaming
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.adapter.streams_with_edits())
+            && self.state_snapshot().edit_supported != Some(false)
     }
 
     fn clear_stream(&self) {
@@ -117,6 +122,7 @@ pub type ChatSdkChannelEvents = ChannelEvents<ChatSdkChannelContext>;
 
 /// Options for `bridge.send(...)`.
 pub struct ChatSdkSendOptions {
+    pub idempotency_key: Option<String>,
     pub auth: Option<SessionAuthContext>,
     pub callback: Option<SessionCallback>,
     /// Durable model context sent with the message (eve's `send({ context, message })`).
@@ -192,6 +198,7 @@ impl ChatSdkChannelBridge {
             .send(
                 input.into(),
                 ChannelSendOptions {
+                    idempotency_key: options.idempotency_key,
                     task_delivery_policy: options.task_delivery_policy,
                     auth: options.auth,
                     callback: options.callback,
@@ -225,6 +232,7 @@ impl ChatSdkChannelBridge {
             .respond(
                 input_responses,
                 adam_channel::channel_operations::ChannelRespondOptions {
+                    idempotency_key: options.idempotency_key,
                     auth: options.auth,
                     context: options.context,
                     output_schema: None,
@@ -646,7 +654,21 @@ async fn safe_start_typing(
     status: Option<&str>,
 ) -> Result<(), crate::BoxError> {
     let Some(thread) = thread else { return Ok(()) };
-    match thread.adapter.start_typing(&thread.id, status).await {
+    match thread
+        .adapter
+        .start_typing_with_options(
+            &thread.id,
+            adam_chat_adapter::TypingOptions {
+                status: status.map(str::to_string),
+                message_id: thread
+                    .current_message
+                    .as_ref()
+                    .map(|message| message.id.clone())
+                    .filter(|id| !id.is_empty()),
+            },
+        )
+        .await
+    {
         Ok(()) => Ok(()),
         Err(error) if is_not_implemented(&error) => Ok(()),
         Err(error) => Err(error.into()),
@@ -967,6 +989,8 @@ mod tests {
 
         let required = AuthorizationRequiredData {
             attempt_id: None,
+            principal_id: None,
+            principal_identity: None,
             authorization: Some(adam_protocol::ConnectionAuthorizationChallenge {
                 display_name: Some("Notion Workspace".into()),
                 instructions: Some("Choose a workspace.".into()),

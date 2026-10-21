@@ -115,6 +115,15 @@ pub enum ConnectionPrincipal {
 }
 
 impl ConnectionPrincipal {
+    /// The exact user identity selected by authorization; application principals have no
+    /// private-message recipient. Empty user identities fail closed.
+    pub fn user_id(&self) -> Option<&str> {
+        match self {
+            Self::User { id, .. } if !id.trim().is_empty() => Some(id),
+            _ => None,
+        }
+    }
+
     /// Stable cache key: `"app"`, or the JSON tuple of issuer and id for a user.
     pub fn key(&self) -> String {
         match self {
@@ -237,6 +246,16 @@ pub trait Authorization: Send + Sync {
     fn evict(&self, request: TokenRequest) -> BoxFuture<'_, ()> {
         let _ = request;
         Box::pin(async {})
+    }
+    /// Invalidates the exact access token rejected by a resource server. Strategies with
+    /// refresh grants should expire only that token and preserve newer credentials.
+    /// Existing authored strategies retain their explicit eviction hook by default.
+    fn invalidate_rejected_token<'a>(
+        &'a self,
+        request: TokenRequest,
+        _rejected: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        self.evict(request)
     }
     fn interactive(&self) -> Option<&dyn InteractiveAuthorization> {
         None
@@ -569,6 +588,31 @@ pub struct ConnectionToolMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_authorization_recipients_require_a_user_principal() {
+        assert_eq!(ConnectionPrincipal::App.user_id(), None);
+        for id in ["", " "] {
+            assert_eq!(
+                ConnectionPrincipal::User {
+                    id: id.into(),
+                    issuer: None,
+                    attributes: None
+                }
+                .user_id(),
+                None
+            );
+        }
+        assert_eq!(
+            ConnectionPrincipal::User {
+                id: "employee:alice".into(),
+                issuer: Some("corp".into()),
+                attributes: None
+            }
+            .user_id(),
+            Some("employee:alice")
+        );
+    }
 
     #[test]
     fn principal_keys_are_stable() {

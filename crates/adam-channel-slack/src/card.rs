@@ -97,6 +97,9 @@ pub struct ButtonElement {
     /// Optional `value` carried alongside the click.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// Slack-only display restriction. Handlers must independently authorize the actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_to: Option<Vec<String>>,
 }
 
 /// One link button (`LinkButton`). `id` is optional; [`crate::blocks::card_to_blocks`] mints
@@ -114,6 +117,9 @@ pub struct LinkButtonElement {
     /// Visual treatment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<ButtonStyle>,
+    /// Slack-only display restriction; this does not authorize an action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_to: Option<Vec<String>>,
 }
 
 /// A static single-select menu (`Select`).
@@ -387,6 +393,7 @@ pub fn section(children: Vec<CardChild>) -> CardChild {
 /// `Button({ id, label, style, value })`.
 pub fn button(id: impl Into<String>, label: impl Into<String>) -> ActionsChild {
     ActionsChild::Button(ButtonElement {
+        visible_to: None,
         id: id.into(),
         label: label.into(),
         style: None,
@@ -397,6 +404,7 @@ pub fn button(id: impl Into<String>, label: impl Into<String>) -> ActionsChild {
 /// `LinkButton({ url, label })`.
 pub fn link_button(url: impl Into<String>, label: impl Into<String>) -> ActionsChild {
     ActionsChild::LinkButton(LinkButtonElement {
+        visible_to: None,
         id: None,
         url: url.into(),
         label: label.into(),

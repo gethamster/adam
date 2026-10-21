@@ -23,12 +23,13 @@ currently owns a platform conversation, such as a Slack thread. That identity st
 channel boundary and is never accepted or returned by the eve HTTP session API. See
 [Custom channels](../channels/custom#channel-operations-and-session-handles).
 
-Sessions last 30 days by default; configure `limits.session_timeout_ms` in `agent.rs`, or set it
-to `false` to disable the deadline. A successful deployment handoff or legacy-session import
-restarts the original configured duration. Ordinary messages and process restarts keep the
-existing deadline. At expiration, adam lets an active turn settle, emits `session.completed`, and
-releases the session's continuation addresses so the next qualifying channel message starts fresh.
-Stored session data is not deleted. See [Agents](../agent-config#runtime-limits).
+Sessions complete after 30 idle days by default; configure `limits.session_timeout_ms` in
+`agent.rs`, or set it to `false` to disable expiration. Settled turns restart the idle window;
+process restarts recover that activity through durable replay. A successful deployment handoff
+or legacy-session import starts a new window with the configured duration. Active turns and
+pending human input can finish before expiration. At expiration, adam emits `session.completed`
+and releases the session's continuation addresses so the next qualifying channel message starts
+fresh. Stored session data is not deleted. See [Agents](../agent-config#runtime-limits).
 
 adam has no browser client hook (eve's `useEveAgent()`) yet — see [Frontend](../guides/frontend/overview).
 Drive these routes with [the Client SDK](../guides/client/overview) (`adam-client`), or call them

@@ -772,12 +772,15 @@ mod tests {
     async fn agent_start_without_a_message_fails_input_validation() {
         let result = call_tool("agent_start", json!({})).await;
         assert_eq!(result.is_error, Some(true));
-        assert!(result.structured_content.is_none());
+        assert_eq!(
+            result.structured_content.as_ref().unwrap()["error"]["code"],
+            "invalid_input"
+        );
         let text = serde_json::to_value(&result.content).unwrap()[0]["text"].clone();
         assert!(
             text.as_str()
                 .unwrap()
-                .starts_with("Input validation error: Invalid arguments for tool agent_start"),
+                .starts_with("Invalid arguments for tool agent_start"),
             "{text}"
         );
     }

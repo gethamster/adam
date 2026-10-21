@@ -198,13 +198,19 @@ The protected-resource metadata endpoint is intentionally CORS-readable. The MCP
 does not enable cross-origin browser access; place a same-origin backend or authenticated
 server-side proxy in front of it when a browser application needs to connect.
 
-The endpoint implements stateless Streamable HTTP through MCP `2025-11-25`. Initialization
-preserves a supported requested revision or selects the latest implemented revision when the
-request names a newer one. Clients must use that negotiated revision in subsequent
-`MCP-Protocol-Version` headers. The server rejects newer headers and per-request envelopes
-whose response shapes it does not implement; it does not advertise `2026-07-28` support.
-Adam does not keep an MCP transport session (`crates/adam-channel-mcp/src/channel.rs`; built
-on the `rmcp` crate).
+The endpoint serves MCP `2026-07-28` with self-contained requests and keeps stateless
+compatibility with handshake revisions through `2025-11-25`. Modern clients use
+`server/discover` and send the protocol version and client capabilities in each request's
+`_meta`, together with matching `MCP-Protocol-Version`, `Mcp-Method`, and applicable
+`Mcp-Name` HTTP headers. Header/body disagreement is rejected before a tool runs.
+Modern results include `resultType`, server identity metadata, and private cache hints for
+catalog and resource reads. Application metadata and client capabilities reach the tool
+handler through `McpToolContext`; reserved protocol metadata is kept separate.
+
+Legacy clients still use `initialize`, retain their original SSE response shapes, and do
+not receive modern discriminators. Neither path creates an MCP transport session. These
+protocol capabilities do not imply support for every optional extension or embedded host UI;
+qualify each client and extension separately.
 
 ## Invoke the agent
 

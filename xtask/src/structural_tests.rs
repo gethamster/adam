@@ -66,7 +66,6 @@ const LONG_SOURCE_FILE_ALLOWLIST: &[&str] = &[
     "crates/adam-instrumentation/src/lifecycle.rs",
     "crates/adam-memory/src/dispatch.rs",
     "crates/adam-model/src/mock_authored.rs",
-    "crates/adam-model/src/providers/anthropic.rs",
     "crates/adam-model/src/providers/openai_responses.rs",
     "crates/adam-protocol/src/message.rs",
     "crates/adam-protocol/src/session.rs",

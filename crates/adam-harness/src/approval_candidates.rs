@@ -639,6 +639,29 @@ mod tests {
     }
 
     #[test]
+    fn retains_the_original_challenge_binding_when_rehydrating_candidate_state() {
+        let first = create("candidate-1", "U1", None, None);
+        let challenge: AuthorizationChallenge = serde_json::from_value(serde_json::json!({
+            "candidateId":"candidate-1", "name":"protected", "challenge":{},
+            "hookUrl":"https://private.example/callback",
+            "principal":{"type":"user","id":"U1","issuer":"corp"},
+            "principalIdentity":{"authenticator":"original-auth","issuer":"corp","principalId":"U1","principalType":"user"}
+        })).unwrap();
+        let state = mark_approval_candidate_authorization_required(
+            vec![challenge.clone()],
+            "candidate-1",
+            Some(500),
+            first.state.as_ref(),
+        );
+        // Durable state crosses serialization before another coordinator pass can resume it.
+        let restored: Option<SessionStateMap> =
+            serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        let candidate = get_active_approval_candidate(restored.as_ref(), "candidate-1").unwrap();
+        assert_eq!(candidate.authorization_challenges.unwrap(), vec![challenge]);
+        assert_eq!(candidate.responder.principal_id, "U1");
+    }
+
+    #[test]
     fn projects_the_responder_to_narrow_identity_in_terminal_history() {
         let first = create("candidate-1", "U1", None, None);
         let state = finish_approval_candidate(

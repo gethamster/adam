@@ -29,6 +29,8 @@ pub struct RunInputMessage {
     pub message: Option<UserContent>,
     pub context: Option<Vec<String>>,
     pub output_schema: Option<JsonObject>,
+    /// Adapter-owned patch delivered through the first turn hook.
+    pub state: Option<JsonObject>,
     /// Client-supplied context strings (`__eveClientContext`).
     pub client_context: Option<Vec<String>>,
 }
@@ -46,6 +48,8 @@ pub struct ExternalInvocation {
 /// routes) and delegated child runs (started by the subagent tool wrapper).
 #[derive(Clone, Debug)]
 pub struct RunInput {
+    /// Stable identity of the initial delivery within this logical session.
+    pub idempotency_key: Option<String>,
     /// Background task wake timing for this session; absent resolves to `cohort` for schedule
     /// and child sessions and `auto` otherwise.
     pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
@@ -104,6 +108,7 @@ impl RunInput {
         mode: RunMode,
     ) -> Self {
         Self {
+            idempotency_key: None,
             task_delivery_policy: None,
             adapter,
             task_id: None,
@@ -197,6 +202,13 @@ pub trait Runtime: Send + Sync {
 
     /// Zero-based index of the last recorded event, or `-1` before the first.
     async fn get_stream_tail_index(&self, session_id: &str) -> Result<i64, BoxError>;
+
+    /// Returns decoded events from a bounded snapshot of durable history. Implementations
+    /// capture the raw byte/chunk boundary before decoding; a live stream's chunk index cannot
+    /// be used as an event count because NDJSON can span chunks or contain several events.
+    async fn get_event_snapshot(&self, _session_id: &str) -> Result<EventStream, BoxError> {
+        Err("This runtime does not support bounded event snapshots.".into())
+    }
 }
 
 /// Error raised when the runtime answers a command with a result of another kind.

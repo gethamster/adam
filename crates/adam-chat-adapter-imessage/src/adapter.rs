@@ -39,7 +39,7 @@ pub struct IMessageAdapterConfig {
     pub user_name: Option<String>,
 }
 
-const DEFAULT_BASE_URL: &str = "https://api.photon.ai";
+const DEFAULT_BASE_URL: &str = "https://spectrum.photon.codes";
 
 /// The Photon iMessage `ChatAdapter`.
 pub struct IMessageAdapter {
@@ -60,7 +60,7 @@ pub fn create_imessage_adapter(config: IMessageAdapterConfig) -> Arc<IMessageAda
         credentials: config.credentials,
         verifier: config
             .webhook_verifier
-            .unwrap_or_else(|| Arc::new(crate::verify::AlwaysTrustVerifier)),
+            .unwrap_or_else(|| Arc::new(crate::verify::RejectUnconfiguredVerifier)),
         client: IMessageApiClient::new(base_url),
         chat: Mutex::new(None),
     })
@@ -204,6 +204,9 @@ impl ChatAdapter for IMessageAdapter {
         if request.method != Method::POST {
             return Ok(ChannelResponse::new(StatusCode::METHOD_NOT_ALLOWED));
         }
+        if request.body.len() > 1_048_576 {
+            return Ok(ChannelResponse::new(StatusCode::PAYLOAD_TOO_LARGE));
+        }
         let verified = self
             .verifier
             .verify(&request)
@@ -215,7 +218,38 @@ impl ChatAdapter for IMessageAdapter {
         let body: JsonValue = request
             .json()
             .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
-        let message = self.parse_message(&body)?;
+        let message = if body.get("event").is_some() {
+            if body["event"] != "messages"
+                || request
+                    .header("x-spectrum-event")
+                    .is_some_and(|event| event != "messages")
+            {
+                return Ok(ChannelResponse::new(StatusCode::NO_CONTENT));
+            }
+            let raw = &body["message"];
+            if raw["direction"] == "outbound"
+                || matches!(
+                    raw["content"]["type"].as_str(),
+                    Some(
+                        "reaction"
+                            | "addMember"
+                            | "removeMember"
+                            | "leaveSpace"
+                            | "rename"
+                            | "avatar"
+                            | "typing"
+                    )
+                )
+            {
+                return Ok(ChannelResponse::new(StatusCode::OK));
+            }
+            match crate::provider::parse(raw, &body["space"]) {
+                Ok(message) => message,
+                Err(_) => return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST)),
+            }
+        } else {
+            self.parse_message(&body)?
+        };
         let thread_id = message.thread_id.clone();
         let chat = self.chat.lock().clone().ok_or_else(|| {
             ChatAdapterError::Other("iMessage adapter used before initialize().".into())
@@ -237,7 +271,54 @@ impl ChatAdapter for IMessageAdapter {
     }
 
     fn parse_message(&self, raw: &JsonValue) -> ChatResult<Message> {
+        if raw["content"].is_object() && raw["space"].is_object() {
+            return crate::provider::parse(raw, &raw["space"]);
+        }
         Ok(parse_imessage_message(raw))
+    }
+    async fn fetch_message(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+    ) -> ChatResult<Option<Message>> {
+        let credentials = (self.credentials)()
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        self.client
+            .fetch_message(&credentials, thread_id, message_id)
+            .await
+            .map_err(ChatAdapterError::Other)?
+            .map(|raw| {
+                let mut message = self.parse_message(&raw)?;
+                message.thread_id = thread_id.into();
+                Ok(message)
+            })
+            .transpose()
+    }
+    fn streams_with_edits(&self) -> bool {
+        false
+    }
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "Transient provider typing cleanup runs outside durable workflow bodies."
+    )]
+    async fn start_typing(&self, thread_id: &str, _status: Option<&str>) -> ChatResult<()> {
+        let credentials = (self.credentials)()
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        self.client
+            .start_typing(&credentials, thread_id, true)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        let client = self.client.clone();
+        let thread_id = thread_id.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if let Err(error) = client.start_typing(&credentials, &thread_id, false).await {
+                tracing::warn!(error=%error,"Photon typing indicator cleanup failed");
+            }
+        });
+        Ok(())
     }
 
     async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo> {
@@ -370,5 +451,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn missing_verification_rejects_before_payload_parsing_or_dispatch() {
+        let adapter = create_imessage_adapter(IMessageAdapterConfig {
+            credentials: Arc::new(|| {
+                Box::pin(async { panic!("no outbound credential lookup permitted") })
+            }),
+            webhook_verifier: None,
+            base_url: None,
+            user_name: None,
+        });
+        let request = ChannelRequest::new(
+            Method::POST,
+            url::Url::parse("http://localhost/photon").unwrap(),
+        )
+        .with_body(b"invalid json".to_vec());
+        assert_eq!(
+            adapter
+                .handle_webhook(request, Default::default())
+                .await
+                .unwrap()
+                .status,
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

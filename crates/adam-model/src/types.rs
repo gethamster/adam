@@ -240,6 +240,12 @@ pub struct ResponseMetadata {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ModelStreamPart {
+    /// Observational or replay content in a provider-owned namespace, never a usage receipt.
+    Custom {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_metadata: Option<JsonObject>,
+    },
     StreamStart {
         #[serde(default)]
         warnings: Vec<String>,
@@ -352,7 +358,7 @@ impl GenerateResult {
         self.content
             .iter()
             .filter_map(|part| match part {
-                GeneratedPart::Text { text } => Some(text.as_str()),
+                GeneratedPart::Text { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -367,8 +373,16 @@ impl GenerateResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum GeneratedPart {
+    /// Observational or replay content in a provider-owned namespace, never a usage receipt.
+    Custom {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_metadata: Option<JsonObject>,
+    },
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_metadata: Option<JsonObject>,
     },
     Reasoning {
         text: String,
@@ -384,6 +398,8 @@ pub enum GeneratedPart {
         provider_executed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_metadata: Option<JsonObject>,
     },
     ToolResult {
         tool_call_id: String,

@@ -12,6 +12,11 @@
 //! in `Retry-After`, and transport errors / 5xx responses back off exponentially. Sleeping goes
 //! through the injected [`SharedSleeper`] so tests never wait on real time.
 
+mod history;
+pub use history::{
+    SlackThreadRepliesPage, fetch_slack_thread_replies_before, fetch_slack_thread_replies_forward,
+};
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -443,7 +448,7 @@ pub struct SlackThreadRepliesOptions {
     pub channel: String,
     /// Thread root ts.
     pub ts: String,
-    /// Page size.
+    /// Maximum returned messages; provider pages are traversed to select the newest.
     pub limit: u32,
 }
 
@@ -452,24 +457,9 @@ pub struct SlackThreadRepliesOptions {
 pub async fn fetch_slack_thread_replies(
     options: &SlackThreadRepliesOptions,
 ) -> Result<Vec<JsonObject>, crate::BoxError> {
-    let response = call_slack_api(
-        "conversations.replies",
-        &json!({ "channel": options.channel, "limit": options.limit, "ts": options.ts }),
-        &options.api,
-    )
-    .await?;
-    assert_slack_ok("conversations.replies", &response)?;
-    Ok(response
-        .get("messages")
-        .and_then(JsonValue::as_array)
-        .map(|messages| {
-            messages
-                .iter()
-                .filter_map(JsonValue::as_object)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default())
+    Ok(fetch_slack_thread_replies_before(options, None)
+        .await?
+        .messages)
 }
 
 /// One file handed to [`upload_slack_files`] (`SlackFileUpload`).
@@ -505,6 +495,8 @@ impl SlackFileUpload {
 pub struct SlackUploadOptions {
     /// Transport + credentials.
     pub api: SlackApiOptions,
+    /// Block Kit caption above the shared files. Cannot be combined with `initial_comment`.
+    pub blocks: Option<Vec<JsonValue>>,
     /// Target channel; omitted from `files.completeUploadExternal` when `None`.
     pub channel_id: Option<String>,
     /// Target thread; omitted when `None`.
@@ -525,11 +517,15 @@ pub struct SlackUploadFilesResultRaw {
 /// `uploadSlackFiles(files, options)`: Slack's modern three-step external-upload flow
 /// (`files.getUploadURLExternal` -> POST bytes -> `files.completeUploadExternal`).
 ///
-/// An empty `files` list is a no-op that performs no HTTP at all.
+/// `blocks` and `initial_comment` are mutually exclusive, including for empty file lists.
+/// A valid empty `files` list is a no-op that performs no HTTP at all.
 pub async fn upload_slack_files(
     files: &[SlackFileUpload],
     options: &SlackUploadOptions,
 ) -> Result<SlackUploadFilesResultRaw, crate::BoxError> {
+    if options.blocks.is_some() && options.initial_comment.is_some() {
+        return Err("blocks cannot be used with initialComment".into());
+    }
     if files.is_empty() {
         return Ok(SlackUploadFilesResultRaw {
             file_ids: Vec::new(),
@@ -614,6 +610,9 @@ pub async fn upload_slack_files(
                 .collect(),
         ),
     );
+    if let Some(blocks) = &options.blocks {
+        body.insert("blocks".to_string(), JsonValue::Array(blocks.clone()));
+    }
     if let Some(channel_id) = options.channel_id.as_deref().filter(|id| !id.is_empty()) {
         body.insert(
             "channel_id".to_string(),

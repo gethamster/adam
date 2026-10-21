@@ -8,6 +8,23 @@ use adam_protocol::{
 
 use crate::types::FinishReason;
 
+pub(crate) fn stream_warnings(
+    stream: crate::ModelStream,
+    mut warnings: Vec<String>,
+) -> crate::ModelStream {
+    use futures::StreamExt;
+    Box::pin(stream.map(move |part| match part {
+        Ok(crate::ModelStreamPart::StreamStart { warnings: original }) => {
+            let combined = original
+                .into_iter()
+                .chain(std::mem::take(&mut warnings))
+                .collect();
+            Ok(crate::ModelStreamPart::StreamStart { warnings: combined })
+        }
+        other => other,
+    }))
+}
+
 /// Text projection of a tool result for providers that only accept strings.
 pub fn tool_result_text(output: &ToolResultOutput) -> String {
     match output {
@@ -23,12 +40,23 @@ pub fn tool_result_text(output: &ToolResultOutput) -> String {
             .map(|part| match part {
                 ToolResultContentPart::Text { text } => text.clone(),
                 ToolResultContentPart::Media { media_type, .. }
-                | ToolResultContentPart::FileData { media_type, .. } => {
+                | ToolResultContentPart::FileData { media_type, .. }
+                | ToolResultContentPart::File { media_type, .. } => {
                     format!("[{media_type} attachment]")
                 }
             })
             .collect::<Vec<_>>()
             .join("\n"),
+    }
+}
+
+/// OpenAI has no `is_error` field on function results. Preserve errors in the result body
+/// instead of presenting failures as successful text (vercel/ai#22209).
+pub fn openai_tool_result_text(output: &ToolResultOutput) -> String {
+    match output {
+        ToolResultOutput::ErrorText { value } => serde_json::json!({ "error": value }).to_string(),
+        ToolResultOutput::ErrorJson { value } => serde_json::json!({ "error": value }).to_string(),
+        other => tool_result_text(other),
     }
 }
 
@@ -125,6 +153,7 @@ pub fn openai_reasoning_effort(reasoning: Option<Reasoning>) -> Option<&'static 
         Reasoning::Medium => Some("medium"),
         Reasoning::High => Some("high"),
         Reasoning::Xhigh => Some("xhigh"),
+        Reasoning::Max => Some("max"),
     }
 }
 
@@ -137,6 +166,9 @@ pub fn anthropic_thinking_budget(reasoning: Option<Reasoning>) -> Option<u64> {
         Reasoning::Medium => Some(16_384),
         Reasoning::High => Some(32_768),
         Reasoning::Xhigh => Some(65_536),
+        // Maximum effort on a budget-based provider reserves 95% of the default 64K
+        // reasoning window. The provider applies its model-specific output ceiling.
+        Reasoning::Max => Some(60_800),
     }
 }
 
@@ -162,4 +194,27 @@ pub fn anthropic_finish_reason(value: Option<&str>) -> FinishReason {
         Some(_) => FinishReason::Other,
         None => FinishReason::Unknown,
     }
+}
+
+/// Fail closed where tagged tool-file projection has not been implemented.
+pub(super) fn reject_tagged_tool_files(
+    messages: &[adam_protocol::ModelMessage],
+) -> crate::ModelResult<()> {
+    use adam_protocol::{
+        AssistantContentPart, AssistantMessageContent, ModelMessage, ToolContentPart,
+    };
+    let has_file = |output: &ToolResultOutput| matches!(output, ToolResultOutput::Content {value} if value.iter().any(|part| matches!(part, ToolResultContentPart::File {..})));
+    for message in messages {
+        let unsupported = match message {
+            ModelMessage::Tool {content,..} => content.iter().any(|part| matches!(part, ToolContentPart::ToolResult {output,..} if has_file(output))),
+            ModelMessage::Assistant {content:AssistantMessageContent::Parts(parts),..} => parts.iter().any(|part| matches!(part, AssistantContentPart::ToolResult {output,..} if has_file(output))),
+            _ => false,
+        };
+        if unsupported {
+            return Err(crate::ModelError::config(
+                "This adapter does not support tagged tool-result files.",
+            ));
+        }
+    }
+    Ok(())
 }

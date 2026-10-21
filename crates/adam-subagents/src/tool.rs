@@ -158,6 +158,7 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
 
     let message = format_subagent_call_input_message(action_input, subagent_name, source);
     let run_input = RunInput {
+        idempotency_key: None,
         task_delivery_policy: None,
         adapter: input.adapter.with_state(adapter_state),
         task_id: input.task_id.clone(),
@@ -180,6 +181,7 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
             context: None,
             output_schema: requested_output_schema.or_else(|| source.output_schema().cloned()),
             client_context: None,
+            state: None,
         },
         mode: RunMode::Conversation,
         conversation_id: input.parent.conversation_id.clone(),

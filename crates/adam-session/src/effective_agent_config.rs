@@ -2,6 +2,8 @@
 //!
 //! A dynamic subagent selection replaces the compiled node's model, reasoning, output schema and
 //! compaction model; everything else (tools, instructions, workspace) stays the node's.
+//! A local authored invocation may then bind its model to the child session, retaining the target's
+//! limits and compaction settings.
 //!
 //! `execution/effective-agent-config.test.ts`'s one case, "applies the selected subagent model
 //! and runtime settings", is ported in this module's tests.
@@ -31,10 +33,11 @@ pub fn resolve_effective_agent_runtime(
     bundle: &CompiledBundle,
     ctx: &(impl ContextReader + ?Sized),
 ) -> SessionResult<EffectiveAgentRuntime> {
-    resolve_effective_agent_runtime_from_config(
+    resolve_effective_agent_runtime_with_overrides(
         bundle.resolved_agent().config.as_ref(),
         bundle.turn_agent(),
         ctx.get(&DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY),
+        ctx.get(&adam_context::keys::AGENT_SESSION_RUNTIME_OVERRIDES_KEY),
     )
 }
 
@@ -87,6 +90,28 @@ pub fn resolve_effective_agent_runtime_from_config(
             reasoning: config.reasoning.or(config.model.reasoning),
             ..turn_agent
         },
+    })
+}
+
+/// Resolves target-owned configuration before applying a session-bound authored override.
+pub fn resolve_effective_agent_runtime_with_overrides(
+    resolved_agent_config: Option<&ResolvedAgentDefinition>,
+    turn_agent: RuntimeTurnAgent,
+    config: Option<&DynamicSubagentAgentConfig>,
+    overrides: Option<&adam_context::keys::AgentSessionRuntimeOverrides>,
+) -> SessionResult<EffectiveAgentRuntime> {
+    let effective =
+        resolve_effective_agent_runtime_from_config(resolved_agent_config, turn_agent, config)?;
+    let Some(overrides) = overrides else {
+        return Ok(effective);
+    };
+    Ok(EffectiveAgentRuntime {
+        turn_agent: RuntimeTurnAgent {
+            model: RuntimeTurnAgentModel::Static(overrides.model.model.clone()),
+            reasoning: overrides.model.reasoning.or(effective.turn_agent.reasoning),
+            ..effective.turn_agent
+        },
+        ..effective
     })
 }
 
@@ -225,5 +250,52 @@ mod tests {
             vec!["Research carefully.".to_string()]
         );
         assert_eq!(effective.turn_agent.tools, tools);
+
+        // Eve #5087: override the model of static and dynamically selected local agents while
+        // retaining the selected target's execution surface and inherited caps.
+        let overrides = adam_context::keys::AgentSessionRuntimeOverrides {
+            model: RuntimeModelReference {
+                model: model("custom/session-model"),
+                reasoning: Some(Reasoning::Low),
+            },
+        };
+        for selected in [None, Some(&dynamic_config)] {
+            let base = resolve_effective_agent_runtime_from_config(
+                Some(&resolved_agent_config),
+                effective.turn_agent.clone(),
+                selected,
+            )
+            .unwrap();
+            let changed = resolve_effective_agent_runtime_with_overrides(
+                Some(&resolved_agent_config),
+                effective.turn_agent.clone(),
+                selected,
+                Some(&overrides),
+            )
+            .unwrap();
+            assert!(
+                matches!(&changed.turn_agent.model, RuntimeTurnAgentModel::Static(reference) if reference.id == "custom/session-model")
+            );
+            assert_eq!(changed.turn_agent.reasoning, Some(Reasoning::Low));
+            assert_eq!(
+                changed.turn_agent.compaction_model,
+                base.turn_agent.compaction_model
+            );
+            assert_eq!(
+                changed.turn_agent.output_schema,
+                base.turn_agent.output_schema
+            );
+            assert_eq!(
+                changed.turn_agent.instructions,
+                base.turn_agent.instructions
+            );
+            assert_eq!(changed.turn_agent.tools, base.turn_agent.tools);
+            assert_eq!(
+                changed.turn_agent.workspace_spec,
+                base.turn_agent.workspace_spec
+            );
+            assert_eq!(changed.limits, base.limits);
+            assert_eq!(changed.threshold_percent, base.threshold_percent);
+        }
     }
 }

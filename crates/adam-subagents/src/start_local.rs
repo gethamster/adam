@@ -39,12 +39,19 @@ pub async fn start_local_subagent(input: StartLocalSubagent<'_>) -> DispatchOutc
     } = input;
     let (call_id, node_id, subagent_name, _) = read_dispatch_action(action);
     let name = dispatch_action_name(action).to_string();
-    let child_runtime =
-        runtimes.child_runtime(Some(node_id), dynamic_subagent_agent_config.clone());
     let built = build_subagent_run_input(build);
     let child_continuation_token = built.child_continuation_token.clone();
 
     let started = async {
+        let overrides = crate::session_model_override::normalize_model_override(
+            read_dispatch_action(action).3.get("model"),
+        )
+        .await?;
+        let child_runtime = runtimes.child_runtime_with_overrides(
+            Some(node_id),
+            dynamic_subagent_agent_config.clone(),
+            overrides,
+        )?;
         let candidate = child_runtime.create_session(built.run_input).await?;
         // eve: `waitForCommandHookOwner(sessionInboxHookToken(childContinuationToken))` — the
         // child is addressed by the session that won continuation ownership, which is not the
@@ -202,6 +209,22 @@ mod tests {
         })
         .await;
         (outcome, child_token)
+    }
+
+    #[tokio::test]
+    async fn custom_factories_must_support_an_override_before_any_child_starts() {
+        let runtimes = RecordingRuntimes::new("candidate", None);
+        let mut action = action("research");
+        if let RuntimeAgentDispatchRequest::SubagentCall { input, .. } = &mut action {
+            input.insert(
+                "model".into(),
+                serde_json::json!({"model":"custom/model","modelContextWindowTokens":32768}),
+            );
+        }
+        let (result, _) = start(&runtimes, &action, "Research", None).await;
+        assert!(matches!(result, DispatchOutcome::Error { .. }));
+        assert!(runtimes.created().is_empty());
+        assert_eq!(runtimes.runtime_calls(), 0);
     }
 
     #[tokio::test]

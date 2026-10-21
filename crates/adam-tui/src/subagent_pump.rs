@@ -1791,6 +1791,8 @@ mod tests {
         source.push_batch(vec![
             event(
                 StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
+                    principal_identity: None,
+                    principal_id: None,
                     attempt_id: None,
                     authorization: None,
                     candidate_id: None,

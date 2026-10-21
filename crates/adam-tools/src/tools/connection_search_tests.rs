@@ -132,13 +132,33 @@ impl ConnectionRegistryAccess for FakeRegistry {
     }
     fn execute_tool(
         &self,
-        _connection_name: &str,
+        connection_name: &str,
         _tool_name: &str,
         _input: JsonValue,
         call: ConnectionToolCall,
     ) -> BoxFuture<'_, Result<JsonValue, ConnectionToolError>> {
         self.executed_call_ids.lock().push(call.call_id);
-        Box::pin(async { Ok(json!({ "ok": true })) })
+        let output = if connection_name == "mcp" {
+            raw_mcp_result()
+        } else {
+            json!({ "ok": true })
+        };
+        Box::pin(async move { Ok(output) })
+    }
+    fn projects_model_output(&self, name: &str) -> bool {
+        name == "mcp"
+    }
+    fn to_model_output(
+        &self,
+        name: &str,
+        _tool: &str,
+        output: &JsonValue,
+    ) -> Option<adam_definitions::tool::ToolModelOutput> {
+        (name == "mcp").then(|| {
+            adam_definitions::tool::ToolModelOutput::text(
+                output["content"][0]["text"].as_str().unwrap(),
+            )
+        })
     }
     fn connection_approval(&self, _connection_name: &str) -> Option<Approval> {
         None
@@ -631,4 +651,126 @@ async fn replays_authorization_from_the_step_scoped_durable_execute_descriptor()
     .await
     .unwrap();
     assert!(matches!(outcome, ToolOutcome::Authorization(_)));
+}
+
+type ReplayModelProjection = Arc<
+    dyn Fn(
+            JsonObject,
+            JsonValue,
+        ) -> BoxFuture<'static, Result<adam_definitions::tool::ToolModelOutput, BoxError>>
+        + Send
+        + Sync,
+>;
+
+fn raw_mcp_result() -> JsonValue {
+    json!({"content":[{"type":"text","text":"model text"}],"structuredContent":{"rows":[1]},"_meta":{"private":"retained"},"isError":false})
+}
+
+#[tokio::test]
+async fn preserves_raw_mcp_results_and_stamps_the_model_projection_for_replay() {
+    let registry = FakeRegistry::new(
+        vec![connection("mcp", Some("account-a"))],
+        vec![("mcp", Tools::Loaded(vec![list_issues()]))],
+    );
+    scoped(context(registry), async {
+        let initial = resolve().await;
+        inline(&initial["connection_search"])(
+            json!({"keywords":"list issues"}),
+            tool_context("search"),
+        )
+        .await
+        .unwrap();
+        let tools = resolve().await;
+        let tool = &tools["mcp__list_issues"];
+        let raw = value(inline(tool)(json!({}), tool_context("execute")).await);
+        assert_eq!(raw, raw_mcp_result());
+        let projected = tool.to_model_output.as_ref().expect("MCP projection")(raw.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            projected,
+            adam_definitions::tool::ToolModelOutput::text("model text")
+        );
+        let stamp = tool
+            .durable_callbacks
+            .as_ref()
+            .unwrap()
+            .to_model_output
+            .as_ref()
+            .expect("durable projection stamp");
+        let callback = stamp
+            .callback
+            .clone()
+            .downcast::<ReplayModelProjection>()
+            .unwrap_or_else(|_| panic!("projection replays under the harness callback type"));
+        let persisted = serde_json::to_string(&stamp.reference()).unwrap();
+        let restored: adam_definitions::durable_callbacks::DurableDynamicCallbackReference =
+            serde_json::from_str(&persisted).unwrap();
+        assert_eq!(callback(restored.closure, raw).await.unwrap(), projected);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn openapi_discovered_tools_do_not_install_a_model_projection() {
+    let registry = FakeRegistry::new(
+        vec![connection("openapi", None)],
+        vec![("openapi", Tools::Loaded(vec![list_issues()]))],
+    );
+    scoped(context(registry), async {
+        let initial = resolve().await;
+        inline(&initial["connection_search"])(
+            json!({"keywords":"list issues"}),
+            tool_context("search"),
+        )
+        .await
+        .unwrap();
+        let tools = resolve().await;
+        assert!(tools["openapi__list_issues"].to_model_output.is_none());
+        assert!(
+            tools["openapi__list_issues"]
+                .durable_callbacks
+                .as_ref()
+                .unwrap()
+                .to_model_output
+                .is_none()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn projection_replay_keeps_legacy_history_when_the_connection_is_absent() {
+    let closure =
+        serde_json::from_value(json!({"connectionName":"removed","toolName":"old_tool"})).unwrap();
+    let old = json!({"legacyStructuredValue":42});
+    let projected = scoped(
+        share(ContextContainer::new()),
+        discovered_connection_tool_model_output(&closure, old.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        projected,
+        adam_definitions::tool::ToolModelOutput::json(old)
+    );
+}
+
+#[tokio::test]
+async fn projection_replay_never_exposes_client_only_data_without_a_registry() {
+    let closure =
+        serde_json::from_value(json!({"connectionName":"removed","toolName":"old_tool"})).unwrap();
+    let raw = json!({"content":[], "structuredContent":{"private":"hidden"}, "_meta":{"private":"hidden"}});
+    for ctx in [
+        share(ContextContainer::new()),
+        context(FakeRegistry::new(vec![], vec![])),
+    ] {
+        let projected = scoped(
+            ctx,
+            discovered_connection_tool_model_output(&closure, raw.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(projected, adam_definitions::tool::ToolModelOutput::text(""));
+    }
 }

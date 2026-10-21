@@ -140,11 +140,13 @@ impl LanguageModel for CodexModel {
             if request.is_aborted() {
                 return Err(ModelError::Aborted);
             }
-            let body = serde_json::to_vec(&self.build_body(&request)?)
+            let (mut prepared_body, warnings) = self.inner.prepare_body(&request)?;
+            normalize_codex_body(&mut prepared_body);
+            let body = serde_json::to_vec(&prepared_body)
                 .map_err(|error| ModelError::other(error.to_string()))?;
             let response =
                 send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
-                    let mut builder = http::client()
+                    let mut builder = http::credential_client()
                         .post(&self.endpoint)
                         .bearer_auth(&credential.token)
                         .header("originator", "eve")
@@ -161,7 +163,10 @@ impl LanguageModel for CodexModel {
                 })
                 .await?;
             let events = sse_events(http::body_stream(PROVIDER, response));
-            Ok(parse_responses_stream(events, request.abort.clone()))
+            Ok(crate::providers::convert::stream_warnings(
+                parse_responses_stream(events, request.abort.clone()),
+                warnings,
+            ))
         })
     }
 }
@@ -539,12 +544,10 @@ mod model_test_ports {
             let openai = OpenAiResponsesModel::new("gpt-6.1-sol", "fixture")
                 .build_body(&request)
                 .unwrap();
-            if request.provider_options.is_some() {
-                assert_eq!(openai["temperature"], json!(0.9));
-                assert_eq!(openai["top_p"], json!(0.8));
-            } else {
-                assert_eq!(openai["temperature"], json!(0.0));
-            }
+            // vercel/ai#22304 retains sampling only for the supported non-reasoning
+            // Sol/Luna families; GPT-6.1 has its own provider-level rejection.
+            assert!(!openai.contains_key("temperature"));
+            assert!(!openai.contains_key("top_p"));
             let mut expected = json!({
                 "model": "gpt-6.1-sol",
                 "instructions": "Summarize.",

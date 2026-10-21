@@ -147,3 +147,51 @@ fn resolves_rust_projects_from_cargo_manifests() {
         "tools/get_weather.rs"
     );
 }
+
+/// Eve #3798: a directory named `agent` can itself own either supported project layout.
+#[test]
+fn a_project_named_agent_uses_its_own_manifest() {
+    use adam_discover::context::DiscoverContext;
+    use adam_discover::module_grammar::ModuleGrammar;
+    use adam_discover::project_source::{MemoryProjectSource, MemoryProjectSourceInput};
+    for grammar in [ModuleGrammar::eve(), ModuleGrammar::rust()] {
+        for app_root in ["/memory/app/agent", "/memory/app/src/agent"] {
+            for layout in [DiscoveryProjectLayout::Flat, DiscoveryProjectLayout::Nested] {
+                let agent_root = if layout == DiscoveryProjectLayout::Nested {
+                    format!("{app_root}/agent")
+                } else {
+                    app_root.to_string()
+                };
+                let instructions = format!("{agent_root}/instructions.md");
+                let source = MemoryProjectSource::new(MemoryProjectSourceInput {
+                    files: vec![
+                        (
+                            format!("/memory/app/{}", grammar.package_manifest_file_name),
+                            "{}".to_string(),
+                        ),
+                        (
+                            format!("{app_root}/{}", grammar.package_manifest_file_name),
+                            "{}".to_string(),
+                        ),
+                        (
+                            instructions.clone(),
+                            "You are a weather assistant.".to_string(),
+                        ),
+                    ],
+                    ..Default::default()
+                });
+                let cx = DiscoverContext::new(&source, &grammar);
+                for start in [app_root, instructions.as_str()] {
+                    assert_eq!(
+                        resolve_discovery_project(cx, start).unwrap(),
+                        ResolvedDiscoveryProject {
+                            agent_root: agent_root.clone(),
+                            app_root: app_root.to_string(),
+                            layout
+                        }
+                    );
+                }
+            }
+        }
+    }
+}

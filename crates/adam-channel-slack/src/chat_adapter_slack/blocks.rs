@@ -7,18 +7,14 @@
 //! with later tables falling back to fixed-width mrkdwn, and a hard cap of
 //! [`SLACK_MAX_BLOCKS_PER_MESSAGE`] blocks.
 //!
-//! eve pins `@chat-adapter/slack@4.34.0`. The package source available to this port is 4.41.0,
-//! whose `cardToSlackBlocks` has since grown chart blocks, `{{emoji:name}}` placeholder
-//! conversion and per-surface truncation limits (`LIMITS` in `blocks/limits.ts`) that eve's
-//! pinned version does not produce — porting them would break the eve assertions this channel is
-//! measured against, so they are deliberately left out. The Slack-imposed lengths eve's own code
-//! enforces live in [`crate::limits`].
+//! Card text guards follow `vercel/chat#1040`; Slack-only button visibility follows #1010.
+//! The Slack-imposed lengths and token-preserving truncators live in [`crate::limits`].
 
 use adam_protocol::JsonValue;
 use serde_json::json;
 
 use crate::card::{ActionsChild, CardChild, CardElement, TableElement, TextStyle};
-use crate::limits::SLACK_MAX_BLOCKS_PER_MESSAGE;
+use crate::limits::{SLACK_MAX_BLOCKS_PER_MESSAGE, truncate_adapter_mrkdwn, truncate_adapter_text};
 
 /// One Slack Block Kit block.
 pub type BlockKitBlock = JsonValue;
@@ -29,7 +25,7 @@ pub fn card_to_slack_blocks(card: &CardElement) -> Vec<BlockKitBlock> {
     if let Some(title) = card.title.as_deref().filter(|title| !title.is_empty()) {
         blocks.push(json!({
             "type": "header",
-            "text": { "type": "plain_text", "text": title, "emoji": true },
+            "text": { "type": "plain_text", "text": truncate_adapter_text(title,150), "emoji": true },
         }));
     }
     if let Some(subtitle) = card
@@ -39,7 +35,7 @@ pub fn card_to_slack_blocks(card: &CardElement) -> Vec<BlockKitBlock> {
     {
         blocks.push(json!({
             "type": "context",
-            "elements": [{ "type": "mrkdwn", "text": subtitle }],
+            "elements": [{ "type": "mrkdwn", "text": truncate_adapter_mrkdwn(subtitle,3000) }],
         }));
     }
 
@@ -57,26 +53,26 @@ fn append_child(blocks: &mut Vec<BlockKitBlock>, child: &CardChild, tables_rende
         CardChild::Text { content, style } => match style {
             TextStyle::Plain => blocks.push(json!({
                 "type": "section",
-                "text": { "type": "mrkdwn", "text": content },
+                "text": { "type": "mrkdwn", "text": truncate_adapter_mrkdwn(content,3000) },
             })),
             TextStyle::Bold => blocks.push(json!({
                 "type": "section",
-                "text": { "type": "mrkdwn", "text": format!("*{content}*") },
+                "text": { "type": "mrkdwn", "text": format!("*{}*",truncate_adapter_mrkdwn(content,2998)) },
             })),
             TextStyle::Muted => blocks.push(json!({
                 "type": "context",
-                "elements": [{ "type": "mrkdwn", "text": content }],
+                "elements": [{ "type": "mrkdwn", "text": truncate_adapter_mrkdwn(content,3000) }],
             })),
         },
         CardChild::Link { url, label } => blocks.push(json!({
             "type": "section",
-            "text": { "type": "mrkdwn", "text": format!("<{url}|{label}>") },
+            "text": { "type": "mrkdwn", "text": format!("<{url}|{}>",truncate_adapter_mrkdwn(label,3000usize.saturating_sub(crate::limits::js_length(url)+3))) },
         })),
         CardChild::Divider => blocks.push(json!({ "type": "divider" })),
         CardChild::Image { url, alt } => blocks.push(json!({
             "type": "image",
             "image_url": url,
-            "alt_text": alt,
+            "alt_text": truncate_adapter_text(alt,2000),
         })),
         CardChild::Fields { children } => blocks.push(json!({
             "type": "section",
@@ -84,7 +80,7 @@ fn append_child(blocks: &mut Vec<BlockKitBlock>, child: &CardChild, tables_rende
                 .iter()
                 .map(|field| json!({
                     "type": "mrkdwn",
-                    "text": format!("*{}*\n{}", field.label, field.value),
+                    "text": truncate_adapter_mrkdwn(&format!("*{}*\n{}", field.label, field.value),2000),
                 }))
                 .collect::<Vec<_>>(),
         })),
@@ -103,7 +99,7 @@ fn append_child(blocks: &mut Vec<BlockKitBlock>, child: &CardChild, tables_rende
             } else {
                 blocks.push(json!({
                     "type": "section",
-                    "text": { "type": "mrkdwn", "text": fixed_width_table(table) },
+                    "text": { "type": "mrkdwn", "text": truncate_adapter_mrkdwn(&fixed_width_table(table),3000) },
                 }));
             }
             *tables_rendered += 1;
@@ -117,13 +113,18 @@ fn action_element(child: &ActionsChild) -> JsonValue {
             let mut element = json!({
                 "type": "button",
                 "action_id": button.id,
-                "text": { "type": "plain_text", "text": button.label, "emoji": true },
+                "text": { "type": "plain_text", "text": truncate_adapter_text(&button.label,75), "emoji": true },
             });
             if let Some(value) = &button.value {
                 element["value"] = JsonValue::String(value.clone());
             }
             if let Some(style) = button.style.and_then(|style| style.as_slack_style()) {
                 element["style"] = JsonValue::String(style.to_string());
+            }
+            if let Some(users) = &button.visible_to
+                && !users.is_empty()
+            {
+                element["visible_to_user_ids"] = json!(users);
             }
             element
         }
@@ -135,11 +136,16 @@ fn action_element(child: &ActionsChild) -> JsonValue {
             let mut element = json!({
                 "type": "button",
                 "action_id": action_id,
-                "text": { "type": "plain_text", "text": button.label, "emoji": true },
+                "text": { "type": "plain_text", "text": truncate_adapter_text(&button.label,75), "emoji": true },
                 "url": button.url,
             });
             if let Some(style) = button.style.and_then(|style| style.as_slack_style()) {
                 element["style"] = JsonValue::String(style.to_string());
+            }
+            if let Some(users) = &button.visible_to
+                && !users.is_empty()
+            {
+                element["visible_to_user_ids"] = json!(users);
             }
             element
         }
@@ -149,7 +155,7 @@ fn action_element(child: &ActionsChild) -> JsonValue {
                 .iter()
                 .map(|option| {
                     json!({
-                        "text": { "type": "plain_text", "text": option.label },
+                        "text": { "type": "plain_text", "text": truncate_adapter_text(&option.label,75) },
                         "value": option.value,
                     })
                 })
@@ -157,7 +163,7 @@ fn action_element(child: &ActionsChild) -> JsonValue {
             let mut element = json!({
                 "type": "static_select",
                 "action_id": select.id,
-                "placeholder": { "type": "plain_text", "text": select.label },
+                "placeholder": { "type": "plain_text", "text": truncate_adapter_text(&select.label,150) },
                 "options": options,
             });
             if let Some(initial) = select
@@ -178,7 +184,7 @@ fn action_element(child: &ActionsChild) -> JsonValue {
                 .iter()
                 .map(|option| {
                     json!({
-                        "text": { "type": "plain_text", "text": option.label },
+                        "text": { "type": "plain_text", "text": truncate_adapter_text(&option.label,75) },
                         "value": option.value,
                     })
                 })
@@ -204,7 +210,7 @@ fn action_element(child: &ActionsChild) -> JsonValue {
             let mut element = json!({
                 "type": "external_select",
                 "action_id": select.id,
-                "placeholder": { "type": "plain_text", "text": select.label },
+                "placeholder": { "type": "plain_text", "text": truncate_adapter_text(&select.label,150) },
             });
             if let Some(length) = select.min_query_length {
                 element["min_query_length"] = JsonValue::from(length);
@@ -218,7 +224,8 @@ fn action_element(child: &ActionsChild) -> JsonValue {
                 "multiline": input.multiline,
             });
             if let Some(placeholder) = &input.placeholder {
-                element["placeholder"] = json!({ "type": "plain_text", "text": placeholder });
+                element["placeholder"] =
+                    json!({ "type": "plain_text", "text": truncate_adapter_text(placeholder,150) });
             }
             if let Some(initial) = &input.initial_value {
                 element["initial_value"] = JsonValue::String(initial.clone());

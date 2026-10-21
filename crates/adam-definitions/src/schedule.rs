@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 use crate::channel::ChannelExport;
 use crate::{BoxError, BoxFuture};
 
+/// Production replicas may suppress authored schedules without changing their build.
+pub const SCHEDULES_DISABLED_ENV: &str = "ADAM_SCHEDULES_DISABLED";
+
+/// Eve #5056 accepts exactly `1` or case-insensitive `true`; other values leave schedules on.
+pub fn schedules_disabled_value(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
 /// Options for a proactive `to(channel, target).send(message, options)`.
 #[derive(Default)]
 pub struct ProactiveSendOptions {
@@ -104,4 +112,20 @@ impl ScheduleDefinition {
 pub struct MarkdownScheduleDefinition {
     pub cron: String,
     pub markdown: String,
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::schedules_disabled_value;
+
+    #[test]
+    fn only_one_and_true_disable_schedules() {
+        for value in ["1", "true", "TRUE", "TrUe"] {
+            assert!(schedules_disabled_value(Some(value)), "{value}");
+        }
+        for value in ["", "0", "false", "yes", " true", "true ", "2"] {
+            assert!(!schedules_disabled_value(Some(value)), "{value}");
+        }
+        assert!(!schedules_disabled_value(None));
+    }
 }

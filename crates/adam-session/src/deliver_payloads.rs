@@ -274,6 +274,7 @@ mod tests {
                 reply_to: format!("agent-reply-{index}"),
                 request: WorkflowToolAgentRequest::AgentInvoke {
                     input: InternalAgentInput {
+                        model: None,
                         agent_id: None,
                         message: UserContent::text("Find it"),
                         output_schema: None,
@@ -291,6 +292,8 @@ mod tests {
                     child_session_id: format!("child-{index}"),
                     event: SubagentAuthorizationEvent::AuthorizationRequired(
                         AuthorizationRequiredData {
+                            principal_identity: None,
+                            principal_id: None,
                             description: format!("synthetic authorization {index}"),
                             name: format!("agent-{index}"),
                             sequence: u64::from(index),

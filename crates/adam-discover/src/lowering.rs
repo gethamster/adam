@@ -169,7 +169,7 @@ fn apply_optional_skill_frontmatter(
     if let Some(license) = to_optional_string(frontmatter.get("license"), "license")? {
         raw_definition.insert("license".to_string(), Value::String(license));
     }
-    if let Some(metadata) = to_optional_string_record(frontmatter.get("metadata"), "metadata")? {
+    if let Some(metadata) = to_optional_string_record(frontmatter.get("metadata")) {
         raw_definition.insert(
             "metadata".to_string(),
             Value::Object(
@@ -199,32 +199,14 @@ fn require_string_frontmatter(value: Option<&Value>, field_name: &str) -> Discov
     })
 }
 
-fn to_optional_string_record(
-    value: Option<&Value>,
-    field_name: &str,
-) -> DiscoverResult<Option<IndexMap<String, String>>> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(object)) => {
-            let mut record = IndexMap::new();
-            for (key, entry_value) in object {
-                match entry_value {
-                    Value::String(s) => {
-                        record.insert(key.clone(), s.clone());
-                    }
-                    _ => {
-                        return Err(DiscoverError::Markdown(format!(
-                            "Expected \"{field_name}.{key}\" frontmatter to be a string."
-                        )));
-                    }
-                }
-            }
-            Ok(Some(record))
-        }
-        Some(_) => Err(DiscoverError::Markdown(format!(
-            "Expected \"{field_name}\" frontmatter to be an object."
-        ))),
-    }
+/// Shared Agent Skills may carry structured metadata that Adam does not model.
+/// Preserve an entirely flat string map; ignore every other shape as one optional field.
+fn to_optional_string_record(value: Option<&Value>) -> Option<IndexMap<String, String>> {
+    value?
+        .as_object()?
+        .iter()
+        .map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+        .collect()
 }
 
 fn derive_flat_skill_description(markdown: &str, name: &str) -> String {

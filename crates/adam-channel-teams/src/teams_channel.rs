@@ -53,6 +53,9 @@ use crate::inbound::{
 };
 use crate::verify::{TeamsVerifyOptions, TeamsWebhookVerifier, verify_teams_request};
 
+mod receipts;
+pub use receipts::TeamsPostedThreadMessage;
+
 /// Concrete return type of [`teams_channel`].
 pub type TeamsChannel = Channel;
 
@@ -325,9 +328,7 @@ impl TeamsHandle {
             return;
         }
         let current = read_teams_state(&self.state);
-        if current.reply_to_activity_id.is_some()
-            || current.conversation_type.as_deref() == Some("personal")
-        {
+        if current.reply_to_activity_id.is_some() || !receipts::is_channel(&current) {
             return;
         }
         let Some(conversation_id) = current.conversation_id.clone() else {
@@ -860,6 +861,7 @@ async fn teams_route_handler(
                 on_input_response,
                 args.from.clone(),
                 args.wait_until.clone(),
+                args.resolve_session.clone(),
             )
             .await
         }
@@ -951,7 +953,54 @@ async fn handle_invoke(
     on_input_response: OnInputResponseFn,
     from: ChannelFrom,
     wait_until: WaitUntilFn,
+    resolve_session: ChannelResolveSession,
 ) -> Result<ChannelResponse, BoxError> {
+    if let Some(reveal) = crate::authorization::read_reveal(&activity) {
+        let wrapped = TeamsMessageOrInvokeActivity::Invoke(activity.clone());
+        let state = state_from_activity(&wrapped);
+        let binding = build_teams_binding(&config, None, new_state_handle(state.clone()));
+        let ctx = TeamsContext {
+            teams: binding.teams,
+            thread: binding.thread,
+        };
+        let auth = match on_input_response(ctx, wrapped).await {
+            Ok(Some(result)) => result.auth,
+            Ok(None) => None,
+            Err(error) => {
+                tracing::error!(error = %error, "Teams sign-in press authorization failed");
+                None
+            }
+        };
+        let token = match &reveal.reply_to_activity_id {
+            Some(root) => teams_continuation_token(
+                &activity.conversation.id,
+                Some(root),
+                activity.tenant_id.as_deref(),
+            ),
+            None => state_token(&state)?,
+        };
+        let session = if auth.is_some() {
+            match resolve_session(&token).await {
+                Ok(session) => session,
+                Err(error) => {
+                    tracing::error!(error = %error, "Teams sign-in session lookup failed");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        return Ok(ChannelResponse::ok_json(
+            &crate::authorization::answer_reveal(
+                session,
+                auth.as_ref(),
+                &reveal,
+                config.adaptive_card_version.as_deref().unwrap_or("1.5"),
+                activity.from.name.as_deref().unwrap_or(&activity.from.id),
+            )
+            .await,
+        ));
+    }
     let teams_activity = TeamsActivity::Invoke(activity.clone());
     if is_teams_input_response_activity(&teams_activity) {
         wait_until(Box::pin(async move {
@@ -1244,7 +1293,7 @@ async fn teams_receive(
         let shared_state = new_state_handle(state.clone());
         let binding = build_teams_binding(&config, None, shared_state);
         let posted = binding.thread.post(initial_message).await?;
-        if state.conversation_type.as_deref() != Some("personal") && !posted.id.is_empty() {
+        if receipts::is_channel(&state) && !posted.id.is_empty() {
             state.reply_to_activity_id = Some(posted.id);
         }
     }

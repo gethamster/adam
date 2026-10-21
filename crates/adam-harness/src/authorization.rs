@@ -63,6 +63,7 @@ pub fn redact_signal_resume(signal: &AuthorizationSignal) -> AuthorizationSignal
             .challenges
             .iter()
             .map(|entry| AuthorizationChallenge {
+                principal_identity: None,
                 attempt_id: entry.attempt_id.clone(),
                 candidate_id: entry.candidate_id.clone(),
                 instance_id: None,
@@ -360,6 +361,7 @@ pub fn resolve_active_authorization_challenges(
         .filter(|(index, candidate)| {
             !challenges[index + 1..].iter().any(|replacement| {
                 candidate.name == replacement.name
+                    && candidate.principal_identity == replacement.principal_identity
                     && same_principal(candidate.principal.as_ref(), replacement.principal.as_ref())
             })
         })
@@ -379,6 +381,7 @@ pub fn get_superseded_authorization_challenges(
         .filter(|candidate| {
             replacements.iter().any(|replacement| {
                 candidate.name == replacement.name
+                    && candidate.principal_identity == replacement.principal_identity
                     && same_principal(candidate.principal.as_ref(), replacement.principal.as_ref())
             })
         })
@@ -499,6 +502,7 @@ mod tests {
 
     fn candidate_challenge(name: &str, candidate_id: &str) -> AuthorizationChallenge {
         AuthorizationChallenge {
+            principal_identity: None,
             attempt_id: None,
             candidate_id: Some(candidate_id.into()),
             instance_id: None,
@@ -516,6 +520,7 @@ mod tests {
         principal: ConnectionPrincipal,
     ) -> AuthorizationChallenge {
         AuthorizationChallenge {
+            principal_identity: None,
             attempt_id: Some(attempt_id.into()),
             candidate_id: None,
             instance_id: None,
@@ -777,6 +782,39 @@ mod tests {
     }
 
     // --- pending authorization attempts ---
+
+    #[test]
+    fn separates_same_user_ids_across_authenticators_and_legacy_bindings() {
+        let mut first = attempt_challenge("linear", "first", user("same-id"));
+        first.principal_identity = Some(adam_protocol::AuthorizationPrincipalIdentity {
+            authenticator: "auth-a".into(),
+            issuer: Some("issuer".into()),
+            principal_id: "same-id".into(),
+            principal_type: "user".into(),
+        });
+        let mut other = first.clone();
+        other.attempt_id = Some("other".into());
+        other.principal_identity.as_mut().unwrap().authenticator = "auth-b".into();
+        let mut legacy = first.clone();
+        legacy.attempt_id = Some("legacy".into());
+        legacy.principal_identity = None;
+        let all = vec![first.clone(), other.clone(), legacy.clone()];
+        assert_eq!(resolve_active_authorization_challenges(&all), all);
+        let state = set_pending_authorization(None, &all);
+        assert_eq!(
+            get_superseded_authorization_challenges(Some(&state), &[first.clone()]),
+            vec![first.clone()]
+        );
+        let redacted = redact_signal_resume(&request_authorization(vec![first]));
+        assert!(redacted.challenges[0].principal_identity.is_none());
+        assert!(redacted.challenges[0].principal.is_none());
+        assert!(
+            !serde_json::to_value(redacted).unwrap()["challenges"][0]
+                .as_object()
+                .unwrap()
+                .contains_key("principalIdentity")
+        );
+    }
 
     #[test]
     fn keeps_same_name_attempts_owned_by_different_principals() {

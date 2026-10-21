@@ -272,10 +272,26 @@ pub fn get_supported_module_base_name(grammar: &ModuleGrammar, name: &str) -> Op
     None
 }
 
-/// Returns whether a filename is an authored test module (`otel.test.ts`, `otel.spec.mjs`) that
-/// discovery should silently skip rather than treat as a provider (`discover/filesystem.ts`'s
-/// `isAuthoredTestPath`, filename half — the `__tests__` directory half has no adam caller because
-/// every directory that uses this is walked flat, not recursively).
+/// Identifies colocated tests omitted from automatic source discovery (Eve #3733).
+/// Rust's `.rs` modules follow the same suffix convention as upstream JavaScript modules.
+/// Exact `__tests__` path segments are reserved; ordinary `tests` resources remain available.
+pub fn is_authored_test_path(path: &str) -> bool {
+    if path
+        .split(['/', '\\'])
+        .any(|segment| segment == "__tests__")
+    {
+        return true;
+    }
+    let Some((base, extension)) = path.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        extension,
+        "ts" | "cts" | "mts" | "js" | "cjs" | "mjs" | "rs"
+    ) && (base.ends_with(".test") || base.ends_with(".spec"))
+}
+
+/// Returns whether a filename is an authored test module in the selected module grammar.
 pub fn is_authored_test_module_file_name(grammar: &ModuleGrammar, name: &str) -> bool {
     let Some(base_name) = get_supported_module_base_name(grammar, name) else {
         return false;
@@ -326,6 +342,37 @@ pub fn strip_logical_path_extension(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_test_paths_reserve_exact_directories_and_module_suffixes() {
+        for extension in ["ts", "cts", "mts", "js", "cjs", "mjs", "rs"] {
+            assert!(is_authored_test_path(&format!(
+                "tools/weather.test.{extension}"
+            )));
+            assert!(is_authored_test_path(&format!(
+                "tools/weather.spec.{extension}"
+            )));
+            assert!(!is_authored_test_path(&format!(
+                "tools/weather.{extension}"
+            )));
+        }
+        for path in [
+            "__tests__",
+            "tools/__tests__/fixture.json",
+            r"tools\__tests__\weather.rs",
+        ] {
+            assert!(is_authored_test_path(path), "{path}");
+        }
+        for path in [
+            "tools/tests/weather.rs",
+            "tools/test-weather.rs",
+            "skills/test.md",
+            "skills/weather.test.md",
+            "tools/__tests__extra/weather.rs",
+        ] {
+            assert!(!is_authored_test_path(path), "{path}");
+        }
+    }
 
     #[test]
     fn does_not_discover_declaration_files_as_modules() {

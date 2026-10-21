@@ -247,6 +247,29 @@ a declared subagent cannot shadow it. adam assigns each call a replay-stable inv
 including repeated and parallel calls to the same target. Pass `agent_id` to continue an existing
 child. An `output_schema` requires structured output and determines the returned JSON shape.
 
+To choose a model for a new local child, use `ctx.agent_with_options`:
+
+```rust
+let result = ctx.agent_with_options(
+    "agent",
+    adam::AgentInput {
+        agent_id: None,
+        message: "Review this plan.".into(),
+        output_schema: None,
+    },
+    adam::AgentSessionOptions { model: Some("openai/gpt-5.5".into()) },
+).await?;
+```
+
+The child keeps its target's instructions, tools, sandbox, limits, output schema,
+and compaction configuration. Its model stays selected across later turns and
+durable replay. Continue it with `agent_id` through `ctx.agent`; selecting a new
+model on an existing ID is rejected. Remote agents reject model overrides because
+the receiving deployment owns their model configuration. For an unlisted model,
+use `AgentSessionModelSelection::Config(AgentSessionModelConfig { model,
+model_context_window_tokens, model_options, reasoning })` and supply a positive
+context window. The options currently support provider options and reasoning; unsupported model-option keys fail validation. No model parameter is added to model-facing agent tools.
+
 ### Route to a hidden subagent
 
 Set `tool: false` on each specialist subagent so the parent model sees only a routing tool, and

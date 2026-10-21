@@ -242,7 +242,7 @@ async fn publishes_task_mode_durable_invocation_compatibility_tools() {
             "id": "discover",
             "jsonrpc": "2.0",
             "method": "server/discover",
-
+            "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":MCP_PROTOCOL_VERSION,"io.modelcontextprotocol/clientCapabilities":{}}},
         }))
         .with_header("mcp-method", "server/discover")
         .with_header("mcp-protocol-version", MCP_PROTOCOL_VERSION),
@@ -443,7 +443,7 @@ async fn rejects_oversized_utf_8_messages_and_input_responses_before_starting_wo
     let start = json_rpc_response(&oversized_start);
     assert_eq!(start["result"]["isError"], true);
     assert_eq!(start["result"]["content"][0]["type"], "text");
-    assert!(tool_text(&start).contains("Input validation error"));
+    assert!(tool_text(&start).contains("Invalid arguments for tool agent_start"));
 
     let oversized_update = call(
         &channel,

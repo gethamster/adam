@@ -201,7 +201,15 @@ pub async fn discover_authorization_server(
             continue;
         }
         match response.json::<AuthorizationServerMetadata>().await {
-            Ok(metadata) => return Ok(metadata),
+            Ok(metadata) => {
+                if metadata.issuer != issuer {
+                    return Err(OAuthError::AuthorizationServerMismatch {
+                        expected: issuer.to_owned(),
+                        actual: metadata.issuer,
+                    });
+                }
+                return Ok(metadata);
+            }
             Err(error) => last = Some(format!("{url}: {error}")),
         }
     }
@@ -417,5 +425,22 @@ mod tests {
             .await
             .expect_err("rejected");
         assert!(error.to_string().contains("HTTP 404"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod issuer_binding_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    #[tokio::test]
+    async fn rejects_metadata_claiming_a_different_authorization_server() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/.well-known/oauth-authorization-server")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"issuer":"https://other.example","token_endpoint":"https://other.example/token"}))).mount(&server).await;
+        assert!(
+            discover_authorization_server(&reqwest::Client::new(), &server.uri())
+                .await
+                .is_err()
+        );
     }
 }

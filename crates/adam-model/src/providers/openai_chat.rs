@@ -15,8 +15,8 @@ use crate::http;
 use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
 use crate::providers::convert::{
-    file_data_url, openai_finish_reason, openai_reasoning_effort, parse_tool_input,
-    tool_result_text,
+    file_data_url, openai_finish_reason, openai_reasoning_effort, openai_tool_result_text,
+    parse_tool_input,
 };
 use crate::sse::{SseEvent, sse_events};
 use crate::types::{
@@ -82,6 +82,11 @@ impl OpenAiChatModel {
 
     /// Builds the Chat Completions request body.
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
+        self.prepare_body(request).map(|(body, _)| body)
+    }
+
+    fn prepare_body(&self, request: &ModelRequest) -> ModelResult<(JsonObject, Vec<String>)> {
+        super::convert::reject_tagged_tool_files(&request.messages)?;
         let mut body = JsonObject::new();
         body.insert("model".into(), json!(self.model_id));
         body.insert(
@@ -172,7 +177,19 @@ impl OpenAiChatModel {
                 body.insert(key.clone(), value.clone());
             }
         }
-        Ok(body)
+        let warnings = if self.provider == "openai.chat" {
+            let mut warnings = super::openai_schema::normalize_body(&mut body)?;
+            if body
+                .remove("reasoningSummary")
+                .is_some_and(|value| !value.is_null())
+            {
+                warnings.push("reasoningSummary is supported only by the Responses API; omitting it from Chat Completions.".into());
+            }
+            warnings
+        } else {
+            Vec::new()
+        };
+        Ok((body, warnings))
     }
 }
 
@@ -214,16 +231,25 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
                                     tool_name,
                                     input,
                                     provider_executed,
+                                    provider_options,
                                     ..
                                 } if !provider_executed.unwrap_or(false) => {
-                                    tool_calls.push(json!({
+                                    let mut call = json!({
                                         "id": tool_call_id,
                                         "type": "function",
                                         "function": {
                                             "name": tool_name,
                                             "arguments": serde_json::to_string(input).unwrap_or_default(),
                                         }
-                                    }));
+                                    });
+                                    if let Some(extra) = provider_options
+                                        .as_ref()
+                                        .and_then(|options| options.get("openaiChat"))
+                                        .and_then(|options| options.get("extraContent"))
+                                    {
+                                        call["extra_content"] = extra.clone();
+                                    }
+                                    tool_calls.push(call);
                                 }
                                 _ => {}
                             }
@@ -252,7 +278,7 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
                         out.push(json!({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
-                            "content": tool_result_text(output),
+                            "content": openai_tool_result_text(output),
                         }));
                     }
                 }
@@ -309,14 +335,15 @@ impl LanguageModel for OpenAiChatModel {
             if request.is_aborted() {
                 return Err(ModelError::Aborted);
             }
-            let body = self.build_body(&request)?;
+            let (body, warnings) = self.prepare_body(&request)?;
             let response = send_authenticated(
                 &self.provider,
                 &self.auth,
                 request.abort.as_ref(),
                 |credential| {
                     let mut builder = apply_bearer(
-                        http::client().post(format!("{}/chat/completions", self.base_url)),
+                        http::credential_client()
+                            .post(format!("{}/chat/completions", self.base_url)),
                         credential,
                     )
                     .header("accept", "text/event-stream")
@@ -329,10 +356,9 @@ impl LanguageModel for OpenAiChatModel {
             )
             .await?;
             let events = sse_events(http::body_stream(&self.provider, response));
-            Ok(parse_chat_stream(
-                &self.provider,
-                events,
-                request.abort.clone(),
+            Ok(super::convert::stream_warnings(
+                parse_chat_stream(&self.provider, events, request.abort.clone()),
+                warnings,
             ))
         })
     }
@@ -358,6 +384,8 @@ struct PendingCall {
     id: String,
     name: String,
     arguments: String,
+    // Opaque provider wire extension; never interpreted or mixed with tool input.
+    extra_content: Option<JsonValue>,
     started: bool,
 }
 
@@ -444,7 +472,9 @@ fn finish_parts(state: &mut ChatState) -> Vec<ModelStreamPart> {
             raw_input: call.arguments,
             provider_executed: false,
             invalid,
-            provider_metadata: None,
+            provider_metadata: call.extra_content.map(|extra| {
+                JsonObject::from_iter([("openaiChat".into(), json!({"extraContent": extra}))])
+            }),
         });
     }
     let finish_reason = state.finish_reason.unwrap_or(FinishReason::Unknown);
@@ -548,6 +578,9 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         for call in tool_calls {
             let index = call["index"].as_u64().unwrap_or(0);
             let entry = state.tool_calls.entry(index).or_default();
+            if let Some(extra) = call.get("extra_content") {
+                entry.extra_content = Some(extra.clone());
+            }
             if let Some(id) = call["id"].as_str() {
                 entry.id = id.to_string();
             }

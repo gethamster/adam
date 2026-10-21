@@ -475,6 +475,7 @@ async fn create_session_route(
             context: message_result.context.clone(),
             output_schema: body.output_schema.clone(),
             client_context: body.context.clone(),
+            state: None,
         },
         mode: body.mode.unwrap_or(RunMode::Conversation),
         conversation_id: match &body.callback {
@@ -550,6 +551,7 @@ async fn session_message_route(
 
     let session = (args.attach_session)(&session_id);
     let delivery = SessionDeliveryOptions {
+        idempotency_key: None,
         delivery_id: body.delivery_id.as_ref().map(|id| {
             format!(
                 "eve:browser:{}",

@@ -60,6 +60,54 @@ fn preserve_link_action_id(child: &CardChild) -> CardChild {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn button_visibility_is_optional_display_metadata_and_omits_empty_lists() {
+        let mut approve = crate::card::button("approve", "Approve");
+        let mut details = crate::card::link_button("https://example.com", "Details");
+        if let ActionsChild::Button(button) = &mut approve {
+            button.visible_to = Some(vec!["U123".into()]);
+        }
+        if let ActionsChild::LinkButton(button) = &mut details {
+            button.visible_to = Some(vec![]);
+        }
+        let result = card_to_blocks(&card(vec![actions(vec![approve, details])]));
+        assert_eq!(
+            result[0]["elements"][0]["visible_to_user_ids"],
+            json!(["U123"])
+        );
+        assert!(
+            result[0]["elements"][1]
+                .get("visible_to_user_ids")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn card_text_guards_preserve_unicode_boundaries_and_bold_delimiters() {
+        let source = CardElement {
+            title: Some("😀".repeat(151)),
+            subtitle: Some("s".repeat(3001)),
+            children: vec![
+                card_text_styled("b".repeat(4000), TextStyle::Bold),
+                actions(vec![crate::card::button("go", "x".repeat(100))]),
+            ],
+        };
+        let original = source.clone();
+        let result = card_to_blocks(&source);
+        assert!(crate::limits::js_length(result[0]["text"]["text"].as_str().unwrap()) <= 150);
+        assert!(
+            crate::limits::js_length(result[1]["elements"][0]["text"].as_str().unwrap()) <= 3000
+        );
+        let bold = result[2]["text"]["text"].as_str().unwrap();
+        assert!(bold.starts_with('*') && bold.ends_with('*'));
+        assert!(crate::limits::js_length(bold) <= 3000);
+        assert!(
+            crate::limits::js_length(result[3]["elements"][0]["text"]["text"].as_str().unwrap())
+                <= 75
+        );
+        assert_eq!(source, original);
+    }
     use crate::card::{
         ActionsChild, ButtonElement, ButtonStyle, LinkButtonElement, SelectElement, TextStyle,
         actions, card, card_text, card_text_styled, divider, field, fields, image, section,
@@ -105,12 +153,14 @@ mod tests {
     fn converts_an_actions_block_with_primary_and_danger_buttons() {
         let blocks = card_to_blocks(&card(vec![actions(vec![
             ActionsChild::Button(ButtonElement {
+                visible_to: None,
                 id: "approve".into(),
                 label: "Approve".into(),
                 style: Some(ButtonStyle::Primary),
                 value: None,
             }),
             ActionsChild::Button(ButtonElement {
+                visible_to: None,
                 id: "cancel".into(),
                 label: "Cancel".into(),
                 style: Some(ButtonStyle::Danger),
@@ -144,12 +194,14 @@ mod tests {
     fn converts_link_buttons_with_a_synthetic_action_id_and_url() {
         let blocks = card_to_blocks(&card(vec![actions(vec![
             ActionsChild::LinkButton(LinkButtonElement {
+                visible_to: None,
                 id: None,
                 url: "https://example.com/docs".into(),
                 label: "View docs".into(),
                 style: None,
             }),
             ActionsChild::LinkButton(LinkButtonElement {
+                visible_to: None,
                 id: Some("account".into()),
                 url: "https://example.com/account".into(),
                 label: "Account".into(),

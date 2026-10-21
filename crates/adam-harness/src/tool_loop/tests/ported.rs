@@ -9,6 +9,7 @@ use adam_model::{
     FinishReason, LanguageModel, ModelError, ModelStream, ModelStreamPart, ModelUsage,
 };
 
+mod anthropic_http_recovery;
 mod approval_resume;
 mod attachment_staging_integration;
 mod audit;
@@ -23,6 +24,7 @@ mod open_turn;
 mod provider_search;
 mod recovery;
 mod runtime_context;
+mod signed_compaction;
 mod steering;
 mod stream_ordering;
 mod subagents;

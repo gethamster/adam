@@ -11,7 +11,8 @@ use serde_json::Value as JsonValue;
 
 use adam_channel::http::{ChannelRequest, ChannelResponse};
 use adam_chat_adapter::adapter::{
-    ChatAdapter, ChatAdapterError, ChatResult, RawMessage, WebhookOptions,
+    ChatAdapter, ChatAdapterError, ChatResult, FetchMessagesOptions, FetchResult, RawMessage,
+    WebhookOptions,
 };
 use adam_chat_adapter::chat::ChatInstance;
 use adam_chat_adapter::message::{Attachment, AttachmentType, Author, Message, parse_markdown};
@@ -39,7 +40,7 @@ pub struct LinqAdapterConfig {
     pub base_url: Option<String>,
 }
 
-const DEFAULT_BASE_URL: &str = "https://api.linq.app";
+const DEFAULT_BASE_URL: &str = "https://api.linqapp.com/api/partner";
 
 /// The Linq `ChatAdapter`. Handles inbound webhooks (signature-verified), parses provider
 /// payloads into [`Message`], and calls the Linq REST API for outbound posts, edits, and read
@@ -62,18 +63,48 @@ pub fn create_linq_adapter(config: LinqAdapterConfig) -> Arc<LinqAdapter> {
     let base_url = config
         .base_url
         .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+    let verifier = config
+        .webhook_verifier
+        .unwrap_or_else(|| match config.credentials.clone() {
+            Some(credentials) => Arc::new(CredentialWebhookVerifier { credentials }),
+            None => Arc::new(crate::verify::RejectUnconfiguredVerifier),
+        });
     Arc::new(LinqAdapter {
         credentials: config.credentials,
-        verifier: config
-            .webhook_verifier
-            .unwrap_or_else(|| Arc::new(crate::verify::AlwaysTrustVerifier)),
+        verifier,
         client: LinqApiClient::new(base_url),
         chat: Mutex::new(None),
         chat_kinds: Mutex::new(std::collections::HashMap::new()),
     })
 }
 
+struct CredentialWebhookVerifier {
+    credentials: LinqCredentialProvider,
+}
+#[async_trait]
+impl LinqWebhookVerifier for CredentialWebhookVerifier {
+    async fn verify(&self, request: &ChannelRequest) -> Result<bool, crate::BoxError> {
+        let credentials = (self.credentials)().await?;
+        let Some(signing_secret) = credentials.signing_secret else {
+            return Ok(false);
+        };
+        crate::verify::StandardWebhookVerifier { signing_secret }
+            .verify(request)
+            .await
+    }
+}
+
 impl LinqAdapter {
+    /// Linq creates a conversation with the first message; this does not issue an empty-chat API call.
+    pub fn open_dm(&self, handle: &str) -> ChatResult<String> {
+        let handle = handle.trim();
+        if handle.is_empty() || handle.len() > 512 || handle.chars().any(char::is_control) {
+            return Err(ChatAdapterError::Other(
+                "Invalid Linq recipient handle.".into(),
+            ));
+        }
+        Ok(format!("linq:pending:{handle}"))
+    }
     async fn resolve_credentials(&self) -> ChatResult<LinqCredentials> {
         match &self.credentials {
             Some(provider) => provider().await.map_err(ChatAdapterError::Other),
@@ -195,6 +226,10 @@ impl ChatAdapter for LinqAdapter {
         "linq"
     }
 
+    fn streams_with_edits(&self) -> bool {
+        false
+    }
+
     async fn initialize(&self, chat: ChatInstance) -> ChatResult<()> {
         *self.chat.lock() = Some(chat);
         Ok(())
@@ -208,6 +243,9 @@ impl ChatAdapter for LinqAdapter {
         if request.method != Method::POST {
             return Ok(ChannelResponse::new(StatusCode::METHOD_NOT_ALLOWED));
         }
+        if request.body.len() > 1_048_576 {
+            return Ok(ChannelResponse::new(StatusCode::PAYLOAD_TOO_LARGE));
+        }
         let verified = self
             .verifier
             .verify(&request)
@@ -219,15 +257,52 @@ impl ChatAdapter for LinqAdapter {
         let body: JsonValue = request
             .json()
             .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
-        let message = self.parse_message(&body)?;
+        if matches!(
+            body["event_type"].as_str(),
+            Some("reaction.added" | "reaction.removed")
+        ) {
+            let reaction = match crate::reactions::parse(&body) {
+                Ok(value) => value,
+                Err(_) => return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST)),
+            };
+            if let Some(reaction) = reaction {
+                let chat = self.chat.lock().clone().ok_or_else(|| {
+                    ChatAdapterError::Other("Linq adapter used before initialize().".into())
+                })?;
+                chat.process_reaction(reaction, &options)
+                    .await
+                    .map_err(ChatAdapterError::Other)?;
+            }
+            return Ok(ChannelResponse::new(StatusCode::OK));
+        }
+        let provider = body.get("event_type").is_some();
+        if provider
+            && (body["event_type"] != "message.received" || body["data"]["direction"] == "outbound")
+        {
+            return Ok(ChannelResponse::new(StatusCode::OK));
+        }
+        let raw = if provider { &body["data"] } else { &body };
+        let parsed = if provider {
+            crate::provider::parse(raw).unwrap_or_else(|| {
+                Err(ChatAdapterError::Other(
+                    "Linq event is missing chat identity.".into(),
+                ))
+            })
+        } else {
+            self.parse_message(raw)
+        };
+        let message = match parsed {
+            Ok(message) => message,
+            Err(_) => return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST)),
+        };
         let thread_id = message.thread_id.clone();
         // Linq's inbound webhooks always carry the chat kind (verified against
         // `@linqapp/chat-sdk-adapter`'s `handleWebhook`, which seeds `chatKinds` from this same
         // field before dispatching), so learn it here rather than requiring a `fetchThread`
         // round-trip before `isDM()` can answer correctly.
-        if let Some(is_group) = body
-            .get("isGroup")
-            .or_else(|| body.get("is_group"))
+        if let Some(is_group) = raw["chat"]
+            .get("is_group")
+            .or_else(|| raw.get("isGroup").or_else(|| raw.get("is_group")))
             .and_then(JsonValue::as_bool)
         {
             self.chat_kinds.lock().insert(thread_id.clone(), is_group);
@@ -247,11 +322,102 @@ impl ChatAdapter for LinqAdapter {
         // against `adapter.js`): only a thread this adapter has actually seen `isGroup: false`
         // for is a DM; an unseen thread is not a DM, matching `Chat::process_message`'s own
         // `adapter.isDM?.(threadId) ?? false` fallback.
-        thread_id.is_some_and(|id| self.chat_kinds.lock().get(id) == Some(&false))
+        thread_id.is_some_and(|id| {
+            id.starts_with("linq:pending:")
+                || id.ends_with(":dm")
+                || self.chat_kinds.lock().get(id) == Some(&false)
+        })
     }
 
     fn parse_message(&self, raw: &JsonValue) -> ChatResult<Message> {
-        Ok(parse_linq_message(raw))
+        crate::provider::parse(raw).unwrap_or_else(|| Ok(parse_linq_message(raw)))
+    }
+
+    async fn fetch_message(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+    ) -> ChatResult<Option<Message>> {
+        let credentials = self.resolve_credentials().await?;
+        let raw = self
+            .client
+            .fetch_message(&credentials, thread_id, message_id)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        raw.map(|raw| {
+            let mut message = self.parse_message(&raw)?;
+            message.thread_id = thread_id.into();
+            Ok(message)
+        })
+        .transpose()
+    }
+
+    async fn fetch_messages(
+        &self,
+        thread_id: &str,
+        options: FetchMessagesOptions,
+    ) -> ChatResult<FetchResult> {
+        let credentials = self.resolve_credentials().await?;
+        let raw = self
+            .client
+            .fetch_messages(&credentials, thread_id, &options)
+            .await
+            .map_err(ChatAdapterError::Other)?;
+        let mut messages = raw["messages"]
+            .as_array()
+            .expect("client validates list")
+            .iter()
+            .map(|raw| {
+                let mut message = self.parse_message(raw)?;
+                message.thread_id = thread_id.into();
+                Ok(message)
+            })
+            .collect::<ChatResult<Vec<_>>>()?;
+        messages.sort_by_key(|message| message.metadata.date_sent);
+        Ok(FetchResult {
+            messages,
+            next_cursor: raw["next_cursor"]
+                .as_str()
+                .filter(|cursor| !cursor.is_empty())
+                .map(str::to_owned),
+        })
+    }
+
+    async fn start_typing(&self, thread_id: &str, _status: Option<&str>) -> ChatResult<()> {
+        if thread_id.ends_with(":group") || self.chat_kinds.lock().get(thread_id) == Some(&true) {
+            return Ok(());
+        }
+        let credentials = self.resolve_credentials().await?;
+        self.client
+            .start_typing(&credentials, thread_id)
+            .await
+            .map_err(ChatAdapterError::Other)
+    }
+
+    async fn add_reaction(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        reaction: &str,
+    ) -> ChatResult<()> {
+        let credentials = self.resolve_credentials().await?;
+        self.client
+            .reaction(&credentials, thread_id, message_id, reaction, "add")
+            .await
+            .map_err(ChatAdapterError::Other)
+    }
+
+    async fn remove_reaction(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        reaction: &str,
+    ) -> ChatResult<()> {
+        let credentials = self.resolve_credentials().await?;
+        self.client
+            .reaction(&credentials, thread_id, message_id, reaction, "remove")
+            .await
+            .map_err(ChatAdapterError::Other)
     }
 
     async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo> {
@@ -298,7 +464,16 @@ impl ChatAdapter for LinqAdapter {
             .map_err(ChatAdapterError::Other)?;
         Ok(RawMessage {
             id,
-            thread_id: thread_id.to_string(),
+            thread_id: if thread_id.starts_with("linq:pending:") {
+                format!(
+                    "linq:{}",
+                    raw["chat_id"]
+                        .as_str()
+                        .expect("client validates chat identity")
+                )
+            } else {
+                thread_id.to_string()
+            },
             raw,
         })
     }
@@ -373,5 +548,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn missing_verification_rejects_before_payload_parsing_or_dispatch() {
+        let adapter = create_linq_adapter(Default::default());
+        let request = ChannelRequest::new(
+            Method::POST,
+            url::Url::parse("http://localhost/linq").unwrap(),
+        )
+        .with_body(b"invalid json".to_vec());
+        assert_eq!(
+            adapter
+                .handle_webhook(request, Default::default())
+                .await
+                .unwrap()
+                .status,
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

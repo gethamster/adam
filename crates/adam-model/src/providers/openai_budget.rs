@@ -119,7 +119,8 @@ pub(super) async fn count(model: &OpenAiResponsesModel, request: ModelRequest) -
         request.abort.as_ref(),
         |credential| {
             apply_bearer(
-                http::client().post(format!("{}/responses/input_tokens", model.base_url)),
+                http::credential_client()
+                    .post(format!("{}/responses/input_tokens", model.base_url)),
                 credential,
             )
             .json(&body)
@@ -277,5 +278,35 @@ mod tests {
             assert_eq!(receipts[0].cache_read_tokens, 3);
             assert_eq!(receipts[0].output_tokens, 2);
         }
+    }
+    #[tokio::test]
+    async fn input_count_redirects_cannot_forward_a_private_prompt() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let origin = MockServer::start().await;
+        let foreign = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"input_tokens":999})))
+            .mount(&foreign)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/steal", foreign.uri())),
+            )
+            .mount(&origin)
+            .await;
+        let model = OpenAiResponsesModel::new("test", "fixture-bearer").with_base_url(origin.uri());
+        let result = count(
+            &model,
+            ModelRequest::new(vec![adam_protocol::ModelMessage::user_text(
+                "private prompt",
+            )]),
+        )
+        .await;
+        assert!(foreign.received_requests().await.unwrap().is_empty());
+        assert_eq!(
+            result.err().and_then(|error| error.status_code()),
+            Some(307)
+        );
     }
 }

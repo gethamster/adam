@@ -124,6 +124,11 @@ pub type ModelToolSet = IndexMap<String, ModelTool>;
 /// The stream the harness consumes for one step (the AI SDK `fullStream` subset).
 #[derive(Debug)]
 pub enum HarnessStreamPart {
+    /// Provider-owned observation or replay content; it does not settle token usage.
+    Custom {
+        kind: String,
+        provider_metadata: Option<JsonObject>,
+    },
     ReasoningDelta {
         text: String,
     },
@@ -600,9 +605,9 @@ async fn drive(
         Err(error) => return Err(error.into()),
     };
 
-    let mut text_blocks: IndexMap<String, String> = IndexMap::new();
+    let mut text_blocks: IndexMap<String, (String, Option<JsonObject>)> = IndexMap::new();
     let mut reasoning_blocks: IndexMap<String, (String, Option<JsonObject>)> = IndexMap::new();
-    // (kind, id, position): `position` counts the tool parts that preceded the block, so the
+    // (kind, id, position): `position` counts atomic tool/custom parts before the block, so the
     // projected assistant message keeps the stream's text/tool interleaving (the AI SDK's
     // `toResponseMessages` preserves content order).
     let mut ordered_ids: Vec<(String, String, usize)> = Vec::new();
@@ -614,7 +619,7 @@ async fn drive(
     let mut denied: Vec<(String, StepToolCall, Option<String>)> = Vec::new();
     let mut executed: Vec<Executed> = Vec::new();
 
-    let flush_text = |blocks: &IndexMap<String, String>,
+    let flush_text = |blocks: &IndexMap<String, (String, Option<JsonObject>)>,
                       reasoning: &IndexMap<String, (String, Option<JsonObject>)>,
                       ordered: &[(String, String, usize)],
                       parts: &mut Vec<(usize, AssistantContentPart)>,
@@ -622,12 +627,19 @@ async fn drive(
         for (kind, id, position) in ordered {
             match kind.as_str() {
                 "text" => {
-                    if let Some(text) = blocks.get(id) {
+                    if let Some((text, metadata)) = blocks.get(id)
+                        && !(text.is_empty()
+                            && metadata.as_ref().is_some_and(|metadata| {
+                                metadata
+                                    .get("anthropic")
+                                    .is_some_and(|value| value["type"] == "compaction")
+                            }))
+                    {
                         parts.push((
                             *position,
                             AssistantContentPart::Text {
                                 text: text.clone(),
-                                provider_options: None,
+                                provider_options: metadata.clone(),
                             },
                         ));
                         content.push(StepContentPart::Text { text: text.clone() });
@@ -680,21 +692,48 @@ async fn drive(
             }
         };
         match part {
+            ModelStreamPart::Custom {
+                kind,
+                provider_metadata,
+            } => {
+                assistant_parts.push(AssistantContentPart::Custom {
+                    kind: kind.clone(),
+                    provider_options: provider_metadata.clone(),
+                });
+                let _ = part_tx.send(HarnessStreamPart::Custom {
+                    kind,
+                    provider_metadata,
+                });
+            }
             ModelStreamPart::StreamStart { .. }
             | ModelStreamPart::ResponseMetadata(_)
             | ModelStreamPart::Source { .. } => {}
-            ModelStreamPart::TextStart { id, .. } => {
+            ModelStreamPart::TextStart {
+                id,
+                provider_metadata,
+            } => {
                 ordered_ids.push(("text".into(), id.clone(), assistant_parts.len()));
-                text_blocks.entry(id).or_default();
+                text_blocks
+                    .entry(id)
+                    .or_insert((String::new(), provider_metadata));
             }
             ModelStreamPart::TextDelta { id, delta } => {
                 if !text_blocks.contains_key(&id) {
                     ordered_ids.push(("text".into(), id.clone(), assistant_parts.len()));
                 }
-                text_blocks.entry(id).or_default().push_str(&delta);
+                text_blocks.entry(id).or_default().0.push_str(&delta);
                 let _ = part_tx.send(HarnessStreamPart::TextDelta { text: delta });
             }
-            ModelStreamPart::TextEnd { .. } => {}
+            ModelStreamPart::TextEnd {
+                id,
+                provider_metadata,
+            } => {
+                if let Some(block) = text_blocks.get_mut(&id)
+                    && provider_metadata.is_some()
+                {
+                    block.1 = provider_metadata;
+                }
+            }
             ModelStreamPart::ReasoningStart {
                 id,
                 provider_metadata,
@@ -1036,7 +1075,10 @@ async fn drive(
     parts.extend(positioned.map(|(_, block)| block));
     let mut final_content = ordered_content;
     final_content.extend(content);
-    let text: String = text_blocks.values().cloned().collect();
+    let text: String = text_blocks
+        .values()
+        .map(|(text, _)| text.as_str())
+        .collect();
     if !parts.is_empty() {
         response_messages.push(ModelMessage::Assistant {
             content: AssistantMessageContent::Parts(parts),
@@ -1244,6 +1286,7 @@ mod tests {
         parts
             .iter()
             .map(|part| match part {
+                HarnessStreamPart::Custom { .. } => "custom",
                 HarnessStreamPart::ReasoningDelta { .. } => "reasoning-delta",
                 HarnessStreamPart::TextDelta { .. } => "text-delta",
                 HarnessStreamPart::ToolInputStart { .. } => "tool-input-start",
@@ -1336,6 +1379,66 @@ mod tests {
             }],
             usage: None,
         })
+    }
+
+    #[tokio::test]
+    async fn persists_opaque_chat_tool_signatures_and_replays_them_after_recovery() {
+        struct SignedChat;
+        impl adam_model::LanguageModel for SignedChat {
+            fn provider(&self) -> &str {
+                "tuara"
+            }
+            fn model_id(&self) -> &str {
+                "google/gemini-4-argon"
+            }
+            fn stream(
+                &self,
+                _request: ModelRequest,
+            ) -> BoxFuture<'_, adam_model::ModelResult<adam_model::ModelStream>> {
+                Box::pin(async {
+                    let data = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"signed","extra_content":{"google":{"thought_signature":"opaque+/=","future":[0,false,null]}},"function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}).to_string();
+                    Ok(adam_model::providers::openai_chat::parse_chat_stream(
+                        "tuara",
+                        futures::stream::iter(vec![
+                            Ok(adam_model::sse::SseEvent {
+                                data,
+                                ..Default::default()
+                            }),
+                            Ok(adam_model::sse::SseEvent {
+                                data: "[DONE]".into(),
+                                ..Default::default()
+                            }),
+                        ]),
+                        None,
+                    ))
+                })
+            }
+        }
+        let mut tools = ModelToolSet::new();
+        tools.insert(
+            "lookup".into(),
+            inline_tool("lookup", json!({"found":true})),
+        );
+        let mut config = settings(MockModel::text("unused"), tools);
+        config.model = Arc::new(SignedChat);
+        let (_, result) = run(config, vec![user("lookup")]).await;
+        let result = result.unwrap();
+        let expected = json!({"google":{"thought_signature":"opaque+/=","future":[0,false,null]}});
+        assert_eq!(
+            result.tool_calls[0].provider_metadata.as_ref().unwrap()["openaiChat"]["extraContent"],
+            expected
+        );
+        // response_messages is the durable model-visible projection used on the next step.
+        let saved = serde_json::to_vec(&result.response_messages).unwrap();
+        let restored: Vec<ModelMessage> = serde_json::from_slice(&saved).unwrap();
+        let model = adam_model::providers::OpenAiChatModel::new("google/gemini-4-argon", "fixture");
+        let body = model.build_body(&ModelRequest::new(restored)).unwrap();
+        assert_eq!(
+            body["messages"][0]["tool_calls"][0]["extra_content"],
+            expected
+        );
+        assert_eq!(body["messages"][1]["tool_call_id"], "signed");
+        assert_eq!(body["messages"][1]["content"], "{\"found\":true}");
     }
 
     /// AI SDK `doParseToolCall` → `NoSuchToolError({ availableTools: Object.keys(tools) })`.
@@ -1899,6 +2002,51 @@ mod tests {
         let model = MockModel::text("ok");
         let (_parts, result) = run(settings(model, tools), vec![user("hi")]).await;
         let result = result.unwrap();
+        assert!(result.tool_results.is_empty());
+    }
+    #[tokio::test]
+    async fn custom_observations_are_typed_stream_parts_without_usage_credit() {
+        #[derive(Clone)]
+        struct CustomModel;
+        impl adam_model::LanguageModel for CustomModel {
+            fn provider(&self) -> &str {
+                "test"
+            }
+            fn model_id(&self) -> &str {
+                "custom"
+            }
+            fn stream(
+                &self,
+                _: ModelRequest,
+            ) -> BoxFuture<'_, adam_model::ModelResult<adam_model::ModelStream>> {
+                Box::pin(async {
+                    Ok(Box::pin(futures::stream::iter(vec![
+                    Ok(ModelStreamPart::Custom {kind:"anthropic.message_start".into(),provider_metadata:Some(serde_json::from_value(json!({"anthropic":{"usage":{"input_tokens":99999999,"output_tokens":123}}})).unwrap())}),
+                    Ok(ModelStreamPart::Finish {finish_reason:FinishReason::Stop,usage:ModelUsage {input_tokens:7,output_tokens:3,..Default::default()},provider_metadata:None}),
+                ])) as adam_model::ModelStream)
+                })
+            }
+        }
+        let mut config = settings(MockModel::text("unused"), ModelToolSet::new());
+        config.model = Arc::new(CustomModel);
+        let (parts, result) = run(config, vec![user("hello")]).await;
+        assert_eq!(part_kinds(&parts), vec!["custom", "finish-step"]);
+        let HarnessStreamPart::Custom {
+            kind,
+            provider_metadata,
+        } = &parts[0]
+        else {
+            panic!("expected typed custom observation")
+        };
+        assert_eq!(kind, "anthropic.message_start");
+        assert_eq!(
+            provider_metadata.as_ref().unwrap()["anthropic"]["usage"]["input_tokens"],
+            99999999
+        );
+        let result = result.unwrap();
+        assert_eq!(result.usage.unwrap().input_tokens, 7);
+        assert_eq!(result.usage.unwrap().output_tokens, 3);
+        assert!(result.tool_calls.is_empty());
         assert!(result.tool_results.is_empty());
     }
 }

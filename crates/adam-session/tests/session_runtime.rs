@@ -130,7 +130,13 @@ fn approvals_channel() -> adam_channel::compiled_channel::Channel {
 /// suspends on anything but a durable operation fails its run with `REPLAY_DIVERGENCE` ("Workflow
 /// body suspended without a pending durable operation"). Installing one snapshot and warming the
 /// cache from the test itself (outside any workflow body) means every body finds it resolved.
-async fn install_bundle() {
+async fn install_bundle() -> tokio::sync::MutexGuard<'static, ()> {
+    // These host fixtures are process-wide: each test replaces the default model resolver,
+    // and the compiled approvals channel records hook observations in one shared vector.
+    // Keep the guard for the entire test, including engine-owned work on other tasks, so a
+    // neighboring test cannot replace its model or append unrelated hook observations.
+    static PROCESS_GLOBALS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let guard = PROCESS_GLOBALS.lock().await;
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(install_bundle_snapshot);
     adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
@@ -139,6 +145,7 @@ async fn install_bundle() {
     )
     .await
     .expect("the bundled agent resolves");
+    guard
 }
 
 fn install_bundle_snapshot() {
@@ -264,11 +271,19 @@ fn harness(model: MockModel) -> Harness {
 }
 
 fn harness_with_timeout(model: MockModel, session_timeout_ms: Option<i64>) -> Harness {
+    harness_with_store(model, session_timeout_ms, Arc::new(MemoryStore::new()))
+}
+
+fn harness_with_store(
+    model: MockModel,
+    session_timeout_ms: Option<i64>,
+    store: adam_workflow::SharedStore,
+) -> Harness {
     install_default_model_resolver(Arc::new(MockResolver(model)));
     let registry = WorkflowRegistry::new();
     register_session_workflows(&registry);
     let engine = Engine::new(
-        Arc::new(MemoryStore::new()),
+        store,
         registry,
         EngineConfig {
             // The tests drive runs inline; a long resident park would only add latency.
@@ -336,7 +351,7 @@ fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
 
 #[tokio::test]
 async fn a_session_runs_one_turn_and_parks_waiting() {
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     {
         let harness = harness(MockModel::respond(|_| "Hello from the mock".to_string()));
         let handle = harness
@@ -375,7 +390,7 @@ async fn a_session_runs_one_turn_and_parks_waiting() {
 
 #[tokio::test]
 async fn a_second_send_runs_another_turn_on_the_same_session() {
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let harness = harness(MockModel::respond(|request| {
         format!("reply {}", request.user_message_count)
     }));
@@ -420,7 +435,7 @@ async fn a_second_send_runs_another_turn_on_the_same_session() {
 
 #[tokio::test]
 async fn compact_and_clear_are_accepted_and_run_a_maintenance_pass() {
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -450,7 +465,7 @@ async fn compact_and_clear_are_accepted_and_run_a_maintenance_pass() {
 
 #[tokio::test]
 async fn cancel_reports_no_active_turn_for_a_parked_session() {
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -476,7 +491,7 @@ async fn cancel_reports_no_active_turn_for_a_parked_session() {
 #[allow(clippy::disallowed_methods)]
 #[tokio::test]
 async fn reset_retires_the_session_and_its_address() {
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -529,7 +544,7 @@ async fn reset_retires_the_session_and_its_address() {
 
 #[tokio::test]
 async fn a_session_timeout_completes_the_session() {
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let harness = harness_with_timeout(MockModel::respond(|_| "ok".to_string()), Some(1));
     let handle = harness
         .runtime
@@ -557,9 +572,274 @@ async fn a_session_timeout_completes_the_session() {
     assert_eq!(types.last(), Some(&"session.completed"), "{types:?}");
 }
 
+fn harness_with_clock(
+    model: MockModel,
+    clock: Arc<adam_workflow::ManualClock>,
+    timeout: Option<i64>,
+) -> Harness {
+    install_default_model_resolver(Arc::new(MockResolver(model)));
+    let registry = WorkflowRegistry::new();
+    register_session_workflows(&registry);
+    let engine = Engine::with_clock(
+        Arc::new(MemoryStore::with_clock(clock.clone())),
+        registry,
+        EngineConfig {
+            park_after: std::time::Duration::ZERO,
+            ..EngineConfig::for_deployment("build:idle-timeout-test")
+        },
+        clock,
+    );
+    let runtime = SessionRuntime::new(
+        engine.clone(),
+        SessionRuntimeConfig {
+            compiled_artifacts_source: RuntimeCompiledArtifactsSource::bundled(),
+            session_timeout_ms: Some(timeout),
+            ..Default::default()
+        },
+    );
+    Harness { runtime, engine }
+}
+
+/// Eve #5119: explicitly disabled idle timeouts stay disabled.
+#[tokio::test]
+async fn an_explicitly_disabled_session_timeout_arms_no_timer() {
+    let _process_globals = install_bundle().await;
+    let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
+    let harness = harness_with_clock(MockModel::respond(|_| "ok".to_string()), clock, None);
+    let handle = harness
+        .runtime
+        .create_session(run_input("hi"))
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let runs = harness
+        .engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        !runs.data.iter().any(|run| run.workflow_name
+            == adam_protocol::stable_workflow_names::session_timeout_workflow_id()),
+        "disabled timeout created a timer"
+    );
+}
+
+/// Eve #5119: a delivery already accepted behind the timer must not be lost to expiration.
+#[tokio::test]
+async fn a_delivery_queued_behind_the_idle_timer_keeps_the_session() {
+    let _process_globals = install_bundle().await;
+    let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
+    let harness = harness_with_clock(
+        MockModel::respond(|_| "ok".to_string()),
+        clock.clone(),
+        Some(60_000),
+    );
+    let handle = harness
+        .runtime
+        .create_session(run_input("first"))
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let timer = harness
+        .engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .data
+        .into_iter()
+        .find(|r| {
+            r.workflow_name == adam_protocol::stable_workflow_names::session_timeout_workflow_id()
+        })
+        .unwrap();
+    clock.advance(chrono::Duration::seconds(60));
+    drive(&harness.engine, &timer.run_id).await;
+    harness
+        .runtime
+        .dispatch_session(
+            &handle.session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("second")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let events = recorded_events(&harness.runtime, &handle.session_id).await;
+    let types = event_types(&events);
+    assert_eq!(
+        types.iter().filter(|t| **t == "turn.completed").count(),
+        2,
+        "{types:?}"
+    );
+    assert!(!types.contains(&"session.completed"), "{types:?}");
+}
+
+/// Eve #5119: expiration cannot cancel a model turn that is still open.
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "wall-clock watchdogs bound the external test driver, outside durable workflow bodies"
+)]
+async fn an_idle_timer_does_not_interrupt_an_active_model_turn() {
+    let _process_globals = install_bundle().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let model = MockModel::respond_async({
+        let entered = entered.clone();
+        let release = release.clone();
+        move |_| {
+            let entered = entered.clone();
+            let release = release.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                Ok("finished".into())
+            })
+        }
+    });
+    let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
+    let harness = harness_with_clock(model, clock.clone(), Some(60_000));
+    let handle = harness
+        .runtime
+        .create_session(run_input("first"))
+        .await
+        .unwrap();
+    let owner = tokio::spawn({
+        let engine = harness.engine.clone();
+        let id = handle.session_id.clone();
+        async move { drive(&engine, &id).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let timer = harness
+        .engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .data
+        .into_iter()
+        .find(|r| {
+            r.workflow_name == adam_protocol::stable_workflow_names::session_timeout_workflow_id()
+        })
+        .unwrap();
+    clock.advance(chrono::Duration::seconds(60));
+    drive(&harness.engine, &timer.run_id).await;
+    let types = event_types(&recorded_events(&harness.runtime, &handle.session_id).await);
+    assert!(
+        !types.contains(&"turn.cancelled") && !types.contains(&"session.completed"),
+        "{types:?}"
+    );
+    release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), owner)
+        .await
+        .unwrap()
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let types = event_types(&recorded_events(&harness.runtime, &handle.session_id).await);
+    assert!(types.contains(&"turn.completed"), "{types:?}");
+    assert!(
+        !types.contains(&"turn.cancelled") && !types.contains(&"session.completed"),
+        "{types:?}"
+    );
+}
+
+/// Eve #5119: recent turns extend the idle window without creating a timer per message.
+#[tokio::test]
+async fn session_timeout_restarts_from_the_latest_settled_turn() {
+    let _process_globals = install_bundle().await;
+    let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
+    let Harness { runtime, engine } = harness_with_clock(
+        MockModel::respond(|_| "ok".to_string()),
+        clock.clone(),
+        Some(60_000),
+    );
+    let handle = runtime.create_session(run_input("first")).await.unwrap();
+    drive(&engine, &handle.session_id).await;
+    let timer_id = adam_protocol::stable_workflow_names::session_timeout_workflow_id();
+    let timers = engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .data
+        .into_iter()
+        .filter(|r| r.workflow_name == timer_id)
+        .collect::<Vec<_>>();
+    assert_eq!(timers.len(), 1);
+    clock.advance(chrono::Duration::seconds(40));
+    runtime
+        .dispatch_session(
+            &handle.session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("second")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    drive(&engine, &handle.session_id).await;
+    clock.advance(chrono::Duration::seconds(20));
+    drive(&engine, &timers[0].run_id).await;
+    drive(&engine, &handle.session_id).await;
+    let types = event_types(&recorded_events(&runtime, &handle.session_id).await);
+    assert!(
+        !types.contains(&"session.completed"),
+        "active session expired at creation deadline: {types:?}"
+    );
+    let timers = engine
+        .store()
+        .list_runs(adam_workflow::ListRunsParams {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .data
+        .into_iter()
+        .filter(|r| r.workflow_name == timer_id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        timers.len(),
+        2,
+        "one replacement only after elapsed timer, not per turn"
+    );
+    clock.advance(chrono::Duration::seconds(40));
+    for timer in &timers {
+        if !timer.status.is_terminal() {
+            drive(&engine, &timer.run_id).await;
+        }
+    }
+    drive(&engine, &handle.session_id).await;
+    let types = event_types(&recorded_events(&runtime, &handle.session_id).await);
+    assert_eq!(types.last(), Some(&"session.completed"), "{types:?}");
+}
+
 #[tokio::test]
 async fn a_worker_crash_inside_the_turn_step_recovers_on_replay() {
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let model = MockModel::respond(|_| "recovered".to_string());
     install_default_model_resolver(Arc::new(MockResolver(model.clone())));
     let registry = WorkflowRegistry::new();
@@ -604,7 +884,7 @@ async fn a_worker_crash_inside_the_turn_step_recovers_on_replay() {
 
 #[tokio::test]
 async fn a_session_answers_on_its_channel_address() {
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -644,13 +924,66 @@ async fn a_session_answers_on_its_channel_address() {
 }
 
 #[tokio::test]
+async fn the_first_turn_delivers_and_retains_its_adapter_state_patch() {
+    let _process_globals = install_bundle().await;
+    let harness = harness(MockModel::respond(|_| "ok".to_string()));
+    let before = approvals_deliver_states().len();
+    let patch: JsonObject = serde_json::from_value(
+        json!({"pendingApprovalCards":{"initial":{"activityId":"first-card"}}}),
+    )
+    .unwrap();
+    let handle = harness
+        .runtime
+        .create_session(RunInput::new(
+            ChannelAdapter::bare(APPROVALS_ADAPTER_KIND),
+            None,
+            RunInputMessage {
+                message: Some(UserContent::text("first")),
+                state: Some(patch.clone()),
+                ..Default::default()
+            },
+            RunMode::Conversation,
+        ))
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let states = approvals_deliver_states();
+    assert_eq!(
+        states.len(),
+        before + 1,
+        "the initial delivery must reach the channel's state-aware hook"
+    );
+    harness
+        .runtime
+        .dispatch_session(
+            &handle.session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("next")),
+                    state: Some(JsonObject::new()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    drive(&harness.engine, &handle.session_id).await;
+    let states = approvals_deliver_states();
+    assert_eq!(
+        states[before + 1]["pendingApprovalCards"]["initial"],
+        patch["pendingApprovalCards"]["initial"]
+    );
+}
+
+#[tokio::test]
 async fn an_existing_session_accepts_a_delivery_carrying_a_state_patch() {
     // `ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching an already-running
     // session rides the inbox `deliver` payload's `state` field end to end through the real
     // `SessionRuntime` (dispatch, inbox admission, turn selection) without being rejected or
     // dropped before it ever reaches the channel adapter. The next test proves the channel's own
     // `deliver` hook is the only consumer of that patch.
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let handle = harness
         .runtime
@@ -702,7 +1035,7 @@ async fn an_existing_sessions_deliver_hook_sees_the_live_state_before_the_patch(
     // merges `pendingApprovalCards` with the existing entries winning, so a tool-approval
     // response that re-anchors a card must not overwrite the recorded activity id. A generic
     // runtime-side merge before the hook would have replaced the whole value already.
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     let live_card = json!({ "activityId": "live-activity", "prompt": "live prompt" });
     let adapter = ChannelAdapter::bare(APPROVALS_ADAPTER_KIND).with_state(
@@ -795,7 +1128,7 @@ async fn an_existing_sessions_deliver_hook_sees_the_live_state_before_the_patch(
 
 #[tokio::test]
 async fn commands_to_an_unknown_session_report_it_inactive() {
-    install_bundle().await;
+    let _process_globals = install_bundle().await;
     let harness = harness(MockModel::respond(|_| "ok".to_string()));
     assert_eq!(
         harness
@@ -890,7 +1223,7 @@ mod entry_integration {
     #[tokio::test]
     async fn parks_before_initialization_and_initializes_with_the_first_message_identity_and_title()
     {
-        install_bundle().await;
+        let _process_globals = install_bundle().await;
         let harness = harness(MockModel::respond(|_| "Hello".to_string()));
         let mut input = run_input("unused");
         input.input.message = None;
@@ -1006,7 +1339,7 @@ mod entry_integration {
 
     #[tokio::test]
     async fn publishes_the_session_id_as_the_waiting_address_for_an_id_only_session() {
-        install_bundle().await;
+        let _process_globals = install_bundle().await;
         let harness = harness(MockModel::respond(|_| "hi".to_string()));
         let mut input = run_input("hello there");
         input.continuation_token = None;
@@ -1044,7 +1377,7 @@ mod entry_integration {
 
     #[tokio::test]
     async fn stamps_every_stream_event_with_an_id_that_survives_a_rewind() {
-        install_bundle().await;
+        let _process_globals = install_bundle().await;
         let harness = harness(MockModel::respond(|_| "identified".to_string()));
         let mut input = run_input("identify these events");
         input.continuation_token = Some("http:workflow-entry-event-ids".into());
@@ -1079,7 +1412,7 @@ mod entry_integration {
     // The harness engine runs on the wall clock; the 25ms deadline has to actually pass.
     #[allow(clippy::disallowed_methods)]
     async fn completes_an_expired_conversation_and_lets_its_channel_start_a_fresh_session() {
-        install_bundle().await;
+        let _process_globals = install_bundle().await;
         let harness = harness_with_timeout(MockModel::respond(|_| "ok".to_string()), Some(25));
         let mut input = run_input("hello there");
         input.continuation_token = Some("http:workflow-entry-timeout".into());
@@ -1135,7 +1468,7 @@ mod entry_integration {
 
     #[tokio::test]
     async fn completes_immediately_in_task_mode() {
-        install_bundle().await;
+        let _process_globals = install_bundle().await;
         let harness = harness(MockModel::respond(|_| "hello there".to_string()));
         let mut input = run_input("hello there");
         input.continuation_token = Some("http:workflow-entry-task".into());
@@ -1166,7 +1499,7 @@ mod entry_integration {
 
     #[tokio::test]
     async fn emits_eve_session_attributes_onto_the_parent_workflow_run() {
-        install_bundle().await;
+        let _process_globals = install_bundle().await;
         let harness = harness(MockModel::respond(|_| "tagged".to_string()));
         let mut input = run_input("session tag round-trip");
         input.continuation_token = Some("http:workflow-entry-tags".into());
@@ -1213,5 +1546,135 @@ mod entry_integration {
         );
         assert!(!attributes.contains_key("$eve.parent"));
         assert!(!attributes.contains_key("$eve.subagent"));
+    }
+}
+
+/// Eve #5104: contenders return the winning durable identity, then aliases share its key window.
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "external test driver polls admitted workflow runs, outside durable bodies"
+)]
+async fn keyed_cold_starts_and_followups_run_once_across_aliases_and_replay() {
+    let _process_globals = install_bundle().await;
+    let directory = tempfile::tempdir().unwrap();
+    let sqlite = adam_workflow::SqliteStore::open(directory.path().join("keyed.db"))
+        .await
+        .unwrap();
+    let stores: Vec<adam_workflow::SharedStore> =
+        vec![Arc::new(MemoryStore::new()), Arc::new(sqlite)];
+    for store in stores {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let harness = harness_with_store(
+            MockModel::respond({
+                let calls = calls.clone();
+                move |_| {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    "ok".to_string()
+                }
+            }),
+            None,
+            store,
+        );
+        let mut input = run_input("first");
+        input.idempotency_key = Some("initial".into());
+        input.continuation_conflict_command = Some(SendCommand {
+            idempotency_key: Some("initial".into()),
+            payload: DeliverPayload {
+                message: Some(UserContent::text("first")),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let left = tokio::spawn({
+            let runtime = harness.runtime.clone();
+            let input = input.clone();
+            async move { runtime.create_session(input).await }
+        });
+        let right = tokio::spawn({
+            let runtime = harness.runtime.clone();
+            async move { runtime.create_session(input).await }
+        });
+        let runs = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let runs = harness
+                    .engine
+                    .store()
+                    .list_runs(adam_workflow::ListRunsParams {
+                        limit: 100,
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap()
+                    .data;
+                let entries: Vec<_> = runs
+                    .into_iter()
+                    .filter(|run| {
+                        run.workflow_name
+                            == adam_protocol::stable_workflow_names::workflow_entry_workflow_id()
+                    })
+                    .collect();
+                if entries.len() == 2 {
+                    break entries;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        for run in &runs {
+            drive(&harness.engine, &run.run_id).await;
+        }
+        let first = left.await.unwrap().unwrap();
+        let second = right.await.unwrap().unwrap();
+        assert_eq!(
+            first.session_id, second.session_id,
+            "cold contenders must expose the winner, not a discarded candidate"
+        );
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let send = |key: Option<&str>| {
+            SessionCommand::Send(SendCommand {
+                idempotency_key: key.map(str::to_string),
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("next")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        harness
+            .runtime
+            .dispatch_continuation("http:conversation-1", send(Some("initial")))
+            .await
+            .unwrap();
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        harness
+            .runtime
+            .dispatch_session(&first.session_id, send(Some("followup")))
+            .await
+            .unwrap();
+        harness
+            .runtime
+            .dispatch_continuation("http:conversation-1", send(Some("followup")))
+            .await
+            .unwrap();
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        harness
+            .runtime
+            .dispatch_session(&first.session_id, send(Some("followup")))
+            .await
+            .unwrap();
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        harness
+            .runtime
+            .dispatch_session(&first.session_id, send(None))
+            .await
+            .unwrap();
+        drive(&harness.engine, &first.session_id).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 }

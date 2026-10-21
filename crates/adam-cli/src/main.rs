@@ -373,6 +373,9 @@ enum Command {
         /// Bind address (host:port); overrides --host and --port
         #[arg(long)]
         bind: Option<String>,
+        /// Disable authored schedules on this production replica
+        #[arg(long)]
+        no_schedules: bool,
         /// Skip freezing the compiled manifest and run the built binary as-is
         #[arg(long)]
         no_build: bool,
@@ -952,6 +955,7 @@ fn main() {
             port,
             bind,
             no_build,
+            no_schedules,
         }) if agent.is_none()
             && matches!(
                 adam_cli::agent_command::project_context(&root),
@@ -965,6 +969,7 @@ fn main() {
                 host,
                 bind,
                 no_build,
+                no_schedules,
             })
         }
         Some(Command::Start {
@@ -974,6 +979,7 @@ fn main() {
             port,
             bind,
             no_build,
+            no_schedules,
         }) => start::run(start::StartOptions {
             root: agent_root(&root, agent.as_deref(), true),
             release,
@@ -981,6 +987,7 @@ fn main() {
             host,
             bind,
             no_build,
+            no_schedules,
         }),
         Some(Command::Channels {
             action: ChannelsAction::List { agent, json },

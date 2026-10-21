@@ -126,19 +126,45 @@ pub fn is_gateway_provider(provider: &str) -> bool {
 pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResult> {
     let mut result = GenerateResult::default();
     let mut text_buffers: Vec<(String, String)> = Vec::new();
+    let mut text_metadata = std::collections::BTreeMap::new();
     let mut reasoning_buffers: Vec<(String, String)> = Vec::new();
     while let Some(part) = stream.next().await {
         match part? {
             ModelStreamPart::StreamStart { warnings } => result.warnings = warnings,
             ModelStreamPart::ResponseMetadata(metadata) => result.response = metadata,
-            ModelStreamPart::TextStart { id, .. } => text_buffers.push((id, String::new())),
+            ModelStreamPart::Custom {
+                kind,
+                provider_metadata,
+            } => {
+                result.content.push(GeneratedPart::Custom {
+                    kind,
+                    provider_metadata,
+                });
+            }
+            ModelStreamPart::TextStart {
+                id,
+                provider_metadata,
+            } => {
+                if let Some(metadata) = provider_metadata {
+                    text_metadata.insert(id.clone(), metadata);
+                }
+                text_buffers.push((id, String::new()));
+            }
             ModelStreamPart::TextDelta { id, delta } => {
                 append_delta(&mut text_buffers, &id, &delta);
             }
-            ModelStreamPart::TextEnd { id, .. } => {
+            ModelStreamPart::TextEnd {
+                id,
+                provider_metadata,
+            } => {
                 if let Some(index) = text_buffers.iter().position(|(i, _)| *i == id) {
                     let (_, text) = text_buffers.remove(index);
-                    result.content.push(GeneratedPart::Text { text });
+                    let start_metadata = text_metadata.remove(&id);
+                    collect_text(
+                        &mut result.content,
+                        text,
+                        provider_metadata.or(start_metadata),
+                    );
                 }
             }
             ModelStreamPart::ReasoningStart { id, .. } => {
@@ -170,7 +196,7 @@ pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResu
                 raw_input,
                 provider_executed,
                 invalid,
-                ..
+                provider_metadata,
             } => result.content.push(GeneratedPart::ToolCall {
                 tool_call_id,
                 tool_name,
@@ -178,6 +204,7 @@ pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResu
                 raw_input,
                 provider_executed,
                 invalid,
+                provider_metadata,
             }),
             ModelStreamPart::ToolResult {
                 tool_call_id,
@@ -203,8 +230,8 @@ pub async fn collect_stream(mut stream: ModelStream) -> ModelResult<GenerateResu
         }
     }
     // Flush unterminated buffers so a provider that omits `*-end` parts still yields content.
-    for (_, text) in text_buffers {
-        result.content.push(GeneratedPart::Text { text });
+    for (id, text) in text_buffers {
+        collect_text(&mut result.content, text, text_metadata.remove(&id));
     }
     for (_, text) in reasoning_buffers {
         result.content.push(GeneratedPart::Reasoning {
@@ -223,6 +250,27 @@ fn append_delta(buffers: &mut Vec<(String, String)>, id: &str, delta: &str) {
         Some((_, text)) => text.push_str(delta),
         None => buffers.push((id.to_string(), delta.to_string())),
     }
+}
+
+fn collect_text(
+    content: &mut Vec<GeneratedPart>,
+    text: String,
+    provider_metadata: Option<adam_protocol::JsonObject>,
+) {
+    // vercel/ai#21254: a compaction attempt may legitimately return no summary.
+    if text.is_empty()
+        && provider_metadata.as_ref().is_some_and(|metadata| {
+            metadata
+                .get("anthropic")
+                .is_some_and(|value| value["type"] == "compaction")
+        })
+    {
+        return;
+    }
+    content.push(GeneratedPart::Text {
+        text,
+        provider_metadata,
+    });
 }
 
 /// A shared model handle.

@@ -29,6 +29,8 @@ pub struct PendingAuthorization {
     pub code_verifier: Option<String>,
     /// The stable redirect registered with the IdP.
     pub redirect_uri: String,
+    #[serde(default)]
+    pub issuer: Option<String>,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     pub client_id: String,
@@ -60,8 +62,8 @@ impl PendingStore {
             "INSERT INTO oauth_pending (
                 state, scope, principal_key, hook_url, attempt_id, instance_id, code_verifier,
                 redirect_uri, authorization_endpoint, token_endpoint, client_id, client_secret,
-                resource, scopes, created_at, expires_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                resource, scopes, created_at, expires_at, issuer
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&pending.state)
         .bind(&pending.scope)
@@ -79,6 +81,7 @@ impl PendingStore {
         .bind(pending.scopes.join(" "))
         .bind(pending.created_at as i64)
         .bind(pending.expires_at as i64)
+        .bind(&pending.issuer)
         .execute(&self.pool)
         .await
         .map_err(|error| OAuthError::Vault(error.to_string()))?;
@@ -91,7 +94,7 @@ impl PendingStore {
         let row = sqlx::query_as::<_, PendingRow>(
             "SELECT state, scope, principal_key, hook_url, attempt_id, instance_id, code_verifier,
                     redirect_uri, authorization_endpoint, token_endpoint, client_id, client_secret,
-                    resource, scopes, created_at, expires_at
+                    resource, scopes, created_at, expires_at, issuer
              FROM oauth_pending WHERE state = ?",
         )
         .bind(state)
@@ -103,10 +106,50 @@ impl PendingStore {
 
     /// Reads and removes a pending request, rejecting one that has expired.
     pub async fn take(&self, state: &str, now_ms: u64) -> Result<PendingAuthorization, OAuthError> {
-        let Some(pending) = self.get(state).await? else {
-            return Err(OAuthError::UnknownState(state.to_string()));
-        };
-        self.remove(state).await?;
+        let row = sqlx::query_as::<_, PendingRow>(
+            "DELETE FROM oauth_pending WHERE state = ? RETURNING state, scope, principal_key,
+             hook_url, attempt_id, instance_id, code_verifier, redirect_uri, authorization_endpoint,
+             token_endpoint, client_id, client_secret, resource, scopes, created_at, expires_at, issuer",
+        )
+        .bind(state)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        let pending = row
+            .map(PendingRow::into_pending)
+            .ok_or_else(|| OAuthError::UnknownState(state.to_owned()))?;
+        if pending.expires_at <= now_ms {
+            return Err(OAuthError::Expired);
+        }
+        Ok(pending)
+    }
+
+    /// Consumes only the request owned by this exact broker scope and principal. A refusal
+    /// leaves the original request available to its legitimate callback.
+    pub async fn take_for(
+        &self,
+        state: &str,
+        now_ms: u64,
+        scope: &str,
+        principal_key: &str,
+    ) -> Result<PendingAuthorization, OAuthError> {
+        let pending = self
+            .get(state)
+            .await?
+            .ok_or_else(|| OAuthError::UnknownState(state.to_owned()))?;
+        if pending.scope != scope || pending.principal_key != principal_key {
+            return Err(OAuthError::AccessDenied);
+        }
+        let row = sqlx::query_as::<_, PendingRow>(
+            "DELETE FROM oauth_pending WHERE state = ? AND scope = ? AND principal_key = ?
+             RETURNING state, scope, principal_key, hook_url, attempt_id, instance_id, code_verifier,
+             redirect_uri, authorization_endpoint, token_endpoint, client_id, client_secret,
+             resource, scopes, created_at, expires_at, issuer",
+        ).bind(state).bind(scope).bind(principal_key).fetch_optional(&self.pool).await
+            .map_err(|error| OAuthError::Vault(error.to_string()))?;
+        let pending = row
+            .map(PendingRow::into_pending)
+            .ok_or_else(|| OAuthError::UnknownState(state.to_owned()))?;
         if pending.expires_at <= now_ms {
             return Err(OAuthError::Expired);
         }
@@ -158,6 +201,7 @@ struct PendingRow {
     instance_id: Option<String>,
     code_verifier: Option<String>,
     redirect_uri: String,
+    issuer: Option<String>,
     authorization_endpoint: String,
     token_endpoint: String,
     client_id: String,
@@ -179,6 +223,7 @@ impl PendingRow {
             instance_id: self.instance_id,
             code_verifier: self.code_verifier,
             redirect_uri: self.redirect_uri,
+            issuer: self.issuer,
             authorization_endpoint: self.authorization_endpoint,
             token_endpoint: self.token_endpoint,
             client_id: self.client_id,
@@ -208,6 +253,7 @@ mod tests {
             instance_id: Some("connection:abc".into()),
             code_verifier: Some("verifier".into()),
             redirect_uri: "https://agent.example/eve/v1/oauth/callback".into(),
+            issuer: Some("https://idp.example".into()),
             authorization_endpoint: "https://idp.example/authorize".into(),
             token_endpoint: "https://idp.example/token".into(),
             client_id: "client-1".into(),
@@ -323,5 +369,29 @@ mod tests {
                 .scopes,
             Vec::<String>::new()
         );
+    }
+}
+
+#[cfg(test)]
+mod concurrent_take_tests {
+    use super::*;
+    #[tokio::test]
+    async fn only_one_concurrent_callback_can_consume_a_pending_attempt() {
+        let store = PendingStore::new(crate::db::open_in_memory().await.unwrap());
+        store
+            .insert(&PendingAuthorization {
+                state: "one-shot".into(),
+                scope: "scope".into(),
+                principal_key: "user".into(),
+                expires_at: 1000,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let (first, second) = tokio::join!(
+            store.take_for("one-shot", 1, "scope", "user"),
+            store.take_for("one-shot", 1, "scope", "user")
+        );
+        assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
     }
 }

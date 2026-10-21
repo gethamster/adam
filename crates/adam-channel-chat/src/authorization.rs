@@ -115,7 +115,21 @@ pub async fn handle_authorization_completed(
 }
 
 async fn safe_start_typing(thread: &Thread, status: &str) -> Result<(), crate::BoxError> {
-    match thread.adapter.start_typing(&thread.id, Some(status)).await {
+    match thread
+        .adapter
+        .start_typing_with_options(
+            &thread.id,
+            adam_chat_adapter::TypingOptions {
+                status: Some(status.into()),
+                message_id: thread
+                    .current_message
+                    .as_ref()
+                    .map(|message| message.id.clone())
+                    .filter(|id| !id.is_empty()),
+            },
+        )
+        .await
+    {
         Ok(()) => Ok(()),
         Err(error) if is_not_implemented(&error) => Ok(()),
         Err(error) => Err(error.into()),

@@ -80,8 +80,19 @@ fn convert_slack_tokens(input: &str) -> String {
         LazyLock::new(|| Regex::new(r"<(https?://[^|<>]+)\|([^<>]+)>").unwrap());
     static BARE_LINK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"<(https?://[^<>]+)>").unwrap());
+    static SPECIAL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<!(here|channel|everyone)(?:\|[^<>]*)?>").unwrap());
+    static GROUP_LABELLED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<!subteam\^([A-Z0-9_]+)\|@?([^<>]+)>").unwrap());
+    static GROUP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<!subteam\^([A-Z0-9_]+)>").unwrap());
+    static CONTACT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<((?:mailto|tel):([^|<>]+))(?:\|([^<>]+))?>").unwrap());
 
-    let output = USER_LABELLED.replace_all(input, "@$2").into_owned();
+    let output = SPECIAL.replace_all(input, "@$1").into_owned();
+    let output = GROUP_LABELLED.replace_all(&output, "@$2").into_owned();
+    let output = GROUP.replace_all(&output, "@$1").into_owned();
+    let output = USER_LABELLED.replace_all(&output, "@$2").into_owned();
     let output = USER.replace_all(&output, "@$1").into_owned();
     let output = CHANNEL_LABELLED.replace_all(&output, "#$2").into_owned();
     let output = CHANNEL.replace_all(&output, "#$1").into_owned();
@@ -90,7 +101,10 @@ fn convert_slack_tokens(input: &str) -> String {
     // filter on the captured label instead.
     let output = REVERSED_LINK
         .replace_all(&output, |caps: &Captures<'_>| {
-            if caps[1].starts_with("http://") || caps[1].starts_with("https://") {
+            if ["http://", "https://", "mailto:", "tel:"]
+                .iter()
+                .any(|scheme| caps[1].starts_with(scheme))
+            {
                 caps[0].to_string()
             } else {
                 format!("<{}|{}>", &caps[2], &caps[1])
@@ -98,7 +112,31 @@ fn convert_slack_tokens(input: &str) -> String {
         })
         .into_owned();
     let output = LABELLED_LINK.replace_all(&output, "[$2]($1)").into_owned();
-    BARE_LINK.replace_all(&output, "$1").into_owned()
+    let output = BARE_LINK.replace_all(&output, "$1").into_owned();
+    CONTACT
+        .replace_all(&output, |caps: &Captures<'_>| {
+            let label = caps.get(3).or_else(|| caps.get(2)).unwrap().as_str();
+            format!(
+                "[{}]({})",
+                escape_markdown_label(label),
+                caps[1]
+                    .replace('\\', "\\\\")
+                    .replace('(', "\\(")
+                    .replace(')', "\\)")
+            )
+        })
+        .into_owned()
+}
+
+fn escape_markdown_label(label: &str) -> String {
+    let mut escaped = String::with_capacity(label.len());
+    for character in label.chars() {
+        if matches!(character, '\\' | '[' | ']' | '*' | '_' | '~' | '`') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 /// `slackMrkdwnToMarkdown(input)`: decodes Slack mrkdwn into GFM.
@@ -108,10 +146,24 @@ fn convert_slack_tokens(input: &str) -> String {
 /// inline code out before calling this, so the package's fence-normalization path is unreachable
 /// from the Slack channel and is not ported.
 pub fn slack_mrkdwn_to_markdown(input: &str) -> String {
-    let output = convert_slack_tokens(input);
-    let output = wrap_paired_emphasis(&output, '*', "**");
+    let output = wrap_paired_emphasis(input, '*', "**");
     let output = wrap_paired_emphasis(&output, '~', "~~");
-    unescape_slack_text(&output)
+    // Token conversion must not interpret literal Slack tokens in code (chat#960/#957).
+    static CODE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)```.*?```|`[^`\r\n]*`").unwrap());
+    let mut result = String::with_capacity(output.len());
+    let mut start = 0;
+    for code in CODE.find_iter(&output) {
+        result.push_str(&unescape_slack_text(&convert_slack_tokens(
+            &output[start..code.start()],
+        )));
+        result.push_str(code.as_str());
+        start = code.end();
+    }
+    result.push_str(&unescape_slack_text(&convert_slack_tokens(
+        &output[start..],
+    )));
+    result
 }
 
 /// The package guards both emphasis rewrites with lookarounds
@@ -119,6 +171,7 @@ pub fn slack_mrkdwn_to_markdown(input: &str) -> String {
 /// is left alone. Rust's `regex` has no lookaround, so the scan is written out by hand.
 fn wrap_paired_emphasis(input: &str, marker: char, replacement: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
+    let protected = protected_characters(&chars);
     let guarded_before: &[char] = if marker == '*' {
         &['_', '*', '\\']
     } else {
@@ -130,6 +183,7 @@ fn wrap_paired_emphasis(input: &str, marker: char, replacement: &str) -> String 
     let mut index = 0usize;
     while index < chars.len() {
         if chars[index] != marker
+            || protected[index]
             || index
                 .checked_sub(1)
                 .is_some_and(|previous| guarded_before.contains(&chars[previous]))
@@ -143,7 +197,13 @@ fn wrap_paired_emphasis(input: &str, marker: char, replacement: &str) -> String 
         while cursor < chars.len() && chars[cursor] != marker && chars[cursor] != '\n' {
             cursor += 1;
         }
-        if cursor >= chars.len() || chars[cursor] != marker || cursor == body_start {
+        if cursor >= chars.len()
+            || chars[cursor] != marker
+            || cursor == body_start
+            || chars[body_start].is_whitespace()
+            || chars[cursor - 1].is_whitespace()
+            || protected[cursor]
+        {
             output.push(chars[index]);
             index += 1;
             continue;
@@ -164,9 +224,66 @@ fn wrap_paired_emphasis(input: &str, marker: char, replacement: &str) -> String 
     output
 }
 
+/// Mask code and angle tokens before identifying emphasis, preserving character positions.
+fn protected_characters(chars: &[char]) -> Vec<bool> {
+    let mut protected = vec![false; chars.len()];
+    let mut index = 0;
+    while index < chars.len() {
+        let delimiter = match chars[index] {
+            '`' => '`',
+            '<' => '>',
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        let mut end = index + 1;
+        while end < chars.len()
+            && chars[end] != delimiter
+            && !matches!(chars[end], '\n' | '\r')
+            && !(delimiter == '>' && chars[end] == '<')
+        {
+            end += 1;
+        }
+        if end < chars.len() && chars[end] == delimiter {
+            protected[index..=end].fill(true);
+            index = end + 1;
+        } else {
+            index = end;
+        }
+    }
+    protected
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converts_special_mentions_without_leaking_control_tokens() {
+        assert_eq!(
+            slack_mrkdwn_to_markdown(
+                "<!here|here> <!channel> <!everyone|everyone> <!subteam^S123|@ops> <!subteam^S456>"
+            ),
+            "@here @channel @everyone @ops @S456"
+        );
+    }
+
+    #[test]
+    fn preserves_literal_emphasis_and_converts_contact_links() {
+        assert_eq!(
+            slack_mrkdwn_to_markdown("2 * 3 * 4 and *bold* and ~gone~"),
+            "2 * 3 * 4 and **bold** and ~~gone~~"
+        );
+        assert_eq!(
+            slack_mrkdwn_to_markdown("<mailto:alice@example.com|Alice> <tel:+15551234>"),
+            "[Alice](mailto:alice@example.com) [+15551234](tel:+15551234)"
+        );
+        assert_eq!(
+            slack_mrkdwn_to_markdown("`*literal* <!here>`"),
+            "`*literal* <!here>`"
+        );
+    }
 
     #[test]
     fn format_slack_link_escapes_labels_and_rejects_control_urls() {

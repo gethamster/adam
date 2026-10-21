@@ -169,6 +169,8 @@ fn auth_required_event(
         step_index: 0,
         turn_id: "turn_0".to_string(),
         attempt_id: None,
+        principal_id: None,
+        principal_identity: None,
         authorization: Some(ConnectionAuthorizationChallenge {
             url: Some(
                 url.unwrap_or("https://connect.example.com/a/sca_1")

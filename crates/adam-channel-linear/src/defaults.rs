@@ -776,6 +776,8 @@ mod tests {
         (events.authorization_required.as_ref().unwrap())(
             AuthorizationRequiredData {
                 attempt_id: None,
+                principal_id: None,
+                principal_identity: None,
                 authorization: Some(ConnectionAuthorizationChallenge {
                     display_name: Some("Notion Workspace".to_string()),
                     expires_at: None,
@@ -823,6 +825,8 @@ mod tests {
         (events.authorization_required.as_ref().unwrap())(
             AuthorizationRequiredData {
                 attempt_id: None,
+                principal_id: None,
+                principal_identity: None,
                 authorization: Some(ConnectionAuthorizationChallenge {
                     display_name: None,
                     expires_at: None,

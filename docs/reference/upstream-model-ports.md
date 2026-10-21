@@ -1,0 +1,347 @@
+# Model upstream port evidence
+
+This records bounded native behavior reviewed against `vercel/ai` at frozen commit
+`4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`. It does not establish exhaustive
+coverage or release qualification. The upstream ledger owns collection, whole-PR
+disposition, and publication progress. Unlisted changes remain unreviewed here;
+missing providers and APIs remain implementation work.
+
+The regressions below were derived from the upstream request builders, stream
+parsers, converters, and regression diffs. Assertions inspect native request
+bodies, errors, model results, and durable message projections. Similar test
+names alone are not evidence. Provider code is under `crates/adam-model/src/providers`;
+regressions are under `crates/adam-model/tests`, with durable projection coverage
+under `crates/adam-harness/src/tool_loop/tests/ported`.
+
+| Upstream source | Native behavior and evidence | Scope still pending |
+|---|---|---|
+| [#21362](https://github.com/vercel/ai/pull/21362), `4cf5a99287d33cdf3c3e0d5f55102f460236f7ad` | `openai_stream_error.rs` accepts null error codes and classifies early errors. `upstream_provider_errors.rs` checks retryable early failures, quota refusal, and irreversible output preventing retries after item completion. | Whole-provider/release qualification; these tests use synthetic Responses frames. |
+| [#22209](https://github.com/vercel/ai/pull/22209), `32ff7ad300654f82d44e5519e9d42fe95b55a38f` | Native Chat and Responses function outputs encode error text/JSON with an error marker; successful output is unchanged. `upstream_provider_errors.rs` compares both wire shapes. | Google, custom-tool outputs, and omitted provider surfaces. |
+| [#21286](https://github.com/vercel/ai/pull/21286), `49295bbf5f34dd4d249388fa2e6135d6a1bc1f3c`; [#21631](https://github.com/vercel/ai/pull/21631), `e361d39285adf56f6a50ce112156513710a1af0a`; [#22239](https://github.com/vercel/ai/pull/22239), `866e884645407d17aa439d7ffa92c5283e677f69` | `anthropic_reasoning.rs` selects adaptive/between-tools/disabled thinking, removes rejected sampling, converts manual budgets, preserves explicit effort, lowers unsupported disabled/between-tools effort, and adapts forced tools/native JSON. `upstream_anthropic_reasoning.rs` inspects all three 5.5 families, provider overrides, invalid options, and warnings from an HTTP stream. | Computer toolsets, effort-update controls, other provider adapters, batches, model-default output ceilings, and complete model-capability coverage. Existing native default output budgets are retained. |
+| [#23332](https://github.com/vercel/ai/pull/23332), `40a4ce1c661c82db41e4d27abb7fd13e587a3e24` | Manual Anthropic thinking falls back to automatic choice; a named forced tool restricts the advertised tool set. Tests exercise typed and raw budgets, JSON-tool responses, parallel-use flags, and emitted warnings. | Broader provider and live-model qualification. |
+| [#22045](https://github.com/vercel/ai/pull/22045), `268225c9657606a1f625b29617f4d55557ae0239` | `Reasoning::Max` retains the `max` wire spelling and sends a distinct effort to native Anthropic/OpenAI. Manual Anthropic max reasoning uses a model-specific 95% budget. `upstream_anthropic_reasoning.rs` verifies parsing, serialization, and request output. | All other providers, batch APIs, and the full upstream reasoning matrix. |
+| [#21418](https://github.com/vercel/ai/pull/21418), `ca31b890a6a55f1f084bc807266bcdd2663a06e1`; [#21518](https://github.com/vercel/ai/pull/21518), `94d5d6d3e607f5cdaf112ca8674a86f1da03f8b7`; [#22304](https://github.com/vercel/ai/pull/22304), `6c59fb1d65b0d39cf96acc991733642579e7749a` | `openai_reasoning.rs` preserves positioned configuration updates, the initial effort, request-level deduplication, supported `none`, and sampling based on the final effective effort. `upstream_openai_reasoning.rs` checks ordering, rejection of invalid controls/modes/adjacency, unsupported-model warnings, and malformed options. | Azure capability/deployment handling and full other-provider parity. Codex retains its existing final wire-body normalization. |
+| [#21037](https://github.com/vercel/ai/pull/21037), `411b3f295e525c8722ccc2724455a47f7d77da1d`; [#21678](https://github.com/vercel/ai/pull/21678), `4e94782655bfd581ae1e27103cc9d42fa4de0d0d` | `openai_schema.rs` removes unsupported regex lookaround and string property-name constraints, preserves literal/escaped patterns and instance data, and unwraps singleton reference `allOf` schemas. `upstream_openai_schemas.rs` checks Chat/Responses tools and output schemas, nested recursion, reference resolution, untouched gateway behavior, and warnings through Codex. Caller schemas are not mutated. | Live-provider qualification and broader schema compatibility beyond these changes. |
+| [#21264](https://github.com/vercel/ai/pull/21264), `154221fd0a12b42d79e82da76e6501bf212c5c23` | `anthropic_compaction.rs` validates on-demand options, rejects context-management conflicts, and adds the beta for generation/signed replay. The Anthropic parser emits complete signed blocks and streaming compaction deltas. `GeneratedPart::Text` and harness projections retain provider metadata. `upstream_anthropic_compaction.rs` verifies exact content/signature replay, header merging, old serialized-text compatibility, and compaction token accounting; helper tests cover advisor/fallback totals and overflow rejection. `signed_compaction.rs` round-trips a native session through serialization and verifies metadata in the following model request. | Message Batches, raw finish reasons, UI qualification, live server continuation with history replacement, and full compaction workflow semantics. A caller must preserve the signed text and remove the history it summarizes before replay. |
+| [#21254](https://github.com/vercel/ai/pull/21254), `3733d6edb2414ce098715a2c155dfee48a37ea28` | Empty assistant text was already omitted during native replay. Collection and durable projection now also omit empty/null compaction results. `upstream_anthropic_compaction.rs` and `signed_compaction.rs` pin both directions, ordinary empty text from other providers, and omission of empty assistant blocks. | Batch conversion and verified release. |
+| [#21247](https://github.com/vercel/ai/pull/21247), `f7b7b2a6654091088893933cb791f5d93408ab17` | `anthropic_safeguards.rs` validates classifier configuration, maps `classifierContext`, and merges the automatic classifier beta with authored betas. The stream retains the last non-null verdict with extra wire fields intact. `upstream_anthropic_safeguards.rs` checks outgoing HTTP, final metadata, malformed configuration, and the empty/no-verdict case. These verdicts are metadata; they do not replace existing execution authorization. | Other Anthropic host adapters and live classifier qualification. |
+| [#15889](https://github.com/vercel/ai/pull/15889), `2abd503e955cc44b2147fe6621894f535ef67418`; [#22214](https://github.com/vercel/ai/pull/22214), `bccc1b7b77ff9d97b05746f8ce532245dd8a21e6`; [#23123](https://github.com/vercel/ai/pull/23123), `216e2c90b1fa4955c11cbb18709052a2d50a0451`; [#21353](https://github.com/vercel/ai/pull/21353), `ad8de8d3e98678dd0ea7d0fbf4caf13ac732d2d9` | `upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. | Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence. |
+| [#21178](https://github.com/vercel/ai/pull/21178), `5b8e63bad8209a8e86c1de8d352daaf3c14e2671` | Direct Chat Completions omits the Responses-only `reasoningSummary` option and emits an actionable warning when non-null. `upstream_openai_chat_options.rs` verifies outgoing HTTP and warning/null behavior. | Verified release and live-provider qualification. |
+| [#21484](https://github.com/vercel/ai/pull/21484), `67f800090a9c3fdd3e9e97242066272dd807500f` | `anthropic_system.rs` preserves ordered initial and later effort-only controls, hoists initial instructions, retains positioned system instructions/turn reminders, and adds documented beta headers. `upstream_anthropic_effort_updates.rs` covers the five initial arrangements from upstream, consecutive later updates, request-level effort independence, and ignored initial control warnings over HTTP. | Tool-change controls, other Anthropic adapters, batch paths, and live cache/server qualification. |
+
+Model tests use local mocks and synthetic provider events. They establish no
+production provider availability, tenant canary, or System consumer qualification.
+These evidence receipts must not advance the verified-release cursor until the
+integration owner completes required CI, immutable publication, and consumer checks.
+
+Pending work includes the remaining upstream ledger, Anthropic tool-change controls,
+signed fallback blocks, toolset replay and provider-referenced files; OpenAI hosted
+and custom tools, ordered additional tools, Decisions, audio and media APIs;
+embeddings; absent provider implementations; and broader AI/harness behavior.
+Backports require source comparison before a duplicate disposition. Package/build
+changes may need a native adaptation; they are not excluded by this document.
+
+The next source review queue includes these known gaps, without assigning final
+dispositions to any of them:
+
+- Anthropic: #21623 orphaned callers; #21736/#22007 signed fallback replay;
+  #21875 invalid toolsets; #21979 initial usage events; #22440 server-tool
+  definitions under tool choice none; #22438 tool-search errors; #23335 files.
+- OpenAI: #21338 audio transcripts; #21574 unreliable stream IDs/indices;
+  #22192 Decisions; #22330 failed searches; #22346 stateless search replay;
+  #22535/#23407 custom-tool input encoding; #23291 additional tools;
+  #23441 shell execution controls.
+- AI/harness: #21245 tool-choice execution enforcement; #21246 local-only callees;
+  #21130 transformed approvals; #21104 repaired-input callbacks; #21121/#21732/
+  #23128 pruning; #21796 deleted-tool outputs; #22135 tool concurrency;
+  #22184 pending-stream cancellation; #22329 step-limit warning; #22341 chunk
+  timeout suspension; #22449 unresolved approved calls; #22528/#23555 single
+  consumer streaming; #23567/#23627 buffered parts after stop.
+- Provider APIs: #19230 image input capabilities; #22335/#22338 embedding
+  dimensions; all other provider-specific entries in the exhaustive ledger.
+
+This list prioritizes observed omissions; it does not replace or reduce the
+complete upstream inventory. Every other unreviewed ledger item remains open.
+
+## OpenAI-compatible opaque tool signatures
+
+The native Chat Completions adapter preserves each tool call's entire opaque
+`extra_content` JSON value as `provider_metadata.openaiChat.extraContent`, then
+replays it at the original wire location. Argument-only continuation chunks do
+not erase it. The reserved adapter namespace is independent of the configured
+provider name, so native gateways can retain Google's signatures without
+interpreting, fabricating, or exposing them as tool arguments. Other protocol
+fields cannot be overridden by this metadata.
+
+The primary [Google thought-signature wire documentation](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures)
+requires `tool_calls[i].extra_content.google.thought_signature` to survive tool
+result turns. [Tuara's Chat Completions documentation](https://tuara.com/docs/buy/chat-completions/)
+describes forwarding upstream tool calls and extensions. This is a compatibility
+repair discovered during consumer qualification, not a disposition for an
+unreviewed upstream PR.
+
+`openai_chat_opaque_tool_metadata.rs` first failed on the absent metadata and
+then passed against a two-POST fixture, including parallel unsigned calls,
+opaque unknown fields, later argument chunks, history serialization, and old
+serialized generated-call compatibility. The harness test
+`persists_opaque_chat_tool_signatures_and_replays_them_after_recovery` checks
+stream collection into step tool calls and serialized model-visible response
+messages, then inspects the replay request. `GeneratedPart::ToolCall` gains an
+optional serde-default field; old absent fields retain their existing encoding.
+These local fixtures do not qualify a live Tuara/Argon consumer or database
+recovery journey.
+
+## Native Google/Vertex GenerateContent foundation
+
+`GoogleModel` adds a native GenerateContent request/stream implementation and
+resolver route. Developer API authentication uses `x-goog-api-key`, with
+`GOOGLE_GENERATIVE_AI_API_KEY` or the `GOOGLE_API_KEY` alias. Vertex requires an
+explicit endpoint containing the caller's project/location/publisher and a
+bearer credential (`GOOGLE_VERTEX_ACCESS_TOKEN`, or `api_key_env`). Renewable
+`ModelAuth::Source` credentials are resolved for each HTTP request. No project,
+credential, or Google Cloud authentication flow is inferred. Explicit gateway
+credentials and local-gateway ownership retain their existing precedence;
+Google instances explicitly choosing Chat Completions retain that adapter.
+
+The following are **bounded partial receipts**, not whole-PR dispositions:
+
+| Reviewed source | Native evidence | Remaining behavior |
+|---|---|---|
+| #21267 `ffb0e762cf51acf15972eda8960b57307757c6c6`; #21279 `bc49f786f0547e97753138e0a55233886120d78c` | `google_messages.rs` and `vertex_preserves_literal_gcs_files_and_omits_function_ids` retain literal GCS strings and modern Vertex function-result file allowlists. | Backport reconciliation; remote result downloading and unsupported media shapes. |
+| #21402 `2db56211b0906aa6c86baa784357dac797ef5ba8`; #21459 `8beac3e3adc24c02fbebf4a6ee89bc3008f9b769`; #22209 `32ff7ad300654f82d44e5519e9d42fe95b55a38f` | Native code input/result schemas accept object or serialized input, strip unknown fields, and replay provider parts. Recursive `$ref` result values are stringified; errors/denials use the error slot. Message tests inspect actual wire parts. | Full hosted-tool naming/replay and media surfaces. |
+| #21989 `59116e6952784647bcf50f493319b52fc9463417` | Forced tools plus JSON output use a collision-free synthetic JSON response tool. Ordinary JSON output sanitizes schema-position `const`, including nested definitions/tuple schemas, while preserving instance data. `structuredOutputs:false` omits the schema. | Full hosted-tool/strict-tool combinations and all model families. |
+| #22045 `268225c9657606a1f625b29617f4d55557ae0239`; #22394 `2060ab96f9d39490b19115146be42358c0e0a6bf` | Regional/forward Gemini classification, exclusive explicit budget/level precedence, modern minimum levels, legacy max budgets and Gemini 2.5 penalty omission. Integer version components avoid treating `3.10` as `3.1`. | Complete option warning parity and unsupported-family coverage. |
+| #22175 `8c0e6990b1a31a1215a8224a527195468e3d9448`; #23261 `bdbeba367da761c7150ca44cf2fae9e5554e68d7`; #23271 `d86a7b05fcdbdb5e6dfd02c9695fe64007330342`; #23513 `d08bb664284fefe1201076626781dfe4e416a9b9` | Automatic continuation requires `CONTINUATION` plus a token. Requests retain the original prompt/output budget; MAX_TOKENS exposes a resume token without expanding the budget. Scalar and modality usage totals are checked; per-hop cache receipts are validated. Grounding snapshots preserve null positions, repeated queries, and zero/empty custom metadata. Failure/repeated-token tests retain accounting and stop additional requests. | Dedicated nonstream GenerateContent semantics, full source events, generated media, rich/signed server-tool-result metadata, and live long-decode qualification. |
+| #23459 `ae426997b00a947b1bfc551390cfd66ea132d142` | Stream errors preserve preceding parts, emit an error, prevent a later STOP from changing the terminal error, and do not certify usage. Cancellation fences queued parts, including a queued Finish. | Native typed midstream error code/retry semantics; the current shared error vocabulary retains message/status only. |
+
+Request and stream code were also compared directly with the frozen
+`packages/google/src/{convert-to-google-messages,google-language-model,google-model-capabilities,google-prepare-tools,convert-google-usage,sanitize-response-json-schema}.ts`
+sources. No upstream JavaScript is vendored. The native `generate()` retains
+Adam's stream-collection architecture: it therefore uses streaming grounding
+selection and propagates error events as errors, including a failed continuation.
+This differs from the upstream dedicated nonstream path and remains unfinished.
+
+`upstream_google_messages.rs` and `upstream_google_stream.rs` exercise local
+request bodies and HTTP SSE journeys. The foundation's first six message cases
+failed against an unsupported stub; implementation made them pass. Subsequent
+RED cases exposed dropped collected tool metadata, incorrect legacy media,
+serialized code replay, response-schema conversion, decimal version comparison,
+queued-Finish cancellation, modality totals, sticky errors, and failed-hop
+snapshot accounting. Resolver tests first failed for Google/Vertex and now pass.
+The adapter does **not** advertise strict token-budget capability: exact input
+counting and a qualified all-output ceiling remain required before System can
+admit it through a strict provider budget boundary.
+
+The following remain implementation/qualification work: generated media and
+image/audio/video APIs; embeddings/dimension alignment; Interactions; Live/realtime
+transcription/thinking; Gemma-specific conversation conversion; complete hosted
+provider tools and download policy; Vertex partial function-argument accumulation;
+Vertex ADC/environment endpoint discovery, label/header extensions and Anthropic
+adapter variants; source/document vocabulary; signed provider-tool results;
+structured error retry metadata; strict budgets; and live consumer qualification.
+Generated media, partial Vertex argument mode, and signed or standalone server-tool-result
+frames fail explicitly instead of silently losing their unsupported data.
+
+All 125 frozen ledger PRs touching `packages/google/` or
+`packages/google-vertex/` still require a whole-item disposition, including the
+partially reviewed receipts above and all backports. This foundation does not
+advance any item to verified release or mark absent surfaces inapplicable.
+
+The foundation's independent security review found and corrected redirect and
+signed-history gaps before integration. The Google-only HTTP client refuses
+redirects: reqwest's default redirect policy could otherwise retain a custom
+`x-goog-api-key` header and forward the conversation. A cross-origin 307 fixture
+first observed an unauthorized second-server request, then passed with zero
+requests reaching that server for both Developer and Vertex variants.
+
+Additional RED-to-GREEN fixtures preserve standalone empty signed text/reasoning
+and signed executable-code calls through collection/replay. The official
+[Part schema](https://ai.google.dev/api/generate-content#Part) permits signatures
+on code parts; the [thought-signature guide](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures#faqs)
+documents signed empty parts that should be retained. Signed code-result frames currently fail
+explicitly because the shared streaming tool-result vocabulary cannot retain
+their metadata; authored durable code-result metadata remains replayable. This
+is still a bounded foundation, with full provider-tool result metadata pending.
+
+## Bounded live Chat/Tuara connection qualification
+
+At `2026-10-20 23:56:59 UTC`, `qualify_tuara_stream` passed two actual streamed
+native Adam Chat requests against Tuara's fixed router and
+`google/gemini-4-argon`. The first forced `ping(value=ok)` and received a Google
+opaque thought signature. The history was serialized to an owner-only temporary
+file, synced, reloaded, and compared; the next request retained the entire
+original `extra_content`. The second request supplied the `ok` tool result and
+completed without another tool call. Both HTTP requests were accepted. No
+credential, signature, model text, or raw response was logged or saved in the
+receipt.
+
+The explicitly authorized direct connection scope allowed exactly two requests,
+`max_tokens:128` each, with a 60-second timeout per request and no automatic
+retry. An initial credential-selector mismatch stopped before any request; the
+corrected run consumed the two authorized requests. The example reads an
+owner-managed JSON file with root fields `kind: api_key` and `secret`; no secret
+is accepted on the command line or copied into the repository.
+
+This qualifies the native streaming Chat signature/codec/replay seam using
+`1206a5e`'s implementation. It does not qualify System's supervised invocation,
+strict provider budgets, the persistent session Store/database recovery path,
+Horde execution, or an assembled application. The test neither invokes nor
+weakens those admission boundaries. The opt-in example must run only under its
+own valid connection-test authorization and budget; it is not a scheduled job.
+
+## Credential-bearing HTTP redirect audit
+
+The release-candidate audit at `8f28ada4f60dfe513781224db39dc648b23fa695`
+found the existing Anthropic client also followed redirects while carrying
+`x-api-key` and private conversation bodies. A synthetic cross-origin 307
+regression reproduced forwarding both the API key and prompt. Compatible Chat
+with a custom Azure-style `api-key` header and the Responses input-count endpoint
+also reproduced forwarding a private request. No real credentials or provider
+calls were used.
+
+A separate pooled `http::credential_client()` now refuses all redirects and
+retains the existing user agent and connect timeout. Anthropic, Chat,
+Responses, exact input counting, ChatGPT/Codex, gateway evaluation, and keyed
+model catalogs use this client. There is no native Azure adapter here; arbitrary
+custom API-key headers on compatible model routes receive the same protection.
+Google/Vertex and auth JSON/broker/provider-discovery clients already refuse
+redirects. The remaining shared `http::client()` uses are unkeyed catalog
+requests and the public gateway listing. The unauthenticated client and media
+fetch clients are unchanged. Other crates reference this module's user-agent
+constant but do not use its shared client for additional credential requests.
+
+The redirect fixtures pass with zero foreign-origin requests and HTTP 307
+reported to the caller. First-hop Bearer/custom headers remain intact. All 12
+native development-broker tests pass, including current-host credentials,
+team switching, token refresh, and exactly one retry after a 401. The patch does
+not alter the authentication source, retry decision, provider budgets, or
+terminal usage receipts. It is security hardening discovered during this audit,
+not a disposition for an unreviewed upstream PR.
+
+
+## Anthropic caller, computer-toolset, and search history batch
+
+This batch reviews the complete source and regression diffs of
+[AI #21623](https://github.com/vercel/ai/pull/21623)
+(`8373a22603caa4b5e71df0540d1c86f7c231a188`),
+[#21875](https://github.com/vercel/ai/pull/21875)
+(`c35458eac5b6178c65fbaed89a2f7557c565476c`),
+[#22438](https://github.com/vercel/ai/pull/22438)
+(`c91c8576372e80757ed90bb4c3329c4061c4d937`), and
+[#22440](https://github.com/vercel/ai/pull/22440)
+(`1ccc7fb8c38ccd76fc7c0a24a3a2e98d6db8a352`). The native adaptation
+extracts Anthropic history and SSE conversion into focused modules.
+
+For #21623, historical programmatic caller references are removed only when
+no emitted code-execution source exists and a later actual user turn has
+started. Active-turn and direct callers remain intact. Normalization operates
+on converted request copies, preserves cached blocks, resolves custom tool
+names against emitted wire blocks, and emits one warning per affected call.
+Both upstream code-execution versions have native regressions.
+
+For #21875, malformed computer-toolset calls retain their input and matching
+error result; absent actions use the toolset name, and primitive inputs are
+wrapped as `rawInvalidInput`. Native computer configuration validates member
+names and boolean flags. Streamed members map back to the configured native
+tool name and action, including upstream's input action precedence.
+
+For #22438, regex and BM25 tool-search errors retain their error code across
+stream collection and subsequent request replay. Both serialized string
+`error-json` and persisted object results are supported; absent error codes
+use upstream's `unavailable` fallback. Custom tool aliases map to provider wire
+names. #22440's `none` behavior was already present: its regression confirms
+that native requests retain client and server definitions for replay while
+sending `tool_choice: none`, for both tested model families.
+
+The 11 focused regressions pass, as do the two model redirect regressions after
+restoring this batch onto the hardened credential transport. All new behavior
+was exercised RED before implementation; the existing `none` case was GREEN
+from the start. Before the security split, the nine compaction, three effort,
+eight reasoning, and three safeguard tests and model all-target clippy passed.
+The parent integration must run its required checks on its assembled head.
+
+These are behavior-level receipts for the four source fixes, not a claim of
+complete Anthropic provider parity. Native batch/nonstream response paths,
+prepopulated `message_start.content`, complete result metadata, additional
+provider tools, fallback custom boundaries, initial-usage observation, and
+referenced file results remain separate unfinished work. The full-PR ledger
+must retain any such unmet source paths rather than infer parity from these
+test names.
+
+
+## Anthropic custom fallback and initial-usage observations
+
+The complete pinned source diffs for #21736
+(`a587f554f79c46f45e405b9d62ded0a18413b0f5`), #22007
+(`686cca923dcb037eb2d7ef6a6ba03e3172bdd3d0`), and #21979
+(`b5dfea15a5f63079ed86f05591fd9be6e6f30004`) establish distinct custom kinds:
+`anthropic.fallback` is an ordered signed-history boundary;
+`anthropic.message_start` is an observational raw initial-usage snapshot.
+The #21979 PR description suggested an opt-in, but its actual merged source,
+tests, and frozen implementation emit the observation unconditionally. Adam
+follows that actual behavior; there is no invented opt-in flag.
+
+The additive stream/generated/protocol Custom variants preserve unknown kinds
+and metadata in serialized history. Anthropic emits only recognized, validated
+fallback fields; unknown kinds and initial-usage observations are omitted from
+provider replay. Malformed recognized fallback history returns Config rather
+than silently corrupting signed reasoning, an explicit native adaptation of
+upstream's warning/omission behavior. No custom metadata can inject tool or
+authorization fields. Other model adapters omit custom kinds explicitly or
+through their existing unsupported-content projection.
+
+A two-POST synthetic journey collects signed primary reasoning, a fallback,
+and signed rescue reasoning, serializes and reloads the history, and compares
+the exact second request ordering. Replay selects
+`server-side-fallback-2026-06-01` without requiring a new fallback chain and
+never attaches cache control to a boundary, including a trailing message-level
+cache marker. Initial usage retains raw unknown/nested fields without becoming
+a terminal receipt, altering final accounting, or being resent to Anthropic.
+The custom regression tests first failed on dropped boundary/initial usage;
+they now pass. Existing tests select their intended text/tool parts around the
+new unconditional observation, while preserving their original assertions.
+
+This model-side batch passes the 39 focused Anthropic/custom cases, all 220
+model library tests, and model all-target clippy. Harness projection and its
+durable encounter-order regression are owned by the runtime lane and must land
+with these enums before integration. Dedicated nonstream and batch response
+conversion, prepopulated message-start content, live server fallback, database
+recovery, and consumer qualification remain unfinished. Old histories retain
+their encoding; binaries predating the additive Custom variant cannot read
+new custom records, which constrains rollback after such records are persisted.
+
+
+## Anthropic provider-referenced tool files
+
+[AI #23335](https://github.com/vercel/ai/pull/23335), exact source
+`e254e96c12faffcaa9348e59fb5b8d208ad74960`, was reviewed in full, including
+the provider converter, document regression, and Files API beta requirement.
+Native protocol content adds `File { data: FileData, media_type, filename }`
+while retaining all existing `text`, `media`, and `file-data` encodings. The
+additive authored `ToolModelOutputPart::ReferenceFile` and `reference_file`
+builder serialize to upstream `type:file`/`data.type:reference`; existing Rust
+`File { data: Base64FileData }` fields and inline helper wire remain unchanged.
+The normalizer validates nonempty string references or nonempty provider maps
+of nonempty string IDs, preserves filename/media type, and retains its rejection
+of raw bytes and unsupported authored URL/text tags. IDs are never included in
+validation errors.
+
+Anthropic resolves its own file ID from the reference string/map, emits image
+or document according to media type, and merges `files-api-2025-04-14` whenever
+a tool-result file reference is emitted. Missing/wrong-provider IDs fail before
+HTTP. Referenced documents and images produce no unsupported-content warning.
+Modern Google projects its own provider reference; Vertex provider references
+and legacy Google tagged results fail explicitly. Chat and Responses explicitly
+reject the new tagged tool-file surface pending native support, rather than
+silently replacing it with success text. Provider-executed Anthropic tagged-file
+results likewise fail explicitly pending their separate metadata/output path.
+No local adapter fetches a reference or treats it as a credential.
+
+File compaction projects attachment identity without exposing provider IDs or
+inline payloads to the compaction prompt; the original durable result is retained.
+System's existing strict-budget content guard accepts only Text parts, so this
+new variant remains rejected there. New file records require a reader supporting
+the additive protocol variant; rollback to an older binary cannot deserialize
+them. The local model, normalizer, serde, and compaction fixtures do not qualify
+file upload/lifecycle, live Anthropic Files API, databases, or assembled consumers;
+those remain explicit whole-PR/consumer qualification work.

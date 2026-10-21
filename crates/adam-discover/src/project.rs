@@ -80,7 +80,7 @@ fn try_resolve_nested_project_from_agent_directory(
     cx: DiscoverContext<'_>,
     directory_path: &str,
 ) -> DiscoverResult<Option<ResolvedDiscoveryProject>> {
-    if path::basename(directory_path) != "agent" {
+    if path::basename(directory_path) != "agent" || has_project_markers(cx, directory_path)? {
         return Ok(None);
     }
     let parent_directory = path::dirname(directory_path);

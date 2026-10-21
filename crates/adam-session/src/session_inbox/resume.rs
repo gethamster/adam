@@ -104,6 +104,32 @@ pub async fn resolve_session_inbox(
 pub const COMMAND_HOOK_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const HOOK_RELEASE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
 
+/// A keyed cold start acknowledges the winner of the continuation claim, even if its own
+/// candidate loses. A caller may safely retry the same key when identity is not ready yet.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "ingress readiness polling runs outside durable workflow bodies"
+)]
+pub async fn wait_for_continuation_owner(
+    engine: &Engine,
+    token: &str,
+) -> SessionResult<SessionInboxAddress> {
+    let deadline = tokio::time::Instant::now() + COMMAND_HOOK_READY_TIMEOUT;
+    loop {
+        match resolve_session_inbox(engine, token).await {
+            Ok(owner) => return Ok(owner),
+            Err(error) if error.is_inactive_command_target() => {}
+            Err(error) => return Err(error),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(SessionError::message(
+                "Delivery accepted, but its session identity is not ready. Retry with the same idempotencyKey.",
+            ));
+        }
+        tokio::time::sleep(HOOK_RELEASE_POLL_INTERVAL).await;
+    }
+}
+
 /// Waits until `owner_run_id` no longer owns the physical inbox hook `token`: the hook is gone
 /// or another run has claimed it (`waitForHookRelease` in `execution/workflow-runtime.ts`). A
 /// reset only reports success once its session has let go of the address, so the very next

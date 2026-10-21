@@ -103,6 +103,7 @@ pub struct HomeRouteMetadata {
 /// (`adapter`, `channelName`, `requestId`).
 #[derive(Clone, Debug)]
 pub struct RouteSessionInput {
+    pub idempotency_key: Option<String>,
     pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
     pub task_id: Option<String>,
     pub delivery: Option<ChannelDeliveryMetadata>,
@@ -128,6 +129,7 @@ pub struct RouteSessionInput {
 impl Default for RouteSessionInput {
     fn default() -> Self {
         Self {
+            idempotency_key: None,
             task_delivery_policy: None,
             task_id: None,
             delivery: None,
@@ -185,6 +187,7 @@ impl RouteSessionInput {
             ),
         );
         RunInput {
+            idempotency_key: self.idempotency_key,
             task_delivery_policy: self.task_delivery_policy,
             adapter,
             task_id: self.task_id,
@@ -285,3 +288,23 @@ impl RemoteAgentStreamHeadersResolver {
 /// [`RouteSessionCreator`] and `from`.
 #[derive(Clone)]
 pub struct RouteInvocationRuns(pub Arc<dyn crate::invocation::InvocationRuns>);
+
+#[cfg(test)]
+mod keyed_route_tests {
+    use super::*;
+    #[test]
+    fn route_dispatch_preserves_the_initial_delivery_key() {
+        let input = RouteSessionInput {
+            idempotency_key: Some("provider-message".into()),
+            continuation_token: Some("thread".into()),
+            ..Default::default()
+        };
+        let run = input.into_run_input(
+            crate::adapter::ChannelAdapter::bare("http"),
+            Some("custom".into()),
+            None,
+        );
+        assert_eq!(run.idempotency_key.as_deref(), Some("provider-message"));
+        assert_eq!(run.continuation_token.as_deref(), Some("custom:thread"));
+    }
+}

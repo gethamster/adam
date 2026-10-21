@@ -18,6 +18,7 @@ use adam_workflow::SharedClock;
 pub const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// Default number of expired runs one sweep tick purges at most.
 pub const DEFAULT_SWEEP_BATCH_LIMIT: usize = 200;
+pub use adam_definitions::schedule::{SCHEDULES_DISABLED_ENV, schedules_disabled_value};
 
 /// Whether the host runs with development-only surfaces (dev routes, permissive defaults) or as
 /// a production deployment (`NitroArtifactsConfig.kind`, `AgentInfoResponse.mode`).
@@ -69,6 +70,8 @@ pub struct HostConfig {
     pub public_url: Option<String>,
     pub clock: SharedClock,
     pub mode: HostMode,
+    /// Authored schedule dispatch and ticking. Development dispatch stays enabled.
+    pub schedules_enabled: bool,
     /// Maximum request body size in bytes (`RequestBodyLimitLayer`). eve's Nitro default is 2MiB
     /// for JSON bodies; upload-heavy routes (`upload_policy`) enforce their own ceiling on top.
     pub max_body_bytes: usize,
@@ -111,6 +114,9 @@ impl HostConfig {
             public_url: None,
             clock,
             mode: HostMode::Production,
+            schedules_enabled: !schedules_disabled_value(
+                std::env::var(SCHEDULES_DISABLED_ENV).ok().as_deref(),
+            ),
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             framework_route_handlers: FrameworkRouteHandlers::default(),
             remote_agent_stream_headers_resolver: None,
@@ -147,6 +153,19 @@ impl HostConfig {
     pub fn with_public_url(mut self, url: impl Into<String>) -> Self {
         self.public_url = Some(url.into());
         self
+    }
+
+    /// Suppresses authored schedules for a production replica, including manual cron requests.
+    pub fn with_schedules_enabled(self, enabled: bool) -> Self {
+        Self {
+            schedules_enabled: enabled,
+            ..self
+        }
+    }
+
+    /// Development schedule dispatch intentionally ignores the production suppression switch.
+    pub fn schedules_enabled(&self) -> bool {
+        self.mode.is_development() || self.schedules_enabled
     }
 
     pub fn with_mode(mut self, mode: HostMode) -> Self {

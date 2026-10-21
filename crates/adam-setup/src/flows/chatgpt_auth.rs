@@ -260,6 +260,7 @@ async fn ensure_vault_auth(options: &ChatGptAuthOptions<'_>) -> SetupResult<()> 
     let credentials = owned_login(options).await?;
     options.signal.throw_if_aborted()?;
     let token = StoredToken {
+        authorization_server: None,
         access_token: credentials.access_token,
         refresh_token: Some(credentials.refresh_token),
         expires_at: Some(credentials.expires_at),
@@ -769,6 +770,7 @@ mod tests {
                 CHATGPT_VAULT_SCOPE,
                 CHATGPT_VAULT_PRINCIPAL,
                 &StoredToken {
+                    authorization_server: None,
                     access_token: "at".to_string(),
                     refresh_token: None,
                     expires_at: Some(u64::MAX),

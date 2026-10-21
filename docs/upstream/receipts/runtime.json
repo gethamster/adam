@@ -1,0 +1,193 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/eve#5056",
+      "source_merge_commit": "743b4989a82eefff6de34fa965ef8f0c1d4e5098",
+      "coverage": "complete",
+      "review": {
+        "status": "implemented",
+        "reason": "Native production start supports --no-schedules and ADAM_SCHEDULES_DISABLED=1/true; flags propagate through workspace start. Both cron dispatch and scheduler startup return before authored module resolution. Development continues to dispatch schedules. Documentation and parser, environment, host-route and CLI-forwarding regressions cover the portable upstream behavior; Node/Nitro packaging is replaced by the native host.",
+        "evidence": [
+          "crates/adam/src/serve.rs::serves_can_disable_authored_schedules",
+          "crates/adam-definitions/src/schedule.rs::only_one_and_true_disable_schedules",
+          "crates/adam-host/tests/host.rs::disabled_production_schedules_do_not_resolve_or_dispatch_authored_handlers",
+          "crates/adam-cli/tests/cli_scenario.rs::passes_schedule_suppression_to_the_production_start_host",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "adam_commit": "6865d096f599d708f31625fe215c98482421a294",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#1798",
+      "source_merge_commit": "d7fef87c9f08f44ee9f96db533281a9a8bd593c9",
+      "coverage": "complete",
+      "review": {
+        "status": "implemented",
+        "reason": "Shared skill metadata is retained only when it is a flat string map; structured, mixed, scalar and array metadata are ignored as an entire field. Previously supported unknown frontmatter remains ignored. Upstream markdown scenarios now pass with valid maps preserved, independent of Rust/TypeScript authoring.",
+        "evidence": [
+          "crates/adam-discover/src/markdown_eve_tests.rs::treats_metadata_outside_eves_flat_string_map_as_a_no_op",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "adam_commit": "82f775d4366cd54c56a4b862368a2d5f35dda2cb",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3798",
+      "source_merge_commit": "e5147e7e3b139672ac9a04eb5a49ad7509b97775",
+      "coverage": "complete",
+      "review": {
+        "status": "implemented",
+        "reason": "An ancestor directory named agent remains its own project when it has project markers. The source algorithm is ported and the regression matrix verifies root/file starting paths, flat/nested layouts, and Eve/Rust project grammars.",
+        "evidence": [
+          "crates/adam-discover/tests/project_integration.rs::a_project_named_agent_uses_its_own_manifest",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "adam_commit": "82f775d4366cd54c56a4b862368a2d5f35dda2cb",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4797",
+      "source_merge_commit": "24cf2b848438e8121663811999de3fdbf21ce4f7",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Context-provider dispose hook, reverse cleanup on success and every failure path, and per-step ConnectionRegistry disposal are implemented. MCP transport DELETE/session-close and single-flight inbound SSE portions require the separately owned MCP implementation and network qualification; this receipt does not close the PR.",
+        "evidence": [
+          "crates/adam-context/tests/provider_disposal.rs::disposes_created_providers_in_reverse_order_after_success_and_failures",
+          "crates/adam-session/src/connection_provider.rs::disposing_the_provider_releases_its_live_clients",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4794",
+      "source_merge_commit": "932a56169b7ea6bc3780791ece39349309969aef",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Provider lifecycle and connection registry cache-release regressions are ported. The stateful MCP server and duplicate SSE GET network regression portions are owned by the MCP lane and are not qualified by these tests; this receipt does not close the PR.",
+        "evidence": [
+          "crates/adam-context/tests/provider_disposal.rs::disposes_created_providers_in_reverse_order_after_success_and_failures",
+          "crates/adam-session/src/connection_provider.rs::disposing_the_provider_releases_its_live_clients",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#5119",
+      "source_merge_commit": "964a41f032aabb7de29818970498aee1fcea83e6",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native owner idle timer extends after settled turns, retains a single timer until elapsed, never interrupts active model work, preserves queued input, and supports disabled timeouts. New explicit null disables timeout while old missing fields retain their historical default. Modern atomic handoff, compaction successor and legacy-session import branches in the complete upstream PR remain unreviewed/unqualified; these paths are not claimed complete.",
+        "evidence": [
+          "crates/adam-session/tests/session_runtime.rs::session_timeout_restarts_from_the_latest_settled_turn",
+          "crates/adam-session/tests/session_runtime.rs::a_delivery_queued_behind_the_idle_timer_keeps_the_session",
+          "crates/adam-session/tests/session_runtime.rs::an_idle_timer_does_not_interrupt_an_active_model_turn",
+          "crates/adam-session/tests/session_runtime.rs::an_explicitly_disabled_session_timeout_arms_no_timer",
+          "crates/adam-session/src/session/entry_input.rs::distinguishes_disabled_timeouts_from_legacy_missing_fields",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3733",
+      "source_merge_commit": "fdf136461d13aedc40fba75230ad75f91bf0516a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Automatic source discovery now excludes test/spec modules and exact __tests__ directories across agent/extension definitions and local subagents, with a Rust grammar equivalent and sandbox resource retention. Full upstream extension-distribution/declaration/build changes and explicit-import/package-resource release journeys still require audit; this receipt does not claim those behaviors qualified.",
+        "evidence": [
+          "crates/adam-discover/tests/colocated_tests.rs::colocated_tests_do_not_change_agent_or_extension_definitions",
+          "crates/adam-discover/tests/colocated_tests.rs::sandbox_workspace_preserves_test_resources",
+          "crates/adam-discover/src/filesystem.rs::authored_test_paths_reserve_exact_directories_and_module_suffixes",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#5087",
+      "source_merge_commit": "8aba0f6a6ee3c719bd4465e5849b9a53011c126a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Local child-session model override is implemented with an additive native WorkflowToolContext::agent_with_options API that preserves existing AgentInput source compatibility. Normalized references persist across turns/replay and retain target tools, limits and compaction. Remote targets and changing existing IDs reject. Provider options/reasoning and explicit context metadata are supported. Broader AgentModelOptions.promptCache policy and newer AgentSession-handle API differences remain to audit; no whole-PR closure or release qualification is claimed.",
+        "evidence": [
+          "crates/adam-definitions/src/agent_session_model.rs::accepts_only_serializable_model_choices",
+          "crates/adam-session/src/effective_agent_config.rs::applies_the_selected_subagent_model_and_runtime_settings",
+          "crates/adam-session/tests/workflow_tool_run_workflow.rs::binds_workflow_only_methods_to_the_run_context",
+          "crates/adam-subagents/src/tools/invoke_preparation.rs::authored_model_choices_are_local_and_bound_at_creation",
+          "crates/adam-subagents/tests/workflow_agent_invocation.rs::a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_back",
+          "crates/adam-subagents/tests/workflow_agent_invocation.rs::continues_one_parked_child_with_its_retained_conversation_and_terminates_it_with_the_parent",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4004",
+      "source_merge_commit": "8d6cd3e497c8c15ba3168106de4d719ea3ff2ecd",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Trusted original authorization recipients now propagate through harness and workflow events and persisted child forwarding; full tuple prevents custom-authenticator identity collision, remains frozen across workflow re-runs, and is stripped from model-facing signals. Slack channel mapping and the actual signed first-turn private sign-in journey are not qualified by this runtime batch. First-delivery state now reaches the native channel deliver hook and persists into the next turn; old serialized entry messages retain omission compatibility. This receipt remains partial until channel mapping and the complete private sign-in journey are qualified.",
+        "evidence": [
+          "crates/adam-harness/src/tool_loop/tests/ported/approval_resume.rs::emits_authorization_required_and_parks_when_an_approved_tool_returns_an_auth_signal_on_the_inline_resume_path",
+          "crates/adam-harness/src/authorization.rs::separates_same_user_ids_across_authenticators_and_legacy_bindings",
+          "crates/adam-harness/src/approval_candidates.rs::retains_the_original_challenge_binding_when_rehydrating_candidate_state",
+          "crates/adam-session/src/tools/workflow/step_auth.rs::reports_the_trusted_challenge_principal_without_a_caller_fallback",
+          "crates/adam-subagents/src/event_proxy_step/tests.rs::preserves_required_completed_events_as_standalone_parent_turns",
+          "docs/upstream/runtime-evidence.json",
+          "crates/adam-channel/src/channel_address.rs::deliver_preserves_the_first_delivery_state_patch",
+          "crates/adam-session/tests/session_runtime.rs::the_first_turn_delivers_and_retains_its_adapter_state_patch",
+          "crates/adam-session/src/session/entry_input.rs::legacy_entry_messages_default_to_no_initial_state_patch"
+        ],
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4846",
+      "source_merge_commit": "a1c18f5cc313065eebee85308f2dc68ce51fe91a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Production runtime now exposes an authoritative finite byte-chunk snapshot for private sign-in attempt recovery, including split/coalesced legacy events and incomplete-tail failure. Channel-owned Teams reveal, authenticated principal matching, Telegram behavior and actual client/conformance qualification must be reconciled separately; no whole-PR closure or release claim.",
+        "evidence": [
+          "crates/adam-session/src/ndjson_stream.rs::snapshot_ndjson_events",
+          "crates/adam-session/tests/event_snapshots.rs::a_snapshot_includes_all_coalesced_events_and_excludes_later_chunks",
+          "crates/adam-session/tests/event_snapshots.rs::a_snapshot_decodes_split_events_and_empty_open_streams_without_waiting",
+          "crates/adam-session/tests/event_snapshots.rs::a_snapshot_rejects_an_incomplete_tail_without_reading_later_completion",
+          "docs/upstream/runtime-evidence.json"
+        ],
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#5104",
+      "source_merge_commit": "a9f5065bb1b33cfdaea36af9d4ec59772b8e1194",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native channel/session APIs now accept idempotencyKey, validate wire/typed ingress, suppress duplicate admission and active-turn steering, retain 1024 distinct keys through workflow replay, and return winning session identity for keyed cold contention. Real Memory+SQLite regression covers loser forwarding, aliases, replay and unkeyed deliveries. Modern deployment handoff/checkpoint import is not present in this native owner architecture; Photon forwarding, PostgreSQL and reset/replacement fresh-window journeys plus final assembled channel/release qualification remain pending. No whole-PR closure is claimed.",
+        "evidence": [
+          "crates/adam-protocol/src/session.rs::validates_keyed_delivery_wire_values_before_admission",
+          "crates/adam-session/src/session/input_queue.rs::admits_a_key_once_after_consumption_and_preserves_the_recent_distinct_window",
+          "crates/adam-session/tests/session_runtime.rs::keyed_cold_starts_and_followups_run_once_across_aliases_and_replay",
+          "crates/adam-session/tests/session_turn.rs::a_keyed_retry_does_not_interrupt_generation_but_a_distinct_key_does",
+          "crates/adam-channel/src/channel_address.rs::deliver_preserves_the_first_delivery_state_patch",
+          "docs/upstream/runtime-evidence.json",
+          "crates/adam-channel/src/route_context.rs::route_dispatch_preserves_the_initial_delivery_key"
+        ],
+        "release": null
+      }
+    }
+  ]
+}

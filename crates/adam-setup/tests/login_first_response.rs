@@ -105,7 +105,7 @@ async fn logs_in_and_streams_the_first_response_without_exposing_the_entered_key
         .content
         .iter()
         .filter_map(|part| match part {
-            GeneratedPart::Text { text } => Some(text.as_str()),
+            GeneratedPart::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();

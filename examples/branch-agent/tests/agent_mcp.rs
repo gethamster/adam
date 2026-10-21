@@ -44,15 +44,28 @@ async fn owner() -> (FoundryAccess, Seen, tokio::task::JoinHandle<()>) {
     )
 }
 
-fn request(method: &str, params: Value) -> ChannelRequest {
-    ChannelRequest::new(
+fn request(method: &str, mut params: Value) -> ChannelRequest {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name":"branch-agent-test","version":"1"},
+    });
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let mut request = ChannelRequest::new(
         http::Method::POST,
         url::Url::parse("https://adam.example/eve/v1/mcp").unwrap(),
     )
     .with_header("authorization", &format!("Bearer {TOKEN}"))
     .with_header("accept", "application/json, text/event-stream")
     .with_header("mcp-protocol-version", MCP_PROTOCOL_VERSION)
-    .with_json_body(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+    .with_header("mcp-method", method);
+    if let Some(name) = name {
+        request = request.with_header("mcp-name", &name);
+    }
+    request.with_json_body(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
 }
 
 async fn rpc_result(response: adam::channel::http::ChannelResponse) -> Value {
@@ -166,6 +179,14 @@ async fn dispatcher_lists_and_calls_owner_without_invoking_model_preserving_erro
     .unwrap();
     let listed = server.handle(request("tools/list", json!({}))).await;
     let listed: Value = rpc_result(listed).await;
+    assert_eq!(
+        listed["result"]["resultType"], "complete",
+        "modern response: {listed}"
+    );
+    assert_eq!(
+        listed["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "System"
+    );
     assert_eq!(listed["result"]["tools"][0]["name"], "system_workflow");
     let operations = listed["result"]["tools"][0]["inputSchema"]["properties"]["operation"]["enum"]
         .as_array()

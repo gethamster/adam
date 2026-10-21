@@ -1,6 +1,6 @@
 //! Authorization signals a tool returns to park the turn for sign-in (`harness/authorization.ts`).
 
-use adam_protocol::{ConnectionAuthorizationChallenge, JsonValue};
+use adam_protocol::{AuthorizationPrincipalIdentity, ConnectionAuthorizationChallenge, JsonValue};
 use serde::{Deserialize, Serialize};
 
 use crate::connection::ConnectionPrincipal;
@@ -23,6 +23,10 @@ pub struct AuthorizationChallenge {
     /// Principal passed to `startAuthorization`; omitted from model-facing copies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<ConnectionPrincipal>,
+    /// Verified sign-in recipient frozen when authorization is requested. Private UI consumers
+    /// must deny reveal when an older persisted challenge has no binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_identity: Option<AuthorizationPrincipalIdentity>,
     /// Opaque resume value from the strategy's `startAuthorization`, journaled across the park.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<JsonValue>,
@@ -37,5 +41,22 @@ pub struct AuthorizationSignal {
 impl AuthorizationSignal {
     pub fn new(challenges: Vec<AuthorizationChallenge>) -> Self {
         Self { challenges }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_challenges_decode_without_assigning_a_private_recipient() {
+        let legacy = serde_json::json!({"name":"linear","challenge":{},"hookUrl":"https://callback.example"});
+        let challenge: AuthorizationChallenge = serde_json::from_value(legacy).unwrap();
+        assert!(challenge.principal_identity.is_none());
+        assert!(
+            serde_json::to_value(challenge)
+                .unwrap()
+                .get("principalIdentity")
+                .is_none()
+        );
     }
 }

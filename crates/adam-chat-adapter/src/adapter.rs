@@ -74,6 +74,14 @@ pub struct FetchMessagesOptions {
     pub cursor: Option<String>,
 }
 
+/// Context for a typing indicator (`vercel/chat#918`). Providers such as Twilio WhatsApp
+/// require the inbound message ID rather than just the conversation ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypingOptions {
+    pub status: Option<String>,
+    pub message_id: Option<String>,
+}
+
 /// One inbound button/interactive-component click (`chat`'s `ActionEvent`, delivered to
 /// `Chat::process_action` from an adapter's `handleWebhook`).
 #[derive(Clone, Debug)]
@@ -106,6 +114,12 @@ pub trait ChatAdapter: Send + Sync {
     /// `user_name` when an adapter reports no definitive `Message::is_mention`.
     fn bot_user_id(&self) -> Option<&str> {
         None
+    }
+
+    /// Whether a channel should publish model deltas by editing an anchor message. Adapters
+    /// with buffered-only streams return false, so the canonical completed answer posts once.
+    fn streams_with_edits(&self) -> bool {
+        true
     }
 
     /// Runs once, before the adapter's webhook can receive traffic. Adapters that need to call
@@ -167,6 +181,17 @@ pub trait ChatAdapter: Send + Sync {
     /// Renders provider-native formatted content back to plain text (`renderFormatted`).
     fn render_formatted(&self, content: &FormattedContent) -> String {
         content.0.clone()
+    }
+
+    /// Fetches one message under the supplied thread scope (`fetchMessage`).
+    async fn fetch_message(
+        &self,
+        _thread_id: &str,
+        _message_id: &str,
+    ) -> ChatResult<Option<Message>> {
+        Err(ChatAdapterError::NotImplemented {
+            feature: "fetchMessage",
+        })
     }
 
     /// Pages through a thread's message history (`fetchMessages`).
@@ -238,6 +263,17 @@ pub trait ChatAdapter: Send + Sync {
         Err(ChatAdapterError::NotImplemented {
             feature: "startTyping",
         })
+    }
+
+    /// Typing with current-message context. Existing adapters retain their status-only
+    /// implementation; adapters requiring a message ID override this method.
+    async fn start_typing_with_options(
+        &self,
+        thread_id: &str,
+        options: TypingOptions,
+    ) -> ChatResult<()> {
+        self.start_typing(thread_id, options.status.as_deref())
+            .await
     }
 
     /// Marks an inbound message read. Not part of the base `chat` `Adapter` interface, but

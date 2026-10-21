@@ -28,8 +28,28 @@ impl WorkflowAgentDelegate for SubagentWorkflowDelegate {
         target: &'a str,
         input: AgentInput,
     ) -> BoxFuture<'a, Result<JsonValue, ToolError>> {
+        self.agent_with_options(
+            call,
+            target,
+            input,
+            adam_definitions::tool::AgentSessionOptions::default(),
+        )
+    }
+    fn agent_with_options<'a>(
+        &'a self,
+        call: WorkflowDelegateCall<'a>,
+        target: &'a str,
+        input: AgentInput,
+        options: adam_definitions::tool::AgentSessionOptions,
+    ) -> BoxFuture<'a, Result<JsonValue, ToolError>> {
         Box::pin(async move {
             let invocation = InternalAgentInput {
+                model: options
+                    .model
+                    .clone()
+                    .map(serde_json::to_value)
+                    .transpose()
+                    .map_err(ToolError::other)?,
                 agent_id: input
                     .agent_id
                     .clone()

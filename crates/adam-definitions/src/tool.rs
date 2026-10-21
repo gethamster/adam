@@ -67,10 +67,15 @@ impl ToolModelOutput {
     }
 }
 
-/// One part of a `content` output; file data is base64 so it survives the durable JSON boundary.
+/// One model-facing content part. Inline bytes and provider references survive durable JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[serde(try_from = "ToolModelOutputPartWire", into = "ToolModelOutputPartWire")]
 pub enum ToolModelOutputPart {
+    ReferenceFile {
+        reference: JsonValue,
+        media_type: String,
+        filename: Option<String>,
+    },
     Text {
         text: String,
     },
@@ -84,6 +89,18 @@ pub enum ToolModelOutputPart {
 }
 
 impl ToolModelOutputPart {
+    /// References a file owned by the target provider; validation occurs before model dispatch.
+    pub fn reference_file(
+        reference: JsonValue,
+        media_type: impl Into<String>,
+        filename: Option<String>,
+    ) -> Self {
+        Self::ReferenceFile {
+            reference,
+            media_type: media_type.into(),
+            filename,
+        }
+    }
     pub fn text(text: impl Into<String>) -> Self {
         ToolModelOutputPart::Text { text: text.into() }
     }
@@ -99,6 +116,84 @@ impl ToolModelOutputPart {
             },
             media_type: media_type.into(),
             filename,
+        }
+    }
+}
+
+// A common wire variant keeps existing inline Rust fields source-compatible while encoding
+// referenced files with the upstream `type:file` discriminator, rather than inventing a new ID.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum ToolModelOutputPartWire {
+    Text {
+        text: String,
+    },
+    File {
+        data: JsonValue,
+        #[serde(rename = "mediaType")]
+        media_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+    },
+}
+impl From<ToolModelOutputPart> for ToolModelOutputPartWire {
+    fn from(part: ToolModelOutputPart) -> Self {
+        match part {
+            ToolModelOutputPart::Text { text } => Self::Text { text },
+            ToolModelOutputPart::File {
+                data,
+                media_type,
+                filename,
+            } => Self::File {
+                data: serde_json::json!({"type":"data","data":data.data}),
+                media_type,
+                filename,
+            },
+            ToolModelOutputPart::ReferenceFile {
+                reference,
+                media_type,
+                filename,
+            } => Self::File {
+                data: serde_json::json!({"type":"reference","reference":reference}),
+                media_type,
+                filename,
+            },
+        }
+    }
+}
+impl TryFrom<ToolModelOutputPartWire> for ToolModelOutputPart {
+    type Error = &'static str;
+    fn try_from(part: ToolModelOutputPartWire) -> Result<Self, Self::Error> {
+        match part {
+            ToolModelOutputPartWire::Text { text } => Ok(Self::Text { text }),
+            ToolModelOutputPartWire::File {
+                data,
+                media_type,
+                filename,
+            } if data["type"] == "reference" => {
+                let reference = data
+                    .get("reference")
+                    .cloned()
+                    .ok_or("File reference is missing.")?;
+                Ok(Self::ReferenceFile {
+                    reference,
+                    media_type,
+                    filename,
+                })
+            }
+            ToolModelOutputPartWire::File {
+                data,
+                media_type,
+                filename,
+            } => {
+                let data = serde_json::from_value(data)
+                    .map_err(|_| "File data must contain base64 data or a provider reference.")?;
+                Ok(Self::File {
+                    data,
+                    media_type,
+                    filename,
+                })
+            }
         }
     }
 }
@@ -186,6 +281,10 @@ pub struct WorkflowAgentMetadata {
     pub description: String,
 }
 
+pub use crate::agent_session_model::{
+    AgentSessionModelConfig, AgentSessionModelSelection, AgentSessionOptions,
+};
+
 /// Input a workflow tool passes to `agent()`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentInput {
@@ -199,6 +298,23 @@ pub trait WorkflowToolContext: ToolContext {
     /// Invokes an agent by its invocation name.
     fn agent(&self, target: &str, input: AgentInput)
     -> BoxFuture<'_, Result<JsonValue, ToolError>>;
+    /// Starts a local child with a model bound to its session. Continuing an `agent_id` uses
+    /// the model already stored on that child. Remote agents own their model configuration.
+    fn agent_with_options(
+        &self,
+        target: &str,
+        input: AgentInput,
+        options: AgentSessionOptions,
+    ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
+        if options.model.is_none() {
+            return self.agent(target, input);
+        }
+        Box::pin(async {
+            Err(ToolError::message(
+                "This workflow context does not support session model overrides.",
+            ))
+        })
+    }
     /// Metadata for agents callable by this workflow, including hidden agents.
     fn agents(&self) -> BTreeMap<String, WorkflowAgentMetadata>;
     /// Asks the human on the session's channel; awaiting the answer suspends the run.
@@ -714,6 +830,36 @@ pub enum WebSearchProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reference_file_builder_retains_file_wire_and_inline_source_compatibility() {
+        let part = ToolModelOutputPart::reference_file(
+            json!({"anthropic":"file-123"}),
+            "text/plain",
+            Some("report.txt".into()),
+        );
+        let expected = json!({"type":"file","data":{"type":"reference","reference":{"anthropic":"file-123"}},"mediaType":"text/plain","filename":"report.txt"});
+        assert_eq!(serde_json::to_value(&part).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_value::<ToolModelOutputPart>(expected).unwrap(),
+            part
+        );
+        let inline = ToolModelOutputPart::File {
+            data: Base64FileData {
+                kind: DataTag,
+                data: "aGVsbG8=".into(),
+            },
+            media_type: "text/plain".into(),
+            filename: None,
+        };
+        let old = json!({"type":"file","data":{"type":"data","data":"aGVsbG8="},"mediaType":"text/plain"});
+        assert_eq!(serde_json::to_value(&inline).unwrap(), old);
+        assert_eq!(
+            serde_json::from_value::<ToolModelOutputPart>(old).unwrap(),
+            inline
+        );
+    }
 
     /// `ToolDefinition::new` stamps `durable_callbacks.execute` with an empty closure by
     /// default — eve's zero-free-variable fast path (`dynamic-tool-transform.ts`) hoists and

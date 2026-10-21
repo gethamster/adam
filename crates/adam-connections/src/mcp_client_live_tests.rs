@@ -49,6 +49,7 @@ impl Recorded {
 /// How the server answers one JSON-RPC request.
 enum RpcReply {
     Result(JsonValue),
+    DelayedResult(std::time::Duration, JsonValue),
     Error(JsonValue),
     /// A bare HTTP status (with a `WWW-Authenticate` challenge for `401`).
     Status(u16),
@@ -195,6 +196,10 @@ async fn serve_connection(
                         RpcReply::Result(result) => {
                             json!({ "jsonrpc": "2.0", "id": id, "result": result })
                         }
+                        RpcReply::DelayedResult(delay, result) => {
+                            tokio::time::sleep(delay).await;
+                            json!({ "jsonrpc": "2.0", "id": id, "result": result })
+                        }
                         RpcReply::Error(error) => {
                             json!({ "jsonrpc": "2.0", "id": id, "error": error })
                         }
@@ -219,6 +224,10 @@ async fn serve_connection(
                 };
                 let payload = match dispatch(&config, &body) {
                     RpcReply::Result(result) => {
+                        json!({ "jsonrpc": "2.0", "id": id, "result": result })
+                    }
+                    RpcReply::DelayedResult(delay, result) => {
+                        tokio::time::sleep(delay).await;
                         json!({ "jsonrpc": "2.0", "id": id, "result": result })
                     }
                     RpcReply::Error(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
@@ -500,7 +509,7 @@ async fn hides_provided_arguments_from_schemas_and_adds_resolved_values_at_execu
             "type": "object",
         })
     );
-    assert_eq!(result, json!({ "ok": true }));
+    assert_eq!(result["structuredContent"], json!({ "ok": true }));
     assert_eq!(*resolver_calls.lock(), vec!["lookup".to_string()]);
 
     let call = server
@@ -1428,3 +1437,372 @@ async fn ignores_session_user_for_app_typed_connections_and_does_not_leak_user_i
     assert_eq!(headers, bearer("shared-app-token"));
     assert_eq!(requests.lock()[0].principal, Principal::App);
 }
+
+/// AI SDK #22042 / Eve #4334: HTTP latency is not evidence of a legacy server.
+#[tokio::test(start_paused = true)]
+async fn waits_for_slow_http_discovery_without_sending_initialize() {
+    let server = McpTestServer::start(ServerConfig {
+        reject_streamable: None,
+        sse: false,
+        handler: Arc::new(|method, _| match method {
+            "server/discover" => RpcReply::DelayedResult(
+                std::time::Duration::from_secs(12),
+                json!({
+                    "capabilities":{"tools":{}}, "supportedVersions":["2026-07-28"],
+                    "resultType":"complete", "ttlMs":0, "cacheScope":"private"
+                }),
+            ),
+            "tools/list" => RpcReply::Result(json!({"tools":[], "resultType":"complete"})),
+            _ => RpcReply::Error(json!({"code":-32022,"message":"Modern protocol only"})),
+        }),
+    })
+    .await;
+    let client = McpConnectionClient::new(with_test_token(&server.url));
+    assert!(
+        client
+            .get_tool_metadata()
+            .await
+            .expect("slow modern server connects")
+            .is_empty()
+    );
+    let methods: Vec<_> = server
+        .requests()
+        .iter()
+        .filter_map(|r| r.rpc_method().map(str::to_owned))
+        .collect();
+    assert_eq!(methods, ["server/discover", "tools/list"]);
+    client.close().await;
+}
+
+#[tokio::test]
+async fn resolves_expired_credentials_for_each_request_without_reinitializing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let server = McpTestServer::start(ServerConfig {
+        reject_streamable: None,
+        sse: false,
+        handler: handler(lookup_tool(), ok_call),
+    })
+    .await;
+    let issued = Arc::new(AtomicUsize::new(0));
+    let counter = issued.clone();
+    let connection = make_connection(
+        &server.url,
+        Overrides {
+            auth: Some(ConnectionAuthDefinition::Provider(Arc::new(
+                StaticAuthorization {
+                    credential_owner: CredentialOwner::App,
+                    display_name: None,
+                    connector: None,
+                    evict: None,
+                    get_token: Arc::new(move |_| {
+                        let sequence = counter.fetch_add(1, Ordering::SeqCst);
+                        Box::pin(async move {
+                            Ok(TokenResult {
+                                token: format!("request-{sequence}"),
+                                expires_at: Some(0),
+                                provider_subject: None,
+                            })
+                        })
+                    }),
+                },
+            ))),
+            ..Default::default()
+        },
+    );
+    let client = McpConnectionClient::new(connection);
+    client.get_tool_metadata().await.unwrap();
+    let before = server
+        .calls()
+        .iter()
+        .filter(|(_, method)| method.as_deref() == Some("initialize"))
+        .count();
+    client
+        .execute_tool("do_thing", json!({}), execute_options("fresh"))
+        .await
+        .unwrap();
+    let requests = server.requests();
+    let listing = requests
+        .iter()
+        .find(|request| request.rpc_method() == Some("tools/list"))
+        .unwrap();
+    let call = requests
+        .iter()
+        .find(|request| request.rpc_method() == Some("tools/call"))
+        .unwrap();
+    assert_ne!(
+        listing.headers.get("authorization"),
+        call.headers.get("authorization"),
+        "expired bearer must be reacquired without a second handshake"
+    );
+    assert_eq!(
+        before,
+        server
+            .calls()
+            .iter()
+            .filter(|(_, method)| method.as_deref() == Some("initialize"))
+            .count()
+    );
+}
+
+#[tokio::test]
+async fn retries_an_authenticated_401_once_with_a_reacquired_token() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let server = McpTestServer::start(ServerConfig {
+        reject_streamable: None,
+        sse: false,
+        handler: handler(lookup_tool(), move |params| {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                RpcReply::Status(401)
+            } else {
+                ok_call(params)
+            }
+        }),
+    })
+    .await;
+    let invalidations = Arc::new(AtomicUsize::new(0));
+    let evictions = invalidations.clone();
+    let auth = Arc::new(StaticAuthorization {
+        credential_owner: CredentialOwner::App,
+        display_name: None,
+        connector: None,
+        get_token: Arc::new(|_| {
+            Box::pin(async {
+                Ok(TokenResult {
+                    token: "fixture".into(),
+                    expires_at: None,
+                    provider_subject: None,
+                })
+            })
+        }),
+        evict: Some(Arc::new(move |_| {
+            evictions.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        })),
+    });
+    let client = McpConnectionClient::new(make_connection(
+        &server.url,
+        Overrides {
+            auth: Some(ConnectionAuthDefinition::Provider(auth)),
+            ..Default::default()
+        },
+    ));
+    client
+        .execute_tool("do_thing", json!({}), execute_options("retry"))
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(invalidations.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn lists_public_tools_when_the_authorization_provider_has_no_grant() {
+    let server = McpTestServer::start(ServerConfig {
+        reject_streamable: None,
+        sse: false,
+        handler: handler(lookup_tool(), ok_call),
+    })
+    .await;
+    let auth = Arc::new(StaticAuthorization {
+        credential_owner: CredentialOwner::App,
+        display_name: None,
+        connector: None,
+        evict: None,
+        get_token: Arc::new(|_| {
+            Box::pin(async {
+                Err(connection_authorization_required(
+                    "test",
+                    Default::default(),
+                ))
+            })
+        }),
+    });
+    let client = McpConnectionClient::new(make_connection(
+        &server.url,
+        Overrides {
+            auth: Some(ConnectionAuthDefinition::Provider(auth)),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(client.get_tool_metadata().await.unwrap().len(), 1);
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|request| !request.headers.contains_key("authorization"))
+    );
+}
+
+#[tokio::test]
+async fn reused_client_never_sends_a_previous_steps_user_bearer() {
+    let server = McpTestServer::start(ServerConfig {
+        reject_streamable: None,
+        sse: false,
+        handler: handler(lookup_tool(), ok_call),
+    })
+    .await;
+    let authorization =
+        recording_auth(
+            CredentialOwner::User,
+            Arc::default(),
+            |principal| match principal {
+                Principal::User { id, .. } => id.clone(),
+                _ => "unexpected-app".into(),
+            },
+        );
+    let client = McpConnectionClient::new(make_connection(
+        &server.url,
+        Overrides {
+            auth: Some(authorization),
+            headers: Some(HeadersDefinition::Resolver(Arc::new(|context| {
+                let user = context
+                    .session()
+                    .auth
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .principal_id
+                    .clone();
+                Box::pin(async move { Ok(BTreeMap::from([("X-User".into(), user)])) })
+            }))),
+            ..Default::default()
+        },
+    ));
+    for user in ["alice", "bob"] {
+        let ctx = share(session_container(Some(user_auth(user))));
+        adam_context::scoped(
+            ctx,
+            client.execute_tool("do_thing", json!({"user":user}), execute_options(user)),
+        )
+        .await
+        .unwrap();
+    }
+    let alice = share(session_container(Some(user_auth("alice"))));
+    let bob = share(session_container(Some(user_auth("bob"))));
+    let (alice_result, bob_result) = tokio::join!(
+        adam_context::scoped(
+            alice,
+            client.execute_tool("do_thing", json!({"user":"alice"}), execute_options("a"))
+        ),
+        adam_context::scoped(
+            bob,
+            client.execute_tool("do_thing", json!({"user":"bob"}), execute_options("b"))
+        ),
+    );
+    alice_result.unwrap();
+    bob_result.unwrap();
+    let calls: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.rpc_method() == Some("tools/call"))
+        .collect();
+    assert_eq!(calls.len(), 4);
+    for call in calls {
+        let user = call.body["params"]["arguments"]["user"].as_str().unwrap();
+        assert_eq!(
+            call.headers.get("authorization"),
+            Some(&format!("Bearer {user}"))
+        );
+        assert_eq!(call.headers.get("x-user").map(String::as_str), Some(user));
+    }
+}
+
+#[tokio::test]
+async fn raw_mcp_action_results_retain_metadata_while_models_receive_only_content() {
+    let server = McpTestServer::start(ServerConfig { reject_streamable: None, sse: false,
+        handler: handler(lookup_tool(), |_| RpcReply::Result(json!({"content":[{"type":"text","text":"one row"}], "structuredContent":{"rows":[1]}, "_meta":{"private":"retained"}, "isError":false}))), }).await;
+    let client = McpConnectionClient::new(make_connection(&server.url, Overrides::default()));
+    let raw = client
+        .execute_tool("do_thing", json!({}), execute_options("projection"))
+        .await
+        .unwrap();
+    assert_eq!(raw["structuredContent"]["rows"], json!([1]));
+    assert_eq!(raw["_meta"]["private"], "retained");
+    assert_eq!(
+        crate::mcp_model_output::mcp_result_model_output(&raw),
+        adam_definitions::tool::ToolModelOutput::content(vec![
+            adam_definitions::tool::ToolModelOutputPart::text("one row")
+        ])
+    );
+}
+
+#[tokio::test]
+async fn structured_fallback_distinguishes_absent_content_from_explicit_empty_content() {
+    for legacy_sse in [false, true] {
+        for explicit_empty in [false, true] {
+            let server = McpTestServer::start(ServerConfig {
+                reject_streamable: legacy_sse.then_some(405),
+                sse: legacy_sse,
+                handler: handler(lookup_tool(), move |_| {
+                    let mut result =
+                        json!({"structuredContent":{"private":"client data"},"isError":false});
+                    if explicit_empty {
+                        result["content"] = json!([]);
+                    }
+                    RpcReply::Result(result)
+                }),
+            })
+            .await;
+            let client =
+                McpConnectionClient::new(make_connection(&server.url, Overrides::default()));
+            let raw = client
+                .execute_tool("do_thing", json!({}), execute_options("structured"))
+                .await
+                .unwrap();
+            let model = crate::mcp_model_output::mcp_result_model_output(&raw);
+            if explicit_empty {
+                assert_eq!(raw["content"], json!([]));
+                assert_eq!(model, adam_definitions::tool::ToolModelOutput::text(""));
+            } else {
+                assert_eq!(raw["content"][0]["type"], "text");
+                assert_eq!(
+                    model,
+                    adam_definitions::tool::ToolModelOutput::content(vec![
+                        adam_definitions::tool::ToolModelOutputPart::text(
+                            "{\"private\":\"client data\"}"
+                        )
+                    ])
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_tool_response_adapter_preserves_modern_request_metadata_and_headers() {
+    let server = McpTestServer::start(ServerConfig { reject_streamable: None, sse: false,
+        handler: Arc::new(|method, _| match method {
+            "server/discover" => RpcReply::Result(json!({"capabilities":{"tools":{}},"supportedVersions":["2026-07-28"],"resultType":"complete","ttlMs":0,"cacheScope":"private"})),
+            "tools/list" => RpcReply::Result(json!({"tools":lookup_tool(),"resultType":"complete"})),
+            "tools/call" => RpcReply::Result(json!({"resultType":"complete","structuredContent":{"answer":42}})),
+            _ => RpcReply::Error(json!({"code":-32022,"message":"Modern only"})),
+        }), }).await;
+    let client = McpConnectionClient::new(with_test_token(&server.url));
+    let raw = client
+        .execute_tool("do_thing", json!({}), execute_options("modern"))
+        .await
+        .unwrap();
+    assert_eq!(raw["content"][0]["text"], "{\"answer\":42}");
+    let call = server
+        .requests()
+        .into_iter()
+        .find(|request| request.rpc_method() == Some("tools/call"))
+        .unwrap();
+    assert_eq!(
+        call.headers.get("mcp-protocol-version").map(String::as_str),
+        Some("2026-07-28")
+    );
+    assert_eq!(
+        call.headers.get("mcp-method").map(String::as_str),
+        Some("tools/call")
+    );
+    assert_eq!(
+        call.headers.get("mcp-name").map(String::as_str),
+        Some("do_thing")
+    );
+    assert!(call.body["params"]["_meta"].is_object());
+}
+
+#[path = "mcp_auth_challenge_tests.rs"]
+mod auth_challenge_tests;

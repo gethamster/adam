@@ -25,6 +25,7 @@ use crate::session::{
 /// Delivery options for a channel address whose continuation token is already bound.
 #[derive(Clone, Debug, Default)]
 pub struct ChannelAddressDeliveryOptions {
+    pub idempotency_key: Option<String>,
     pub auth: Option<SessionAuthContext>,
     pub callback: Option<SessionCallback>,
     /// `Some(None)` forwards an anonymous initiator; `None` defaults to `auth`.
@@ -143,12 +144,16 @@ impl ChannelAddress {
         send_input: impl Into<SendInput>,
         options: ChannelAddressDeliveryOptions,
     ) -> Result<Session, BoxError> {
+        adam_protocol::session::validate_delivery_idempotency_key(
+            options.idempotency_key.as_deref(),
+        )?;
         let delivery = self.metadata.as_ref().map(create_channel_delivery_metadata);
         let payload = normalize_send_input(send_input);
         let caller = session_callback_to_turn_caller(options.callback.clone(), None);
         let message = serialize_url_file_parts_in_optional_message(payload.message.clone());
         let task_delivery_policy = options.task_delivery_policy.or(self.task_delivery_policy);
         let command = SendCommand {
+            idempotency_key: options.idempotency_key.clone(),
             task_delivery_policy,
             auth: Some(options.auth.clone()),
             caller,
@@ -226,9 +231,11 @@ impl ChannelAddress {
                 message: Some(message.unwrap_or_else(|| UserContent::text(""))),
                 output_schema: payload.output_schema.clone(),
                 client_context: None,
+                state: options.state.clone(),
             },
             options.mode.unwrap_or(RunMode::Conversation),
         );
+        run_input.idempotency_key = options.idempotency_key.clone();
         run_input.task_delivery_policy = task_delivery_policy;
         run_input.capabilities = capabilities;
         run_input.callback = options.callback.clone();
@@ -412,6 +419,7 @@ mod tests {
 
         let options = ChannelAddressDeliveryOptions {
             auth: None,
+            idempotency_key: Some("existing-key".into()),
             state: Some(state_patch()),
             ..Default::default()
         };
@@ -433,6 +441,7 @@ mod tests {
         let SessionCommand::Send(sent) = &received[0] else {
             panic!("expected a send command, got {:?}", received[0]);
         };
+        assert_eq!(sent.idempotency_key.as_deref(), Some("existing-key"));
         assert_eq!(
             sent.payload.state,
             Some(state_patch()),
@@ -495,6 +504,47 @@ mod tests {
         async fn get_stream_tail_index(&self, _session_id: &str) -> Result<i64, BoxError> {
             unreachable!("not exercised by this test")
         }
+    }
+
+    #[tokio::test]
+    async fn deliver_preserves_the_first_delivery_state_patch() {
+        let recorder = Arc::new(NewSessionRuntime::default());
+        let input = ChannelAddressInput {
+            task_delivery_policy: None,
+            adapter: ChannelAdapter::bare("teams"),
+            channel_name: "teams".into(),
+            metadata: None,
+            runtime: recorder.clone(),
+            turn_policy: None,
+        };
+        let address = create_channel_address(&input, "new-state").unwrap();
+        address
+            .send(
+                "first",
+                ChannelAddressDeliveryOptions {
+                    idempotency_key: Some("initial-key".into()),
+                    state: Some(state_patch()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let created = recorder.created.lock().unwrap();
+        assert_eq!(created[0].idempotency_key.as_deref(), Some("initial-key"));
+        assert_eq!(
+            created[0]
+                .continuation_conflict_command
+                .as_ref()
+                .unwrap()
+                .idempotency_key
+                .as_deref(),
+            Some("initial-key")
+        );
+        assert_eq!(
+            created[0].input.state,
+            Some(state_patch()),
+            "first-turn payload must retain the adapter patch for its deliver hook"
+        );
     }
 
     /// `deliver`'s new-session branch must project the channel's instrumentation metadata onto

@@ -268,6 +268,18 @@ impl WorkflowToolContext for WorkflowBodyContext {
         target: &str,
         input: AgentInput,
     ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
+        self.agent_with_options(
+            target,
+            input,
+            adam_definitions::tool::AgentSessionOptions::default(),
+        )
+    }
+    fn agent_with_options(
+        &self,
+        target: &str,
+        input: AgentInput,
+        options: adam_definitions::tool::AgentSessionOptions,
+    ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
         let target = target.to_string();
         Box::pin(async move {
             let Some(delegate) = crate::tools::workflow::agent_delegate::workflow_agent_delegate()
@@ -276,7 +288,9 @@ impl WorkflowToolContext for WorkflowBodyContext {
                     "Agent delegation from a workflow tool requires the subagent runtime (adam-subagents).",
                 ));
             };
-            delegate.agent(self.delegate_call(), &target, input).await
+            delegate
+                .agent_with_options(self.delegate_call(), &target, input, options)
+                .await
         })
     }
     fn agents(&self) -> std::collections::BTreeMap<String, WorkflowAgentMetadata> {

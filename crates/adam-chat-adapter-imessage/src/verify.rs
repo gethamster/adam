@@ -22,8 +22,60 @@ pub trait IMessageWebhookVerifier: Send + Sync {
     async fn verify(&self, request: &ChannelRequest) -> Result<bool, BoxError>;
 }
 
-/// Verifies `photon-signature: hex(hmac_sha256(webhook_secret, body))`, eve's
-/// `webhookSecret`/`IMESSAGE_WEBHOOK_SECRET` path.
+/// Spectrum's versioned, timestamp-bound webhook signature from the pinned Photon adapter.
+pub struct SpectrumWebhookVerifier {
+    pub webhook_secret: String,
+}
+impl SpectrumWebhookVerifier {
+    pub fn verify_at(&self, request: &ChannelRequest, now: i64) -> bool {
+        if self.webhook_secret.is_empty() {
+            return false;
+        }
+        let Some(timestamp) = request.header("x-spectrum-timestamp") else {
+            return false;
+        };
+        let Ok(epoch) = timestamp.parse::<i64>() else {
+            return false;
+        };
+        if now.abs_diff(epoch) > 300 {
+            return false;
+        }
+        let Some(signature) = request
+            .header(IMESSAGE_SIGNATURE_HEADER)
+            .and_then(|value| value.strip_prefix("v0="))
+        else {
+            return false;
+        };
+        let Ok(signature) = hex::decode(signature) else {
+            return false;
+        };
+        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(self.webhook_secret.as_bytes()) else {
+            return false;
+        };
+        mac.update(b"v0:");
+        mac.update(timestamp.as_bytes());
+        mac.update(b":");
+        mac.update(&request.body);
+        mac.verify_slice(&signature).is_ok()
+    }
+}
+#[async_trait]
+impl IMessageWebhookVerifier for SpectrumWebhookVerifier {
+    async fn verify(&self, request: &ChannelRequest) -> Result<bool, BoxError> {
+        Ok(self.verify_at(request, chrono::Utc::now().timestamp()))
+    }
+}
+
+pub(crate) struct RejectUnconfiguredVerifier;
+#[async_trait]
+impl IMessageWebhookVerifier for RejectUnconfiguredVerifier {
+    async fn verify(&self, _: &ChannelRequest) -> Result<bool, BoxError> {
+        Ok(false)
+    }
+}
+
+/// Legacy body-only verifier from the original native port. Explicit callers retain their
+/// forwarding contract; direct Photon deliveries use [`SpectrumWebhookVerifier`].
 pub struct HmacWebhookVerifier {
     pub webhook_secret: String,
 }
@@ -70,6 +122,27 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spectrum_signature_includes_version_timestamp_and_exact_body() {
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").unwrap();
+        mac.update(b"v0:1000:{}");
+        let signature = format!("v0={}", hex::encode(mac.finalize().into_bytes()));
+        let request = ChannelRequest::new(
+            http::Method::POST,
+            url::Url::parse("http://localhost/photon").unwrap(),
+        )
+        .with_header("x-spectrum-timestamp", "1000")
+        .with_header(IMESSAGE_SIGNATURE_HEADER, &signature)
+        .with_body(b"{}".to_vec());
+        let verifier = SpectrumWebhookVerifier {
+            webhook_secret: "test-secret".into(),
+        };
+        assert!(verifier.verify_at(&request, 1000));
+        assert!(!verifier.verify_at(&request, 1301));
+        assert!(!verifier.verify_at(&request, 699));
+        assert!(!verifier.verify_at(&request.with_body(b"{\"changed\":true}".to_vec()), 1000));
+    }
     use bytes::Bytes;
 
     fn signed_request(secret: &str, body: &[u8]) -> ChannelRequest {

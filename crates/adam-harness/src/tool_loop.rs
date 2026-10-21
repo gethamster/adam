@@ -858,6 +858,12 @@ impl<'a> StepExecution<'a> {
                 for challenge in &coordinated.challenges {
                     emit(
                         StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
+                            principal_identity: challenge.principal_identity.clone(),
+                            principal_id: challenge
+                                .principal
+                                .as_ref()
+                                .and_then(|principal| principal.user_id())
+                                .map(str::to_string),
                             description: challenge.challenge.instructions.clone().unwrap_or_else(
                                 || format!("Authorization required for {}", challenge.name),
                             ),
@@ -3124,6 +3130,12 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             for challenge in &interrupt.challenges {
                 emit(
                     StreamEventBody::AuthorizationRequired(AuthorizationRequiredData {
+                        principal_identity: challenge.principal_identity.clone(),
+                        principal_id: challenge
+                            .principal
+                            .as_ref()
+                            .and_then(|principal| principal.user_id())
+                            .map(str::to_string),
                         description: challenge.challenge.instructions.clone().unwrap_or_else(
                             || format!("Authorization required for {}", challenge.name),
                         ),

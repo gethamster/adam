@@ -19,6 +19,7 @@ tokio.workspace = true
 futures.workspace = true
 async-trait.workspace = true
 regex.workspace = true
+unicode-segmentation.workspace = true
 parking_lot.workspace = true
 chrono.workspace = true
 bytes.workspace = true

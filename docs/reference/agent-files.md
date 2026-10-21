@@ -76,6 +76,15 @@ paths marked **Yes**.
 | `schedules/` | Recurring jobs | No | `adam::schedule!` modules or Markdown prompts with `cron` frontmatter; recursive nesting is supported. |
 | `subagents/` | Specialist child agents | Yes | Local directories, `adam::subagent_remote!`, or `adam::subagent_workspace!`; nested subagents are supported. |
 
+## Colocated tests
+
+Automatic source discovery skips `*.test.rs`, `*.spec.rs`, and exact `__tests__/`
+directories. The JavaScript/TypeScript discovery grammar applies the same rule
+to its supported module extensions. Test modules do not become tools,
+connections, skills, or other definitions. Explicit imports, sandbox workspace
+files, and packaged skill resources remain available.
+
+
 ## Files available in the sandbox
 
 Agent source files are not automatically available to shell commands. Put files to copy into the

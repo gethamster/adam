@@ -13,7 +13,7 @@ use adam_definitions::durable_callbacks::{
 };
 use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
 use adam_definitions::tool::{
-    DynamicToolResult, ToolContext, ToolDefinition, ToolError, ToolOutcome,
+    DynamicToolResult, ToolContext, ToolDefinition, ToolError, ToolModelOutput, ToolOutcome,
 };
 use adam_protocol::{JsonObject, JsonValue};
 use serde::{Deserialize, Serialize};
@@ -425,6 +425,29 @@ pub async fn execute_discovered_connection_tool(
     }
 }
 
+/// Projects a discovered MCP result without changing the action/channel payload. The stamped
+/// callback retains content-only projection even if its connection disappears during replay.
+pub async fn discovered_connection_tool_model_output(
+    closure: &JsonObject,
+    output: JsonValue,
+) -> Result<ToolModelOutput, ToolError> {
+    let closure = read_discovered_tool_closure(closure)?;
+    let projected = registry()?.and_then(|registry| {
+        registry.to_model_output(&closure.connection_name, &closure.tool_name, &output)
+    });
+    Ok(projected.unwrap_or_else(|| crate::connections::mcp_result_model_output(&output)))
+}
+
+/// Exact harness replay callback type, including its boxed error (not ToolError).
+pub type DiscoveredToolModelOutputCallback = Arc<
+    dyn Fn(
+            JsonObject,
+            JsonValue,
+        ) -> adam_definitions::BoxFuture<'static, Result<ToolModelOutput, BoxError>>
+        + Send
+        + Sync,
+>;
+
 /// The durable execute callback type for connection search.
 /// `(closure, input, ctx) -> outcome`: the same shape as the harness's `DurableExecuteCallback`,
 /// which is what the replayed tool downcasts the registered callback to. A narrower closure type
@@ -531,6 +554,25 @@ fn discovered_tool(
     );
     definition.output_schema = result.output_schema.clone();
     definition.approval = approval.clone();
+    let projects_output = registry.projects_model_output(&closure.connection_name);
+    if projects_output {
+        let projection_closure = closure_json.clone();
+        definition.to_model_output = Some(Arc::new(move |output| {
+            let closure = projection_closure.clone();
+            Box::pin(async move { discovered_connection_tool_model_output(&closure, output).await })
+        }));
+    }
+    let projection: Option<DiscoveredToolModelOutputCallback> = projects_output.then(|| {
+        Arc::new(|closure: JsonObject, output| {
+            Box::pin(async move {
+                discovered_connection_tool_model_output(&closure, output)
+                    .await
+                    .map_err(|error| Box::new(error) as BoxError)
+            })
+                as adam_definitions::BoxFuture<'static, Result<ToolModelOutput, BoxError>>
+        }) as DiscoveredToolModelOutputCallback
+    });
+
     let execute: DiscoveredToolExecuteCallback = Arc::new(|closure, input, ctx| {
         Box::pin(async move { execute_discovered_connection_tool(&closure, input, ctx).await })
     });
@@ -543,14 +585,18 @@ fn discovered_tool(
         .and_then(|approval| approval.response_policy().cloned())
         .map(|policy| StampedDurableDynamicCallback::new(policy, closure_json.clone()));
     definition.durable_callbacks = Some(LiveDurableDynamicToolCallbacks {
-        execute: Some(StampedDurableDynamicCallback::new(execute, closure_json)),
+        execute: Some(StampedDurableDynamicCallback::new(
+            execute,
+            closure_json.clone(),
+        )),
         input_schema: None,
         output_schema: None,
         label: None,
         approval_key: None,
         approval_request,
         approval_response,
-        to_model_output: None,
+        to_model_output: projection
+            .map(|callback| StampedDurableDynamicCallback::new(callback, closure_json)),
     });
     Some(definition)
 }

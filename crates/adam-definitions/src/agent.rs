@@ -26,6 +26,7 @@ pub enum Reasoning {
     Medium,
     High,
     Xhigh,
+    Max,
 }
 
 impl Reasoning {
@@ -38,6 +39,7 @@ impl Reasoning {
             Reasoning::Medium => "medium",
             Reasoning::High => "high",
             Reasoning::Xhigh => "xhigh",
+            Reasoning::Max => "max",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -49,6 +51,7 @@ impl Reasoning {
             "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
             "xhigh" => Some(Self::Xhigh),
+            "max" => Some(Self::Max),
             _ => None,
         }
     }
@@ -243,7 +246,7 @@ pub struct Compaction {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
-    /// Session lifetime in milliseconds; `false` disables. Default 30 days.
+    /// Idle window in milliseconds; `false` disables. Default 30 days.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_timeout_ms: Option<Limit<u64>>,
     /// Default 40,000,000 for root sessions.

@@ -206,11 +206,27 @@ fn passes_host_and_port_to_the_production_start_host() {
         host: Some("127.0.0.1".into()),
         bind: None,
         no_build: false,
+        no_schedules: false,
     };
     assert_eq!(
         listen_args(&options),
         vec!["--host", "127.0.0.1", "--port", "0"]
     );
+}
+
+/// Eve #5056: the CLI forwards the switch only when requested.
+#[test]
+fn passes_schedule_suppression_to_the_production_start_host() {
+    let options = StartOptions {
+        root: ".".into(),
+        release: false,
+        port: None,
+        host: None,
+        bind: None,
+        no_build: true,
+        no_schedules: true,
+    };
+    assert_eq!(listen_args(&options), vec!["--no-schedules"]);
 }
 
 /// "fails clearly when start runs before build output exists"

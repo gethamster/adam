@@ -463,6 +463,13 @@ async fn preserves_required_completed_events_as_standalone_parent_turns() {
     let required = authorization_hook_payload(
         adam_protocol::SubagentAuthorizationEvent::AuthorizationRequired(
             AuthorizationRequiredData {
+                principal_identity: Some(adam_protocol::AuthorizationPrincipalIdentity {
+                    authenticator: "child-auth".into(),
+                    issuer: Some("child-issuer".into()),
+                    principal_id: "employee:child-owner".into(),
+                    principal_type: "user".into(),
+                }),
+                principal_id: Some("employee:child-owner".into()),
                 description: "Authorization required for linear".into(),
                 name: "linear".into(),
                 sequence: 0,
@@ -495,6 +502,20 @@ async fn preserves_required_completed_events_as_standalone_parent_turns() {
     )
     .await
     .expect("required proxied");
+
+    let chunks = store
+        .stream_chunks("parent-session", &adam_workflow::stream_name(None), 0, 1)
+        .await
+        .unwrap();
+    let written: JsonValue = serde_json::from_slice(&chunks.chunks[0]).unwrap();
+    assert_eq!(
+        written["data"]["principalId"],
+        json!("employee:child-owner")
+    );
+    assert_eq!(
+        written["data"]["principalIdentity"],
+        json!({"authenticator":"child-auth","issuer":"child-issuer","principalId":"employee:child-owner","principalType":"user"})
+    );
 
     let required_session_state = required_transition
         .session_state

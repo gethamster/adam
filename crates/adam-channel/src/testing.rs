@@ -162,6 +162,11 @@ impl Runtime for RecordingRuntime {
             .as_ref()
             .map_or(-1, |events| events.len() as i64 - 1))
     }
+
+    async fn get_event_snapshot(&self, _session_id: &str) -> Result<EventStream, BoxError> {
+        let events = self.session_events.clone().unwrap_or_default();
+        Ok(futures::stream::iter(events.into_iter().map(Ok::<_, BoxError>)).boxed())
+    }
 }
 
 /// An accepted answer for `command` against `session_id`.

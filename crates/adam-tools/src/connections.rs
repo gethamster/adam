@@ -10,6 +10,7 @@ use adam_definitions::approval::Approval;
 use adam_definitions::authorization::AuthorizationChallenge;
 use adam_definitions::connection::{ConnectionAuthError, ConnectionToolMetadata};
 use adam_definitions::context::CancelToken;
+use adam_definitions::tool::{ToolModelOutput, ToolModelOutputPart};
 use adam_definitions::{BoxError, BoxFuture};
 use adam_protocol::JsonValue;
 
@@ -62,6 +63,19 @@ pub trait ConnectionRegistryAccess: Send + Sync {
         input: JsonValue,
         call: ConnectionToolCall,
     ) -> BoxFuture<'_, Result<JsonValue, ConnectionToolError>>;
+    /// Whether this protocol projects raw results for the model (OpenAPI keeps its JSON).
+    fn projects_model_output(&self, _connection_name: &str) -> bool {
+        false
+    }
+    /// Protocol-specific projection; absent connections and older history fall back to JSON.
+    fn to_model_output(
+        &self,
+        _connection_name: &str,
+        _tool_name: &str,
+        _output: &JsonValue,
+    ) -> Option<ToolModelOutput> {
+        None
+    }
     /// The approval policy configured for the connection.
     fn connection_approval(&self, connection_name: &str) -> Option<Approval>;
     /// Starts interactive authorization after an authorization-required failure; `None` when
@@ -84,3 +98,40 @@ context_key!(
     /// The connection registry bound by the runtime for the current step.
     pub static CONNECTION_REGISTRY_KEY: Arc<dyn ConnectionRegistryAccess> = "eve.internal.connectionRegistry"
 );
+
+/// Pure MCP projection used by live clients and durable replay without a live registry.
+pub fn mcp_result_model_output(output: &JsonValue) -> ToolModelOutput {
+    let Some(content) = output.get("content").and_then(JsonValue::as_array) else {
+        return ToolModelOutput::json(output.clone());
+    };
+    let mut parts = Vec::new();
+    if output.get("isError").and_then(JsonValue::as_bool) == Some(true) {
+        parts.push(ToolModelOutputPart::text("Tool call failed:"));
+    }
+    for part in content {
+        let projected = match part.get("type").and_then(JsonValue::as_str) {
+            Some("text") if part.get("text").is_some_and(JsonValue::is_string) => {
+                ToolModelOutputPart::text(part["text"].as_str().unwrap())
+            }
+            Some("image")
+                if part.get("data").is_some_and(JsonValue::is_string)
+                    && part
+                        .get("mimeType")
+                        .and_then(JsonValue::as_str)
+                        .is_some_and(|mime| !mime.is_empty()) =>
+            {
+                ToolModelOutputPart::file(
+                    part["data"].as_str().unwrap(),
+                    part["mimeType"].as_str().unwrap(),
+                    None,
+                )
+            }
+            _ => ToolModelOutputPart::text(part.to_string()),
+        };
+        parts.push(projected);
+    }
+    if parts.is_empty() {
+        return ToolModelOutput::text("");
+    }
+    ToolModelOutput::content(parts)
+}

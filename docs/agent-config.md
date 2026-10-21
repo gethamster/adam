@@ -157,14 +157,15 @@ adam::agent! {
 }
 ```
 
-`session_timeout_ms` sets the lifetime for every session, including delegated
-sessions. It defaults to 30 days and starts at creation. Each successful
-deployment handoff or legacy-session import restarts the original configured
-duration. Process restarts, ordinary messages, and failed or skipped handoffs
-keep the existing deadline. At the deadline, adam lets an active turn settle,
-then emits `session.completed` and releases every continuation address; the next
-qualifying channel message starts fresh. Set it to `false` to disable the
-timeout. Expiration does not delete stored session data.
+`session_timeout_ms` sets the idle window for every session, including delegated
+sessions. It defaults to 30 days. Each settled turn restarts the window; process
+restarts preserve activity through durable replay. A successful deployment
+handoff or legacy-session import starts a new window with the configured
+duration. Active turns and pending human input can finish before expiration.
+When the session has been idle for the full window, adam emits
+`session.completed` and releases every continuation address; the next qualifying
+channel message starts fresh. Set it to `false` to disable the timeout.
+Expiration does not delete stored session data.
 
 Input tokens, output tokens, and model token cost are checked independently.
 The model call that crosses a limit is allowed to finish because exact usage
@@ -274,7 +275,7 @@ The `agent!` macro takes a few more fields, all optional. For the exact struct, 
 | `description`      | `String`                                  | none              | What this agent does. Required for a subagent (it becomes the parent-visible tool description); optional and informational on the root agent.                                                                                                           |
 | `reasoning`        | reasoning effort string                   | provider default | Provider-agnostic reasoning effort forwarded to the agent's turn model calls.                                                                                                                                                                             |
 | `model_options`    | provider option overrides                 | none              | Provider option overrides forwarded to the model call.                                                                                                                                                                                                    |
-| `limits`           | `{ session_timeout_ms, max_input_tokens_per_session, max_output_tokens_per_session, max_token_cost_usd_per_session }` | field-specific   | Framework-owned runtime limits. Sessions complete after 30 days by default; usage-limit defaults and inheritance are described above. Set a limit to `false` to disable it.                                                                               |
+| `limits`           | `{ session_timeout_ms, max_input_tokens_per_session, max_output_tokens_per_session, max_token_cost_usd_per_session }` | field-specific   | Framework-owned runtime limits. Sessions complete after 30 idle days by default; usage-limit defaults and inheritance are described above. Set a limit to `false` to disable it.                                                                               |
 | `experimental`     | `{ workflow? }`                           | unset             | Unstable opt-ins. `workflow.world` selects the durable backend on the root agent; `workflow.model_calls_per_step` batches sequential model calls into a wider replay unit; `workflow.retention` controls how long the durable runtime keeps run data. |
 | `output_schema`    | a JSON Schema object                      | none              | Structured return type for function-like invocations such as a subagent turn, schedule, or remote job. Ordinary interactive turns ignore it unless the client supplies a per-message schema.                                                              |
 | `build`            | `{ external_dependencies?: [String] }`    | none              | Kept for manifest shape parity with eve's hosted-build packaging controls; adam links everything statically, so this has no build-time effect today.                                                                                                     |

@@ -106,6 +106,7 @@ fn turn_context() -> ContextContainer {
 fn scoped(authorization: Arc<dyn Authorization>) -> ScopedAuthorization {
     ScopedAuthorization {
         bound_responder: None,
+        principal_binding: Default::default(),
         instance_id: Some("connection:linear".into()),
         scope: "linear".into(),
         authorization,
@@ -437,6 +438,16 @@ async fn builds_a_challenge_pinned_to_the_resolved_instance() {
         challenge.principal,
         Some(ConnectionPrincipal::User { .. })
     ));
+    let identity = challenge
+        .principal_identity
+        .as_ref()
+        .expect("verified recipient");
+    assert_eq!(identity.principal_id, "u1");
+    assert_eq!(identity.authenticator, "jwt-hmac");
+    assert_eq!(identity.principal_type, "user");
+    assert_eq!(identity.issuer.as_deref(), Some("idp"));
+    let serialized = serde_json::to_value(identity).unwrap();
+    assert!(serialized.get("attributes").is_none());
 }
 
 #[tokio::test]
@@ -712,4 +723,29 @@ fn a_scoped_required_error_is_recognizable() {
 fn with_context_is_available_for_synchronous_probes() {
     let ctx = share(turn_context());
     assert!(with_context(&ctx, || adam_context::current_context().is_some()));
+}
+
+#[tokio::test]
+async fn a_late_401_cannot_invalidate_a_newer_cached_token() {
+    let evictions = Arc::new(AtomicUsize::new(0));
+    let count = evictions.clone();
+    let authorization = Arc::new(StaticAuthorization {
+        credential_owner: CredentialOwner::App,
+        display_name: None,
+        connector: None,
+        get_token: token("fresh"),
+        evict: Some(Arc::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        })),
+    });
+    let scoped = ScopedAuthorization::new("test", authorization);
+    let ctx = share(ContextContainer::new());
+    adam_context::scoped(ctx, async {
+        assert_eq!(resolve_scoped_token(&scoped).await.unwrap().token, "fresh");
+        invalidate_rejected_scoped_token(&scoped, "old").await;
+        assert_eq!(resolve_scoped_token(&scoped).await.unwrap().token, "fresh");
+    })
+    .await;
+    assert_eq!(evictions.load(Ordering::SeqCst), 0);
 }

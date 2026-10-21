@@ -84,6 +84,11 @@ async fn inherits_the_shared_steering_default_for_a_direct_message() {
         "{send}"
     );
     assert_eq!(send["auth"], JsonValue::Null);
+    assert_eq!(send["idempotencyKey"], "message-1");
+    assert_eq!(
+        runtime.created.lock()[0].idempotency_key.as_deref(),
+        Some("message-1")
+    );
     // No per-send override: the delivery inherits the shared steering default.
     assert!(
         send.get("turnPolicy")
@@ -112,6 +117,27 @@ async fn derives_user_auth_for_default_direct_message_dispatch() {
             .contains("Hello Photon")
     );
     assert_eq!(sends[0].1["auth"], user_auth());
+    assert_eq!(sends[0].1["idempotencyKey"], "message-1");
+}
+
+#[tokio::test]
+async fn quoted_reply_context_reaches_the_model_with_the_original_reply() {
+    let bridge = bridge(
+        Arc::new(TestAdapter::new("test").with_dm(true)),
+        default_on_message(),
+    );
+    let runtime = Arc::new(RecordingRuntime::default());
+    let request=ChannelRequest::new(http::Method::POST,url::Url::parse("https://example.com/eve/v1/test").unwrap())
+        .with_json_body(&json!({"text":"yes","content":{"type":"reply","target":{"id":"earlier","contentPreview":"Meet at seven?","direction":"outbound"}}}));
+    fire_route(&bridge.channel, "photon", request, runtime.clone())
+        .await
+        .unwrap();
+    let sends = runtime.sends();
+    let context = sends[0].1["payload"]["context"].to_string();
+    assert!(context.contains("Meet at seven?"));
+    assert!(context.contains("one of your earlier messages"));
+    assert!(context.contains("earlier"));
+    assert!(sends[0].1["payload"]["message"].to_string().contains("yes"));
 }
 
 #[tokio::test]

@@ -15,7 +15,8 @@ use crate::http;
 use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
 use crate::providers::convert::{
-    file_data_url, openai_reasoning_effort, parse_tool_input, provider_option, tool_result_text,
+    file_data_url, openai_reasoning_effort, openai_tool_result_text, parse_tool_input,
+    provider_option,
 };
 use crate::providers::openai_chat::OPENAI_DEFAULT_BASE_URL;
 use crate::sse::{SseEvent, sse_events};
@@ -66,17 +67,23 @@ impl OpenAiResponsesModel {
 
     /// Builds the Responses API request body.
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
+        self.prepare_body(request).map(|(body, _)| body)
+    }
+
+    pub(crate) fn prepare_body(
+        &self,
+        request: &ModelRequest,
+    ) -> ModelResult<(JsonObject, Vec<String>)> {
+        super::convert::reject_tagged_tool_files(&request.messages)?;
         let mut body = JsonObject::new();
+        let (input, mut warnings) = super::openai_reasoning::input(&self.model_id, request)?;
         body.insert("model".into(), json!(self.model_id));
         if !request.system.is_empty() {
             let instructions: Vec<&str> =
                 request.system.iter().map(|m| m.content.as_str()).collect();
             body.insert("instructions".into(), json!(instructions.join("\n\n")));
         }
-        body.insert(
-            "input".into(),
-            JsonValue::Array(convert_input(&request.messages)?),
-        );
+        body.insert("input".into(), JsonValue::Array(input));
         if !request.tools.is_empty() {
             let tools: Vec<JsonValue> = request
                 .tools
@@ -129,11 +136,8 @@ impl OpenAiResponsesModel {
             body.insert("max_output_tokens".into(), json!(max));
         }
         let reasoning_effort = openai_reasoning_effort(request.reasoning);
-        // Reasoning models reject sampling parameters, so `temperature` is dropped whenever
-        // `reasoning.effort` is set (the request has no `top_p` field to drop alongside it).
-        if let Some(temperature) = request.temperature
-            && reasoning_effort.is_none()
-        {
+        // Final sampling compatibility uses the last positioned update, after provider options.
+        if let Some(temperature) = request.temperature {
             body.insert("temperature".into(), json!(temperature));
         }
         if let Some(effort) = reasoning_effort {
@@ -162,11 +166,16 @@ impl OpenAiResponsesModel {
                 body.insert(key.clone(), value.clone());
             }
         }
-        Ok(body)
+        warnings.extend(super::openai_reasoning::normalize(
+            &self.model_id,
+            &mut body,
+        )?);
+        warnings.extend(super::openai_schema::normalize_body(&mut body)?);
+        Ok((body, warnings))
     }
 }
 
-fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
+pub(super) fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
     let mut out = Vec::new();
     for message in messages {
         match message {
@@ -271,7 +280,7 @@ fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
                         out.push(json!({
                             "type": "function_call_output",
                             "call_id": tool_call_id,
-                            "output": tool_result_text(output),
+                            "output": openai_tool_result_text(output),
                         }));
                     }
                 }
@@ -396,10 +405,11 @@ impl OpenAiResponsesModel {
         if request.is_aborted() {
             return Err(ModelError::Aborted);
         }
+        let (_, warnings) = self.prepare_body(&request)?;
         let response =
             send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
                 let mut builder = apply_bearer(
-                    http::client().post(format!("{}/responses", self.base_url)),
+                    http::credential_client().post(format!("{}/responses", self.base_url)),
                     credential,
                 )
                 .header("accept", "text/event-stream")
@@ -411,13 +421,17 @@ impl OpenAiResponsesModel {
             })
             .await?;
         let events = sse_events(http::body_stream(PROVIDER, response));
-        Ok(parse_responses_stream(events, request.abort.clone()))
+        Ok(super::convert::stream_warnings(
+            parse_responses_stream(events, request.abort.clone()),
+            warnings,
+        ))
     }
 }
 
 #[derive(Default)]
 struct ResponsesState {
     items: BTreeMap<String, Item>,
+    output_started: bool,
     finished: bool,
     finish_reason: Option<FinishReason>,
     usage: ModelUsage,
@@ -536,6 +550,7 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             }
         }
         "response.output_item.added" => {
+            state.output_started = true;
             let item = &value["item"];
             let id = item["id"].as_str().unwrap_or("").to_string();
             match item["type"].as_str().unwrap_or("") {
@@ -754,6 +769,9 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                 _ => FinishReason::Stop,
             });
             if event_type == "response.failed" {
+                if !state.output_started {
+                    return Err(super::openai_stream_error::before_output(PROVIDER, &value));
+                }
                 let message = response["error"]["message"]
                     .as_str()
                     .unwrap_or("OpenAI response failed")
@@ -768,6 +786,9 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             });
         }
         "error" => {
+            if !state.output_started {
+                return Err(super::openai_stream_error::before_output(PROVIDER, &value));
+            }
             let message = value["message"]
                 .as_str()
                 .or_else(|| value["error"]["message"].as_str())

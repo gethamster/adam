@@ -179,6 +179,7 @@ mod tests {
 
     fn challenge(name: &str, attempt_id: &str) -> AuthorizationChallenge {
         AuthorizationChallenge {
+            principal_identity: None,
             attempt_id: Some(attempt_id.into()),
             candidate_id: None,
             instance_id: None,

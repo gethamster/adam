@@ -114,6 +114,9 @@ pub async fn dispatch_due(
     state: &Arc<AppState>,
     cron_filter: Option<&str>,
 ) -> Result<Vec<(String, Vec<String>)>, BoxError> {
+    if !state.config.schedules_enabled() {
+        return Ok(Vec::new());
+    }
     let dispatcher =
         ScheduleDispatcher::new(state.config.runtime.clone(), (*state.all_channels).clone());
     let registrations = load_registrations(&state.manifest)?;
@@ -183,6 +186,13 @@ impl CronScheduler {
     /// logged warning rather than aborting every other schedule.
     pub fn start(state: Arc<AppState>) -> Result<Self, BoxError> {
         let (stop, _) = tokio::sync::watch::channel(false);
+        if !state.config.schedules_enabled() {
+            tracing::info!("authored schedules disabled on this production replica");
+            return Ok(Self {
+                stop,
+                tasks: Vec::new(),
+            });
+        }
         let registrations = load_registrations(&state.manifest)?;
         let mut tasks = Vec::new();
         for (registration, _schedule) in registrations {

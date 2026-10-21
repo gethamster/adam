@@ -33,6 +33,7 @@ futures.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 adam-channel = { workspace = true, features = ["testing"] }
 pretty_assertions.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }

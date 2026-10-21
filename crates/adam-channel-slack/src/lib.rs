@@ -39,6 +39,7 @@ pub mod inbound;
 pub mod inbound_content;
 #[cfg(test)]
 mod inbound_content_tests;
+pub mod inbound_mentions;
 pub mod input_response;
 pub mod interaction_cards;
 pub mod interactions;
@@ -57,6 +58,8 @@ mod slack_channel_events_tests;
 mod slack_channel_hitl_tests;
 #[cfg(test)]
 mod slack_channel_route_tests;
+#[cfg(test)]
+mod slack_isolation_tests;
 pub mod slash_command;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -70,3 +73,5 @@ pub use constants::SLACK_CHANNEL_DEFAULT_ROUTE;
 pub type BoxError = adam_channel::BoxError;
 /// Boxed future used by Slack channel callbacks.
 pub type BoxFuture<'a, T> = adam_channel::BoxFuture<'a, T>;
+#[cfg(test)]
+mod history_tests;
