@@ -125,6 +125,27 @@ ones enumerated from HANDOFF.md below, not new grep findings.
 | Mock model: scripted catalog and programmatic mocks | `adam-model/src/mock.rs`, `adam::models::mock_fn`, `adam_evals::mock_evaluation_model` | ported | Content-addressed per-session selection (`commit f4765bd`). Framework-authored user messages do not count toward the step index (`commit c20f03e`). The context-only filter (#12), the `[Task state]` exclusion (#65), and a default context window (#82). `mock_fn`/`mock_evaluation_model` (#14). The fixtures HANDOFF used to list here (`queued-request-identity`, `unified-http-session-operations`, `reset-channel-session`, `automatic-approval`) now pass: CI's known-failures list has been empty since #80. | `cargo xtask ci e2e` |
 | `agent-cancellation/generated-program-child-hitl` | `e2e/fixtures/agent-cancellation`, `adam_session::child_session_steps` | ported | Un-gated and 1:1 with eve's eval. The session body never awaits store I/O outside `ctx.step`, and child-runtime operations are journaled steps (#35, #38). | `cd e2e/fixtures/agent-cancellation && ADAM_DB=/tmp/x.db cargo run -q -p agent-cancellation-evals generated-program-child-hitl` |
 
+### Compiler discovery follow-up
+
+Eve [#4037](https://github.com/vercel/eve/commit/0e6bc96efb5c06f2b25cddb9060c89d2239e4e7b)
+is adapted through the public native compiler: unresolved mounts retain the original
+capability or missing-package diagnostic and write it to the diagnostics artifact.
+Resolved mounts continue to contribute their bindings and child nodes.
+
+The resource-path portion of Eve
+[#3849](https://github.com/vercel/eve/commit/01cb6b47bbd192ea34f75e6a16988d44cf271880)
+uses one reversible percent-encoded directory segment per compiled node. Uppercase
+bytes and dots are escaped too, preventing case-folding and trailing-dot aliases.
+Node IDs, source IDs and module-map keys are unchanged. Tests exercise actual disk
+discovery and artifact writes with both Rust and Eve grammars, reserved punctuation,
+device-name suffixes, NFC/NFD Unicode and literal percent spellings. Oversized names
+propagate a filesystem error, preserve the last-good resource tree and clean staging.
+Actual execution is qualified on Darwin; no Windows execution is claimed. The source's
+separate channel-cache/generation cleanup remains unqualified, so whole #3849 stays
+pending in [the bounded receipt](upstream/receipts/discovery-diagnostics.json).
+
+Verify with `cargo test -p adam-compiler --test discovery_diagnostics`.
+
 ## eve top-level module → adam crate map
 
 Every entry under `$EVE/packages/eve/src/*` (37 top-level dirs/files), matched to its adam crate and strongest
