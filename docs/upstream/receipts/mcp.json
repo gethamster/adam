@@ -169,6 +169,24 @@
         "adam_commit": "c588f3c2120923761591b68b62495d2b94439bf3",
         "release": null
       }
+    },
+    {
+      "id": "vercel/eve#4023",
+      "source_merge_commit": "cc14b3d8461fff828a3ff42c6867b8c2ced6cb23",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Fixed framework connection_search/connection_execute tools, ranking/signatures, programmatic result conversion, validate-before-defaults, targeted explicit authorization, exact target approval keys, first-instance pins and durable callback guards are implemented. Native adaptation preserves callback-phase provenance across serialized recovery after policy removal and pin eviction. Compiler defaults, runtime connection announcements, nested action emission and actual recovered harness/MCP parked-turn qualification remain integration work; no release or consumer-qualified completion is claimed.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-tools/src/tools/connection_tools_tests.rs",
+          "crates/adam-tools/src/tools/connection_tools_approval_tests.rs::serialized_parked_approval_stays_fenced_after_pin_eviction_and_policy_removal",
+          "crates/adam-connections/src/registry_access.rs::tests::rejects_a_changed_pending_instance_even_without_an_interactive_strategy",
+          "crates/adam-tools/tests/framework_registry.rs::new_fixed_connection_slot_coexists_with_the_legacy_discovery_slot"
+        ],
+        "adam_commit": "73c9f6567d1fada9d9c86ef7dfdc0d412ce88656",
+        "release": null
+      }
     }
   ]
 }
