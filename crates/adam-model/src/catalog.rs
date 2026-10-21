@@ -71,7 +71,12 @@ impl GatewayModelCatalog {
     async fn load(&self) -> ModelResult<Arc<CatalogResponse>> {
         self.cache
             .get_or_try_init(|| async {
-                let mut builder = http::client().get(&self.url);
+                let client = if self.api_key.is_some() {
+                    http::credential_client()
+                } else {
+                    http::client()
+                };
+                let mut builder = client.get(&self.url);
                 if let Some(key) = &self.api_key {
                     builder = builder.bearer_auth(key);
                 }

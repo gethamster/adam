@@ -541,7 +541,7 @@ impl LanguageModel for AnthropicModel {
             );
             let response =
                 send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
-                    let mut builder = http::client()
+                    let mut builder = http::credential_client()
                         .post(format!("{}/messages", self.base_url))
                         .header("x-api-key", &credential.token)
                         .header("anthropic-version", ANTHROPIC_VERSION)

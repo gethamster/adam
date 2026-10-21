@@ -188,3 +188,32 @@ strict provider budgets, the persistent session Store/database recovery path,
 Horde execution, or an assembled application. The test neither invokes nor
 weakens those admission boundaries. The opt-in example must run only under its
 own valid connection-test authorization and budget; it is not a scheduled job.
+
+## Credential-bearing HTTP redirect audit
+
+The release-candidate audit at `8f28ada4f60dfe513781224db39dc648b23fa695`
+found the existing Anthropic client also followed redirects while carrying
+`x-api-key` and private conversation bodies. A synthetic cross-origin 307
+regression reproduced forwarding both the API key and prompt. Compatible Chat
+with a custom Azure-style `api-key` header and the Responses input-count endpoint
+also reproduced forwarding a private request. No real credentials or provider
+calls were used.
+
+A separate pooled `http::credential_client()` now refuses all redirects and
+retains the existing user agent and connect timeout. Anthropic, Chat,
+Responses, exact input counting, ChatGPT/Codex, gateway evaluation, and keyed
+model catalogs use this client. There is no native Azure adapter here; arbitrary
+custom API-key headers on compatible model routes receive the same protection.
+Google/Vertex and auth JSON/broker/provider-discovery clients already refuse
+redirects. The remaining shared `http::client()` uses are unkeyed catalog
+requests and the public gateway listing. The unauthenticated client and media
+fetch clients are unchanged. Other crates reference this module's user-agent
+constant but do not use its shared client for additional credential requests.
+
+The redirect fixtures pass with zero foreign-origin requests and HTTP 307
+reported to the caller. First-hop Bearer/custom headers remain intact. All 12
+native development-broker tests pass, including current-host credentials,
+team switching, token refresh, and exactly one retry after a 401. The patch does
+not alter the authentication source, retry decision, provider budgets, or
+terminal usage receipts. It is security hardening discovered during this audit,
+not a disposition for an unreviewed upstream PR.

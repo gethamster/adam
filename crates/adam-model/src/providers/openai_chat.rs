@@ -341,7 +341,8 @@ impl LanguageModel for OpenAiChatModel {
                 request.abort.as_ref(),
                 |credential| {
                     let mut builder = apply_bearer(
-                        http::client().post(format!("{}/chat/completions", self.base_url)),
+                        http::credential_client()
+                            .post(format!("{}/chat/completions", self.base_url)),
                         credential,
                     )
                     .header("accept", "text/event-stream")

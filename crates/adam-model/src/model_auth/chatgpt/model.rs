@@ -146,7 +146,7 @@ impl LanguageModel for CodexModel {
                 .map_err(|error| ModelError::other(error.to_string()))?;
             let response =
                 send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
-                    let mut builder = http::client()
+                    let mut builder = http::credential_client()
                         .post(&self.endpoint)
                         .bearer_auth(&credential.token)
                         .header("originator", "eve")

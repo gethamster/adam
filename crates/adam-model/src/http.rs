@@ -45,9 +45,26 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("reqwest client builds")
 });
 
-/// The process-wide HTTP client.
+/// The process-wide HTTP client for unauthenticated requests. Credential-bearing or
+/// conversation requests must use [`credential_client`].
 pub fn client() -> reqwest::Client {
     CLIENT.clone()
+}
+
+static CREDENTIAL_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(30))
+        // Redirects can retain custom API-key headers and forward private POST bodies.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("credential-bearing model HTTP client builds")
+});
+
+/// Pooled client for model credentials and private conversation requests.
+/// Callers configure the final endpoint; redirects become HTTP failures.
+pub fn credential_client() -> reqwest::Client {
+    CREDENTIAL_CLIENT.clone()
 }
 
 /// Sends a JSON request and projects failures into [`ModelError`].

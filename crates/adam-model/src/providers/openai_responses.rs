@@ -408,7 +408,7 @@ impl OpenAiResponsesModel {
         let response =
             send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
                 let mut builder = apply_bearer(
-                    http::client().post(format!("{}/responses", self.base_url)),
+                    http::credential_client().post(format!("{}/responses", self.base_url)),
                     credential,
                 )
                 .header("accept", "text/event-stream")

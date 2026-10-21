@@ -192,7 +192,7 @@ impl GatewayEvaluationModel {
         let body = json!({ "state": input.state, "questions": input.questions });
         let response =
             send_authenticated(PROVIDER, &self.auth, input.abort.as_ref(), |credential| {
-                let mut builder = http::client()
+                let mut builder = http::credential_client()
                     .post(&self.url)
                     .header("user-agent", USER_AGENT)
                     .header("ai-gateway-protocol-version", AI_GATEWAY_PROTOCOL_VERSION)
