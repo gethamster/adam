@@ -224,6 +224,22 @@
         "adam_commit": "7f634d03dfad3ee42f94ce2eee69ac3431a8e35d",
         "release": null
       }
+    },
+    {
+      "id": "vercel/eve#4825",
+      "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "The inherited unauthorized cancellation veto is fixed: response-policy-owned Cancel now persists its responder and explicit decision before current authorization; only Allowed settles Cancelled, with cold recovery and legacy Approve omission qualified. Broader first-answer/repeated-answer behavior, direct requester/anonymous handling, settlement text and actual callback-required cancellation journeys remain unfinished portable work; this does not close the whole PR.",
+        "evidence": [
+          "crates/adam-session/tests/approval_response_policy.rs::cancellation_requires_authorization_after_cold_recovery",
+          "crates/adam-harness/src/approval_candidates.rs::legacy_approve_candidates_keep_their_wire_shape_and_cancellations_recover",
+          "docs/upstream/runtime-evidence.json::approval_cancellation_4825_partial"
+        ],
+        "adam_commit": "c6b0043b0266660b1e7a97392ab1c4909a40d95a",
+        "release": null
+      }
     }
   ]
 }

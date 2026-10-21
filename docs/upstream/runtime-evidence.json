@@ -498,5 +498,34 @@
     ],
     "peer_review": "MCP worker independently read both complete pinned patches, the new fixture, native projection, workflow and dispatch consumers; full portable adapted mapping clear. Reviewer did not build.",
     "release": null
+  },
+  "approval_cancellation_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "c6b0043b0266660b1e7a97392ab1c4909a40d95a",
+    "finding": "The public native coordinator directly settled a policy-owned Cancel before evaluating the configured response policy. The actual integration regression reproduced that veto with zero policy calls. The identical bypass exists in v0.1.14; real harness response-policy requests and attributed deliveries reach this coordinator, but no newly exposed first-candidate route or unauthorized execution was demonstrated.",
+    "behavior": "Policy-owned Approve and Cancel now both create a persisted responder-bound candidate before authorization. The saved decision is passed to the current policy after cold recovery. Allowed Cancel settles Cancelled; rejection, errors and a removed policy leave the request unsettled. Active and terminal candidate history preserves the decision; old records default to Approve and unchanged Approve records omit the additive field. Existing request IDs and candidate collision sequence remain intact.",
+    "tests": [
+      "crates/adam-session/tests/approval_response_policy.rs::cancellation_requires_authorization_after_cold_recovery",
+      "crates/adam-harness/src/approval_candidates.rs::legacy_approve_candidates_keep_their_wire_shape_and_cancellations_recover"
+    ],
+    "checks": "Semantic RED before implementation; four-case cold coordinator matrix GREEN; full harness900 tests and approval subset112 GREEN; coherent fixed-framework2 tests GREEN; definitions/harness all-target and new session-target Clippy with denied warnings GREEN.",
+    "logs": [
+      "/tmp/adam-runtime-approval-response-policy-red.log",
+      "/tmp/adam-runtime-approval-response-policy-final.log",
+      "/tmp/adam-runtime-approval-response-policy-harness-all.log",
+      "/tmp/adam-runtime-approval-response-policy-fixed-framework.log",
+      "/tmp/adam-runtime-approval-response-policy-clippy.log",
+      "/tmp/adam-runtime-approval-response-policy-session-clippy.log"
+    ],
+    "peer_review": "Security reviewer and MCP worker independently reviewed the frozen three production files and new session fixture; both found no source blocker for the narrow policy-owned cancellation fix. Neither reviewer built.",
+    "remaining": [
+      "Full pinned first-answer/repeated-answer settlement semantics",
+      "Direct requester binding and anonymous response behavior",
+      "Responder text persistence into the settlement",
+      "Actual callback-required cancellation authorization journey and full upstream regression matrix"
+    ],
+    "compatibility": "Existing records load with unchanged Approve meaning/omission. Older binaries are not qualified to own new Cancel records; existing exact deployment admission remains the ownership boundary.",
+    "release": null
   }
 }
