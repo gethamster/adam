@@ -23,11 +23,13 @@ impl GitLabAdapter {
         }) else {
             return Ok(());
         };
-        self.identify().await.map_err(chat_error)?;
-        let Some(user_id) = payload["user"]["id"].as_u64().filter(|id| *id > 0) else {
+        if !self.ensure_identity(false).await {
+            return Ok(());
+        }
+        let Some(_) = payload["user"]["id"].as_u64().filter(|id| *id > 0) else {
             return Ok(());
         };
-        if Some(user_id.to_string().as_str()) == self.bot_user_id() {
+        if self.is_self(&payload["user"]) {
             return Ok(());
         }
         let (kind, parent) = match note["noteable_type"].as_str() {

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 use crate::{GitLabSubject, GitLabThreadId, GitLabWebhookVerification};
+mod identity;
 mod operations;
 mod profiles;
 mod reactions;
@@ -55,7 +56,9 @@ pub struct GitLabAdapter {
     base: url::Url,
     chat: Mutex<Option<ChatInstance>>,
     explicit_id: Option<String>,
-    detected_bot: OnceLock<(String, String)>,
+    detected_id: OnceLock<String>,
+    detected_name: OnceLock<String>,
+    identity_attempt: futures::lock::Mutex<Option<std::time::Instant>>,
 }
 
 fn chat_error(error: GitLabError) -> ChatAdapterError {
@@ -105,7 +108,9 @@ impl GitLabAdapter {
             base,
             chat: Mutex::new(None),
             explicit_id,
-            detected_bot: OnceLock::new(),
+            detected_id: OnceLock::new(),
+            detected_name: OnceLock::new(),
+            identity_attempt: futures::lock::Mutex::new(None),
         })
     }
 
@@ -115,6 +120,18 @@ impl GitLabAdapter {
         path: &str,
         body: Option<Value>,
         query: &[(&str, String)],
+    ) -> Result<reqwest::Response, GitLabError> {
+        self.response_with_timeout(method, path, body, query, None)
+            .await
+    }
+
+    async fn response_with_timeout(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        query: &[(&str, String)],
+        timeout: Option<std::time::Duration>,
     ) -> Result<reqwest::Response, GitLabError> {
         let url = self
             .base
@@ -130,6 +147,9 @@ impl GitLabAdapter {
             .query(query);
         if let Some(body) = body {
             request = request.json(&body);
+        }
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
         }
         let response = request.send().await.map_err(|_| GitLabError::Transport)?;
         if !response.status().is_success() {
@@ -152,25 +172,6 @@ impl GitLabAdapter {
             .json()
             .await
             .map_err(|_| GitLabError::InvalidResponse)
-    }
-
-    async fn identify(&self) -> Result<(), GitLabError> {
-        if self.bot_user_id().is_some()
-            && (self.config.user_name.is_some() || self.detected_bot.get().is_some())
-        {
-            return Ok(());
-        }
-        let user = self.request(Method::GET, "user", None).await?;
-        let id = user["id"]
-            .as_u64()
-            .filter(|id| *id > 0)
-            .ok_or(GitLabError::InvalidResponse)?;
-        let name = user["username"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or(GitLabError::InvalidResponse)?;
-        let _ = self.detected_bot.set((id.to_string(), name.into()));
-        Ok(())
     }
 
     pub async fn fetch_subject(&self, thread_id: &str) -> Result<GitLabSubject, GitLabError> {
@@ -236,6 +237,9 @@ impl GitLabAdapter {
             .filter(|id| *id > 0)
             .ok_or_else(|| chat_error(GitLabError::InvalidResponse))?
             .to_string();
+        if note_id.is_none() {
+            self.capture_bot_id(&note["author"]);
+        }
         Ok(RawMessage {
             id,
             thread_id: thread_id.into(),
@@ -256,17 +260,18 @@ impl ChatAdapter for GitLabAdapter {
         self.config
             .user_name
             .as_deref()
-            .or_else(|| self.detected_bot.get().map(|v| v.1.as_str()))
+            .or_else(|| self.detected_name.get().map(String::as_str))
             .unwrap_or("gitlab-bot")
     }
     fn bot_user_id(&self) -> Option<&str> {
         self.explicit_id
             .as_deref()
-            .or_else(|| self.detected_bot.get().map(|v| v.0.as_str()))
+            .or_else(|| self.detected_id.get().map(String::as_str))
     }
     async fn initialize(&self, chat: ChatInstance) -> ChatResult<()> {
         *self.chat.lock() = Some(chat);
-        self.identify().await.map_err(chat_error)
+        self.ensure_identity(true).await;
+        Ok(())
     }
 
     async fn handle_webhook(
@@ -306,13 +311,7 @@ impl ChatAdapter for GitLabAdapter {
         {
             return Ok(ChannelResponse::new(StatusCode::OK));
         }
-        self.identify().await.map_err(chat_error)?;
-        if payload["user"]["id"]
-            .as_u64()
-            .map(|id| id.to_string())
-            .as_deref()
-            == self.bot_user_id()
-        {
+        if !self.ensure_identity(false).await || self.is_self(&payload["user"]) {
             return Ok(ChannelResponse::new(StatusCode::OK));
         }
         let (kind, parent) = match attributes["noteable_type"].as_str() {
@@ -415,7 +414,7 @@ impl ChatAdapter for GitLabAdapter {
                 user_name: username.into(),
                 full_name: user["name"].as_str().unwrap_or(username).into(),
                 is_bot: IsBot::Known(profiles::is_bot_user(user)),
-                is_me: self.bot_user_id() == Some(user_id.as_str()),
+                is_me: self.is_self(user),
                 ..Default::default()
             },
             text,

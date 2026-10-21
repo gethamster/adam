@@ -15,3 +15,6 @@ mod subject_tests;
 
 #[cfg(test)]
 mod subject_bridge_tests;
+
+#[cfg(test)]
+mod identity_tests;

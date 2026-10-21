@@ -128,7 +128,7 @@ impl GitLabAdapter {
         message_id: &str,
         reaction: &str,
     ) -> Result<(), GitLabError> {
-        self.identify().await?;
+        self.ensure_identity(false).await;
         let bot = self.bot_user_id().ok_or(GitLabError::UnknownBot)?;
         let thread = GitLabThreadId::parse(thread_id)?;
         let path = format!("{}/award_emoji", thread.note_path(message_id)?);
