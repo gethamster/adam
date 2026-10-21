@@ -187,6 +187,40 @@
         "adam_commit": "73c9f6567d1fada9d9c86ef7dfdc0d412ce88656",
         "release": null
       }
+    },
+    {
+      "id": "vercel/ai#22248",
+      "source_merge_commit": "d8e4b513585309c957e36a5ef407ad772f3f51ab",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Constructed discovery URLs retain the configured HTTP(S) origin before any fetch, using path assignment rather than URL-reference resolution. Native concatenation already avoided authority replacement; preserving one trailing separator fixes the additionally exposed repeated-slash path omission. Source-derived origin/path cases and real public/confidential PKCE code exchanges qualify issuer and token-endpoint binding. Existing native candidate order and confidential HTTP Basic behavior are retained; the npm changeset is represented by Rust behavior and documentation.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-oauth/src/discovery_path_tests.rs::discovery_suffix_preserves_repeated_slashes_and_the_issuer_origin",
+          "crates/adam-oauth/src/discovery_path_tests.rs::repeated_slash_suffix_is_fetched_from_the_original_authorization_server",
+          "crates/adam-oauth/src/broker_discovery_path_tests.rs::public_and_confidential_code_exchanges_keep_the_repeated_slash_issuer_binding"
+        ],
+        "adam_commit": "21fd7d8b604482feb9ad1e90143ee5bbcc186a61",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22249",
+      "source_merge_commit": "ff05827d59959839b42076574624b27fc64f9605",
+      "coverage": "complete",
+      "review": {
+        "status": "duplicate_superseded",
+        "reason": "The release-v6.0 backport repeats AI #22248 discovery path assignment, all-candidate origin validation, source path matrix and public/confidential code-exchange regressions. Its full portable behavior is covered by the same native adaptation and qualification; TypeScript package publication does not require a second Rust implementation.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-oauth/src/discovery_path_tests.rs::discovery_suffix_preserves_repeated_slashes_and_the_issuer_origin",
+          "crates/adam-oauth/src/discovery_path_tests.rs::repeated_slash_suffix_is_fetched_from_the_original_authorization_server",
+          "crates/adam-oauth/src/broker_discovery_path_tests.rs::public_and_confidential_code_exchanges_keep_the_repeated_slash_issuer_binding"
+        ],
+        "adam_commit": "21fd7d8b604482feb9ad1e90143ee5bbcc186a61",
+        "release": null
+      }
     }
   ]
 }
