@@ -9,8 +9,8 @@ use adam_model::{
     FinishReason, LanguageModel, ModelError, ModelStream, ModelStreamPart, ModelUsage,
 };
 
-mod approval_resume;
 mod anthropic_http_recovery;
+mod approval_resume;
 mod attachment_staging_integration;
 mod audit;
 mod background;
