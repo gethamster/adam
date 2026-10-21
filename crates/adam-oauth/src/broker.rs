@@ -17,7 +17,7 @@ use adam_protocol::{ConnectionAuthorizationChallenge, JsonValue};
 use oauth2::basic::BasicClient;
 use oauth2::{
     AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, RefreshToken, Scope, TokenUrl,
+    PkceCodeVerifier, RedirectUrl, Scope, TokenUrl,
 };
 
 use crate::broker_tokens::{assert_server_binding, server_binding};
@@ -38,6 +38,9 @@ use crate::registration::{
 use crate::vault::{AuthorizationServerBinding, StoredToken, TokenVault};
 
 pub use crate::broker_config::{BrokerConfig, BrokerResume, ProviderEndpoints};
+
+#[path = "broker_refresh.rs"]
+mod refresh_flow;
 
 /// One provider's broker.
 pub struct OAuthBroker {
@@ -473,93 +476,6 @@ impl OAuthBroker {
                 &token,
                 self.now_ms(),
             )
-            .await?;
-        Ok(token)
-    }
-
-    /// Reads a live credential, refreshing under single flight when it has expired.
-    pub async fn resolve_token(
-        &self,
-        principal: &ConnectionPrincipal,
-    ) -> Result<Option<StoredToken>, OAuthError> {
-        let principal_key = Self::principal_key(principal);
-        let Some(stored) = self.vault.get(&self.config.scope, &principal_key).await? else {
-            return Ok(None);
-        };
-        if !stored.is_expired(self.now_ms(), self.config.expiry_skew_ms) {
-            return Ok(Some(stored));
-        }
-        let Some(refresh_token) = stored.refresh_token.clone() else {
-            return Ok(None);
-        };
-        let endpoints = self.resolve_endpoints().await?;
-        let binding = stored
-            .authorization_server
-            .clone()
-            .or_else(|| self.config.endpoints.as_ref().map(server_binding))
-            .or_else(|| {
-                self.config
-                    .client_issuer
-                    .as_ref()
-                    .filter(|issuer| *issuer == &endpoints.issuer)
-                    .map(|_| server_binding(&endpoints))
-            })
-            .ok_or_else(|| OAuthError::AuthorizationServerMismatch {
-                expected: "bound refresh grant issuer".into(),
-                actual: endpoints.issuer.clone(),
-            })?;
-        assert_server_binding(&binding, &endpoints)?;
-
-        let flight_key = format!("{}::{principal_key}", self.config.scope);
-        let refreshed = self
-            .refresh
-            .run(
-                &flight_key,
-                async || {
-                    let current = self.vault.get(&self.config.scope, &principal_key).await?;
-                    Ok(current.filter(|token| {
-                        !token.is_expired(self.now_ms(), self.config.expiry_skew_ms)
-                    }))
-                },
-                async || {
-                    self.refresh_token(&principal_key, &refresh_token, &binding)
-                        .await
-                },
-            )
-            .await?;
-        Ok(Some(refreshed))
-    }
-
-    async fn refresh_token(
-        &self,
-        principal_key: &str,
-        refresh_token: &str,
-        binding: &AuthorizationServerBinding,
-    ) -> Result<StoredToken, OAuthError> {
-        let endpoints = self.resolve_endpoints().await?;
-        assert_server_binding(binding, &endpoints)?;
-        let client = self.resolve_bound_client(&endpoints, Some(binding)).await?;
-        let oauth_client = self.oauth_client(&endpoints, &client)?;
-        let refresh = RefreshToken::new(refresh_token.to_string());
-        let mut request = oauth_client.exchange_refresh_token(&refresh);
-        if let Some(resource) = self.config.resource.as_deref() {
-            request = request.add_extra_param("resource", resource);
-        }
-        let response = request
-            .request_async(&self.http)
-            .await
-            .map_err(|error| OAuthError::Token(error.to_string()))?;
-
-        let mut token = StoredToken {
-            authorization_server: Some(binding.clone()),
-            ..stored_token_from_oauth2(&response, self.now_ms())
-        };
-        // Providers that do not rotate refresh tokens omit it; keep the one we have.
-        if token.refresh_token.is_none() {
-            token.refresh_token = Some(refresh_token.to_string());
-        }
-        self.vault
-            .put(&self.config.scope, principal_key, &token, self.now_ms())
             .await?;
         Ok(token)
     }

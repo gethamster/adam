@@ -538,3 +538,6 @@ mod discovery_path_tests;
 
 #[path = "broker_target_tests.rs"]
 mod target_tests;
+
+#[path = "broker_refresh_tests.rs"]
+mod refresh_recovery_tests;

@@ -327,10 +327,9 @@ async fn an_unbound_legacy_grant_cannot_be_adopted_by_discovered_metadata() {
         .put("linear", &principal().key(), &old, NOW)
         .await
         .unwrap();
-    assert!(matches!(
-        h.broker.resolve_token(&principal()).await,
-        Err(OAuthError::AuthorizationServerMismatch { .. })
-    ));
+    // AI #21862 retires the unbound generation and requests fresh authorization;
+    // response metadata still cannot supply provenance for spending its refresh token.
+    assert_eq!(h.broker.resolve_token(&principal()).await.unwrap(), None);
     assert!(
         h.server
             .received_requests()
@@ -339,10 +338,14 @@ async fn an_unbound_legacy_grant_cannot_be_adopted_by_discovered_metadata() {
             .iter()
             .all(|request| request.method.as_str() != "POST")
     );
-    assert_eq!(
-        h.vault.get("linear", &principal().key()).await.unwrap(),
-        Some(old)
-    );
+    let retired = h
+        .vault
+        .get("linear", &principal().key())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(retired.access_token.is_empty() && retired.refresh_token.is_none());
+    assert!(retired.authorization_server.is_none());
 }
 
 #[tokio::test]

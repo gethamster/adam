@@ -16,6 +16,9 @@ use crate::db::OAuthPool;
 use crate::error::OAuthError;
 use crate::registration::RegisteredClient;
 
+#[path = "vault_generation.rs"]
+mod generation;
+
 /// The authorization server that issued a stored OAuth grant. This binding is app-owned
 /// credential provenance, independent of a later MCP resource's discovery metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
