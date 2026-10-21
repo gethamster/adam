@@ -16,6 +16,23 @@
       }
     },
     {
+      "id": "vercel/ai#18445",
+      "source_merge_commit": "e3605f637ac1725466adaebeacd88844747630c1",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native shared Chat tracker preserves exact original IDs/names, missing/repeated/generated identity, alias/index evidence, complete/partial boundaries, ambiguity and ordering;8 RED-to-GREEN scenario matrices and5 helper regressions cover frozen behavior. Other dedicated upstream providers affected by the utility, live gateways and database recovery remain unfinished; do not infer whole-provider parity.",
+        "evidence": [
+          "crates/adam-model/src/providers/chat_tool_tracker.rs",
+          "crates/adam-model/tests/upstream_chat_tool_identity.rs",
+          "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "5c0fa4e31e18e9f13b90226b4791f88a0151caec",
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#21037",
       "source_merge_commit": "411b3f295e525c8722ccc2724455a47f7d77da1d",
       "coverage": "partial",
@@ -234,6 +251,23 @@
       }
     },
     {
+      "id": "vercel/ai#21574",
+      "source_merge_commit": "29dc427b16bbf1339d92ef5817fe8c9260f384ef",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete V6 branch patch and regressions compared to main/frozen shared tracker; native shared Chat route adapts both direct OpenAI and compatible provider paths without duplicating implementation. Later #22149 behavior is included. Integration review, all affected provider surfaces and consumer qualification remain pending.",
+        "evidence": [
+          "crates/adam-model/src/providers/chat_tool_tracker.rs",
+          "crates/adam-model/tests/upstream_chat_tool_identity.rs",
+          "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "5c0fa4e31e18e9f13b90226b4791f88a0151caec",
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#21623",
       "source_merge_commit": "8373a22603caa4b5e71df0540d1c86f7c231a188",
       "coverage": "partial",
@@ -374,6 +408,23 @@
           "docs/reference/upstream-model-ports.md"
         ],
         "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22149",
+      "source_merge_commit": "5094ebda22dfc4f82b2eb5e53ab4cd869e71c0ae",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Native resolution separates named empty openings with unseen IDs after structured completion, retains incomplete alias changes, and routes unlabeled arguments only to the sole viable incomplete call. Source-derived matrices pass for repeated/omitted continuation labels. Bounded peer review and assembled consumer/release qualification remain pending.",
+        "evidence": [
+          "crates/adam-model/src/providers/chat_tool_tracker.rs",
+          "crates/adam-model/tests/upstream_chat_tool_identity.rs",
+          "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "5c0fa4e31e18e9f13b90226b4791f88a0151caec",
         "release": null
       }
     },
