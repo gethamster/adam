@@ -231,7 +231,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Policy-owned Cancel now persists its responder and decision before current authorization. Repeated duplicate and direct sibling deliveries also authorize existing candidates, preserving persist-first creation, saved responder, feedback and exactly-once settlements through cold recovery. Retired settlement duplicates no longer park unrelated active candidates. Filtering preserves verified sibling attribution and explicit anonymous input rather than adopting an ambient actor. Full first-answer/note behavior, direct original-requester/anonymous handling and full callback-required cancellation journey remain unfinished portable work; this does not close the whole PR.",
+        "reason": "Policy-owned Cancel persists its responder and decision before current authorization. Repeated duplicate/direct sibling/retired settlement deliveries process existing candidates without losing verified attribution or adopting ambient authentication. Original accepted decisions and notes survive cold recovery and disagreeing repeats; absent-note legacy shapes remain compatible and terminal candidate audit excludes note contents. Direct original-requester/anonymous policy, invalid-answer feedback/deny normalization and remaining actual callback/harness journeys are unfinished portable work; this does not close the whole PR.",
         "evidence": [
           "crates/adam-session/tests/approval_response_policy.rs::cancellation_requires_authorization_after_cold_recovery",
           "crates/adam-harness/src/approval_candidates.rs::legacy_approve_candidates_keep_their_wire_shape_and_cancellations_recover",
@@ -241,9 +241,11 @@
           "crates/adam-session/tests/approval_duplicate_delivery.rs::a_retired_settlement_duplicate_does_not_park_unrelated_active_authorization",
           "docs/upstream/runtime-evidence.json::approval_retired_duplicate_4825_partial",
           "crates/adam-session/tests/approval_response_attribution.rs",
-          "docs/upstream/runtime-evidence.json::approval_response_attribution_4825_partial"
+          "docs/upstream/runtime-evidence.json::approval_response_attribution_4825_partial",
+          "crates/adam-session/tests/approval_first_answer.rs",
+          "docs/upstream/runtime-evidence.json::approval_first_answer_notes_4825_partial"
         ],
-        "adam_commit": "8f8c1dbd5addf462d55aa2dd797ff501d216c42b",
+        "adam_commit": "02af50f358f80440c4e3da49b6bb05e5dbd52765",
         "release": null
       }
     }

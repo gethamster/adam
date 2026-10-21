@@ -588,5 +588,31 @@
     ],
     "peer_review": "Independent security reviewer read the filtering change, new actual-coordinator/cold-recovery fixture and both duplicate prerequisites; no scoped source blocker. Reviewer did not build. First-answer, note and requester work remains outside this claim.",
     "release": null
+  },
+  "approval_first_answer_notes_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "02af50f358f80440c4e3da49b6bb05e5dbd52765",
+    "behavior": "The original direct settlement decision and note survive cold recovery and later agreeing/disagreeing answers while a sibling remains pending. Policy-owned candidates save their original note before authorization; same-responder/same-decision duplicates do not replace it. Only the authorized winning note reaches the immutable settlement and reconstructed response. Terminal candidate audit intentionally excludes note content. Existing no-note creation/settlement APIs remain compatible wrappers.",
+    "tests": [
+      "crates/adam-session/tests/approval_first_answer.rs::a_direct_settlement_retains_its_first_decision_and_note_after_recovery",
+      "crates/adam-session/tests/approval_first_answer.rs::an_authorized_cancel_keeps_the_original_candidate_note",
+      "crates/adam-harness/src/approval_candidates.rs::legacy_approve_candidates_keep_their_wire_shape_and_cancellations_recover",
+      "crates/adam-harness/src/approval_candidates.rs::legacy_settlements_without_notes_retain_their_wire_shape"
+    ],
+    "checks": "Both actual-coordinator note scenarios reproduced semantic RED before implementation. Direct agreeing/disagreeing replay matrix and policy-owned Cancel original-note case GREEN; all nine session recovery functions plus four-case Cancel matrix contents GREEN; full harness901 unit tests GREEN; harness-all-target/new-session-target Clippy-Dwarnings GREEN. Legacy records default missing text to None and omit absent text on serialization.",
+    "logs": [
+      "/tmp/adam-runtime-approval-first-answer-red.log",
+      "/tmp/adam-runtime-approval-first-answer-green.log",
+      "/tmp/adam-runtime-approval-first-answer-harness.log",
+      "/tmp/adam-runtime-approval-first-answer-clippy.log"
+    ],
+    "peer_review": "Independent security reviewer source-clear on frozen candidate/settlement persistence, wrapper compatibility, note exclusion from terminal audit and actual cold-recovery fixtures. Reviewer did not build.",
+    "remaining": [
+      "Direct original-requester binding and anonymous response handling",
+      "Invalid option/text-alone feedback and ACP deny normalization",
+      "Full dynamic callback-required authorization journey and remaining pinned harness matrix"
+    ],
+    "release": null
   }
 }
