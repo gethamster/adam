@@ -326,6 +326,14 @@ pub enum ToolResultOutput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ToolResultContentPart {
+    /// A file with an explicit payload source, including provider-owned references.
+    File {
+        data: FileData,
+        #[serde(rename = "mediaType")]
+        media_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+    },
     Text {
         text: String,
     },

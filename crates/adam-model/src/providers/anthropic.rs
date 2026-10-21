@@ -344,6 +344,18 @@ fn convert_messages(
                     AssistantMessageContent::Parts(parts) => {
                         let mut blocks = Vec::new();
                         for part in parts {
+                            if let AssistantContentPart::ToolResult {
+                                output: ToolResultOutput::Content { value },
+                                ..
+                            } = part
+                                && value
+                                    .iter()
+                                    .any(|part| matches!(part, ToolResultContentPart::File { .. }))
+                            {
+                                return Err(ModelError::config(
+                                    "Anthropic provider-executed tagged file results are not supported yet.",
+                                ));
+                            }
                             let block = if matches!(part, AssistantContentPart::Custom { .. }) {
                                 super::anthropic_custom::project(part)?
                             } else {
@@ -369,27 +381,25 @@ fn convert_messages(
                 content,
                 provider_options,
             } => {
-                let mut blocks: Vec<JsonValue> = content
-                    .iter()
-                    .filter_map(|part| match part {
-                        ToolContentPart::ToolResult {
-                            tool_call_id,
+                let mut blocks = Vec::new();
+                for part in content {
+                    if let ToolContentPart::ToolResult {
+                        tool_call_id,
+                        tool_name,
+                        output,
+                        provider_options,
+                    } = part
+                    {
+                        let mut block = convert_tool_result(tool_call_id, output)?;
+                        super::anthropic_history::decorate_client_result(
+                            &mut block,
                             tool_name,
-                            output,
-                            provider_options,
-                        } => {
-                            let mut block = convert_tool_result(tool_call_id, output);
-                            super::anthropic_history::decorate_client_result(
-                                &mut block,
-                                tool_name,
-                                provider_options.as_ref(),
-                                tools,
-                            );
-                            Some(block)
-                        }
-                        ToolContentPart::ToolApprovalResponse { .. } => None,
-                    })
-                    .collect();
+                            provider_options.as_ref(),
+                            tools,
+                        );
+                        blocks.push(block);
+                    }
+                }
                 if let Some(last) = blocks.last_mut() {
                     attach_cache_control(last, provider_options.as_ref());
                 }
@@ -463,22 +473,29 @@ fn unsupported_file() -> ModelError {
     ModelError::Config("file references must be materialized before the model call".into())
 }
 
-fn convert_tool_result(tool_call_id: &str, output: &ToolResultOutput) -> JsonValue {
+fn convert_tool_result(tool_call_id: &str, output: &ToolResultOutput) -> ModelResult<JsonValue> {
     let content = match output {
         ToolResultOutput::Content { value } => JsonValue::Array(
             value
                 .iter()
-                .map(|part| match part {
-                    ToolResultContentPart::Text { text } => json!({ "type": "text", "text": text }),
-                    ToolResultContentPart::Media { data, media_type }
-                    | ToolResultContentPart::FileData {
-                        data, media_type, ..
-                    } => json!({
-                        "type": "image",
-                        "source": { "type": "base64", "media_type": media_type, "data": data }
-                    }),
+                .map(|part| {
+                    Ok(match part {
+                        ToolResultContentPart::File {
+                            data, media_type, ..
+                        } => super::anthropic_files::tool_file(data, media_type)?,
+                        ToolResultContentPart::Text { text } => {
+                            json!({ "type": "text", "text": text })
+                        }
+                        ToolResultContentPart::Media { data, media_type }
+                        | ToolResultContentPart::FileData {
+                            data, media_type, ..
+                        } => json!({
+                            "type": "image",
+                            "source": { "type": "base64", "media_type": media_type, "data": data }
+                        }),
+                    })
                 })
-                .collect(),
+                .collect::<ModelResult<Vec<_>>>()?,
         ),
         other => json!(tool_result_text(other)),
     };
@@ -487,7 +504,7 @@ fn convert_tool_result(tool_call_id: &str, output: &ToolResultOutput) -> JsonVal
     if tool_result_is_error(output) {
         block["is_error"] = json!(true);
     }
-    block
+    Ok(block)
 }
 
 impl LanguageModel for AnthropicModel {

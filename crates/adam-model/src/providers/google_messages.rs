@@ -300,6 +300,7 @@ fn file(data: &FileData, mime: &str, vertex: bool) -> ModelResult<JsonValue> {
             let reference = reference
                 .as_str()
                 .or_else(|| reference.get("google").and_then(JsonValue::as_str))
+                .filter(|reference| !reference.is_empty())
                 .ok_or_else(|| {
                     ModelError::config("Google file reference must name a Google file URI.")
                 })?;
@@ -345,6 +346,11 @@ fn result(
         let mut parts = Vec::new();
         for part in value {
             match part {
+                ToolResultContentPart::File { .. } => {
+                    return Err(ModelError::config(
+                        "Legacy Google tool results do not support tagged files.",
+                    ));
+                }
                 ToolResultContentPart::Text { text } => {
                     parts.extend(result(
                         id,
@@ -383,6 +389,9 @@ fn result(
         for part in value {
             match part {
                 ToolResultContentPart::Text { text: value } => text.push(value.clone()),
+                ToolResultContentPart::File {
+                    data, media_type, ..
+                } => files.push(file(data, media_type, vertex)?),
                 ToolResultContentPart::Media { data, media_type }
                 | ToolResultContentPart::FileData {
                     data, media_type, ..

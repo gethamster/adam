@@ -74,6 +74,7 @@ impl OpenAiResponsesModel {
         &self,
         request: &ModelRequest,
     ) -> ModelResult<(JsonObject, Vec<String>)> {
+        super::convert::reject_tagged_tool_files(&request.messages)?;
         let mut body = JsonObject::new();
         let (input, mut warnings) = super::openai_reasoning::input(&self.model_id, request)?;
         body.insert("model".into(), json!(self.model_id));

@@ -233,8 +233,8 @@ fn render_transcript_tool_result(
     }
 }
 
-/// A `content` tool output carries model-facing parts whose file payloads are base64: they
-/// render as the same stub used for message file parts; text parts stay raw.
+/// Content-output files render as attachment stubs without copying inline bytes or provider
+/// references into the compaction prompt; text parts stay raw.
 fn render_tool_result_output(output: &ToolResultOutput, limit: usize) -> String {
     match output {
         ToolResultOutput::Content { value } => {
@@ -245,7 +245,12 @@ fn render_tool_result_output(output: &ToolResultOutput, limit: usize) -> String 
                     ToolResultContentPart::Media { media_type, .. } => {
                         render_attached_file_stub(None, media_type)
                     }
-                    ToolResultContentPart::FileData {
+                    ToolResultContentPart::File {
+                        media_type,
+                        filename,
+                        ..
+                    }
+                    | ToolResultContentPart::FileData {
                         media_type,
                         filename,
                         ..
@@ -279,7 +284,12 @@ pub fn stub_content_output_file_parts(output: &ToolResultOutput) -> ToolResultOu
                     text: render_attached_file_stub(None, media_type),
                 }
             }
-            ToolResultContentPart::FileData {
+            ToolResultContentPart::File {
+                media_type,
+                filename,
+                ..
+            }
+            | ToolResultContentPart::FileData {
                 media_type,
                 filename,
                 ..
@@ -469,6 +479,36 @@ mod tests {
             "Tool render_pixel returned Rendered pixel for smoke-test: Attached file pixel.png (image/png)"
         ));
         assert!(!result.prompt.contains("iVBORw0KGgo"));
+    }
+
+    #[test]
+    fn reference_file_compaction_keeps_attachment_identity_without_provider_ids() {
+        let output = ToolResultOutput::Content {
+            value: vec![ToolResultContentPart::File {
+                data: adam_protocol::FileData::Tagged(adam_protocol::TaggedFileData::Reference {
+                    reference: json!({"anthropic":"private-file-id"}),
+                }),
+                media_type: "application/pdf".into(),
+                filename: Some("report.pdf".into()),
+            }],
+        };
+        let messages = vec![tool_result("report", output.clone())];
+        let prompt = create_compaction_prompt(&messages, None, None).prompt;
+        assert!(prompt.contains("Attached file report.pdf (application/pdf)"));
+        assert!(!prompt.contains("private-file-id"));
+        assert_eq!(
+            stub_content_output_file_parts(&output),
+            ToolResultOutput::Content {
+                value: vec![ToolResultContentPart::Text {
+                    text: "Attached file report.pdf (application/pdf)".into()
+                }]
+            }
+        );
+        assert!(
+            serde_json::to_string(&output)
+                .unwrap()
+                .contains("private-file-id")
+        );
     }
 
     #[test]

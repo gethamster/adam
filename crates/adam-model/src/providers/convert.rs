@@ -40,7 +40,8 @@ pub fn tool_result_text(output: &ToolResultOutput) -> String {
             .map(|part| match part {
                 ToolResultContentPart::Text { text } => text.clone(),
                 ToolResultContentPart::Media { media_type, .. }
-                | ToolResultContentPart::FileData { media_type, .. } => {
+                | ToolResultContentPart::FileData { media_type, .. }
+                | ToolResultContentPart::File { media_type, .. } => {
                     format!("[{media_type} attachment]")
                 }
             })
@@ -193,4 +194,27 @@ pub fn anthropic_finish_reason(value: Option<&str>) -> FinishReason {
         Some(_) => FinishReason::Other,
         None => FinishReason::Unknown,
     }
+}
+
+/// Fail closed where tagged tool-file projection has not been implemented.
+pub(super) fn reject_tagged_tool_files(
+    messages: &[adam_protocol::ModelMessage],
+) -> crate::ModelResult<()> {
+    use adam_protocol::{
+        AssistantContentPart, AssistantMessageContent, ModelMessage, ToolContentPart,
+    };
+    let has_file = |output: &ToolResultOutput| matches!(output, ToolResultOutput::Content {value} if value.iter().any(|part| matches!(part, ToolResultContentPart::File {..})));
+    for message in messages {
+        let unsupported = match message {
+            ModelMessage::Tool {content,..} => content.iter().any(|part| matches!(part, ToolContentPart::ToolResult {output,..} if has_file(output))),
+            ModelMessage::Assistant {content:AssistantMessageContent::Parts(parts),..} => parts.iter().any(|part| matches!(part, AssistantContentPart::ToolResult {output,..} if has_file(output))),
+            _ => false,
+        };
+        if unsupported {
+            return Err(crate::ModelError::config(
+                "This adapter does not support tagged tool-result files.",
+            ));
+        }
+    }
+    Ok(())
 }

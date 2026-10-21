@@ -10,7 +10,7 @@ use crate::tool_output_serialization::{
 /// Content-part file payloads above this decoded size warn.
 const CONTENT_FILE_WARN_BYTES: usize = 3 * 1024 * 1024;
 /// File-data tags the AI SDK accepts but eve does not support yet.
-const UNSUPPORTED_FILE_DATA_TAGS: [&str; 3] = ["url", "reference", "text"];
+const UNSUPPORTED_FILE_DATA_TAGS: [&str; 2] = ["url", "text"];
 
 /// Validates a tool output as JSON at a serialization boundary, normalizing `undefined` to
 /// `null`. JSON values always serialize, so only the boundary bookkeeping remains.
@@ -98,6 +98,38 @@ fn normalize_content_part(
                 .get("data")
                 .and_then(JsonValue::as_object)
                 .ok_or_else(|| "Expected file part \"data\" to be an object.".to_string())?;
+            if data.get("type").and_then(JsonValue::as_str) == Some("reference") {
+                let reference = data
+                    .get("reference")
+                    .ok_or("Expected provider reference.")?;
+                let valid = reference.as_str().is_some_and(|id| !id.is_empty())
+                    || reference.as_object().is_some_and(|map| {
+                        !map.is_empty()
+                            && map.iter().all(|(provider, id)| {
+                                !provider.is_empty() && id.as_str().is_some_and(|id| !id.is_empty())
+                            })
+                    });
+                if !valid {
+                    return Err("Expected a non-empty provider reference string or map of provider reference strings.".into());
+                }
+                let media_type = object
+                    .get("mediaType")
+                    .and_then(JsonValue::as_str)
+                    .filter(|mime| !mime.is_empty())
+                    .ok_or("Expected file part mediaType to be a non-empty string.")?;
+                return Ok(ToolResultContentPart::File {
+                    data: adam_protocol::FileData::Tagged(
+                        adam_protocol::TaggedFileData::Reference {
+                            reference: reference.clone(),
+                        },
+                    ),
+                    media_type: media_type.to_owned(),
+                    filename: object
+                        .get("filename")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_owned),
+                });
+            }
             if data.get("type").and_then(JsonValue::as_str) != Some("data") {
                 return Err("Expected file part data type \"data\".".into());
             }
@@ -193,6 +225,44 @@ mod tests {
 
     fn normalize(output: JsonValue) -> Result<ToolResultOutput, ToolOutputSerializationError> {
         normalize_tool_model_output(&output, Some("call_1"), "screenshot")
+    }
+
+    #[test]
+    fn provider_references_survive_normalization_and_durable_serialization() {
+        for reference in [
+            json!("file-123"),
+            json!({"anthropic":"file-123","google":"files/456"}),
+        ] {
+            let output = json!({"type":"content","value":[{"type":"file","data":{"type":"reference","reference":reference},"mediaType":"application/pdf","filename":"report.pdf"}]});
+            let authored = adam_definitions::tool::ToolModelOutput::content(vec![
+                adam_definitions::tool::ToolModelOutputPart::reference_file(
+                    reference,
+                    "application/pdf",
+                    Some("report.pdf".into()),
+                ),
+            ]);
+            assert_eq!(serde_json::to_value(authored).unwrap(), output);
+            let normalized = normalize(output.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&normalized).unwrap(), output);
+            assert_eq!(
+                serde_json::from_value::<ToolResultOutput>(output).unwrap(),
+                normalized
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_references_fail_without_including_the_payload() {
+        for reference in [
+            json!(""),
+            json!({}),
+            json!({"anthropic":42}),
+            json!({"anthropic":""}),
+            json!(["private-id"]),
+        ] {
+            let error = normalize(json!({"type":"content","value":[{"type":"file","data":{"type":"reference","reference":reference},"mediaType":"application/pdf"}]})).unwrap_err();
+            assert!(!error.to_string().contains("private-id"));
+        }
     }
 
     const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PQQkAAAgAsetfWiP4FgYrsKZeS0BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDgsqnc8OJg6Ln3AAAAAElFTkSuQmCC";
@@ -346,9 +416,9 @@ mod tests {
                     "\"url\" is not supported yet",
                 ),
                 (
-                    "reference file-data tag",
-                    json!({ "type": "reference", "reference": "file_abc" }),
-                    "\"reference\" is not supported yet",
+                    "malformed reference file-data tag",
+                    json!({ "type": "reference", "reference": 42 }),
+                    "Expected a non-empty provider reference",
                 ),
                 (
                     "text file-data tag",

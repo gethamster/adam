@@ -309,3 +309,39 @@ conversion, prepopulated message-start content, live server fallback, database
 recovery, and consumer qualification remain unfinished. Old histories retain
 their encoding; binaries predating the additive Custom variant cannot read
 new custom records, which constrains rollback after such records are persisted.
+
+
+## Anthropic provider-referenced tool files
+
+[AI #23335](https://github.com/vercel/ai/pull/23335), exact source
+`e254e96c12faffcaa9348e59fb5b8d208ad74960`, was reviewed in full, including
+the provider converter, document regression, and Files API beta requirement.
+Native protocol content adds `File { data: FileData, media_type, filename }`
+while retaining all existing `text`, `media`, and `file-data` encodings. The
+additive authored `ToolModelOutputPart::ReferenceFile` and `reference_file`
+builder serialize to upstream `type:file`/`data.type:reference`; existing Rust
+`File { data: Base64FileData }` fields and inline helper wire remain unchanged.
+The normalizer validates nonempty string references or nonempty provider maps
+of nonempty string IDs, preserves filename/media type, and retains its rejection
+of raw bytes and unsupported authored URL/text tags. IDs are never included in
+validation errors.
+
+Anthropic resolves its own file ID from the reference string/map, emits image
+or document according to media type, and merges `files-api-2025-04-14` whenever
+a tool-result file reference is emitted. Missing/wrong-provider IDs fail before
+HTTP. Referenced documents and images produce no unsupported-content warning.
+Modern Google projects its own provider reference; Vertex provider references
+and legacy Google tagged results fail explicitly. Chat and Responses explicitly
+reject the new tagged tool-file surface pending native support, rather than
+silently replacing it with success text. Provider-executed Anthropic tagged-file
+results likewise fail explicitly pending their separate metadata/output path.
+No local adapter fetches a reference or treats it as a credential.
+
+File compaction projects attachment identity without exposing provider IDs or
+inline payloads to the compaction prompt; the original durable result is retained.
+System's existing strict-budget content guard accepts only Text parts, so this
+new variant remains rejected there. New file records require a reader supporting
+the additive protocol variant; rollback to an older binary cannot deserialize
+them. The local model, normalizer, serde, and compaction fixtures do not qualify
+file upload/lifecycle, live Anthropic Files API, databases, or assembled consumers;
+those remain explicit whole-PR/consumer qualification work.

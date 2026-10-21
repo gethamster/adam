@@ -101,6 +101,9 @@ pub(super) fn beta_header<'a>(
     {
         betas.push(fallback_beta);
     }
+    if super::anthropic_files::needs_beta(body) && !betas.contains(&"files-api-2025-04-14") {
+        betas.push("files-api-2025-04-14");
+    }
     let mut conversation = false;
     let mut inline_system = false;
     let mut effort = false;
