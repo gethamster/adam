@@ -9,7 +9,7 @@ missing providers and APIs remain implementation work.
 ## Source review and publication are separate
 
 Full pinned-diff review, native regression evidence and independent peer review
-support source-complete reconciliation for the seventeen narrow changes below with
+support source-complete reconciliation for the twenty-one narrow changes below with
 the stated native architecture adaptations. Their existing machine receipts are updated in place;
 there are no duplicate complete receipts and every `review.release` remains null.
 This closes source review for these changes only. It does not certify a released
@@ -26,6 +26,8 @@ artifact, assembled consumer, tenant canary, or unrelated provider foundation.
 | #21979 | implemented | Unconditional observational initial-usage snapshot is integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. Future regression `885f578d3e475833565e114fa7b783be6257d78a` adds the exact present/zero/absent initial-output source matrix. |
 | #23332 | adapted | Native generation collects the SSE adapter. Future projection `441fb2e60e1179562fd7e248e3590b36ac51f4c6` plus exact source matrix `dea8e12b7577fa5777b2f8f7becceed370f28f86` require integration and merge-SHA mapping before publication. |
 | #22493, #22517, #22519 | implemented | Future source-only `7e94d17ce7539287c19af67fda2c1b93f5c2efb9` ports the shared DeepSeek reasoning predicate and affected request/history behavior, including Azure caller distinctions; source-reviewed and awaiting integration/merge-SHA mapping. |
+| #21811, #21812, #21817 | adapted | Source-only `fa8920cb73065afdee2239533b2648091d0c3a50` applies normalized counters to native typed usage across both identities/transports; security peer source-cleared, awaiting integration/merge-SHA mapping. |
+| #21815 | duplicate/superseded | Its temporary Azure activation is removed by #21817. The final shared fallback and branch-specific metadata are ported in the same cache batch. |
 | #23335 | implemented | Referenced image/document conversion, typed normalization and Files beta are integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. Upload lifecycle is outside this conversion-only diff. |
 | #22214, #23123 | adapted | Native always-inline text/client calls avoid duplicate and orphan stored IDs. Code/regressions are integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`; the stored-reference payload optimization is intentionally not introduced. |
 | #23127, #23129 | adapted | The same inline behavior is integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. Future regression commit `61a6255994bc2996dcdc14c354a32c8ca41d8809` adds the six-case branch-specific text/client-call matrix and must join the next qualified candidate. |
@@ -778,8 +780,50 @@ All three scenarios, seven DeepSeek foundation, sixteen cache-accounting, two
 terminal-usage, two opaque-signature and three Chat audio regressions plus model
 all-target Clippy pass.
 
-Peer review/integration are pending and the four machine receipts remain partial
-with `release:null`. Their source comparisons distinguish the intermediate v5
+Independent security-lane source review clears the coherent cache batch against all
+four full source diffs. Three receipts are source-complete adapted and the temporary
+#21815 activation is source-complete duplicate/superseded. All retain `release:null`;
+integration and source-to-merge SHA mapping remain pending. Their source comparisons distinguish the intermediate v5
 activation change from its later removal. Broader raw usage/error metadata and
 provider/media/options foundations remain unfinished; no database, live-model,
 assembled-consumer or immutable-publication qualification is inferred.
+
+### Reviewed DeepSeek tool-image work remains pending
+
+The entire 379-line [#21177 diff](https://github.com/vercel/ai/commit/7bed0ef10a0ec27d9be7e2ade5ca1660ef7de456)
+was reviewed, including its converter, API type, regression and changeset. Inline,
+URL and own-provider referenced images in content tool results must become ordered
+text/image_url/file_id parts. Non-image content must remain JSON text. The source
+shares user-image MIME/URL validation and preserves per-file imageDetail.
+
+This behavior is unimplemented. Tagged files are still rejected by the generic
+Chat guard, and legacy tool media still becomes string output. File parts lack a
+per-part provider-options slot needed by the exact source regression. The
+integration owner deferred shared protocol expansion from this frozen batch.
+The new pending receipt records these concrete dependencies; no provider absence
+is treated as an exclusion, and no image regression or canary is claimed.
+
+### Frozen next integration handoff
+
+Production is frozen through `5dce9b87af4d456a2f95a979d55292180418423f`. The
+next-candidate integration owner starts from first-publication merge
+`4744cae8e1a94b7d096ab18d97a45d84fe68db6b` and applies the 27 linear model-lane
+commits after `c7e0f5f2ebfa3fc85a9622503477b678fef76786`, beginning with
+`5c0fa4e31e18e9f13b90226b4791f88a0151caec`. Earlier model commits are already
+in the first candidate and must not be reapplied as a whole branch diff. This
+documentation-only final reconciliation follows separately.
+
+Runtime peer source review covers Chat tracker/JSON audio, hosted search/JSON
+Responses and terminal/cancellation corrections, and automatic source includes.
+MCP peer source review covers Anthropic JSON/forced-choice and initial-usage
+snapshots; MCP and security peers independently clear DeepSeek reasoning
+foundation, and security peer clears cache normalization. Peer reviewers performed
+read-only source review; all reported test runs belong to this model worktree.
+The two Moonshot follow-ons (`9a46b59e66acae4420a4e544ca0f8602eeca848a` and
+`c248900730504050198dc877b44ea1df5c2989cd`) still await independent exact source
+clearance at freeze. Their receipts remain partial.
+
+This source handoff is not next-candidate CI, publication or consumer qualification.
+All release receipts stay null until the integration owner qualifies the assembled
+head and records its immutable artifact identity. No further production mutations
+are made in this lane while the integration owner assembles the candidate.
