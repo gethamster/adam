@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
+mod discovery;
 
 pub(crate) type TwitchUserTokenProvider =
     Arc<dyn Fn() -> futures::future::BoxFuture<'static, Result<String, TwitchError>> + Send + Sync>;
@@ -154,8 +155,15 @@ impl TwitchAdapter {
         }
     }
     pub fn new(config: TwitchAdapterConfig) -> Result<Self, TwitchError> {
-        if !identifier(&config.bot_user_id)
-            || config.user_name.is_empty()
+        Self::new_with_identity_validation(config, true)
+    }
+
+    fn new_with_identity_validation(
+        config: TwitchAdapterConfig,
+        complete: bool,
+    ) -> Result<Self, TwitchError> {
+        if complete && (!identifier(&config.bot_user_id) || config.user_name.is_empty())
+            || !config.bot_user_id.is_empty() && !identifier(&config.bot_user_id)
             || !(10..=100).contains(&config.webhook_secret.len())
             || !config.webhook_secret.is_ascii()
             || [&config.client_id, &config.client_secret]
