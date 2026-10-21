@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 use crate::{GitLabSubject, GitLabThreadId, GitLabWebhookVerification};
 mod operations;
+mod reactions;
 pub use operations::{GitLabFile, GitLabThreadPage};
 
 #[derive(Debug, thiserror::Error)]
@@ -285,6 +286,10 @@ impl ChatAdapter for GitLabAdapter {
         let Ok(payload) = request.json::<Value>() else {
             return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST));
         };
+        if request.header("x-gitlab-event") == Some("Emoji Hook") {
+            self.handle_emoji(&payload, &options).await?;
+            return Ok(ChannelResponse::new(StatusCode::OK));
+        }
         let attributes = &payload["object_attributes"];
         if request.header("x-gitlab-event") != Some("Note Hook")
             || payload["object_kind"] != "note"

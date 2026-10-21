@@ -323,3 +323,117 @@ async fn mentions_in_code_and_quotes_do_not_invoke_the_bot() {
         assert_eq!(message.is_mention, Some(false), "{body}");
     }
 }
+
+#[tokio::test]
+async fn signed_note_awards_deliver_reactions_but_confidential_or_self_events_do_not() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/42/issues/3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"confidential":false})))
+        .mount(&server)
+        .await;
+    let adapter = Arc::new(adapter(&server));
+    let chat = Chat::new(ChatConfig {
+        user_name: "helper".into(),
+        adapters: [("gitlab".into(), adapter.clone() as Arc<dyn ChatAdapter>)].into(),
+        state: Arc::new(MemoryState::new()),
+        concurrency: Concurrency::Sequential,
+    });
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let captured = seen.clone();
+    chat.on_reaction(move |event| {
+        captured.lock().push(event);
+        async { Ok(()) }
+    });
+    chat.on_any_new_message(|_, _| async { panic!("emoji hook became a message") });
+    adapter.initialize(chat).await.unwrap();
+    let payload = json!({"object_kind":"emoji","event_type":"award","project_id":42,"project":{"id":42},"object_attributes":{"awardable_type":"Note","name":"thumbsup"},"note":{"id":9,"noteable_type":"Issue","discussion_id":"abc123","internal":false},"issue":{"iid":3,"confidential":false},"user":{"id":11,"username":"alice","name":"Alice"}});
+    for case in [
+        payload.clone(),
+        {
+            let mut p = payload.clone();
+            p["event_type"] = json!("revoke");
+            p
+        },
+        {
+            let mut p = payload.clone();
+            p["note"]["internal"] = json!(true);
+            p
+        },
+        {
+            let mut p = payload.clone();
+            p["issue"]["confidential"] = json!(true);
+            p
+        },
+        {
+            let mut p = payload.clone();
+            p["user"]["id"] = json!(7);
+            p
+        },
+    ] {
+        assert_eq!(
+            adapter
+                .handle_webhook(
+                    ChannelRequest::new(
+                        Method::POST,
+                        url::Url::parse("http://localhost/gitlab").unwrap()
+                    )
+                    .with_header("x-gitlab-event", "Emoji Hook")
+                    .with_header("x-gitlab-token", "test-webhook-secret")
+                    .with_json_body(&case),
+                    Default::default()
+                )
+                .await
+                .unwrap()
+                .status,
+            StatusCode::OK
+        );
+    }
+    let seen = seen.lock();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].added);
+    assert!(!seen[1].added);
+    assert_eq!(seen[0].emoji, "thumbs_up");
+    assert_eq!(seen[0].raw_emoji, "thumbsup");
+    assert_eq!(seen[0].thread_id, "gitlab:42:issue:3:abc123");
+    assert_eq!(seen[0].message_id, "9");
+    assert_eq!(seen[0].user.user_id, "11");
+}
+
+#[tokio::test]
+async fn a_parent_made_confidential_after_the_emoji_webhook_is_not_dispatched() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/42/issues/3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"confidential":true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = Arc::new(adapter(&server));
+    let chat = Chat::new(ChatConfig {
+        user_name: "helper".into(),
+        adapters: [("gitlab".into(), adapter.clone() as Arc<dyn ChatAdapter>)].into(),
+        state: Arc::new(MemoryState::new()),
+        concurrency: Concurrency::Sequential,
+    });
+    chat.on_reaction(|_| async { panic!("private target reached a reaction handler") });
+    adapter.initialize(chat).await.unwrap();
+    let payload = json!({"object_kind":"emoji","event_type":"award","project_id":42,"object_attributes":{"awardable_type":"Note","name":"heart"},"note":{"id":9,"noteable_type":"Issue","internal":false},"issue":{"iid":3,"confidential":false},"user":{"id":11,"username":"alice"}});
+    assert_eq!(
+        adapter
+            .handle_webhook(
+                ChannelRequest::new(
+                    Method::POST,
+                    url::Url::parse("http://localhost/gitlab").unwrap()
+                )
+                .with_header("x-gitlab-event", "Emoji Hook")
+                .with_header("x-gitlab-token", "test-webhook-secret")
+                .with_json_body(&payload),
+                Default::default()
+            )
+            .await
+            .unwrap()
+            .status,
+        StatusCode::OK
+    );
+}

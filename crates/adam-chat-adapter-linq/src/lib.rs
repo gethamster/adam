@@ -6,6 +6,7 @@ pub mod adapter;
 pub mod client;
 mod format;
 mod provider;
+mod reactions;
 pub mod verify;
 
 pub use adapter::*;
@@ -15,5 +16,7 @@ pub use verify::*;
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[cfg(test)]
 mod client_tests;
+#[cfg(test)]
+mod reaction_tests;
 #[cfg(test)]
 mod wire_tests;

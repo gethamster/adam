@@ -19,8 +19,10 @@ use adam_channel::http::{ChannelRequest, ChannelResponse};
 use crate::BoxError;
 use crate::adapter::{ActionEvent, ChatAdapter, ChatResult, WebhookOptions};
 use crate::message::Message;
+use crate::reaction::ReactionEvent;
 use crate::state::StateAdapter;
 use crate::thread::Thread;
+mod reactions;
 
 /// Whether inbound webhook handlers (and therefore dispatched message handlers) may overlap.
 /// `chat`'s `ChatConfig.concurrency`.
@@ -44,6 +46,9 @@ type MessageHandler =
 type ActionHandler =
     Arc<dyn Fn(ActionEvent) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
 
+type ReactionHandler =
+    Arc<dyn Fn(ReactionEvent) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
+
 #[derive(Default)]
 struct ChatHandlers {
     on_new_mention: Vec<MessageHandler>,
@@ -51,6 +56,7 @@ struct ChatHandlers {
     on_direct_message: Vec<MessageHandler>,
     on_new_message: Vec<(Option<Regex>, MessageHandler)>,
     on_action: Vec<ActionHandler>,
+    on_reaction: Vec<(Option<Vec<String>>, ReactionHandler)>,
 }
 
 struct ChatInner {

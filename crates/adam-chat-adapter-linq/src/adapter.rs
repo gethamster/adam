@@ -257,6 +257,24 @@ impl ChatAdapter for LinqAdapter {
         let body: JsonValue = request
             .json()
             .map_err(|error| ChatAdapterError::Other(Box::new(error)))?;
+        if matches!(
+            body["event_type"].as_str(),
+            Some("reaction.added" | "reaction.removed")
+        ) {
+            let reaction = match crate::reactions::parse(&body) {
+                Ok(value) => value,
+                Err(_) => return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST)),
+            };
+            if let Some(reaction) = reaction {
+                let chat = self.chat.lock().clone().ok_or_else(|| {
+                    ChatAdapterError::Other("Linq adapter used before initialize().".into())
+                })?;
+                chat.process_reaction(reaction, &options)
+                    .await
+                    .map_err(ChatAdapterError::Other)?;
+            }
+            return Ok(ChannelResponse::new(StatusCode::OK));
+        }
         let provider = body.get("event_type").is_some();
         if provider
             && (body["event_type"] != "message.received" || body["data"]["direction"] == "outbound")
