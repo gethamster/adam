@@ -647,18 +647,14 @@ fn remove_consumed_responses(
     consumed: &HashSet<String>,
 ) -> Option<StepInput> {
     let input = step_input?;
-    let attributed: Vec<InputResponse> = input
-        .attributed_input_responses
-        .as_ref()
-        .map(|entries| {
-            entries
-                .iter()
-                .filter(|entry| !consumed.contains(&entry.response.request_id))
-                .map(|entry| entry.response.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut plain: Vec<InputResponse> = input
+    let attributed = input.attributed_input_responses.as_ref().map(|entries| {
+        entries
+            .iter()
+            .filter(|entry| !consumed.contains(&entry.response.request_id))
+            .cloned()
+            .collect()
+    });
+    let plain = input
         .input_responses
         .as_ref()
         .map(|responses| {
@@ -669,9 +665,8 @@ fn remove_consumed_responses(
                 .collect()
         })
         .unwrap_or_default();
-    plain.extend(attributed);
     let mut result = input.clone();
-    result.attributed_input_responses = None;
+    result.attributed_input_responses = attributed;
     result.input_responses = Some(plain);
     Some(result)
 }
