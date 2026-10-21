@@ -221,6 +221,23 @@
         "adam_commit": "21fd7d8b604482feb9ad1e90143ee5bbcc186a61",
         "release": null
       }
+    },
+    {
+      "id": "vercel/ai#21727",
+      "source_merge_commit": "9384b9251333d7365c0d7a14be48317a0755dd62",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Native startup already rejects a pre-endpoint EOF through the closed oneshot with typed SseTransportError::Protocol. The source-derived actual socket regression proves that existing behavior. Native adaptation additionally owns the SSE reader across pending startup and connected transport lifetime so intentional cancellation/drop cannot detach it; both regressions observed failures before the abort-on-drop fix, including deterministic post-spawn cancellation. The TypeScript onerror callback maps to the Rust Result error contract, and npm changeset publication maps to native documentation and release qualification. No reconnect or graceful-drain capability is claimed.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-connections/src/mcp_sse_lifecycle_tests.rs::eof_before_endpoint_rejects_startup_without_waiting_for_a_timeout",
+          "crates/adam-connections/src/mcp_sse_lifecycle_tests.rs::cancelled_startup_closes_the_reader_before_an_endpoint_arrives",
+          "crates/adam-connections/src/mcp_sse_lifecycle_tests.rs::dropping_a_connected_transport_closes_its_reader"
+        ],
+        "adam_commit": "ee6f34c3d7c304892739e48fbf32509dc5abbddb",
+        "release": null
+      }
     }
   ]
 }
