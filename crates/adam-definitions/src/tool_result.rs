@@ -3,7 +3,7 @@
 //! (`public/tools/result.ts`).
 //!
 //! Every tool and connection factory stamps a fallback [`DefinitionKey`] (`tool:<description>`,
-//! `connection:<url>`). Runtime resolution registers both a source-derived key
+//! `connection:<serialized [url, description]>`). Runtime resolution registers both a source-derived key
 //! (`tool-source:<sourceId>`, `connection-source:<sourceId>`) and the fallback key against the
 //! definition's resolved name, so authored code can narrow a [`RuntimeActionResult`] to a
 //! definition it holds without object identity. Two definitions that register different names
