@@ -26,6 +26,7 @@ mod reactions;
 
 /// Whether inbound webhook handlers (and therefore dispatched message handlers) may overlap.
 /// `chat`'s `ChatConfig.concurrency`.
+/// Pattern/catch-all callbacks for one message always await in registration order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Concurrency {
     #[default]
@@ -43,6 +44,11 @@ pub struct ChatConfig {
 
 type MessageHandler =
     Arc<dyn Fn(Thread, Message) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
+
+enum MessageDispatch {
+    Configured(Vec<BoxFuture<'static, Result<(), BoxError>>>),
+    OrderedPatterns(Vec<MessageHandler>),
+}
 type ActionHandler =
     Arc<dyn Fn(ActionEvent) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
 
@@ -223,7 +229,7 @@ impl Chat {
     /// 3. `on_new_mention`, if the message is a mention (adapter-reported, force-marked DM
     ///    fallback, or text-heuristic `detect_mention`).
     /// 4. `on_new_message` pattern handlers — every matching pattern fires (not exclusive within
-    ///    this tier), unlike tiers 1-3 which are each exclusive.
+    ///    this tier), awaiting in registration order, unlike tiers 1-3 which are each exclusive.
     pub async fn process_message(
         &self,
         adapter: Arc<dyn ChatAdapter>,
@@ -236,55 +242,66 @@ impl Chat {
         let is_dm = adapter.is_dm(Some(thread_id));
         let thread = self.build_thread(&adapter, thread_id, &message);
 
-        // The `MutexGuard` below is `!Send`; confine it to this synchronous block (no `.await`
-        // inside) so it is guaranteed dropped, by ordinary scope exit, before `run_tasks(...)`
-        // is awaited. Structuring this as one early-returning `if`/`else` chain that all shares
-        // the guard's scope (rather than each tier `drop`-ping it just before its own early
-        // `return ...await`) sidesteps a rustc async-lowering limitation where a conditionally
-        // dropped `!Send` guard can still poison the whole generator's `Send`-ness.
-        let tasks: Vec<BoxFuture<'static, Result<(), BoxError>>> = {
+        // Snapshot registrations under the synchronous lock; invoke ordered pattern callbacks
+        // only after the previous callback completes, without holding a guard across awaits.
+        let dispatch = {
             let handlers = self.inner.handlers.lock();
-
             if is_dm && !handlers.on_direct_message.is_empty() {
-                handlers
-                    .on_direct_message
-                    .iter()
-                    .map(|handler| handler(thread.clone(), message.clone()))
-                    .collect()
+                MessageDispatch::Configured(
+                    handlers
+                        .on_direct_message
+                        .iter()
+                        .map(|handler| handler(thread.clone(), message.clone()))
+                        .collect(),
+                )
             } else {
-                // Backward-compat: a DM with no direct-message handlers is always addressed to
-                // the bot, whatever the adapter reported for `is_mention`.
+                // DMs without direct-message handlers retain their legacy mention fallback.
                 if is_dm {
                     message.is_mention = Some(true);
                 }
-
                 if is_subscribed {
-                    handlers
-                        .on_subscribed_message
-                        .iter()
-                        .map(|handler| handler(thread.clone(), message.clone()))
-                        .collect()
+                    MessageDispatch::Configured(
+                        handlers
+                            .on_subscribed_message
+                            .iter()
+                            .map(|handler| handler(thread.clone(), message.clone()))
+                            .collect(),
+                    )
                 } else if message.is_mention == Some(true)
                     || (has_mention && !handlers.on_new_mention.is_empty())
                 {
-                    handlers
-                        .on_new_mention
-                        .iter()
-                        .map(|handler| handler(thread.clone(), message.clone()))
-                        .collect()
+                    MessageDispatch::Configured(
+                        handlers
+                            .on_new_mention
+                            .iter()
+                            .map(|handler| handler(thread.clone(), message.clone()))
+                            .collect(),
+                    )
                 } else {
-                    handlers
-                        .on_new_message
-                        .iter()
-                        .filter(|(pattern, _)| {
-                            pattern.as_ref().is_none_or(|p| p.is_match(&message.text))
-                        })
-                        .map(|(_, handler)| handler(thread.clone(), message.clone()))
-                        .collect()
+                    MessageDispatch::OrderedPatterns(
+                        handlers
+                            .on_new_message
+                            .iter()
+                            .filter(|(pattern, _)| {
+                                pattern.as_ref().is_none_or(|p| p.is_match(&message.text))
+                            })
+                            .map(|(_, handler)| handler.clone())
+                            .collect(),
+                    )
                 }
             }
         };
-        run_tasks(self.inner.config.concurrency, tasks).await
+        match dispatch {
+            MessageDispatch::Configured(tasks) => {
+                run_tasks(self.inner.config.concurrency, tasks).await
+            }
+            MessageDispatch::OrderedPatterns(handlers) => {
+                for handler in handlers {
+                    handler(thread.clone(), message.clone()).await?;
+                }
+                Ok(())
+            }
+        }
     }
 
     /// `setMentionFlags`: resolves `message.is_mention`, applying the text heuristic only when
