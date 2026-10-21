@@ -104,7 +104,13 @@ async fn complete_signed_blocks_survive_generation_and_beta_headers_are_merged()
         json!({"type":"compaction","inputTokens":120,"outputTokens":30})
     );
     assert_eq!(
-        serde_json::to_value(&response.content).unwrap()[0]["provider_metadata"],
+        serde_json::to_value(&response.content)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["type"] == "text")
+            .unwrap()["provider_metadata"],
         json!({"anthropic":{"type":"compaction","signature":"opaque-signature"}})
     );
 }

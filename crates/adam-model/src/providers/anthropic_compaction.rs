@@ -85,6 +85,22 @@ pub(super) fn beta_header<'a>(
     if (requested || signed_replay) && !betas.contains(&BETA) {
         betas.push(BETA);
     }
+    let replayed_fallback = body
+        .get("messages")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .any(|message| {
+            message["content"]
+                .as_array()
+                .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "fallback"))
+        });
+    let fallback_beta = super::anthropic_custom::FALLBACK_BETA;
+    if (replayed_fallback || body.get("fallbacks").is_some_and(|v| !v.is_null()))
+        && !betas.contains(&fallback_beta)
+    {
+        betas.push(fallback_beta);
+    }
     let mut conversation = false;
     let mut inline_system = false;
     let mut effort = false;

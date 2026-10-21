@@ -2,6 +2,7 @@
 
 pub mod anthropic;
 mod anthropic_compaction;
+mod anthropic_custom;
 mod anthropic_history;
 mod anthropic_reasoning;
 mod anthropic_safeguards;

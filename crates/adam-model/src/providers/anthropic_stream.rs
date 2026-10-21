@@ -164,11 +164,29 @@ fn handle_event(
                 model_id: message["model"].as_str().map(str::to_string),
                 timestamp: None,
             }));
+            parts.push(ModelStreamPart::Custom {
+                kind: "anthropic.message_start".into(),
+                provider_metadata: json!({"anthropic": {
+                    "id": message["id"].as_str(),
+                    "model": message["model"].as_str(),
+                    "usage": usage.clone()
+                }})
+                .as_object()
+                .cloned(),
+            });
         }
         "content_block_start" => {
             let index = data["index"].as_u64().unwrap_or(0);
             let block = &data["content_block"];
             match block["type"].as_str().unwrap_or("") {
+                "fallback" => {
+                    let boundary = super::anthropic_custom::fallback(block)
+                        .map_err(|_| parse_error("Invalid Anthropic fallback boundary."))?;
+                    parts.push(ModelStreamPart::Custom {
+                        kind: "anthropic.fallback".into(),
+                        provider_metadata: json!({"anthropic": boundary}).as_object().cloned(),
+                    });
+                }
                 "text" => {
                     let id = format!("text_{index}");
                     state.blocks.insert(index, Block::Text { id: id.clone() });

@@ -1,4 +1,5 @@
 //! Durable ordered custom content required by Anthropic #21736/#21979.
+#![allow(clippy::result_large_err)]
 use adam_model::{GeneratedPart, ModelStreamPart};
 use adam_protocol::ModelMessage;
 use serde_json::json;

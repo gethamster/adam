@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use adam_definitions::BoxFuture;
 use adam_protocol::{
-    AssistantMessageContent, JsonObject, JsonValue, ModelMessage, ToolContentPart,
-    ToolResultContentPart, ToolResultOutput, UserContentPart, UserMessageContent,
+    AssistantContentPart, AssistantMessageContent, JsonObject, JsonValue, ModelMessage,
+    ToolContentPart, ToolResultContentPart, ToolResultOutput, UserContentPart, UserMessageContent,
 };
 use serde_json::json;
 
@@ -238,6 +238,9 @@ fn convert_request_metadata(value: &JsonValue) -> ModelResult<JsonValue> {
 }
 
 pub(super) fn attach_cache_control(block: &mut JsonValue, options: Option<&JsonObject>) {
+    if block["type"] == "fallback" {
+        return;
+    }
     if let Some(cache_control) = provider_option(options, "anthropic", "cacheControl")
         && let Some(object) = block.as_object_mut()
     {
@@ -338,12 +341,22 @@ fn convert_messages(
                     AssistantMessageContent::Text(text) => {
                         vec![json!({ "type": "text", "text": text })]
                     }
-                    AssistantMessageContent::Parts(parts) => parts
-                        .iter()
-                        .filter_map(|part| {
-                            super::anthropic_history::assistant(part, tools, &mut system.warnings)
-                        })
-                        .collect(),
+                    AssistantMessageContent::Parts(parts) => {
+                        let mut blocks = Vec::new();
+                        for part in parts {
+                            let block = if matches!(part, AssistantContentPart::Custom { .. }) {
+                                super::anthropic_custom::project(part)?
+                            } else {
+                                super::anthropic_history::assistant(
+                                    part,
+                                    tools,
+                                    &mut system.warnings,
+                                )
+                            };
+                            blocks.extend(block);
+                        }
+                        blocks
+                    }
                 };
                 if let Some(last) = blocks.last_mut() {
                     attach_cache_control(last, provider_options.as_ref());

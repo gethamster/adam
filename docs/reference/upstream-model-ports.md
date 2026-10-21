@@ -267,3 +267,45 @@ provider tools, fallback custom boundaries, initial-usage observation, and
 referenced file results remain separate unfinished work. The full-PR ledger
 must retain any such unmet source paths rather than infer parity from these
 test names.
+
+
+## Anthropic custom fallback and initial-usage observations
+
+The complete pinned source diffs for #21736
+(`a587f554f79c46f45e405b9d62ded0a18413b0f5`), #22007
+(`686cca923dcb037eb2d7ef6a6ba03e3172bdd3d0`), and #21979
+(`b5dfea15a5f63079ed86f05591fd9be6e6f30004`) establish distinct custom kinds:
+`anthropic.fallback` is an ordered signed-history boundary;
+`anthropic.message_start` is an observational raw initial-usage snapshot.
+The #21979 PR description suggested an opt-in, but its actual merged source,
+tests, and frozen implementation emit the observation unconditionally. Adam
+follows that actual behavior; there is no invented opt-in flag.
+
+The additive stream/generated/protocol Custom variants preserve unknown kinds
+and metadata in serialized history. Anthropic emits only recognized, validated
+fallback fields; unknown kinds and initial-usage observations are omitted from
+provider replay. Malformed recognized fallback history returns Config rather
+than silently corrupting signed reasoning, an explicit native adaptation of
+upstream's warning/omission behavior. No custom metadata can inject tool or
+authorization fields. Other model adapters omit custom kinds explicitly or
+through their existing unsupported-content projection.
+
+A two-POST synthetic journey collects signed primary reasoning, a fallback,
+and signed rescue reasoning, serializes and reloads the history, and compares
+the exact second request ordering. Replay selects
+`server-side-fallback-2026-06-01` without requiring a new fallback chain and
+never attaches cache control to a boundary, including a trailing message-level
+cache marker. Initial usage retains raw unknown/nested fields without becoming
+a terminal receipt, altering final accounting, or being resent to Anthropic.
+The custom regression tests first failed on dropped boundary/initial usage;
+they now pass. Existing tests select their intended text/tool parts around the
+new unconditional observation, while preserving their original assertions.
+
+This model-side batch passes the 39 focused Anthropic/custom cases, all 220
+model library tests, and model all-target clippy. Harness projection and its
+durable encounter-order regression are owned by the runtime lane and must land
+with these enums before integration. Dedicated nonstream and batch response
+conversion, prepopulated message-start content, live server fallback, database
+recovery, and consumer qualification remain unfinished. Old histories retain
+their encoding; binaries predating the additive Custom variant cannot read
+new custom records, which constrains rollback after such records are persisted.

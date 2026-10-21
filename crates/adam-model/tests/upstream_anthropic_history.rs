@@ -214,7 +214,14 @@ async fn streamed_prepopulated_tool_calls_keep_custom_names_and_caller_metadata(
         .generate(req)
         .await
         .unwrap();
-    let json = serde_json::to_value(result.content).unwrap();
+    let json = serde_json::to_value(
+        result
+            .content
+            .into_iter()
+            .filter(|part| !matches!(part, adam_model::GeneratedPart::Custom { .. }))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
     assert_eq!(json[0]["tool_name"], "run_code");
     assert_eq!(json[0]["input"], json!({"code":"lookup()"}));
     assert_eq!(
@@ -253,7 +260,14 @@ async fn streamed_computer_members_map_to_one_custom_tool_with_action() {
         .generate(req)
         .await
         .unwrap();
-    let json = serde_json::to_value(result.content).unwrap();
+    let json = serde_json::to_value(
+        result
+            .content
+            .into_iter()
+            .filter(|part| !matches!(part, adam_model::GeneratedPart::Custom { .. }))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
     assert_eq!(json[0]["tool_name"], "desktop");
     assert_eq!(
         json[0]["input"],
@@ -313,7 +327,14 @@ async fn streamed_search_errors_preserve_the_original_code_on_next_step_replay()
         .generate(ModelRequest::new(vec![ModelMessage::user_text("search")]))
         .await
         .unwrap();
-    let json = serde_json::to_value(result.content).unwrap();
+    let json = serde_json::to_value(
+        result
+            .content
+            .into_iter()
+            .filter(|part| !matches!(part, adam_model::GeneratedPart::Custom { .. }))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
     assert_eq!(json[1]["tool_name"], "tool_search_tool_regex");
     let next = request(
         json!([{"role":"assistant","content":[{"type":"tool-call","toolCallId":"search","toolName":"tool_search_tool_regex","input":{"pattern":"["},"providerExecuted":true},{"type":"tool-result","toolCallId":"search","toolName":json[1]["tool_name"],"output":{"type":"error-json","value":json[1]["result"]}}]}]),

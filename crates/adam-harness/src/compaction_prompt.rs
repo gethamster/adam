@@ -169,7 +169,8 @@ fn render_compaction_message_content(
                     AssistantContentPart::ToolResult {
                         tool_name, output, ..
                     } => render_transcript_tool_result(tool_name, output, conversation_text_limit),
-                    AssistantContentPart::ToolApprovalRequest { .. } => String::new(),
+                    AssistantContentPart::Custom { .. }
+                    | AssistantContentPart::ToolApprovalRequest { .. } => String::new(),
                 }))
             }
         },
