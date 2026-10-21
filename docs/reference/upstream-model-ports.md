@@ -745,3 +745,41 @@ are unimplemented; its constructor requires an explicit Chat API root before
 (#21811/#21812/#21815/#21817), and other ledger entries retain their own review/port
 work. No live hypothetical-model, database, assembled-consumer or immutable-release
 qualification follows from the local fixtures.
+
+### Shared DeepSeek and Azure cache counters
+
+The full diffs for [#21811](https://github.com/vercel/ai/commit/ea54a1078605ca3fb180e670dc8b97726d08d407),
+[#21812](https://github.com/vercel/ai/commit/f6a20b42b71f721c3337cb03cb67fef75b7eb054),
+[#21815](https://github.com/vercel/ai/commit/e2831de4afdb0faafa06625b4469f007abf3cadb)
+and [#21817](https://github.com/vercel/ai/commit/8bcc957e63c94c68812f3c0830786c826f2786f9)
+were reviewed, including code, schemas, tests and changesets (711 diff lines). The
+main/v6 helper prefers native `prompt_cache_hit_tokens` and falls back to OpenAI's
+`prompt_tokens_details.cached_tokens`. The first v5 backport temporarily activates
+that fallback only through an Azure config flag; #21817 removes the flag and
+restores shared direct/Azure behavior. Final native behavior follows that unified
+policy rather than reintroducing the superseded activation switch.
+
+Future source-only commit `fa8920cb73065afdee2239533b2648091d0c3a50`, depending
+on `7e94d17ce7539287c19af67fda2c1b93f5c2efb9`, normalizes the chosen cache counter
+for both identities and both native transports. Explicit zero wins; native
+null/absence falls through. The v5 normalized cache observation is retained under
+`deepseek` or `azure` metadata with no new protocol variants. ModelUsage preserves
+its established output total, which includes the separately reported reasoning
+subset. Generic Chat counter interpretation is unchanged.
+
+Three new scenario functions cover 20 actual HTTP identity/transport/counter
+combinations, a generic negative control, malformed/inconsistent cache counters,
+and sticky invalidity across usage frames. Native60 previously lost to compatible80;
+malformed native101 previously received the verified-usage marker. Both semantic
+REDs are now GREEN. Invalid counters remain observable but never certify terminal
+usage, consistent with native accounting and admission boundaries. The complete
+HTTP JSON response and SSE terminal controls retain their existing receipt gates.
+All three scenarios, seven DeepSeek foundation, sixteen cache-accounting, two
+terminal-usage, two opaque-signature and three Chat audio regressions plus model
+all-target Clippy pass.
+
+Peer review/integration are pending and the four machine receipts remain partial
+with `release:null`. Their source comparisons distinguish the intermediate v5
+activation change from its later removal. Broader raw usage/error metadata and
+provider/media/options foundations remain unfinished; no database, live-model,
+assembled-consumer or immutable-publication qualification is inferred.

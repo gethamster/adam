@@ -420,6 +420,74 @@
       }
     },
     {
+      "id": "vercel/ai#21811",
+      "source_merge_commit": "ea54a1078605ca3fb180e670dc8b97726d08d407",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable main/v6/v5 code/test/schema/changeset diffs read (711 lines). Native shared DeepSeek/Azure usage chooses prompt_cache_hit_tokens, including zero, then OpenAI cached_tokens only when native is absent/null; input is prompt minus selected cache, with native output total retaining its reasoning subset. The v5 normalized promptCacheHitTokens observation is retained in deepseek/azure metadata. Interim21815 Azure-only activation flag is deliberately absent because21817 removes it and restores shared direct/Azure behavior; exact source comparison will support its superseded disposition after peer review. Twenty actual HTTP identity/transport/counter combinations cover both SSE generation and dedicated JSON; malformed/inconsistent native counters cannot certify usage, and invalidity remains sticky across subsequent valid frames. Generic Chat ignores native DeepSeek counters. Semantic REDs observed native60 losing to compatible80 and malformed101 minting a verified marker; all3 new scenarios are GREEN, with7 foundation,16 cache-accounting,2 terminal-usage,2 opaque-signature and3 Chat audio regressions plus model all-target Clippy. Rust adaptation preserves native ModelUsage totals and retains invalid observations without a verified usage receipt, rather than changing durable accounting or strict-budget capability. FUTURE INTEGRATION PREREQUISITES: foundation7e94d17ce7539287c19af67fda2c1b93f5c2efb9 then cachefa8920cb73065afdee2239533b2648091d0c3a50; peer review and merge-SHA mapping pending, release:null. Full provider raw usage/errors, richer metadata/options/media, database/live/assembled consumer and immutable release qualification remain separately unfinished.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/deepseek_usage.rs",
+          "crates/adam-model/tests/upstream_deepseek_usage.rs",
+          "https://github.com/vercel/ai/commit/ea54a1078605ca3fb180e670dc8b97726d08d407"
+        ],
+        "adam_commit": "fa8920cb73065afdee2239533b2648091d0c3a50",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21812",
+      "source_merge_commit": "f6a20b42b71f721c3337cb03cb67fef75b7eb054",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable main/v6/v5 code/test/schema/changeset diffs read (711 lines). Native shared DeepSeek/Azure usage chooses prompt_cache_hit_tokens, including zero, then OpenAI cached_tokens only when native is absent/null; input is prompt minus selected cache, with native output total retaining its reasoning subset. The v5 normalized promptCacheHitTokens observation is retained in deepseek/azure metadata. Interim21815 Azure-only activation flag is deliberately absent because21817 removes it and restores shared direct/Azure behavior; exact source comparison will support its superseded disposition after peer review. Twenty actual HTTP identity/transport/counter combinations cover both SSE generation and dedicated JSON; malformed/inconsistent native counters cannot certify usage, and invalidity remains sticky across subsequent valid frames. Generic Chat ignores native DeepSeek counters. Semantic REDs observed native60 losing to compatible80 and malformed101 minting a verified marker; all3 new scenarios are GREEN, with7 foundation,16 cache-accounting,2 terminal-usage,2 opaque-signature and3 Chat audio regressions plus model all-target Clippy. Rust adaptation preserves native ModelUsage totals and retains invalid observations without a verified usage receipt, rather than changing durable accounting or strict-budget capability. FUTURE INTEGRATION PREREQUISITES: foundation7e94d17ce7539287c19af67fda2c1b93f5c2efb9 then cachefa8920cb73065afdee2239533b2648091d0c3a50; peer review and merge-SHA mapping pending, release:null. Full provider raw usage/errors, richer metadata/options/media, database/live/assembled consumer and immutable release qualification remain separately unfinished.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/deepseek_usage.rs",
+          "crates/adam-model/tests/upstream_deepseek_usage.rs",
+          "https://github.com/vercel/ai/commit/f6a20b42b71f721c3337cb03cb67fef75b7eb054"
+        ],
+        "adam_commit": "fa8920cb73065afdee2239533b2648091d0c3a50",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21815",
+      "source_merge_commit": "e2831de4afdb0faafa06625b4469f007abf3cadb",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable main/v6/v5 code/test/schema/changeset diffs read (711 lines). Native shared DeepSeek/Azure usage chooses prompt_cache_hit_tokens, including zero, then OpenAI cached_tokens only when native is absent/null; input is prompt minus selected cache, with native output total retaining its reasoning subset. The v5 normalized promptCacheHitTokens observation is retained in deepseek/azure metadata. Interim21815 Azure-only activation flag is deliberately absent because21817 removes it and restores shared direct/Azure behavior; exact source comparison will support its superseded disposition after peer review. Twenty actual HTTP identity/transport/counter combinations cover both SSE generation and dedicated JSON; malformed/inconsistent native counters cannot certify usage, and invalidity remains sticky across subsequent valid frames. Generic Chat ignores native DeepSeek counters. Semantic REDs observed native60 losing to compatible80 and malformed101 minting a verified marker; all3 new scenarios are GREEN, with7 foundation,16 cache-accounting,2 terminal-usage,2 opaque-signature and3 Chat audio regressions plus model all-target Clippy. Rust adaptation preserves native ModelUsage totals and retains invalid observations without a verified usage receipt, rather than changing durable accounting or strict-budget capability. FUTURE INTEGRATION PREREQUISITES: foundation7e94d17ce7539287c19af67fda2c1b93f5c2efb9 then cachefa8920cb73065afdee2239533b2648091d0c3a50; peer review and merge-SHA mapping pending, release:null. Full provider raw usage/errors, richer metadata/options/media, database/live/assembled consumer and immutable release qualification remain separately unfinished.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/deepseek_usage.rs",
+          "crates/adam-model/tests/upstream_deepseek_usage.rs",
+          "https://github.com/vercel/ai/commit/e2831de4afdb0faafa06625b4469f007abf3cadb"
+        ],
+        "adam_commit": "fa8920cb73065afdee2239533b2648091d0c3a50",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21817",
+      "source_merge_commit": "8bcc957e63c94c68812f3c0830786c826f2786f9",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable main/v6/v5 code/test/schema/changeset diffs read (711 lines). Native shared DeepSeek/Azure usage chooses prompt_cache_hit_tokens, including zero, then OpenAI cached_tokens only when native is absent/null; input is prompt minus selected cache, with native output total retaining its reasoning subset. The v5 normalized promptCacheHitTokens observation is retained in deepseek/azure metadata. Interim21815 Azure-only activation flag is deliberately absent because21817 removes it and restores shared direct/Azure behavior; exact source comparison will support its superseded disposition after peer review. Twenty actual HTTP identity/transport/counter combinations cover both SSE generation and dedicated JSON; malformed/inconsistent native counters cannot certify usage, and invalidity remains sticky across subsequent valid frames. Generic Chat ignores native DeepSeek counters. Semantic REDs observed native60 losing to compatible80 and malformed101 minting a verified marker; all3 new scenarios are GREEN, with7 foundation,16 cache-accounting,2 terminal-usage,2 opaque-signature and3 Chat audio regressions plus model all-target Clippy. Rust adaptation preserves native ModelUsage totals and retains invalid observations without a verified usage receipt, rather than changing durable accounting or strict-budget capability. FUTURE INTEGRATION PREREQUISITES: foundation7e94d17ce7539287c19af67fda2c1b93f5c2efb9 then cachefa8920cb73065afdee2239533b2648091d0c3a50; peer review and merge-SHA mapping pending, release:null. Full provider raw usage/errors, richer metadata/options/media, database/live/assembled consumer and immutable release qualification remain separately unfinished.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/deepseek_usage.rs",
+          "crates/adam-model/tests/upstream_deepseek_usage.rs",
+          "https://github.com/vercel/ai/commit/8bcc957e63c94c68812f3c0830786c826f2786f9"
+        ],
+        "adam_commit": "fa8920cb73065afdee2239533b2648091d0c3a50",
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#21875",
       "source_merge_commit": "c35458eac5b6178c65fbaed89a2f7557c565476c",
       "coverage": "partial",
