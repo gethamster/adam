@@ -472,5 +472,30 @@
       "limits": "Registry is a controlled native implementation. No actual MCP HTTP authorization, production OAuth, Horde journey, full repository CI, release or assembled System qualification is claimed.",
       "peer_review": "MCP worker independently reviewed final compiled-prefix and cold approval fixtures, including actual50-pin eviction and policy removal, serialized callback clearing/rebind and child-before-parent projection; source clear. No reviewer builds."
     }
+  },
+  "empty_continuation_4822_4823": {
+    "source_commits": {
+      "vercel/eve#4822": "62ddee47fb7f62a2188097341a0609ba379ba4b6",
+      "vercel/eve#4823": "910705caaac842ebda550d1f60da44cf7e5442cc"
+    },
+    "coverage": "complete",
+    "review": "Both complete pinned patches read: the regression commits an agent call with empty optional taskId, and the fix treats that value like omission before allocating a task. The changeset also names ordinary serve calls. No unrelated behavior is added by either PR.",
+    "adaptation": "Adam retains the existing agentId continuation wire identifier rather than renaming durable history. project_subagent_task and owner dispatch classification filter empty/blank continuation values before choosing a fresh deterministic Start; authored background workflow tools already take the fresh task path. The control field is native routing metadata; message content remains unchanged. Native task/run ownership and existing nonempty continuation IDs are preserved.",
+    "evidence": [
+      "crates/adam-session/tests/empty_agent_continuation.rs::an_empty_optional_continuation_selects_the_same_fresh_task_as_omission",
+      "crates/adam-session/src/tasks/parent/subagent_task_projection.rs::project_subagent_task",
+      "crates/adam-subagents/src/tools/invoke_preparation.rs::classify_owner_agent_dispatch_plan",
+      "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::persists_the_creating_turns_auth_on_the_background_task",
+      "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_tool",
+      "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::persists_a_tool_derived_task_label_without_changing_its_subagent_identity"
+    ],
+    "checks": "New focused test1 and real task/workflow startup suite17 pass; focused session test-target Clippy -D warnings passes. Mutation removing only existing blank filtering fails with empty continuation identity instead of a fresh agent ID; source restored and both suites pass.",
+    "logs": [
+      "/tmp/adam-runtime-empty-continuation-mutation-red.log",
+      "/tmp/adam-runtime-empty-continuation-green.log",
+      "/tmp/adam-runtime-empty-continuation-clippy.log"
+    ],
+    "peer_review": "MCP worker independently read both complete pinned patches, the new fixture, native projection, workflow and dispatch consumers; full portable adapted mapping clear. Reviewer did not build.",
+    "release": null
   }
 }
