@@ -901,10 +901,113 @@ Whole AI #21833/#21835 remain pending: this batch does not qualify the default
 transport for every AI/provider download surface, JavaScript runtime/global-fetch
 wrapper compatibility, or npm/Undici deployment packaging. Rust's policy-owned
 transport adapts the OAuth boundary without pretending those other surfaces are
-implemented. The separate AI #21862 (`4d0500e320d63aede7db2b7bdcdf96dd04539f70`)
-production change was rechecked to avoid conflation: generation-conditional
-`invalid_grant` refresh invalidation and authorization restart are still pending.
-The bundled AI #22065 (`5267a7a5390968e2d70b5d9ea944cd16df8a7d8c`)
-and #23581 (`b7927f67e1a442485c0d3ab2e4015cece4cbcc15`) remain dependent
-on that recovery work and whole-backport reconciliation. Existing callback-code
-preservation and issuer-binding evidence do not close those compound changes.
+implemented. The separate AI #21862 generation-conditional refresh recovery
+and compound #22065/#23581 were not credited to target pinning. Their subsequent
+source review and native qualification are recorded below.
+
+
+## Refresh rejection and concurrent credential replacement
+
+The complete immutable AI #21862
+(`4d0500e320d63aede7db2b7bdcdf96dd04539f70`), #22065
+(`5267a7a5390968e2d70b5d9ea944cd16df8a7d8c`) and #23581
+(`b7927f67e1a442485c0d3ab2e4015cece4cbcc15`) patches were read, including
+production code, regression tests, docs, examples and Changesets. #22065 is a
+compound release-v6 backport: its callback-code protection and refresh recovery
+must both be accounted for. The callback-invalidates-storage behavior appearing
+in the older #21862 test is superseded by #22055/#22065; Adam retains the later
+behavior rather than restoring that bug.
+
+Rejected-refresh implementation `bd07a8cb44395c667f49365e44c099fcbc3e1fe8`
+captures an owned access-token, refresh-token and authorization-server-binding
+snapshot before sending the refresh. On a typed OAuth `invalid_grant`, the vault
+compares all three against the stored credential at the same scope/principal.
+After reading that current encrypted row, its atomic UPDATE also compares the
+nonce and ciphertext, so a write between that read and UPDATE defeats retirement.
+The original encrypted row is **not** captured before HTTP. Different token or
+binding identities survive; an expiry-only change or re-encryption of identical
+access/refresh/binding values intentionally remains the same rejected generation.
+The existing per-broker single-flight lock reduces duplicate work, while the SQL
+predicate supplies cross-broker arbitration independently of that lock.
+
+Retirement removes access/refresh material but retains the validated issuer and
+token endpoint in an expired row. It neither inserts a missing row nor changes an
+unrelated principal/scope. This reuses the existing encrypted `StoredToken` JSON
+fields with empty access, absent refresh and expiry zero; it adds a tombstone-like
+internal state, not a new schema/version or credential wire field. A real SQLite
+close/reopen fixture starts from old JSON without an authorization-server field,
+retires it through authored static endpoints, and verifies the retained issuer
+fence after restart. An older field-only reader still decodes the retired JSON as
+expired without a refresh token; this does not claim a separately executed old
+binary. An unbound legacy grant is retired without inventing an issuer pin or
+sending it to a metadata-selected token endpoint.
+
+After the first rejection, the broker rereads storage. A live winner at the same
+issuer and token endpoint is returned directly. A genuinely new expired winner
+may be refreshed once. A rewrite of the same rejected credentials is never spent
+again, even when its new expiry claims it is live. An absent or retired credential
+requires sign-in. A changed/missing issuer binding fences recovery before a live
+return or another HTTP request. A second new-generation `invalid_grant` returns a
+failure and leaves that newer row intact; there is no third refresh attempt or
+promise of eventual `Required` in that case. Other provider errors and malformed
+responses preserve the stored generation. Callback code errors preserve existing,
+newer and absent grants, including a grant saved while that code request was in
+flight; they do not automatically retry or create another pending authorization.
+
+This adapts the upstream optional provider invalidation context to Adam's owned
+Rust snapshot and encrypted vault, instead of exposing a JavaScript callback API.
+The sample in-memory provider's mutable-object hazard becomes an owned-value
+regression, with actual independent broker requests sharing the same vault.
+AI #21862 and compound #22065 have source-complete native adapted dispositions,
+independent of publication. The refreshed grant still undergoes the existing
+current authored-origin and issuer checks; recovery does not confer new network
+or credential authority. BrokerConfig, explicit custom transport behavior and
+existing callback/history identifiers retain their previous interfaces.
+
+AI #23581 stays **partial/pending**. Its retained validated authorization-server
+information across invalidation/retry is covered, including same-server fresh
+sign-in and rejection of a changed server after reopen. Existing #23579 app-owned
+binding of static confidential credentials remains intact. The full backport also
+contains `client_secret_post` and custom `addClientAuthentication`/allowlist cases.
+Adam's current BasicClient path has no equivalent qualified custom-authentication
+handler; these are remaining capabilities, not inapplicable packaging.
+
+A separate native follow-up, `59a5359989ffd7236f81cebe821134467182c3c6`,
+also arbitrates successful refresh saves. A delayed successful response may
+update only the attempted token/binding identity through
+the same encrypted-row conditional UPDATE. It cannot overwrite a completed
+callback grant, recreate a deleted row or restore retired credentials. On losing
+that save, it rereads a live same-bound winner; an absent or same-bound retired
+row returns no token,
+changed binding fails, and a newer expired refreshable row returns a failure
+without automatically spending another grant. The next ordinary invocation may
+resolve that current generation. This extra successful-save fix is not credited
+to #21862/#22065, whose reviewed source changes concern failed refresh recovery.
+
+Qualification uses synthetic loopback credentials and actual code/refresh HTTP
+requests. The original two-broker refresh-loser and current-rejection tests were
+RED before implementation. Removing the encrypted-row SQL predicate makes the
+stale-write fixture fail; removing the same-rejected-generation guard spends the
+forbidden old refresh token. Both mutations were restored before final checks.
+The separate successful-save regression pauses an old successful refresh while
+another broker completes a real authorization-code callback, then proves the
+callback grant survives and is returned. Deletion, retirement, changed binding
+and expired replacement controls assert no implicit second request. These are
+native OAuth/SQLite journeys, not live-provider, PostgreSQL or external MCP-client
+qualification. Integration, immutable publication and consumer gates remain open
+with `release: null`.
+
+The final lane checks pass all 164 OAuth library tests and all-target Clippy.
+An independent read-only source/security review cleared the final successful-save
+delta and its actual HTTP controls. Replacing its conditional save with the prior
+unconditional `vault.put` makes the callback-winner assertion fail; restoration
+was verified byte-for-byte before rerunning the full 164 tests and Clippy.
+
+Focused checks (using the lane's own target and debug/incremental settings above):
+
+```sh
+cargo test -p adam-oauth --lib
+cargo clippy -p adam-oauth --all-targets -- -D warnings
+cargo fmt -p adam-oauth -- --check
+cargo xtask upstream check
+```
