@@ -447,10 +447,30 @@
     },
     "peer_review": "MCP worker reviewed optional request/result fields, typed producer bypass, native terminal/partial client identity, collision/replay regressions and unsupported-consumer fences; final source review clear. Security reviewer separately compared pinned announcement source and traced history reset/registry lifecycle; no source blocker.",
     "remaining": [
-      "Combined compiled runtime/fixed-framework prompt-prefix journey",
-      "Real fixed-tool parked approval/auth recovery journey across serialization and changed/evicted instances",
+      "Actual MCP transport parked authorization/reconnect journey across serialization and fresh discovery",
       "Complete child rendering and composite instrumentation/ACP/evaluation projections",
       "Full repository CI, immutable release and System native consumer qualification"
-    ]
+    ],
+    "joined_qualification": {
+      "base": "e831bb74d0e59411915c1c1f69fc0b98a7b8af7e",
+      "branch": "codex/runtime-fixed-connections",
+      "tests": [
+        "crates/adam-runtime/tests/fixed_connection_framework.rs::compiled_fixed_tools_keep_the_model_prefix_across_catalog_changes_and_serialized_history",
+        "crates/adam-runtime/tests/fixed_connection_framework/approval.rs::cold_approval_rebind_executes_only_the_original_connection_instance"
+      ],
+      "behavior": [
+        "The actual framework registry is compiled and loaded through bundled artifacts with a configured static connection and defaultTools:false. StepStarted exposes the fixed pair even with an empty current registry; both model ToolSpecs remain byte-equivalent across populated/removed catalogs; missing registry exposes neither. Real composed system instructions omit connection metadata while serialized keyed context history carries changes.",
+        "The actual ToolLoopHarness parks for approval; HarnessSession and durable context are serialized, callback registrations cleared, and a fresh runtime factory rebinds. The unchanged instance executes exactly once, a changed instance executes zero times, and an evicted original pin after50 genuine policy calls plus removed current policy executes zero times. The following actual model request receives the parent result/error with stable tools, while successful child observations precede the parent result and never enter model history."
+      ],
+      "sensitivity": "Temporarily removing only the recovered-policy with_approval_recheck marker reproduced an incorrect saved=true effect in the evicted-pin/policy-removed case. Restored source passes; this is an integration mutation regression, not a claim of a newly discovered production defect.",
+      "checks": "368 runtime library tests plus2 joined integration tests and runtime all-target Clippy -D warnings pass on the coherent future branch using its existing private target.",
+      "logs": [
+        "/tmp/adam-runtime-fixed-framework-recheck-mutation.log",
+        "/tmp/adam-runtime-fixed-framework-combined-green.log",
+        "/tmp/adam-runtime-fixed-framework-clippy.log"
+      ],
+      "limits": "Registry is a controlled native implementation. No actual MCP HTTP authorization, production OAuth, Horde journey, full repository CI, release or assembled System qualification is claimed.",
+      "peer_review": "MCP worker independently reviewed final compiled-prefix and cold approval fixtures, including actual50-pin eviction and policy removal, serialized callback clearing/rebind and child-before-parent projection; source clear. No reviewer builds."
+    }
   }
 }
