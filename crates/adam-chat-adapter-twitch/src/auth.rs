@@ -7,6 +7,35 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 16_384 && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// Token exchanges occur outside workflow execution. Bound bytes and time before decoding;
+/// neither provider JSON nor bearer material is ever reflected in errors.
+#[allow(clippy::disallowed_methods)]
+async fn read_grant(mut response: reqwest::Response) -> Result<Value, TwitchError> {
+    const LIMIT: usize = 65_536;
+    if response
+        .content_length()
+        .is_some_and(|size| size > LIMIT as u64)
+    {
+        return Err(TwitchError::InvalidResponse);
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| TwitchError::Transport)? {
+            if chunk.len() > LIMIT.saturating_sub(body.len()) {
+                return Err(TwitchError::InvalidResponse);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|_| TwitchError::InvalidResponse)
+    })
+    .await
+    .map_err(|_| TwitchError::Transport)?
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Token {
     access_token: String,
@@ -83,10 +112,7 @@ impl TwitchAdapter {
     ) -> Result<String, TwitchError> {
         if user && let Some(provider) = &self.user_access_token_provider {
             let token = provider().await?;
-            if token.is_empty()
-                || token.len() > 16_384
-                || !token.bytes().all(|byte| byte.is_ascii_graphic())
-            {
+            if !valid_token(&token) {
                 return Err(TwitchError::Authentication);
             }
             return Ok(token);
@@ -97,7 +123,7 @@ impl TwitchAdapter {
             self.app_token.lock().await
         };
         let fresh = |token: &Token| {
-            !token.access_token.is_empty()
+            valid_token(&token.access_token)
                 && Some(token.access_token.as_str()) != rejected
                 && token.expires_at > chrono::Utc::now().timestamp() + 60
         };
@@ -122,6 +148,9 @@ impl TwitchAdapter {
                 .as_ref()
                 .filter(|s| !s.is_empty())
         {
+            if !valid_token(access) {
+                return Err(TwitchError::Authentication);
+            }
             let token = Token {
                 access_token: access.clone(),
                 expires_at: i64::MAX,
@@ -172,14 +201,11 @@ impl TwitchAdapter {
         if !response.status().is_success() {
             return Err(TwitchError::Authentication);
         }
-        let value: Value = response
-            .json()
-            .await
-            .map_err(|_| TwitchError::InvalidResponse)?;
+        let value = read_grant(response).await?;
         let token = Token {
             access_token: value["access_token"]
                 .as_str()
-                .filter(|s| !s.is_empty())
+                .filter(|s| valid_token(s))
                 .ok_or(TwitchError::Authentication)?
                 .into(),
             expires_at: chrono::Utc::now().timestamp().saturating_add(

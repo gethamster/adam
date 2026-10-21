@@ -13,3 +13,5 @@ mod identity_tests;
 mod tests;
 #[cfg(test)]
 mod token_provider_tests;
+#[cfg(test)]
+mod token_response_tests;
