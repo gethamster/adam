@@ -13,7 +13,7 @@ impl Chat {
             .on_reaction
             .push((None, Arc::new(move |event| Box::pin(handler(event)))));
     }
-    /// Registers a handler for the supplied canonical emoji names.
+    /// Registers a handler for canonical emoji names or raw provider values. An empty list matches all.
     pub fn on_reaction_matching<F, Fut>(&self, emoji: Vec<String>, handler: F)
     where
         F: Fn(ReactionEvent) -> Fut + Send + Sync + 'static,
@@ -31,6 +31,9 @@ impl Chat {
         input: ReactionInput,
         _options: &WebhookOptions,
     ) -> Result<(), BoxError> {
+        if input.user.is_me {
+            return Ok(());
+        }
         let adapter = self
             .try_get_adapter(&input.adapter_name)
             .ok_or("Reaction adapter is not registered.")?;
@@ -70,20 +73,28 @@ impl Chat {
             message: input.message,
             thread,
         };
-        let tasks = self
+        let handlers: Vec<_> = self
             .inner
             .handlers
             .lock()
             .on_reaction
             .iter()
             .filter(|(names, _)| {
-                names
-                    .as_ref()
-                    .is_none_or(|names| names.contains(&event.emoji))
+                names.as_ref().is_none_or(|names| {
+                    names.is_empty()
+                        || names
+                            .iter()
+                            .any(|name| name == &event.emoji || name == &event.raw_emoji)
+                })
             })
-            .map(|(_, handler)| handler(event.clone()))
+            .map(|(_, handler)| handler.clone())
             .collect();
-        run_tasks(self.inner.config.concurrency, tasks).await
+        // Upstream reaction handlers run in registration order and a failure fences later effects,
+        // independently of message-handler concurrency.
+        for handler in handlers {
+            handler(event.clone()).await?;
+        }
+        Ok(())
     }
 }
 
@@ -91,16 +102,19 @@ impl Chat {
 mod tests {
     use super::*;
     use crate::{Author, MemoryState, ReactionInput, TestAdapter};
-    fn chat() -> Chat {
+    pub(super) fn chat() -> Chat {
+        chat_with_concurrency(Concurrency::Sequential)
+    }
+    pub(super) fn chat_with_concurrency(concurrency: Concurrency) -> Chat {
         let adapter = Arc::new(TestAdapter::new("test"));
         Chat::new(ChatConfig {
             user_name: "bot".into(),
             adapters: [("test".into(), adapter as Arc<dyn ChatAdapter>)].into(),
             state: Arc::new(MemoryState::new()),
-            concurrency: Concurrency::Sequential,
+            concurrency,
         })
     }
-    fn input(emoji: &str) -> ReactionInput {
+    pub(super) fn input(emoji: &str) -> ReactionInput {
         ReactionInput {
             adapter_name: "test".into(),
             added: true,
@@ -176,6 +190,59 @@ mod tests {
         chat.on_reaction(|_| async { Err("durable delivery failed".into()) });
         assert!(
             chat.process_reaction(input("heart"), &Default::default())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    #[tokio::test]
+    async fn self_reactions_never_run_handlers() {
+        let chat = super::tests::chat();
+        chat.on_reaction(|_| async { panic!("self reaction caused another effect") });
+        let mut input = super::tests::input("heart");
+        input.user.is_me = true;
+        chat.process_reaction(input, &Default::default())
+            .await
+            .unwrap();
+    }
+    #[tokio::test]
+    async fn raw_emoji_filters_and_empty_filters_match_upstream() {
+        let chat = super::tests::chat();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        chat.on_reaction_matching(vec!["love".into()], move |_| {
+            captured.lock().push("raw");
+            async { Ok(()) }
+        });
+        let captured = seen.clone();
+        chat.on_reaction_matching(vec![], move |_| {
+            captured.lock().push("all");
+            async { Ok(()) }
+        });
+        let mut input = super::tests::input("heart");
+        input.raw_emoji = "love".into();
+        chat.process_reaction(input, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock(), vec!["raw", "all"]);
+    }
+    #[tokio::test]
+    async fn a_failed_handler_fences_later_reaction_handlers() {
+        let chat = super::tests::chat_with_concurrency(Concurrency::Concurrent);
+        chat.on_reaction(|_| async { Err("first handler failed".into()) });
+        chat.on_reaction(|_| {
+            panic!("second handler started after failed first handler");
+            #[allow(unreachable_code)]
+            async {
+                Ok(())
+            }
+        });
+        assert!(
+            chat.process_reaction(super::tests::input("heart"), &Default::default())
                 .await
                 .is_err()
         );
