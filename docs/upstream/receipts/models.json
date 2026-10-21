@@ -149,6 +149,23 @@
       }
     },
     {
+      "id": "vercel/ai#21338",
+      "source_merge_commit": "6d1f88113f9d5805aaa46343cfa7df5499e8a9ea",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete source/schema/regression diff reviewed. Native dedicated generate_nonstream entry and explicit stream:false generation execute actual JSON Chat endpoint, preserve regular text or nullable audio transcript fallback plus coexisting tool calls/opaque signatures; malformed response shapes fail explicitly. Two source-derived HTTP regression functions RED-to-GREEN and explicit-entry redirect/preflight cancellation fixture pass, along with12 credential-broker regressions and existing identity/opaque tests. Ordinary Adam generate remains stream-collected unless explicitly selected, a documented native architecture adaptation. Independent source review, live audio/consumer qualification and immutable release remain pending.",
+        "evidence": [
+          "crates/adam-model/src/providers/chat_completion.rs",
+          "crates/adam-model/tests/upstream_chat_audio.rs",
+          "crates/adam-model/tests/model_auth_development_broker.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "935983eb404b5f3332f18b8ebcf5f3a0056fb0d6",
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#21353",
       "source_merge_commit": "ad8de8d3e98678dd0ea7d0fbf4caf13ac732d2d9",
       "coverage": "partial",
