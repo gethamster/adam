@@ -23,6 +23,7 @@ mod google_stream;
 pub mod groq;
 mod groq_json;
 mod json_completion;
+mod json_response_tool;
 mod moonshot_schema;
 pub mod openai_chat;
 mod openai_reasoning;

@@ -67,6 +67,29 @@ impl GoogleModel {
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
         Ok(super::google_options::prepare(&self.model_id, self.vertex, request)?.body)
     }
+    /// Executes bounded JSON GenerateContent; ordinary generation retains SSE collection.
+    pub fn generate_nonstream(
+        &self,
+        request: ModelRequest,
+    ) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        Box::pin(async move {
+            if request.is_aborted() {
+                return Err(ModelError::Aborted);
+            }
+            let prepared = super::google_options::prepare(&self.model_id, self.vertex, &request)?;
+            let response = self.send_request(&prepared.body, &request, false).await?;
+            let value =
+                super::json_completion::read(self.provider(), response, request.abort.as_ref())
+                    .await?;
+            crate::model::collect_stream(super::google_stream::json_response(
+                self.clone(),
+                prepared,
+                request,
+                value,
+            ))
+            .await
+        })
+    }
     pub(super) fn namespaces(&self) -> &'static [&'static str] {
         if self.vertex {
             &["googleVertex", "vertex"]
@@ -78,6 +101,14 @@ impl GoogleModel {
         &self,
         body: &JsonObject,
         request: &ModelRequest,
+    ) -> ModelResult<reqwest::Response> {
+        self.send_request(body, request, true).await
+    }
+    async fn send_request(
+        &self,
+        body: &JsonObject,
+        request: &ModelRequest,
+        streaming: bool,
     ) -> ModelResult<reqwest::Response> {
         let path = if self.model_id.contains('/') {
             self.model_id.clone()
@@ -101,9 +132,17 @@ impl GoogleModel {
             .map_err(|_| ModelError::config("Google base URL cannot be a base path."))?
             .pop_if_empty()
             .extend(path.split('/'));
-        let route = format!("{}:streamGenerateContent", url.path());
+        let route = format!(
+            "{}:{}",
+            url.path(),
+            if streaming {
+                "streamGenerateContent"
+            } else {
+                "generateContent"
+            }
+        );
         url.set_path(&route);
-        url.set_query(Some("alt=sse"));
+        url.set_query(streaming.then_some("alt=sse"));
         let options =
             super::google_messages::metadata(request.provider_options.as_ref(), self.vertex);
         send_authenticated(
@@ -114,7 +153,14 @@ impl GoogleModel {
                 let mut builder = CLIENT
                     .clone()
                     .post(url.clone())
-                    .header("accept", "text/event-stream")
+                    .header(
+                        "accept",
+                        if streaming {
+                            "text/event-stream"
+                        } else {
+                            "application/json"
+                        },
+                    )
                     .json(body);
                 for (name, value) in self.headers.iter().chain(request.headers.iter()) {
                     builder = builder.header(name, value);
@@ -153,6 +199,16 @@ impl LanguageModel for GoogleModel {
     }
     fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<ModelUsage> {
         crate::model::verified_terminal_usage(part)
+    }
+    fn generate(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        if super::google_messages::metadata(request.provider_options.as_ref(), self.vertex)
+            .and_then(|o| o.get("stream"))
+            == Some(&serde_json::json!(false))
+        {
+            self.generate_nonstream(request)
+        } else {
+            Box::pin(async move { crate::model::collect_stream(self.stream(request).await?).await })
+        }
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {

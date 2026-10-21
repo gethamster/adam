@@ -49,7 +49,6 @@ struct State {
     finished: bool,
     abort_sent: bool,
     receipts_valid: bool,
-    json_tool: Option<String>,
 }
 
 pub(super) fn stream(
@@ -59,6 +58,30 @@ pub(super) fn stream(
     response: reqwest::Response,
 ) -> ModelStream {
     let events = response_events(&model, response);
+    project(model, prepared, request, events)
+}
+
+pub(super) fn json_response(
+    model: GoogleModel,
+    prepared: Prepared,
+    request: ModelRequest,
+    value: JsonValue,
+) -> ModelStream {
+    let events = Box::pin(futures::stream::iter([Ok(crate::sse::SseEvent {
+        data: value.to_string(),
+        ..Default::default()
+    })]));
+    project(model, prepared, request, events)
+}
+
+fn project(
+    model: GoogleModel,
+    prepared: Prepared,
+    request: ModelRequest,
+    events: Events,
+) -> ModelStream {
+    let json_tool = prepared.json_tool.clone();
+    let abort = request.abort.clone();
     let mut queue = VecDeque::new();
     queue.push_back(Ok(ModelStreamPart::StreamStart {
         warnings: prepared.warnings,
@@ -88,9 +111,8 @@ pub(super) fn stream(
         finished: false,
         abort_sent: false,
         receipts_valid: true,
-        json_tool: prepared.json_tool,
     };
-    Box::pin(futures::stream::unfold(state, |mut state| async move {
+    let stream = Box::pin(futures::stream::unfold(state, |mut state| async move {
         loop {
             if state.request.is_aborted() {
                 if state.abort_sent {
@@ -185,7 +207,8 @@ pub(super) fn stream(
                 }
             }
         }
-    }))
+    }));
+    super::json_response_tool::convert(stream, json_tool, Vec::new(), abort)
 }
 
 impl State {
@@ -371,15 +394,6 @@ impl State {
                     return Err(parse_error("Google function call is missing a name."));
                 };
                 let input = call.get("args").cloned().unwrap_or_else(|| json!({}));
-                if self.json_tool.as_deref() == Some(name) {
-                    let text = if let Some(text) = input.as_str() {
-                        text.to_string()
-                    } else {
-                        input.to_string()
-                    };
-                    self.text(false, &text, signature);
-                    continue;
-                }
                 let id = call["id"].as_str().map(str::to_string).unwrap_or_else(|| {
                     self.counter += 1;
                     format!("google_call_{}", self.counter)
