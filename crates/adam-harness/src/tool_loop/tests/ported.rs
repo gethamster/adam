@@ -10,6 +10,7 @@ use adam_model::{
 };
 
 mod approval_resume;
+mod anthropic_http_recovery;
 mod attachment_staging_integration;
 mod audit;
 mod background;
