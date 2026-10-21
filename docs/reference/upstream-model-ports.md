@@ -9,7 +9,7 @@ missing providers and APIs remain implementation work.
 ## Source review and publication are separate
 
 Full pinned-diff review, native regression evidence and independent peer review
-support source-complete reconciliation for the fourteen narrow changes below with
+support source-complete reconciliation for the seventeen narrow changes below with
 the stated native architecture adaptations. Their existing machine receipts are updated in place;
 there are no duplicate complete receipts and every `review.release` remains null.
 This closes source review for these changes only. It does not certify a released
@@ -25,6 +25,7 @@ artifact, assembled consumer, tenant canary, or unrelated provider foundation.
 | #22440 | already_present | Native none preserves prepared definitions; the source-derived two-model regression is integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. |
 | #21979 | implemented | Unconditional observational initial-usage snapshot is integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. Future regression `885f578d3e475833565e114fa7b783be6257d78a` adds the exact present/zero/absent initial-output source matrix. |
 | #23332 | adapted | Native generation collects the SSE adapter. Future projection `441fb2e60e1179562fd7e248e3590b36ac51f4c6` plus exact source matrix `dea8e12b7577fa5777b2f8f7becceed370f28f86` require integration and merge-SHA mapping before publication. |
+| #22493, #22517, #22519 | implemented | Future source-only `7e94d17ce7539287c19af67fda2c1b93f5c2efb9` ports the shared DeepSeek reasoning predicate and affected request/history behavior, including Azure caller distinctions; source-reviewed and awaiting integration/merge-SHA mapping. |
 | #23335 | implemented | Referenced image/document conversion, typed normalization and Files beta are integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. Upload lifecycle is outside this conversion-only diff. |
 | #22214, #23123 | adapted | Native always-inline text/client calls avoid duplicate and orphan stored IDs. Code/regressions are integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`; the stored-reference payload optimization is intentionally not introduced. |
 | #23127, #23129 | adapted | The same inline behavior is integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. Future regression commit `61a6255994bc2996dcdc14c354a32c8ca41d8809` adds the six-case branch-specific text/client-call matrix and must join the next qualified candidate. |
@@ -732,7 +733,9 @@ REDs before implementation. All seven are GREEN. Nine identity, two opaque-call,
 three Chat audio, three Moonshot schema, two credential redirect and twelve broker
 regressions plus six resolver unit tests and all-target model Clippy pass.
 
-The three receipts remain partial pending peer review and integration. This is a
+Independent MCP-lane source review clears the exact three diffs and affected native
+request/history cases. All three source-complete implemented receipts retain
+`release:null`; code integration and merge-SHA mapping remain pending. This is a
 bounded foundation, with no strict-token-budget claim. Direct DeepSeek structured
 JSON defaults, richer media/reference-file and message options, complete dedicated
 usage/error metadata, beta prefixes/strict tools and model-auth login integration
