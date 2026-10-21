@@ -258,36 +258,44 @@
     {
       "id": "vercel/eve#4794",
       "source_merge_commit": "932a56169b7ea6bc3780791ece39349309969aef",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Joined native context/provider disposal now qualifies actual stateful HTTP session termination after success/error/repeated scopes, definition preservation, exact distinct DELETE identities and a five-second stalled-termination upper bound. Direct transport regressions and pinned external SDK2.0.0 also qualify initial single GET after initialization, no duplicate attached stream and bare400 discovery fallback. Native rmcp architecture avoids the upstream pre-initialized GET/202 stale-timer race, but an initial optional GET network failure is logged without retry; recovery-equivalence remains unqualified, so whole PR coverage is not closed. Runtime disposal prerequisite34df758 is integrated separately as canonicalf6ad27c7.",
+        "status": "adapted",
+        "reason": "Full pinned production diffs add provider disposal/reverse-finally, clarify registry/client step ownership and patch HTTP discovery wait, single inbound GET and five-second session termination; #4794 additionally supplies stateful and injected-failure regressions. Native runtime disposal34df758 (canonicalf6ad27c7) closes live clients after successful/error scopes while retaining session definitions. Pinned rmcp3.4.0 provides initialized-before-GET serialization and bounded DELETE. Joined real TCP scopes, distinct exact DELETE identities, stalled cleanup and actual SDK2.0.0 stateful reference qualify the portable lifecycle. Native initial GET network recovery now uses the same owned stream future with the pinned two retry delays, preventing detached timers/duplicate attached streams; effective outbound headers fence modern/resuming overrides. Source-derived and mutation-sensitive recovery/cancellation tests pass. TypeScript snippet patching/npm packaging map to pinned native source, behavioral qualification and future immutable release; no duplicate TypeScript runtime is required. Established-stream reconnection and modern protocol extensions are unchanged, and release/installed-consumer qualification remains separate.",
         "evidence": [
           "docs/upstream-mcp.md",
+          "34df7588615798ffc438eba4a498d0fe4d373dc5:crates/adam-context/tests/provider_disposal.rs",
           "crates/adam-session/tests/mcp_step_sessions.rs::successful_and_failed_scopes_delete_distinct_sessions_and_preserve_definitions",
           "crates/adam-session/tests/mcp_step_sessions.rs::scope_completion_is_bounded_when_the_stateful_server_stalls_termination",
-          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs",
+          "crates/adam-session/tests/mcp_step_sessions.rs::scope_recovers_a_dropped_initial_get_before_terminating_its_session",
+          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs::initial_get_network_failure_recovers_one_stream_without_repeating_posts",
+          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs::closing_the_client_cancels_an_armed_initial_get_retry_without_a_late_request",
+          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs::authored_modern_protocol_disables_retries_and_reserved_resume_header_stays_rejected",
           "crates/adam-connections/examples/mcp_stateful_reference_server.mjs"
         ],
-        "adam_commit": "dd293130485dbba59c9531943c24ca78a64619f6",
+        "adam_commit": "18e6a91a145d2580c5c6ce35dc594ab12d24a964",
         "release": null
       }
     },
     {
       "id": "vercel/eve#4797",
       "source_merge_commit": "24cf2b848438e8121663811999de3fdbf21ce4f7",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Joined native context/provider disposal now qualifies actual stateful HTTP session termination after success/error/repeated scopes, definition preservation, exact distinct DELETE identities and a five-second stalled-termination upper bound. Direct transport regressions and pinned external SDK2.0.0 also qualify initial single GET after initialization, no duplicate attached stream and bare400 discovery fallback. Native rmcp architecture avoids the upstream pre-initialized GET/202 stale-timer race, but an initial optional GET network failure is logged without retry; recovery-equivalence remains unqualified, so whole PR coverage is not closed. Runtime disposal prerequisite34df758 is integrated separately as canonicalf6ad27c7.",
+        "status": "adapted",
+        "reason": "Full pinned production diffs add provider disposal/reverse-finally, clarify registry/client step ownership and patch HTTP discovery wait, single inbound GET and five-second session termination; #4794 additionally supplies stateful and injected-failure regressions. Native runtime disposal34df758 (canonicalf6ad27c7) closes live clients after successful/error scopes while retaining session definitions. Pinned rmcp3.4.0 provides initialized-before-GET serialization and bounded DELETE. Joined real TCP scopes, distinct exact DELETE identities, stalled cleanup and actual SDK2.0.0 stateful reference qualify the portable lifecycle. Native initial GET network recovery now uses the same owned stream future with the pinned two retry delays, preventing detached timers/duplicate attached streams; effective outbound headers fence modern/resuming overrides. Source-derived and mutation-sensitive recovery/cancellation tests pass. TypeScript snippet patching/npm packaging map to pinned native source, behavioral qualification and future immutable release; no duplicate TypeScript runtime is required. Established-stream reconnection and modern protocol extensions are unchanged, and release/installed-consumer qualification remains separate.",
         "evidence": [
           "docs/upstream-mcp.md",
+          "34df7588615798ffc438eba4a498d0fe4d373dc5:crates/adam-context/tests/provider_disposal.rs",
           "crates/adam-session/tests/mcp_step_sessions.rs::successful_and_failed_scopes_delete_distinct_sessions_and_preserve_definitions",
           "crates/adam-session/tests/mcp_step_sessions.rs::scope_completion_is_bounded_when_the_stateful_server_stalls_termination",
-          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs",
+          "crates/adam-session/tests/mcp_step_sessions.rs::scope_recovers_a_dropped_initial_get_before_terminating_its_session",
+          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs::initial_get_network_failure_recovers_one_stream_without_repeating_posts",
+          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs::closing_the_client_cancels_an_armed_initial_get_retry_without_a_late_request",
+          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs::authored_modern_protocol_disables_retries_and_reserved_resume_header_stays_rejected",
           "crates/adam-connections/examples/mcp_stateful_reference_server.mjs"
         ],
-        "adam_commit": "dd293130485dbba59c9531943c24ca78a64619f6",
+        "adam_commit": "18e6a91a145d2580c5c6ce35dc594ab12d24a964",
         "release": null
       }
     }
