@@ -4,17 +4,18 @@ use adam_evals::{
 };
 use serde_json::{Value, json};
 
-/// `searchResult.safeParse(value)` succeeds and one entry is `private-catalog__list_items`.
+/// The fixed search result includes the discovered connection/tool pair and signature.
 fn discovers_list_items(value: Option<&Value>) -> bool {
-    value.and_then(Value::as_array).is_some_and(|entries| {
-        entries
-            .iter()
-            .all(|entry| entry.get("qualifiedName").is_some_and(Value::is_string))
-            && entries.iter().any(|entry| {
-                entry.get("qualifiedName").and_then(Value::as_str)
-                    == Some("private-catalog__list_items")
+    value
+        .and_then(|value| value.get("tools"))
+        .and_then(Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry.get("connection").and_then(Value::as_str) == Some("private-catalog")
+                    && entry.get("tool").and_then(Value::as_str) == Some("list_items")
+                    && entry.get("signature").is_some_and(Value::is_string)
             })
-    })
+        })
 }
 
 fn candidate_id(event: &adam_protocol::message::StreamEvent) -> Option<Value> {
@@ -27,7 +28,7 @@ fn candidate_id(event: &adam_protocol::message::StreamEvent) -> Option<Value> {
 
 /// The `session.started` dynamic connection resolver (`agent/connections/private-catalog.rs`)
 /// must reach the runtime registry so `connection_search` is advertised at all; the private
-/// catalog then parks the turn for sign-in before its tools can be discovered.
+/// catalog then parks the explicit `signIn: true` request before its tools can be discovered.
 #[adam::eval(
     description: "Connection search pauses for sign-in, then discovers tools over authenticated HTTP.",
     timeout_ms: 90_000
@@ -96,6 +97,7 @@ async fn connection_search_authorization(t: EvalContext) -> Result<(), EvalAbort
             .count(1)
             .output(ValueMatcher::predicate(discovers_list_items)),
     );
-    completed.message_includes("private-catalog__list_items");
+    completed.message_includes("private-catalog");
+    completed.message_includes("list_items");
     Ok(())
 }
