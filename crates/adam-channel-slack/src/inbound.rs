@@ -15,8 +15,7 @@ use adam_protocol::{JsonObject, JsonValue};
 use crate::chat_adapter_slack::webhook::{
     SlackFile, SlackFileKind, SlackMessagePayload, SlackWebhookPayload,
 };
-use crate::inbound_content::resolve_slack_inbound_mrkdwn;
-use crate::mrkdwn::slack_mrkdwn_to_gfm;
+use crate::inbound_content::{resolve_slack_inbound_markdown, resolve_slack_inbound_mrkdwn};
 
 /// Author metadata for an inbound Slack message (`SlackAuthor`). Channel-owned shape; does not
 /// depend on any chat SDK `Author` interface.
@@ -353,7 +352,7 @@ fn build_message_from_payload(
     }
     let text = resolve_slack_inbound_mrkdwn(&payload.text, &payload.raw);
     Some(SlackMessage {
-        markdown: slack_mrkdwn_to_gfm(&text),
+        markdown: resolve_slack_inbound_markdown(&payload.text, &payload.raw),
         text,
         ts: payload.ts.clone(),
         thread_ts: payload.thread_ts.clone(),
@@ -390,7 +389,7 @@ fn build_slack_message(event: &JsonObject, envelope_team_id: Option<&str>) -> Op
     let team_id = envelope_team_id.map(str::to_string);
 
     Some(SlackMessage {
-        markdown: slack_mrkdwn_to_gfm(&text),
+        markdown: resolve_slack_inbound_markdown(top_level_text, event),
         text,
         ts: ts.to_string(),
         thread_ts: thread_ts.to_string(),

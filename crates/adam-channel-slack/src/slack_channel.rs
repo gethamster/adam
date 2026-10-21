@@ -2363,10 +2363,9 @@ async fn deliver_slack_message(input: DeliverSlackMessageInput) {
                 .as_ref()
                 .and_then(|author| author.user_name.clone()),
         };
-        let attributed_message = crate::model_context::format_slack_inbound_message(
+        let attributed_message = crate::model_context::format_slack_inbound_rendered_message(
             &inbound_context,
-            &input.message.text,
-            &input.message.ts,
+            &input.message,
         );
         let turn_text = match thread_context {
             Some(thread_context) => format!("{thread_context}\n\n{attributed_message}"),

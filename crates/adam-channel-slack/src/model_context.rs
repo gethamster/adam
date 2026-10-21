@@ -83,11 +83,32 @@ pub fn format_slack_model_message(input: &SlackModelMessageInput) -> String {
 /// Renders the triggering inbound Slack message as one attributed block
 /// (`formatSlackInboundMessage`).
 pub fn format_slack_inbound_message(context: &SlackInboundContext, text: &str, ts: &str) -> String {
+    format_slack_inbound_content(context, slack_model_content(text), ts)
+}
+
+/// Formats a parsed message using typed layout rendering while retaining stable mention IDs.
+pub fn format_slack_inbound_rendered_message(
+    context: &SlackInboundContext,
+    message: &crate::inbound::SlackMessage,
+) -> String {
+    let content = crate::inbound_content::resolve_slack_inbound_markdown_with(
+        &message.text,
+        &message.raw,
+        slack_model_content,
+    );
+    format_slack_inbound_content(context, content, &message.ts)
+}
+
+fn format_slack_inbound_content(
+    context: &SlackInboundContext,
+    content: String,
+    ts: &str,
+) -> String {
     let sender_id = truthy(Some(context.user_id.as_str())).map(str::to_string);
     format_slack_model_message(&SlackModelMessageInput {
         bot_user_id: context.bot_user_id.clone(),
         channel_id: Some(context.channel_id.clone()),
-        content: slack_model_content(text),
+        content,
         is_mentioned: context.is_mentioned,
         sender_type: Some(if sender_id.is_some() {
             SlackModelSenderType::User
