@@ -27,6 +27,7 @@ pub mod errors;
 pub mod instance_identity;
 pub mod mcp;
 pub mod mcp_client;
+pub mod mcp_events;
 mod mcp_http_client;
 pub mod mcp_model_output;
 pub mod mcp_sse_transport;

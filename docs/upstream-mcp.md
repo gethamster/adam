@@ -397,3 +397,40 @@ reconnection or promise a graceful asynchronous drain on drop. All 400 connectio
 library tests, nine search-authorization integrations, and 22 tool-authorization
 integrations pass; all-target connection clippy with denied warnings also passes
 in the isolated MCP target.
+
+## Experimental event signature prerequisite
+
+AI #22155 (`ac505482a6a63df2c357977730fe0823d60f4871`) adds Standard
+Webhooks v1 authentication for experimental MCP events. The native reusable
+helpers generate 32 OS-random bytes, accept the source's 24–64-byte signing-key
+range, and verify HMAC-SHA256 over the exact message ID, timestamp and body bytes.
+Timestamp arithmetic rejects overflow and enforces the inclusive five-minute
+window; malformed rotation signatures do not mask a later valid signature.
+Identity/timestamp duplicate headers fail closed. Decoding is bounded before
+allocation, verification uses the cryptographic library's constant-time MAC
+comparison, and diagnostics omit keys and body bytes. Body ingestion limits and
+durable message deduplication remain responsibilities of the owning handler.
+
+Seven signature regressions cover independent Python-generated synthetic vectors,
+clock boundaries, modified bytes/identity/key, missing or ambiguous headers,
+malformed and oversized timestamps, rotation, entropy length, unpadded base64,
+and random generation. Signature normalization also retains provider-utils'
+base64url compatibility without accepting URL-safe signing-secret encodings.
+Initial positive/signing tests failed before implementation;
+an empty-signature regression separately reproduced configuration decoding before
+request authentication and then passed; the source-derived base64url case also
+failed before normalization. All 407 connection library tests and
+31 connection integrations pass; all-target connection clippy denies warnings.
+
+The checked-in `examples/mcp_event_signature_reference.mjs` was copied into the
+existing scratch SDK installation and run with `node`: pinned `@ai-sdk/mcp`
+2.0.80 returned 200 for the same valid, rotated and base64url verification vectors and 401
+for the invalid signature, without dispatching an event. The shared vectors
+verify cryptographic compatibility; they do not establish a mounted native
+webhook or a durable subscription journey.
+
+Whole #22155 coverage remains partial: event schemas, direct subscription/store
+lifecycle, bounded webhook processing and callbacks are separate work. Managed
+adapter context, nullable TTLs, Eve session callbacks/recovery and owning
+admission also remain pending. This prerequisite creates no public ingress,
+subscription, authorization grant, agent dispatch or advertised server extension.
