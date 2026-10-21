@@ -188,6 +188,42 @@
         ],
         "release": null
       }
+    },
+    {
+      "id": "vercel/eve#4822",
+      "source_merge_commit": "62ddee47fb7f62a2188097341a0609ba379ba4b6",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Complete pinned regression/fix patches reviewed. Native optional continuation control retains its established agentId wire identifier. Empty values select the same fresh deterministic task/agent identity as omission; the delegation workflow removes empty continuation metadata before constructing AgentInput, while ordinary background tools already start fresh. Nonempty continuation IDs and authored messages are preserved. Source-derived projection and actual fresh workflow/task-start scenarios qualify the complete portable behavior.",
+        "evidence": [
+          "crates/adam-session/tests/empty_agent_continuation.rs::an_empty_optional_continuation_selects_the_same_fresh_task_as_omission",
+          "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_subagent",
+          "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_tool",
+          "crates/adam-subagents/src/execute_workflow.rs::register_subagent_tool_execute_workflow",
+          "docs/upstream/runtime-evidence.json::empty_continuation_4822_4823"
+        ],
+        "adam_commit": "7f634d03dfad3ee42f94ce2eee69ac3431a8e35d",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4823",
+      "source_merge_commit": "910705caaac842ebda550d1f60da44cf7e5442cc",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Complete pinned regression/fix patches reviewed. Native optional continuation control retains its established agentId wire identifier. Empty values select the same fresh deterministic task/agent identity as omission; the delegation workflow removes empty continuation metadata before constructing AgentInput, while ordinary background tools already start fresh. Nonempty continuation IDs and authored messages are preserved. Source-derived projection and actual fresh workflow/task-start scenarios qualify the complete portable behavior.",
+        "evidence": [
+          "crates/adam-session/tests/empty_agent_continuation.rs::an_empty_optional_continuation_selects_the_same_fresh_task_as_omission",
+          "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_subagent",
+          "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_tool",
+          "crates/adam-subagents/src/execute_workflow.rs::register_subagent_tool_execute_workflow",
+          "docs/upstream/runtime-evidence.json::empty_continuation_4822_4823"
+        ],
+        "adam_commit": "7f634d03dfad3ee42f94ce2eee69ac3431a8e35d",
+        "release": null
+      }
     }
   ]
 }

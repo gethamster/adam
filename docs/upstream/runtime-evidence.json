@@ -484,7 +484,8 @@
     "evidence": [
       "crates/adam-session/tests/empty_agent_continuation.rs::an_empty_optional_continuation_selects_the_same_fresh_task_as_omission",
       "crates/adam-session/src/tasks/parent/subagent_task_projection.rs::project_subagent_task",
-      "crates/adam-subagents/src/tools/invoke_preparation.rs::classify_owner_agent_dispatch_plan",
+      "crates/adam-subagents/src/tools/invoke_preparation.rs::plan_agent_dispatch",
+      "crates/adam-subagents/src/execute_workflow.rs::register_subagent_tool_execute_workflow",
       "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::persists_the_creating_turns_auth_on_the_background_task",
       "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_tool",
       "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::persists_a_tool_derived_task_label_without_changing_its_subagent_identity"
