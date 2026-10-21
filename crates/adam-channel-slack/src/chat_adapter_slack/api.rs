@@ -12,6 +12,11 @@
 //! in `Retry-After`, and transport errors / 5xx responses back off exponentially. Sleeping goes
 //! through the injected [`SharedSleeper`] so tests never wait on real time.
 
+mod history;
+pub use history::{
+    SlackThreadRepliesPage, fetch_slack_thread_replies_before, fetch_slack_thread_replies_forward,
+};
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -443,7 +448,7 @@ pub struct SlackThreadRepliesOptions {
     pub channel: String,
     /// Thread root ts.
     pub ts: String,
-    /// Page size.
+    /// Maximum returned messages; provider pages are traversed to select the newest.
     pub limit: u32,
 }
 
@@ -452,24 +457,9 @@ pub struct SlackThreadRepliesOptions {
 pub async fn fetch_slack_thread_replies(
     options: &SlackThreadRepliesOptions,
 ) -> Result<Vec<JsonObject>, crate::BoxError> {
-    let response = call_slack_api(
-        "conversations.replies",
-        &json!({ "channel": options.channel, "limit": options.limit, "ts": options.ts }),
-        &options.api,
-    )
-    .await?;
-    assert_slack_ok("conversations.replies", &response)?;
-    Ok(response
-        .get("messages")
-        .and_then(JsonValue::as_array)
-        .map(|messages| {
-            messages
-                .iter()
-                .filter_map(JsonValue::as_object)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default())
+    Ok(fetch_slack_thread_replies_before(options, None)
+        .await?
+        .messages)
 }
 
 /// One file handed to [`upload_slack_files`] (`SlackFileUpload`).

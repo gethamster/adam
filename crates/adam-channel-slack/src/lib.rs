@@ -71,3 +71,5 @@ pub use constants::SLACK_CHANNEL_DEFAULT_ROUTE;
 pub type BoxError = adam_channel::BoxError;
 /// Boxed future used by Slack channel callbacks.
 pub type BoxFuture<'a, T> = adam_channel::BoxFuture<'a, T>;
+#[cfg(test)]
+mod history_tests;
