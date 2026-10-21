@@ -523,14 +523,17 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Complete source stream/nonstream/batch diffs and regressions reviewed. Native Responses/Codex stream now emits configured hosted search call plus completed or error result; failed/incomplete status stays error with/without action. Source-derived matrices pass for both search variants; standalone completed item fences retry. Native dedicated Responses JSON and batch APIs remain implementation work, so whole-item coverage remains partial; no live provider/consumer or immutable-release claim.",
+        "reason": "Native streaming and dedicated JSON Responses preserve hosted search failed/incomplete error status for custom search/preview names, empty inputs, optional actions and following assistant text; actual HTTP fixtures were RED before implementation. The JSON dependency projection retains ordered signed reasoning, function/text metadata, validated annotations and actual terminal usage checks through the shared bounded, cancellation-aware no-redirect authenticated transport. Seven streaming/replay and five JSON scenario functions pass, alongside three Chat audio, twelve broker and two redirect regressions and model all-target Clippy. Independent source review of this coherent search/JSON batch remains pending. Whole-PR coverage stays partial: native batch result conversion, full source-event vocabulary, other hosted tools and parallel wrappers, live/assembled/database consumer qualification and immutable release remain unfinished.",
         "evidence": [
           "crates/adam-model/src/providers/openai_web_search.rs",
           "crates/adam-model/tests/upstream_openai_web_search.rs",
           "crates/adam-model/src/providers/openai_budget.rs::hosted_search_and_replayed_context_remain_outside_strict_budget_qualification",
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/responses_completion.rs",
+          "crates/adam-model/src/providers/json_completion.rs",
+          "crates/adam-model/tests/upstream_responses_json.rs"
         ],
-        "adam_commit": "7d9c0b5aaa5e9ff2df8cc9208b809017e522ac41",
+        "adam_commit": "b192a0b0d8bf45f5d9d59b338bc8913deceb8a9c",
         "release": null
       }
     },

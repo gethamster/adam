@@ -461,8 +461,43 @@ All seven focused regressions pass. The initial three source regressions,
 option-mapping/compatibility cases and standalone-done retry fence were each
 observed RED before implementation. Existing history/reasoning/error suites
 (3/6/4 tests), the strict-budget guard, eleven Codex model transport cases, and
-model all-target Clippy pass. Whole-PR #22330 coverage remains partial until
-native dedicated nonstream Responses and batch result conversion are implemented
+model all-target Clippy pass. The following batch adds dedicated JSON Responses;
+whole-PR #22330 coverage remains partial until batch result conversion is implemented
 and qualified; absent APIs are not excluded. Full source events, every hosted
 tool/control, removed custom-tool mappings, live provider searches, assembled
 consumers and immutable publication remain separate pending work.
+
+### Native JSON Responses continuation
+
+The same immutable #22330 source's `doGenerate`, full response schema and shared
+web-search mapper were read to implement `OpenAiResponsesModel::generate_nonstream`.
+An explicit `openai.stream:false` also selects JSON generation; ordinary generation
+continues collecting SSE, and explicit `stream()` always requests SSE. This follows
+Adam's established generation architecture while exposing the upstream JSON behavior.
+The existing credential transport is shared unchanged, including redirect refusal,
+per-request credentials and at most one refresh after a 401. Chat and Responses now
+share the bounded, cancellable 64 MiB JSON body reader.
+
+Failed/incomplete search results retain `is_error` and `{status}` in JSON generation
+for both custom search variants, with and without actions. Following assistant text
+survives. The native projection also preserves ordered reasoning summaries (including
+an empty encrypted block), function calls and item/phase/caller metadata. Validated
+URL/file/container/path annotations remain text provider metadata; requested logprobs,
+response identity, service tier and reasoning context remain response metadata. The
+shared actual-terminal usage validator still withholds its verification marker from
+malformed accounting; these observations cannot manufacture budget credit. No new
+strict-budget capability is advertised.
+
+The initial three `upstream_responses_json.rs` regression functions were RED: the old
+SSE-only path silently returned empty success for JSON, losing search/text/reasoning
+and accepting malformed/missing output. All five functions now pass, covering the
+12-case search matrix, ordered metadata, malformed/error bodies, empty signed reasoning,
+all annotation forms, incomplete finishes, invalid usage, refused cross-origin redirects,
+preflight cancellation and forced streaming. The seven search, three Chat audio,
+12 credential-broker and two redirect regressions still pass; model all-target Clippy
+is clean. Independent source review of this new JSON/search batch remains pending.
+
+Unknown hosted output types and undeclared parallel wrappers fail explicitly until
+their native projections are implemented. Batch API conversion, full emitted URL/document
+source events, other hosted tools, parallel-wrapper expansion, live provider execution,
+database/assembled consumer qualification and immutable publication remain pending.
