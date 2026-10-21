@@ -523,7 +523,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Native streaming and dedicated JSON Responses preserve hosted search failed/incomplete error status for custom search/preview names, empty inputs, optional actions and following assistant text; actual HTTP fixtures were RED before implementation. The JSON dependency projection retains ordered signed reasoning, function/text metadata, validated annotations and actual terminal usage checks through the shared bounded, cancellation-aware no-redirect authenticated transport. Seven streaming/replay and five JSON scenario functions pass, alongside three Chat audio, twelve broker and two redirect regressions and model all-target Clippy. Independent source review of this coherent search/JSON batch remains pending. Whole-PR coverage stays partial: native batch result conversion, full source-event vocabulary, other hosted tools and parallel wrappers, live/assembled/database consumer qualification and immutable release remain unfinished.",
+        "reason": "Native streaming and dedicated JSON Responses preserve hosted search failed/incomplete error status for custom search/preview names, empty inputs, optional actions and following assistant text; actual HTTP fixtures were RED before implementation. The JSON dependency projection retains ordered signed reasoning, function/text metadata, validated annotations and actual terminal usage checks through the shared bounded, cancellation-aware no-redirect authenticated transport. Seven streaming/replay and seven JSON scenario functions pass, alongside three Chat audio, twelve broker and two redirect regressions and model all-target Clippy. Independent runtime-lane source review is clear after RED-to-GREEN explicit nonterminal-status and ready-EOF cancellation fixes. Explicit terminal statuses are validated before projection; legacy status-less JSON remains source-compatible. The shared reader prioritizes cancellation and checks it before/after reading, with Responses post-read/pre-finish checks including empty output. The ready-EOF reader regression and model all-target Clippy pass. Whole-PR coverage stays partial: native batch result conversion, full source-event vocabulary, other hosted tools and parallel wrappers, live/assembled/database consumer qualification and immutable release remain unfinished.",
         "evidence": [
           "crates/adam-model/src/providers/openai_web_search.rs",
           "crates/adam-model/tests/upstream_openai_web_search.rs",
@@ -533,7 +533,7 @@
           "crates/adam-model/src/providers/json_completion.rs",
           "crates/adam-model/tests/upstream_responses_json.rs"
         ],
-        "adam_commit": "b192a0b0d8bf45f5d9d59b338bc8913deceb8a9c",
+        "adam_commit": "8a706508dbae80cb24ab2cbc089b18202ad66632",
         "release": null
       }
     },
@@ -543,7 +543,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Complete prompt-converter/API/tests diff reviewed. Native input conversion preserves original history ordering, reconstructs validated search/preview sources and page actions in stateless mode, retains item_reference in stored mode, and warns/omits unreplayable or error results. Native model two-POST serialized-history fixture passes; source schemas strip unknown fields and preserve existing native option aliases. Full removed custom-tool mapping, source events, database/runtime consumer and release qualification remain pending.",
+        "reason": "Complete prompt-converter/API/tests diff reviewed. Native input conversion preserves original history ordering, reconstructs validated search/preview sources and page actions in stateless mode, retains item_reference in stored mode, and warns/omits unreplayable or error results. Native model two-POST serialized-history fixture passes; source schemas strip unknown fields and preserve existing native option aliases. Full removed custom-tool mapping, source events, database/runtime consumer and release qualification remain pending. Independent runtime-lane source review of the coherent search/JSON batches and final receipt/cancellation fixes is clear; whole-item release and consumer qualification remain pending.",
         "evidence": [
           "crates/adam-model/src/providers/openai_web_search.rs",
           "crates/adam-model/tests/upstream_openai_web_search.rs",

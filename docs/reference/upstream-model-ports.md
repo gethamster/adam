@@ -490,12 +490,26 @@ strict-budget capability is advertised.
 
 The initial three `upstream_responses_json.rs` regression functions were RED: the old
 SSE-only path silently returned empty success for JSON, losing search/text/reasoning
-and accepting malformed/missing output. All five functions now pass, covering the
+and accepting malformed/missing output. All seven functions now pass, covering the
 12-case search matrix, ordered metadata, malformed/error bodies, empty signed reasoning,
 all annotation forms, incomplete finishes, invalid usage, refused cross-origin redirects,
 preflight cancellation and forced streaming. The seven search, three Chat audio,
 12 credential-broker and two redirect regressions still pass; model all-target Clippy
-is clean. Independent source review of this new JSON/search batch remains pending.
+is clean. Independent runtime-lane source review of the coherent JSON/search batch
+is clear after the two additional receipt/cancellation regressions below.
+
+Peer review identified explicit nonterminal JSON statuses being treated as completion
+and an already-cancelled read competing with ready EOF. Both were reproduced RED.
+Explicit queued/in-progress/cancelled/unknown/null/malformed statuses now fail before
+projection. Completed/incomplete states are validated against incomplete details, and
+an explicit incomplete state never becomes a completed finish when details are absent.
+Legacy status-less JSON remains supported because the pinned source schema permits it.
+The shared JSON reader checks cancellation before/after reading and gives cancellation
+priority when both futures are ready; Responses additionally checks after reading and
+before its final projection, including empty output. The seven JSON functions and
+the 32-iteration ready-EOF reader unit regression pass, along with all preceding
+focused search/audio checks and all-target model Clippy. The peer inspected the final
+fix commit and reported no remaining blocker in the reviewed scope.
 
 Unknown hosted output types and undeclared parallel wrappers fail explicitly until
 their native projections are implemented. Batch API conversion, full emitted URL/document
