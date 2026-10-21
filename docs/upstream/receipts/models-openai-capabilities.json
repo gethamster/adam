@@ -18,9 +18,10 @@
           "crates/adam-model/tests/upstream_openai_capabilities.rs",
           "crates/adam-model/tests/upstream_openai_reasoning.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
-          "https://github.com/vercel/ai/commit/618dc1148169a41644c1a82d8726c51ad9792a29"
+          "https://github.com/vercel/ai/commit/618dc1148169a41644c1a82d8726c51ad9792a29",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "adam_commit": "967aae53a698cf4ec4326b41ac92384002afded3",
         "release": null
       }
     },
@@ -41,9 +42,10 @@
           "crates/adam-model/tests/upstream_openai_capabilities.rs",
           "crates/adam-model/tests/upstream_openai_reasoning.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
-          "https://github.com/vercel/ai/commit/391ad4a4143c35d52a60c913f806f32832000950"
+          "https://github.com/vercel/ai/commit/391ad4a4143c35d52a60c913f806f32832000950",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "adam_commit": "967aae53a698cf4ec4326b41ac92384002afded3",
         "release": null
       }
     },
@@ -64,9 +66,10 @@
           "crates/adam-model/tests/upstream_openai_capabilities.rs",
           "crates/adam-model/tests/upstream_openai_reasoning.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
-          "https://github.com/vercel/ai/commit/0b9d00b9d40edff5ea99140f3308a5b756dbf5e3"
+          "https://github.com/vercel/ai/commit/0b9d00b9d40edff5ea99140f3308a5b756dbf5e3",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "adam_commit": "967aae53a698cf4ec4326b41ac92384002afded3",
         "release": null
       }
     },
@@ -87,9 +90,10 @@
           "crates/adam-model/tests/upstream_openai_capabilities.rs",
           "crates/adam-model/tests/upstream_openai_reasoning.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
-          "https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480"
+          "https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "adam_commit": "967aae53a698cf4ec4326b41ac92384002afded3",
         "release": null
       }
     },
@@ -110,9 +114,10 @@
           "crates/adam-model/tests/upstream_openai_capabilities.rs",
           "crates/adam-model/tests/upstream_openai_reasoning.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
-          "https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9"
+          "https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "adam_commit": "967aae53a698cf4ec4326b41ac92384002afded3",
         "release": null
       }
     },
@@ -133,9 +138,10 @@
           "crates/adam-model/tests/upstream_openai_capabilities.rs",
           "crates/adam-model/tests/upstream_openai_reasoning.rs",
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
-          "https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062"
+          "https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "adam_commit": "967aae53a698cf4ec4326b41ac92384002afded3",
         "release": null
       }
     }

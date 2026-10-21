@@ -22,9 +22,10 @@
           "crates/adam-oauth/src/http_client_tests.rs::native_requests_ignore_environment_proxies",
           "crates/adam-oauth/src/http_client_tests.rs::oidc_discovered_jwks_cannot_expand_trusted_origin",
           "crates/adam-oauth/src/http_client_tests.rs::cancelling_request_drops_its_pending_dns_lookup",
-          "crates/adam-setup/src/flows/chatgpt_auth/device_transport.rs::tests::generic_native_device_wrappers_use_explicit_origin_policy"
+          "crates/adam-setup/src/flows/chatgpt_auth/device_transport.rs::tests::generic_native_device_wrappers_use_explicit_origin_policy",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "93c77631e3f6d80e89ae422d072094de9e1853e5",
+        "adam_commit": "725f240067aa73743fbfa795db173fb5ef81339a",
         "release": null
       }
     },
@@ -49,9 +50,10 @@
           "crates/adam-oauth/src/http_client_tests.rs::native_requests_ignore_environment_proxies",
           "crates/adam-oauth/src/http_client_tests.rs::oidc_discovered_jwks_cannot_expand_trusted_origin",
           "crates/adam-oauth/src/http_client_tests.rs::cancelling_request_drops_its_pending_dns_lookup",
-          "crates/adam-setup/src/flows/chatgpt_auth/device_transport.rs::tests::generic_native_device_wrappers_use_explicit_origin_policy"
+          "crates/adam-setup/src/flows/chatgpt_auth/device_transport.rs::tests::generic_native_device_wrappers_use_explicit_origin_policy",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "93c77631e3f6d80e89ae422d072094de9e1853e5",
+        "adam_commit": "725f240067aa73743fbfa795db173fb5ef81339a",
         "release": null
       }
     }

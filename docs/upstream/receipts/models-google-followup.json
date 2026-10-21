@@ -21,9 +21,10 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs",
           "crates/adam-harness/tests/upstream_google_json_tools.rs",
-          "https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417"
+          "https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "5cc7b7393c4730a8d38ce70a20da7f4755fcbde3",
+        "adam_commit": "a33305a94e766ccc8e900f619ef370eba704f61a",
         "release": null
       }
     }

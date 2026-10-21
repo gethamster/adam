@@ -14,9 +14,10 @@
           "e2e/fixtures/agent-authored-bundling/agent/lib/shared.rs",
           "crates/adam-build/src/codegen.rs",
           "crates/adam/src/link.rs",
-          "docs/reference/rust-api.md"
+          "docs/reference/rust-api.md",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "857b602ddc7f5dd784762f0de610e23171da4c6e",
+        "adam_commit": "f4717d5583ec8ca8e8f7003f7b882a2db7d9bbec",
         "release": null
       }
     },

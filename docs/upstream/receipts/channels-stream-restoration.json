@@ -17,9 +17,10 @@
           "crates/adam-chat-adapter/src/streaming_tests.rs",
           "crates/adam-chat-adapter/src/thread.rs",
           "crates/adam-channel-chat/src/channel.rs",
-          "crates/adam-channel-chat/src/stream_restoration_tests.rs"
+          "crates/adam-channel-chat/src/stream_restoration_tests.rs",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "279704cbe6af52cf5c8a193ef625bcb485e12a5f",
+        "adam_commit": "9aa4eebf9337df652849225fd745b7b7296e70b5",
         "release": null
       }
     }

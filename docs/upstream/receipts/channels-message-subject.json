@@ -16,9 +16,10 @@
           "crates/adam-channel-chat/src/message_restoration.rs",
           "crates/adam-chat-adapter-gitlab/src/adapter/subjects.rs",
           "crates/adam-chat-adapter-gitlab/src/subject_tests.rs",
-          "crates/adam-chat-adapter-gitlab/src/subject_bridge_tests.rs"
+          "crates/adam-chat-adapter-gitlab/src/subject_bridge_tests.rs",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "b58e759c4a0cd0cdc0d85a8ac3c25c88cf4ee63c",
+        "adam_commit": "01b13189a18d86dbb6c6faf8b059e0b05c38542e",
         "release": null
       }
     },
@@ -37,9 +38,10 @@
           "crates/adam-channel-chat/src/message_restoration.rs",
           "crates/adam-chat-adapter-gitlab/src/adapter/subjects.rs",
           "crates/adam-chat-adapter-gitlab/src/subject_tests.rs",
-          "crates/adam-chat-adapter-gitlab/src/subject_bridge_tests.rs"
+          "crates/adam-chat-adapter-gitlab/src/subject_bridge_tests.rs",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "b58e759c4a0cd0cdc0d85a8ac3c25c88cf4ee63c",
+        "adam_commit": "01b13189a18d86dbb6c6faf8b059e0b05c38542e",
         "release": null
       }
     }
