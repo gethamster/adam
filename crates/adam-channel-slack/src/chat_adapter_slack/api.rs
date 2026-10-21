@@ -495,6 +495,8 @@ impl SlackFileUpload {
 pub struct SlackUploadOptions {
     /// Transport + credentials.
     pub api: SlackApiOptions,
+    /// Block Kit caption above the shared files. Cannot be combined with `initial_comment`.
+    pub blocks: Option<Vec<JsonValue>>,
     /// Target channel; omitted from `files.completeUploadExternal` when `None`.
     pub channel_id: Option<String>,
     /// Target thread; omitted when `None`.
@@ -515,11 +517,15 @@ pub struct SlackUploadFilesResultRaw {
 /// `uploadSlackFiles(files, options)`: Slack's modern three-step external-upload flow
 /// (`files.getUploadURLExternal` -> POST bytes -> `files.completeUploadExternal`).
 ///
-/// An empty `files` list is a no-op that performs no HTTP at all.
+/// `blocks` and `initial_comment` are mutually exclusive, including for empty file lists.
+/// A valid empty `files` list is a no-op that performs no HTTP at all.
 pub async fn upload_slack_files(
     files: &[SlackFileUpload],
     options: &SlackUploadOptions,
 ) -> Result<SlackUploadFilesResultRaw, crate::BoxError> {
+    if options.blocks.is_some() && options.initial_comment.is_some() {
+        return Err("blocks cannot be used with initialComment".into());
+    }
     if files.is_empty() {
         return Ok(SlackUploadFilesResultRaw {
             file_ids: Vec::new(),
@@ -604,6 +610,9 @@ pub async fn upload_slack_files(
                 .collect(),
         ),
     );
+    if let Some(blocks) = &options.blocks {
+        body.insert("blocks".to_string(), JsonValue::Array(blocks.clone()));
+    }
     if let Some(channel_id) = options.channel_id.as_deref().filter(|id| !id.is_empty()) {
         body.insert(
             "channel_id".to_string(),

@@ -182,6 +182,55 @@ async fn call_slack_api_encoding_sends_every_slack_api_call_as_application_x_www
 // ---- describe("SlackHandle.uploadFiles") ----
 
 #[tokio::test]
+async fn slack_upload_blocks_caption_reaches_the_file_completion_body() {
+    let server = MockServer::start().await;
+    mount_default_mocks(&server, default_thread_messages()).await;
+    let binding = build_binding(transport(&server), "C01", "1.0");
+    let blocks = vec![json!({"type":"section","text":{"type":"mrkdwn","text":"*Report*"}})];
+    binding
+        .slack
+        .upload_files(
+            &[FileUpload::new("report.txt", vec![1, 2, 3])],
+            Some(&SlackUploadFilesOptions {
+                blocks: Some(blocks.clone()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    let body = decode_body(&requests[2]);
+    assert_eq!(body["blocks"], json!(blocks));
+    assert!(body.get("initial_comment").is_none());
+}
+
+#[tokio::test]
+async fn slack_upload_blocks_and_comments_fail_before_any_upload_even_for_empty_files() {
+    let server = MockServer::start().await;
+    let binding = build_binding(transport(&server), "C01", "1.0");
+    for files in [vec![], vec![FileUpload::new("report.txt", vec![1, 2, 3])]] {
+        let error = binding
+            .slack
+            .upload_files(
+                &files,
+                Some(&SlackUploadFilesOptions {
+                    blocks: Some(vec![]),
+                    initial_comment: Some(String::new()),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "blocks cannot be used with initialComment"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn slack_handle_upload_files_runs_the_3_step_slack_upload_flow_per_file() {
     let server = MockServer::start().await;
     mount_default_mocks(&server, default_thread_messages()).await;

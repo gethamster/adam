@@ -417,6 +417,8 @@ impl From<CardElement> for SlackPostInput {
 /// Options for [`SlackHandle::upload_files`]. Defaults follow the bound thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlackUploadFilesOptions {
+    /// Block Kit caption above the shared files. Cannot be combined with `initial_comment`.
+    pub blocks: Option<Vec<JsonValue>>,
     /// Upload as snippets with this Slack syntax type (for example, `markdown`).
     pub snippet_type: Option<String>,
     /// Override the channel id. Defaults to the binding's `channel_id`.
@@ -727,6 +729,7 @@ impl SlackBindingInner {
         let result = upload_slack_files(
             &uploads,
             &SlackUploadOptions {
+                blocks: options.and_then(|options| options.blocks.clone()),
                 api: self.api_options(),
                 channel_id: Some(channel_id).filter(|id| !id.is_empty()),
                 thread_ts: Some(thread_ts).filter(|ts| !ts.is_empty()),
