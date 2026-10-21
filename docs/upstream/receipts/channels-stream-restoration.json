@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/chat#967",
+      "source_merge_commit": "6f17495b2e703fcffbd0c328c7f759088b5fb150",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full ten-file first-parent diff and all changed serialization regressions read. Native subset adds explicit receiving-Chat Thread restoration with exact Arc ownership across aliases, captured state/defaults, unchanged serialized IDs/isDM wire and legacy isDm recovery; explicit standalone adapters use standard defaults without ambient state. Native text streams preserve owner/thread/caller placeholder precedence and per-call interval zero; optional native capability is selected before effects and every attempted-native failure propagates without fallback/retry. Local fallback/buffered streams bound UTF-8 output at 1 MiB and stop polling/timers on errors/cancel/drop. Actual bridge context/event regression first failed on missing owning state; owner/stream APIs were initially absent.51 core and 33 bridge tests and two-package all-target Clippy pass, including two owner stores/session identities, timed defaults/overrides, null/empty/absent placeholders, interleaving, post/edit errors, native NotImplemented after a recorded effect and cancellation/drop. Full-PR portable gaps remain generic Channel/nested/modal/Message.subject/automatic Workflow/SentMessage interfaces and full StreamingPlan/AI SDK task-plan normalization/incremental Markdown rendering. Existing Eve durable delta renderer/timing remains separate and unchanged. No live qualification, whole-PR completion or publication claim. Independent model and runtime source/security reviews cleared this native subset without reviewer builds. Private Thread binding fields require external Rust struct-literal callers to use the retained factories; serialized wire remains compatible. The one approved lock change adds the existing tokio-util dependency edge only, with no package/version changes.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/6f17495b2e703fcffbd0c328c7f759088b5fb150",
+          "crates/adam-chat-adapter/src/restoration.rs",
+          "crates/adam-chat-adapter/src/streaming.rs",
+          "crates/adam-chat-adapter/src/restoration_tests.rs",
+          "crates/adam-chat-adapter/src/streaming_tests.rs",
+          "crates/adam-chat-adapter/src/thread.rs",
+          "crates/adam-channel-chat/src/channel.rs",
+          "crates/adam-channel-chat/src/stream_restoration_tests.rs"
+        ],
+        "adam_commit": "279704cbe6af52cf5c8a193ef625bcb485e12a5f",
+        "release": null
+      }
+    }
+  ]
+}
