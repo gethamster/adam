@@ -253,3 +253,22 @@ clippy denies warnings. These qualify the transport and registry portions. The
 cache-stable framework search/execute API and full parked-turn scenario depend
 on Eve #4023's remaining framework/runtime integration and are tracked separately.
 No production OAuth or Horde journey is implied.
+
+## Legacy SSE frame allocation boundary
+
+The legacy HTTP+SSE reader now retains at most 64 MiB of raw bytes per event,
+including its delimiter, before decoding a complete frame. It checks each byte
+before growing its buffer and caps capacity growth at the same limit. Complete
+frames reset the count; chunk boundaries can split UTF-8 or LF/CRLF delimiters
+without corrupting text. Over-limit or invalid UTF-8 input stops the stream.
+Before endpoint discovery the caller receives a bounded protocol error; afterward
+closing the incoming channel fails pending rmcp requests rather than waiting for
+an unfinished event or EOF. This does not add reconnect or extension support.
+
+Two real loopback regressions first reproduced an over-limit unfinished stream
+hanging discovery and a pending receive, then passed after enforcement. Another
+runs an actual pending rmcp initialization through the failure; pure decoder
+cases cover fragmented delimiters/Unicode, exact-limit completion, and rejection
+before retaining another byte. All 396 connection library tests and all-target
+connection clippy with denied warnings pass in the isolated MCP target.
+
