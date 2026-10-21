@@ -555,5 +555,21 @@
       "Actual full dynamic callback-required cancellation journey"
     ],
     "release": null
+  },
+  "approval_retired_duplicate_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "4f5c62785ef2980ae0b0af8b68eae952d069092f",
+    "behavior": "A duplicate of a settled request whose pending batch has already completed cannot suppress an unrelated active approval candidate. The native duplicate-only idle Park optimization remains available only when no active candidates remain after expiry. Authoritative response reconstruction includes only currently pending requests.",
+    "test": "crates/adam-session/tests/approval_duplicate_delivery.rs::a_retired_settlement_duplicate_does_not_park_unrelated_active_authorization",
+    "checks": "Actual direct settlement, completed-batch removal, unrelated candidate persistence and JSON cold recovery reproduced RED policy calls0expected1; restored guard GREEN, all five duplicate scenarios plus existing Cancel matrix GREEN, full harness900 and harness-all-target/new-session-target Clippy GREEN.",
+    "logs": [
+      "/tmp/adam-runtime-approval-retired-duplicate-red.log",
+      "/tmp/adam-runtime-approval-retired-duplicate-green.log",
+      "/tmp/adam-runtime-approval-retired-duplicate-harness.log",
+      "/tmp/adam-runtime-approval-retired-duplicate-clippy.log"
+    ],
+    "peer_review": "MCP worker independently reviewed the one-line production guard and actual retired-batch recovery fixture; no source blocker. Reviewer did not build.",
+    "release": null
   }
 }
