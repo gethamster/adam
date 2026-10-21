@@ -191,6 +191,9 @@ pub struct TeamsAttachment {
 /// JSON body supported by Teams message endpoints used by adam.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TeamsMessageBody {
+    /// Opt in to Teams AI-generated-content labeling. Consumed before Connector serialization.
+    #[serde(rename = "aiGenerated", default, skip_serializing)]
+    pub ai_generated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<TeamsAttachment>>,
     #[serde(
@@ -200,7 +203,7 @@ pub struct TeamsMessageBody {
     )]
     pub channel_data: Option<JsonObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entities: Option<Vec<TeamsMention>>,
+    pub entities: Option<Vec<crate::TeamsMessageEntity>>,
     #[serde(rename = "inputHint", default, skip_serializing_if = "Option::is_none")]
     pub input_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -523,6 +526,19 @@ fn to_posted_activity(body: &Value) -> TeamsPostedActivity {
     }
 }
 
+fn activity_wire_value(activity: &TeamsOutboundActivity) -> Result<Value, serde_json::Error> {
+    let body = match activity.activity_type {
+        TeamsOutboundActivityType::Message => {
+            normalize_teams_post_input(activity.body.clone().into())
+        }
+        TeamsOutboundActivityType::Typing => activity.body.clone(),
+    };
+    serde_json::to_value(TeamsOutboundActivity {
+        body,
+        ..activity.clone()
+    })
+}
+
 /// Sends a non-reply activity to one Teams conversation.
 pub async fn send_teams_activity(
     service_url: &str,
@@ -538,7 +554,7 @@ pub async fn send_teams_activity(
         service_url,
         &path,
         http::Method::POST,
-        Some(&serde_json::to_value(body)?),
+        Some(&activity_wire_value(body)?),
         api,
     )
     .await?;
@@ -565,7 +581,7 @@ pub async fn reply_to_teams_activity(
         service_url,
         &path,
         http::Method::POST,
-        Some(&serde_json::to_value(body)?),
+        Some(&activity_wire_value(body)?),
         api,
     )
     .await?;
@@ -592,7 +608,7 @@ pub async fn update_teams_activity(
         service_url,
         &path,
         http::Method::PUT,
-        Some(&serde_json::to_value(body)?),
+        Some(&activity_wire_value(body)?),
         api,
     )
     .await?;
@@ -703,7 +719,7 @@ pub fn split_teams_message_text(content: &str) -> Vec<String> {
 
 /// Normalizes a string or message body into a Teams message activity body.
 pub fn normalize_teams_post_input(message: TeamsPostInput) -> TeamsMessageBody {
-    match message {
+    let mut body = match message {
         TeamsPostInput::Text(text) => TeamsMessageBody {
             text: Some(text),
             text_format: Some("markdown".to_string()),
@@ -711,7 +727,19 @@ pub fn normalize_teams_post_input(message: TeamsPostInput) -> TeamsMessageBody {
         },
         TeamsPostInput::Body(body) => body,
         TeamsPostInput::Typing => TeamsMessageBody::default(),
+    };
+    if body.ai_generated.take() == Some(true) {
+        let entities = body.entities.get_or_insert_with(Vec::new);
+        if !entities
+            .iter()
+            .any(|entity| matches!(entity, crate::TeamsMessageEntity::AiGenerated(_)))
+        {
+            entities.push(crate::TeamsMessageEntity::AiGenerated(
+                crate::TeamsAiGeneratedEntity,
+            ));
+        }
     }
+    body
 }
 
 #[cfg(test)]

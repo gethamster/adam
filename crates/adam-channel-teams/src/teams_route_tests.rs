@@ -20,6 +20,9 @@ use crate::verify::TeamsWebhookVerifierOutcome;
 #[path = "teams_receipt_tests.rs"]
 mod receipt_tests;
 
+#[path = "teams_ai_generated_tests.rs"]
+mod ai_generated_tests;
+
 async fn connector(activity_id: &str) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(any())

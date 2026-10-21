@@ -12,6 +12,7 @@ adam::export!(adam::channels::twilio::twilio_channel(
             from: Some("+15557654321".to_string()),
             messaging_service_sid: None,
             status_callback_url: None,
+            ..Default::default()
         }),
         ..Default::default()
     }
