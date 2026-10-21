@@ -208,6 +208,7 @@ pub async fn coordinate_approval_delivery(
         step_input.cloned()
     };
     if discarded_duplicate
+        && audit.active_candidates.is_empty()
         && pending_settlements.is_empty()
         && !has_meaningful_input(deduplicated_input.as_ref())
     {
