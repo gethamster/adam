@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/eve#4113",
+      "source_merge_commit": "b43cc32ae4372b0d45cb25618551c34e74cd116d",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Adapt the full upstream failing shared-module regression to the native linked-module contract. The existing agent-authored-bundling fixture now compiles its actual adam-build-generated modules through compile_linked, rebuilds the runtime module map, resolves root and child nodes, and executes two root tools plus one child tool against one initialized SDK cache. Compiled metadata, one initialization and shared calls 1..6 over two compilations/map hydrations prove shared object identity. Replacing the shared Arc with per-consumer SDK allocation makes the actual regression fail; restoring it passes. Rust LazyLock lifetime is explicitly process-wide, not fresh per compilation; no compiler production rewrite or heap/OOM benchmark is claimed.",
+        "evidence": [
+          "https://github.com/vercel/eve/commit/b43cc32ae4372b0d45cb25618551c34e74cd116d",
+          "e2e/fixtures/agent-authored-bundling/src/shared_module_tests.rs::shared_dependency_is_one_object_across_linked_compiles_and_root_child_execution",
+          "e2e/fixtures/agent-authored-bundling/agent/lib/shared.rs",
+          "crates/adam-build/src/codegen.rs",
+          "crates/adam/src/link.rs",
+          "docs/reference/rust-api.md"
+        ],
+        "adam_commit": "857b602ddc7f5dd784762f0de610e23171da4c6e",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4115",
+      "source_merge_commit": "e40d7d73f8478989538025ac399dc45d29854c64",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full 852-line immutable production/test/changeset delta reviewed. The native root/root/child linked consumer regression qualifies shared initialized dependency identity and process-lifetime state only. The upstream graph also groups all application entries per normalized external-dependency set, excludes extension mount scope, falls back from a failed graph to per-file error attribution, unwraps transpiled CommonJS default namespaces in compile and both runtime map paths, and preserves Windows require-call paths instead of file URLs. Changed-source/recompile and reload lifetime alternatives, distinct external-dependency sets, fallback/extension-isolation behavior, CommonJS tool/sandbox variants and Windows consumers are not qualified by this native fixture. Keep whole PR pending; ordinary Rust linkage and a passing shared-state test do not close those remaining branches or prove upstream memory/OOM claims.",
+        "evidence": [
+          "https://github.com/vercel/eve/commit/e40d7d73f8478989538025ac399dc45d29854c64",
+          "e2e/fixtures/agent-authored-bundling/src/shared_module_tests.rs::shared_dependency_is_one_object_across_linked_compiles_and_root_child_execution",
+          "e2e/fixtures/agent-authored-bundling/agent/lib/shared.rs",
+          "crates/adam-compiler/src/module_lifecycle.rs",
+          "crates/adam-compiler/src/loader.rs",
+          "docs/reference/rust-api.md"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    }
+  ]
+}
