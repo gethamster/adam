@@ -1,8 +1,6 @@
-// The connections e2e fixture: one agent with one MCP connection pointed at an in-test `rmcp`
-// server (see `tests/http_session.rs`), the scripted mock model. Proves the connections tier end
-// to end: `connection_search` discovers the connection's one tool, and the model then calls it by
-// its qualified name (`helper__greet`), routing through `adam-connections`' MCP client to the
-// live in-test server.
+// One MCP connection points at the real in-test server in tests/http_session.rs.
+// The scripted model uses connection_search, then connection_execute with its discovered pair.
+// helper__greet is retained as a nested action observation, not a newly advertised model tool.
 adam::agent! {
     description: "Searches its connections and calls the discovered MCP tool.",
     model: e2e_config::e2e_model("root"),

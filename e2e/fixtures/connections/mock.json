@@ -2,15 +2,33 @@
   "root": [
     {
       "toolCalls": [
-        { "name": "connection_search", "input": { "keywords": "greeting hello" } }
+        {
+          "name": "connection_search",
+          "input": {
+            "query": "greeting hello"
+          }
+        }
       ]
     },
-    { "text": "Found the greeting tool." },
+    {
+      "text": "Found the greeting tool."
+    },
     {
       "toolCalls": [
-        { "name": "helper__greet", "input": { "name": "Ada" } }
+        {
+          "name": "connection_execute",
+          "input": {
+            "connection": "helper",
+            "tool": "greet",
+            "input": {
+              "name": "Ada"
+            }
+          }
+        }
       ]
     },
-    { "text": "Done." }
+    {
+      "text": "Done."
+    }
   ]
 }

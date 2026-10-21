@@ -1,10 +1,8 @@
-//! Proves `adam-connections` end to end against a real `connections-agent serve` process over
-//! real HTTP: the scripted mock model calls the framework `connection_search` tool, which
-//! discovers the one tool an in-test `rmcp` Streamable-HTTP server exposes (`agent/connections/
-//! helper.rs` points the `helper` MCP connection at it), and then calls that tool by its
-//! qualified name (`helper__greet`) — proving `adam-runtime`'s connection-search dynamic-tool
-//! resolver and `adam-connections`' MCP client both work against a live server, not just in
-//! isolation.
+//! Proves the fixed connection tools through a real `connections-agent serve` process and a
+//! real in-test MCP server. The scripted model searches the catalog, then calls
+//! `connection_execute` with the discovered connection/tool pair. The stream retains the parent
+//! result and nested `helper__greet` observation; bounded wire capture proves discovery, listing
+//! and exactly one remote `tools/call` with the authored input.
 
 // A test harness driving a real server (and a real in-test MCP server) legitimately reads the
 // wall clock for its own deadlines and drives real I/O; the workspace lint exists for workflow
@@ -14,6 +12,7 @@
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rmcp::ErrorData;
@@ -87,13 +86,36 @@ impl ServerHandler for HelperServer {
     }
 }
 
-/// Spawns the in-test MCP server on an ephemeral port; returns its `/mcp` base URL.
-async fn spawn_helper_mcp_server() -> (String, CancellationToken) {
+type WireRequests = Arc<Mutex<Vec<serde_json::Value>>>;
+
+/// Spawns the real MCP server and retains its synthetic JSON-RPC requests.
+async fn spawn_helper_mcp_server() -> (String, CancellationToken, WireRequests) {
     let ct = CancellationToken::new();
     let config = StreamableHttpServerConfig::default().with_cancellation_token(ct.child_token());
     let service: StreamableHttpService<HelperServer, LocalSessionManager> =
         StreamableHttpService::new(|| Ok(HelperServer), Default::default(), config);
-    let router = axum::Router::new().nest_service("/mcp", service);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let observed = requests.clone();
+    let router =
+        axum::Router::new()
+            .nest_service("/mcp", service)
+            .layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let observed = observed.clone();
+                    async move {
+                        let (parts, body) = request.into_parts();
+                        let bytes = axum::body::to_bytes(body, 64 * 1024).await.unwrap();
+                        if let Ok(message) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                            observed.lock().unwrap().push(message);
+                        }
+                        next.run(axum::extract::Request::from_parts(
+                            parts,
+                            axum::body::Body::from(bytes),
+                        ))
+                        .await
+                    }
+                },
+            ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind an ephemeral port");
@@ -104,7 +126,7 @@ async fn spawn_helper_mcp_server() -> (String, CancellationToken) {
             .with_graceful_shutdown(async move { ct_clone.cancelled_owned().await })
             .await;
     });
-    (format!("http://{addr}/mcp"), ct)
+    (format!("http://{addr}/mcp"), ct, requests)
 }
 
 // --------------------------------------------------------------------------------------------
@@ -306,12 +328,10 @@ fn session_id(response: &CurlOutput) -> String {
         .unwrap_or_else(|| panic!("no x-eve-session-id header in:\n{}", response.headers))
 }
 
-/// `connection_search` discovers the `helper` connection's one tool, and the model then calls it
-/// by its qualified name (`helper__greet`), which routes through the MCP client to the live
-/// in-test server and back.
+/// Search returns a connection/tool pair; execute reaches that live MCP tool and returns its text.
 #[tokio::test(flavor = "multi_thread")]
-async fn connection_search_then_the_discovered_mcp_tool() {
-    let (helper_mcp_url, helper_ct) = spawn_helper_mcp_server().await;
+async fn fixed_connection_search_then_execute_the_discovered_mcp_tool() {
+    let (helper_mcp_url, helper_ct, requests) = spawn_helper_mcp_server().await;
 
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("adam.db");
@@ -347,17 +367,17 @@ async fn connection_search_then_the_discovered_mcp_tool() {
         "connection_search did not execute: {search_result}"
     );
     let output = &search_result["data"]["result"]["output"];
-    let matched = output
+    let matched = output["tools"]
         .as_array()
-        .expect("connection_search returns an array")
+        .expect("connection_search returns ranked tools")
         .iter()
-        .any(|item| item["qualifiedName"] == "helper__greet");
+        .any(|item| item["connection"] == "helper" && item["tool"] == "greet");
     assert!(
         matched,
         "connection_search never discovered helper__greet: {output}"
     );
 
-    // --- turn 2: the model calls the discovered tool by its qualified name --------------------
+    // --- turn 2: the fixed executor calls the discovered connection/tool pair ------------------
     let sent = post_json(
         &server,
         &format!("/eve/v1/session/{sid}"),
@@ -370,11 +390,11 @@ async fn connection_search_then_the_discovered_mcp_tool() {
         .into_iter()
         .find(|event| {
             event["type"] == "action.result"
-                && event["data"]["result"]["toolName"] == "helper__greet"
+                && event["data"]["result"]["toolName"] == "connection_execute"
         })
         .unwrap_or_else(|| {
             panic!(
-                "helper__greet never produced an action.result: {:?}\n--- server log ---\n{}",
+                "connection_execute never produced an action.result: {:?}\n--- server log ---\n{}",
                 after_call.event_types(),
                 server.logs()
             )
@@ -382,7 +402,7 @@ async fn connection_search_then_the_discovered_mcp_tool() {
     assert_eq!(
         call_result["data"]["status"],
         "completed",
-        "helper__greet did not execute: {call_result}\n--- server log ---\n{}",
+        "connection_execute did not execute: {call_result}\n--- server log ---\n{}",
         server.logs()
     );
     let call_output = call_result["data"]["result"]["output"]
@@ -394,5 +414,47 @@ async fn connection_search_then_the_discovered_mcp_tool() {
         "the live MCP server's own text never reached the parent: {call_output}"
     );
 
+    let events = after_call.events();
+    let nested = events
+        .iter()
+        .find(|event| {
+            event["type"] == "action.result"
+                && event["data"]["result"]["toolName"] == "helper__greet"
+        })
+        .expect("nested MCP observation");
+    let parent_id = call_result["data"]["result"]["callId"]
+        .as_str()
+        .expect("executor call identity");
+    assert_eq!(nested["data"]["result"]["parentCallId"], parent_id);
+    assert_eq!(nested["data"]["result"]["callId"], format!("{parent_id}:1"));
+    assert_eq!(nested["data"]["status"], "completed");
+    assert_ne!(nested["data"]["result"]["isError"], true);
+    assert_eq!(
+        nested["data"]["result"]["output"],
+        "Hello, Ada! (from helper)"
+    );
+    let requests = requests.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request["method"] == "server/discover"),
+        "real discovery: {requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request["method"] == "tools/list"),
+        "real catalog: {requests:?}"
+    );
+    let calls: Vec<_> = requests
+        .iter()
+        .filter(|request| request["method"] == "tools/call")
+        .collect();
+    assert_eq!(calls.len(), 1, "one remote effect: {requests:?}");
+    assert_eq!(calls[0]["params"]["name"], "greet");
+    assert_eq!(
+        calls[0]["params"]["arguments"],
+        serde_json::json!({"name":"Ada"})
+    );
     helper_ct.cancel();
 }
