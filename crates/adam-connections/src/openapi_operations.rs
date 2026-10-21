@@ -82,13 +82,15 @@ pub fn operation_name(operation: &JsonObject, method: HttpMethod, path_template:
     sanitize_tool_name(&format!("{}_{sanitized_path}", method.as_str()))
 }
 
+const MAX_TOOL_NAME_LENGTH: usize = 64;
+
 /// Coerces an arbitrary string into a provider-legal tool name (`[a-zA-Z0-9_-]`, <= 64).
 fn sanitize_tool_name(name: &str) -> String {
     let collapsed = collapse(name, |character| {
         character.is_ascii_alphanumeric() || character == '_' || character == '-'
     });
     let trimmed = collapsed.trim_matches(|character| character == '_' || character == '-');
-    trimmed.chars().take(64).collect()
+    trimmed.chars().take(MAX_TOOL_NAME_LENGTH).collect()
 }
 
 /// Replaces every maximal run of characters rejected by `keep` with a single `_`.
@@ -112,7 +114,12 @@ pub fn unique_name(name: &str, used: &mut HashSet<String>) -> String {
     let mut candidate = name.to_string();
     let mut suffix = 2;
     while used.contains(&candidate) {
-        candidate = format!("{name}_{suffix}");
+        let ending = format!("_{suffix}");
+        let base: String = name
+            .chars()
+            .take(MAX_TOOL_NAME_LENGTH - ending.len())
+            .collect();
+        candidate = format!("{base}{ending}");
         suffix += 1;
     }
     used.insert(candidate.clone());
@@ -190,6 +197,17 @@ mod tests {
         assert_eq!(unique_name("list", &mut used), "list");
         assert_eq!(unique_name("list", &mut used), "list_2");
         assert_eq!(unique_name("list", &mut used), "list_3");
+    }
+
+    #[test]
+    fn collision_suffixes_stay_within_the_sixty_four_character_limit() {
+        let base = "a".repeat(64);
+        let mut used = HashSet::from([base.clone(), format!("{}_2", "a".repeat(62))]);
+        let names: Vec<_> = (0..9).map(|_| unique_name(&base, &mut used)).collect();
+        assert_eq!(names[0], format!("{}_3", "a".repeat(62)));
+        assert_eq!(names[8], format!("{}_11", "a".repeat(61)));
+        assert!(names.iter().all(|name| name.len() <= 64));
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), 9);
     }
 
     #[test]

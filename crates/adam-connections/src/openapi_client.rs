@@ -325,9 +325,17 @@ impl OpenApiConnectionClient {
             }
             match parameter.location {
                 ParameterLocation::Path => {
+                    let value = scalar(value);
+                    // URL parsing normalizes exact dot segments even after URI encoding.
+                    if matches!(value.as_str(), "." | "..") {
+                        return Err(ConnectionToolError::Other(format!(
+                            "Path parameter \"{}\" for tool \"{}\" in connection \"{}\" must not be \".\" or \"..\".",
+                            parameter.name, operation.tool_name, self.connection.connection_name
+                        ).into()));
+                    }
                     path = path.replace(
                         &format!("{{{}}}", parameter.name),
-                        &encode_uri_component(&scalar(value)),
+                        &encode_uri_component(&value),
                     );
                 }
                 ParameterLocation::Query => append_query(&mut query, &parameter.name, value),
