@@ -2,8 +2,10 @@
 
 pub mod anthropic;
 mod anthropic_compaction;
+mod anthropic_history;
 mod anthropic_reasoning;
 mod anthropic_safeguards;
+mod anthropic_stream;
 mod anthropic_system;
 pub mod convert;
 pub mod gateway;

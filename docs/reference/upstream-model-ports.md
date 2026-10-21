@@ -217,3 +217,53 @@ team switching, token refresh, and exactly one retry after a 401. The patch does
 not alter the authentication source, retry decision, provider budgets, or
 terminal usage receipts. It is security hardening discovered during this audit,
 not a disposition for an unreviewed upstream PR.
+
+
+## Anthropic caller, computer-toolset, and search history batch
+
+This batch reviews the complete source and regression diffs of
+[AI #21623](https://github.com/vercel/ai/pull/21623)
+(`8373a22603caa4b5e71df0540d1c86f7c231a188`),
+[#21875](https://github.com/vercel/ai/pull/21875)
+(`c35458eac5b6178c65fbaed89a2f7557c565476c`),
+[#22438](https://github.com/vercel/ai/pull/22438)
+(`c91c8576372e80757ed90bb4c3329c4061c4d937`), and
+[#22440](https://github.com/vercel/ai/pull/22440)
+(`1ccc7fb8c38ccd76fc7c0a24a3a2e98d6db8a352`). The native adaptation
+extracts Anthropic history and SSE conversion into focused modules.
+
+For #21623, historical programmatic caller references are removed only when
+no emitted code-execution source exists and a later actual user turn has
+started. Active-turn and direct callers remain intact. Normalization operates
+on converted request copies, preserves cached blocks, resolves custom tool
+names against emitted wire blocks, and emits one warning per affected call.
+Both upstream code-execution versions have native regressions.
+
+For #21875, malformed computer-toolset calls retain their input and matching
+error result; absent actions use the toolset name, and primitive inputs are
+wrapped as `rawInvalidInput`. Native computer configuration validates member
+names and boolean flags. Streamed members map back to the configured native
+tool name and action, including upstream's input action precedence.
+
+For #22438, regex and BM25 tool-search errors retain their error code across
+stream collection and subsequent request replay. Both serialized string
+`error-json` and persisted object results are supported; absent error codes
+use upstream's `unavailable` fallback. Custom tool aliases map to provider wire
+names. #22440's `none` behavior was already present: its regression confirms
+that native requests retain client and server definitions for replay while
+sending `tool_choice: none`, for both tested model families.
+
+The 11 focused regressions pass, as do the two model redirect regressions after
+restoring this batch onto the hardened credential transport. All new behavior
+was exercised RED before implementation; the existing `none` case was GREEN
+from the start. Before the security split, the nine compaction, three effort,
+eight reasoning, and three safeguard tests and model all-target clippy passed.
+The parent integration must run its required checks on its assembled head.
+
+These are behavior-level receipts for the four source fixes, not a claim of
+complete Anthropic provider parity. Native batch/nonstream response paths,
+prepopulated `message_start.content`, complete result metadata, additional
+provider tools, fallback custom boundaries, initial-usage observation, and
+referenced file results remain separate unfinished work. The full-PR ledger
+must retain any such unmet source paths rather than infer parity from these
+test names.
