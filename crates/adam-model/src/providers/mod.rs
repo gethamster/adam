@@ -16,6 +16,7 @@ pub mod deepseek;
 mod deepseek_usage;
 pub mod gateway;
 pub mod gateway_evaluation;
+mod gateway_options;
 pub mod google;
 mod google_messages;
 mod google_options;
