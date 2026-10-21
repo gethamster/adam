@@ -193,7 +193,8 @@ fn omits_default_tools_while_preserving_authored_tools_and_same_slug_overrides()
         .iter()
         .map(|t| t.slug.as_str())
         .collect();
-    assert_eq!(dynamic, ["connection_search"]);
+    assert_eq!(dynamic, ["connection_tools"]);
+    assert_eq!(compiled.dynamic_tools[0].event_names, ["step.started"]);
     assert_eq!(
         compiled
             .tools
@@ -218,17 +219,32 @@ fn omits_default_tools_while_preserving_authored_tools_and_same_slug_overrides()
 }
 
 #[test]
-fn rejects_disabling_required_connection_search() {
+fn reserves_the_fixed_connection_tools_and_their_framework_slot() {
     let test = TestEnvironment::eve();
-    let source_registry = registry(vec![module(
-        "tools/connection_search.ts",
-        Export::DisabledTool,
-    )]);
-    let error = compile(&test, vec![&source_registry], &manifest()).unwrap_err();
-    assert_eq!(
-        error.message(),
-        "The required \"connection_search\" tool cannot be disabled. Remove \"agent/tools/connection_search.ts\" or export a replacement tool from it."
-    );
+    for name in [
+        "connection_search",
+        "connection_execute",
+        "connection_tools",
+    ] {
+        for export in [
+            Export::DisabledTool,
+            Export::Tool(stub_tool("Authored replacement")),
+        ] {
+            let path = format!("tools/{name}.ts");
+            let source_registry = registry(vec![module(&path, export)]);
+            let error = compile(&test, vec![&source_registry], &manifest()).unwrap_err();
+            assert!(
+                error.message().contains("reserved"),
+                "{name}: {}",
+                error.message()
+            );
+            assert!(
+                error.message().contains("cannot be replaced or disabled"),
+                "{}",
+                error.message()
+            );
+        }
+    }
 }
 
 #[test]

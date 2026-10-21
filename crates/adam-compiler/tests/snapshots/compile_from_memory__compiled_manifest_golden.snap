@@ -126,14 +126,14 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "runtimeEntry": true
       }
     },
-    "eve:defaults:tools/connection_search.ts": {
+    "eve:defaults:tools/connection_tools.ts": {
       "backing": {
         "kind": "programmatic",
-        "moduleId": "tools/connection_search.ts",
+        "moduleId": "tools/connection_tools.ts",
         "registryId": "eve:defaults",
         "revision": "adam@0.0.0-test:compiled-manifest-v50"
       },
-      "logicalPath": "tools/connection_search.ts",
+      "logicalPath": "tools/connection_tools.ts",
       "owner": {
         "feature": "eve:defaults",
         "kind": "framework"
@@ -458,11 +458,11 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
   "dynamicTools": [
     {
       "eventNames": [
-        "session.started"
+        "step.started"
       ],
-      "logicalPath": "tools/connection_search.ts",
-      "slug": "connection_search",
-      "sourceId": "eve:defaults:tools/connection_search.ts",
+      "logicalPath": "tools/connection_tools.ts",
+      "slug": "connection_tools",
+      "sourceId": "eve:defaults:tools/connection_tools.ts",
       "sourceKind": "module"
     }
   ],
