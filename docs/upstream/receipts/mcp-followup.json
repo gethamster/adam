@@ -13,7 +13,7 @@
           "crates/adam-connections/src/openapi_operations.rs::tests::collision_suffixes_stay_within_the_sixty_four_character_limit",
           "crates/adam-connections/src/openapi_followup_tests.rs::colliding_operation_ids_expose_distinct_provider_legal_metadata_names"
         ],
-        "adam_commit": "9fc5a2ad2060b90605049c9b7c8e48305da58be2",
+        "adam_commit": "50b4aaa1ae710d5a899218c67a743439c928fa9d",
         "release": null
       }
     },
@@ -30,7 +30,7 @@
           "crates/adam-connections/src/openapi_followup_tests.rs::rejects_resolved_application_provided_dot_path_segments_before_dispatch",
           "crates/adam-connections/src/openapi_followup_tests.rs::preserves_encoded_provided_path_segments_and_dot_query_values"
         ],
-        "adam_commit": "9fc5a2ad2060b90605049c9b7c8e48305da58be2",
+        "adam_commit": "50b4aaa1ae710d5a899218c67a743439c928fa9d",
         "release": null
       }
     },
@@ -49,7 +49,7 @@
           "crates/adam-runtime/tests/connection_result_identity.rs::runtime_resolution_distinguishes_fresh_same_host_mcp_and_openapi_imports",
           "crates/adam-runtime/tests/connection_result_identity.rs::runtime_resolution_matches_a_fresh_spec_only_openapi_import"
         ],
-        "adam_commit": "0103d67735c251a5ad978385757ec60504488c14",
+        "adam_commit": "1f1a0ab09aecbc84b43cd7252c9063ad1d0aa104",
         "release": null
       }
     }

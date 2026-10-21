@@ -16,7 +16,7 @@
           "crates/adam-model/tests/upstream_groq.rs",
           "https://github.com/vercel/ai/commit/c0fd23be76fa8af8240a67b6da2cdf20f80541e3"
         ],
-        "adam_commit": "64e9215b753eaf996739ebc3167b82ce7f7a7fe5",
+        "adam_commit": "4fd07bb2018b6811b4147d3ff7654dc4bffb658b",
         "release": null
       }
     },
@@ -37,7 +37,7 @@
           "crates/adam-model/src/providers/google_stream.rs",
           "https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417"
         ],
-        "adam_commit": "64e9215b753eaf996739ebc3167b82ce7f7a7fe5",
+        "adam_commit": "4fd07bb2018b6811b4147d3ff7654dc4bffb658b",
         "release": null
       }
     }

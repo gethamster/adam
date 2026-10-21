@@ -18,7 +18,7 @@
           "crates/adam-channel-twilio/src/typing_route_tests.rs",
           "crates/adam-chat-adapter/src/thread.rs"
         ],
-        "adam_commit": "972266e3e4b8ae4e251edea695b1d72af3af5565",
+        "adam_commit": "6f3f76bd1d40a8def03bf9af781355d1e343cad7",
         "release": null
       }
     },
@@ -39,7 +39,7 @@
           "crates/adam-channel-teams/src/teams_ai_generated_tests.rs",
           "crates/adam-chat-adapter/src/thread.rs"
         ],
-        "adam_commit": "972266e3e4b8ae4e251edea695b1d72af3af5565",
+        "adam_commit": "6f3f76bd1d40a8def03bf9af781355d1e343cad7",
         "release": null
       }
     }
