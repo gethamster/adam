@@ -4,12 +4,21 @@ use serde_json::json;
 
 use crate::{ModelError, ModelRequest, ModelResult};
 
-fn gpt_version(id: &str) -> Option<(u64, Option<u64>, &str)> {
+pub(super) fn gpt_version(id: &str) -> Option<(u64, Option<u64>, &str)> {
     let suffix = id.strip_prefix("gpt-")?;
     let (number, variant) = suffix.split_once('-').unwrap_or((suffix, ""));
+    if suffix.contains('-') && variant.is_empty() {
+        return None;
+    }
     let (major, minor) = number
         .split_once('.')
         .map_or((number, None), |(major, minor)| (major, Some(minor)));
+    if major.is_empty()
+        || !major.bytes().all(|c| c.is_ascii_digit())
+        || minor.is_some_and(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
     Some((
         major.parse().ok()?,
         minor.map(str::parse).transpose().ok()?,
@@ -17,16 +26,16 @@ fn gpt_version(id: &str) -> Option<(u64, Option<u64>, &str)> {
     ))
 }
 
-fn supports_updates(id: &str) -> bool {
+pub(super) fn supports_updates(id: &str) -> bool {
     gpt_version(id).is_some_and(|(major, _, _)| major >= 6)
 }
 
-fn supports_sampling_without_reasoning(id: &str) -> bool {
+pub(super) fn supports_sampling_without_reasoning(id: &str) -> bool {
     matches!(id, "gpt-6-sol" | "gpt-6-luna")
         || gpt_version(id).is_some_and(|(major, minor, _)| major == 5 && minor.unwrap_or(0) >= 1)
 }
 
-fn is_reasoning_model(id: &str) -> bool {
+pub(super) fn is_reasoning_model(id: &str) -> bool {
     gpt_version(id).is_some_and(|(major, minor, variant)| {
         major >= 5 && !(minor.is_none() && variant.starts_with("chat"))
     }) || id.strip_prefix('o').is_some_and(|s| {
@@ -132,10 +141,10 @@ pub(super) fn input(
 
 pub(super) fn normalize(id: &str, body: &mut JsonObject) -> ModelResult<Vec<String>> {
     let mut warnings = Vec::new();
-    let reasoning = body
-        .remove("forceReasoning")
-        .and_then(|v| v.as_bool())
-        .unwrap_or_else(|| is_reasoning_model(id));
+    let reasoning = super::openai_capabilities::reasoning_enabled(id, body)?;
+    warnings.extend(super::openai_capabilities::common(
+        id, body, reasoning, "input",
+    )?);
     for (authored, native) in [
         ("reasoningEffort", "effort"),
         ("reasoningSummary", "summary"),
@@ -165,6 +174,19 @@ pub(super) fn normalize(id: &str, body: &mut JsonObject) -> ModelResult<Vec<Stri
             } else {
                 config.insert(native.into(), value);
             }
+        }
+    }
+    if let Some(config) = body.get_mut("reasoning") {
+        let config = config
+            .as_object_mut()
+            .ok_or_else(|| ModelError::config("OpenAI reasoning must be an object."))?;
+        if let Some(effort) = config.get("effort")
+            && !super::openai_capabilities::validate_effort(id, effort, &mut warnings)?
+        {
+            config.remove("effort");
+        }
+        if config.is_empty() {
+            body.remove("reasoning");
         }
     }
     body.remove("reasoningEffortUpdate");

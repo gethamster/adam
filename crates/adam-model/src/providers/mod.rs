@@ -25,6 +25,7 @@ mod groq_json;
 mod json_completion;
 mod json_response_tool;
 mod moonshot_schema;
+mod openai_capabilities;
 pub mod openai_chat;
 mod openai_reasoning;
 pub mod openai_responses;

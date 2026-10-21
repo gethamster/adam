@@ -236,7 +236,8 @@ impl OpenAiChatModel {
         let warnings = if super::deepseek::is_provider(&self.provider) {
             super::deepseek::normalize_body(&mut body, &self.provider, &self.model_id, request)?
         } else if self.provider == "openai.chat" {
-            let mut warnings = super::openai_schema::normalize_body(&mut body)?;
+            let mut warnings = super::openai_capabilities::chat(&self.model_id, &mut body)?;
+            warnings.extend(super::openai_schema::normalize_body(&mut body)?);
             if body
                 .remove("reasoningSummary")
                 .is_some_and(|value| !value.is_null())

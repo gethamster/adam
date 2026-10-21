@@ -111,7 +111,7 @@ impl OpenAiResponsesModel {
                         name,
                         description,
                         input_schema,
-                        ..
+                        provider_options,
                     } => {
                         let mut function = json!({
                             "type": "function",
@@ -121,6 +121,18 @@ impl OpenAiResponsesModel {
                         });
                         if let Some(description) = description {
                             function["description"] = json!(description);
+                        }
+                        match super::openai_capabilities::async_tool(
+                            &self.model_id,
+                            name,
+                            provider_options.as_ref(),
+                            &mut warnings,
+                        ) {
+                            Ok(Some(value)) => {
+                                function["async"] = json!(value);
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Some(Err(error)),
                         }
                         Some(Ok(function))
                     }
