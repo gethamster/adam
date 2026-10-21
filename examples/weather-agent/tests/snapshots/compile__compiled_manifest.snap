@@ -2218,7 +2218,7 @@ expression: normalized
           }
         ],
         "workspaceResourceRoot": {
-          "logicalPath": "workspace-resources/subagents/researcher",
+          "logicalPath": "workspace-resources/subagents%2Fresearcher",
           "rootEntries": []
         },
         "config": {

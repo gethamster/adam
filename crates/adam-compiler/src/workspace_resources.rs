@@ -128,6 +128,27 @@ fn tree_digest(root: &Path) -> Option<String> {
     Some(hex::encode(hasher.finalize()))
 }
 
+// Compiled node IDs contain `:` and `/`. Encode their UTF-8 bytes into one reversible
+// directory segment, including `%` so an authored escape-looking name cannot alias another ID.
+// Escape uppercase letters and dots too: case folding and trailing-dot normalization must not
+// alias distinct IDs on Windows filesystems. The fixed `__root__` directory stays unchanged.
+// This changes filesystem names only; the graph's node/source IDs remain untouched.
+fn resource_directory_name(node_id: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut name = String::with_capacity(node_id.len());
+    for byte in node_id.bytes() {
+        if byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'~')
+        {
+            name.push(char::from(byte));
+        } else {
+            name.push('%');
+            name.push(char::from(HEX[usize::from(byte >> 4)]));
+            name.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+    }
+    name
+}
+
 fn create_resource_root(
     manifest: &CompiledAgentResources,
     node_id: &str,
@@ -135,7 +156,10 @@ fn create_resource_root(
 ) -> CompiledWorkspaceResourceRoot {
     CompiledWorkspaceResourceRoot {
         content_hash,
-        logical_path: normalize_logical_path(&path::join2(RESOURCES_DIRECTORY, node_id)),
+        logical_path: normalize_logical_path(&path::join2(
+            RESOURCES_DIRECTORY,
+            &resource_directory_name(node_id),
+        )),
         root_entries: derive_resource_root_entries(&manifest.sandbox_workspaces),
     }
 }
@@ -145,7 +169,7 @@ fn materialize_node(
     node_id: &str,
     resources_root: &str,
 ) -> CompileResult<()> {
-    let node_root = path::join2(resources_root, node_id);
+    let node_root = path::join2(resources_root, &resource_directory_name(node_id));
     fs::create_dir_all(&node_root).map_err(|e| io(e, "creating node resources"))?;
     let workspace_root = path::join2(&node_root, RESOURCE_WORKSPACE_DIRECTORY);
     for workspace in &manifest.sandbox_workspaces {

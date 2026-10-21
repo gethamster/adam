@@ -15,10 +15,11 @@
           "crates/adam-build/src/codegen.rs",
           "crates/adam/src/link.rs",
           "docs/reference/rust-api.md",
-          "docs/upstream/integration/v0.1.17-source-map.json"
+          "docs/upstream/integration/v0.1.17-source-map.json",
+          "docs/upstream/releases/v0.1.17.json"
         ],
         "adam_commit": "f4717d5583ec8ca8e8f7003f7b882a2db7d9bbec",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.17"
       }
     },
     {
