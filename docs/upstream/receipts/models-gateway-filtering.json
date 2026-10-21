@@ -19,9 +19,10 @@
           "https://github.com/vercel/ai/commit/b73f2f9e864ef072b36e49819a58fdf5500c6608",
           "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/rest-api",
           "https://vercel.com/docs/ai-gateway/models-and-providers/model-filtering",
-          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok"
+          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "688965c9254cb8503924813e31c75d838c155c58",
+        "adam_commit": "bf0f119bc1c5a7d41aeb11d6535e767131e0eeb0",
         "release": null
       }
     },
@@ -43,9 +44,10 @@
           "https://github.com/vercel/ai/commit/be4ca16ee79f970f2d786fa1c4de5a03e190898a",
           "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/rest-api",
           "https://vercel.com/docs/ai-gateway/models-and-providers/model-filtering",
-          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok"
+          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "688965c9254cb8503924813e31c75d838c155c58",
+        "adam_commit": "bf0f119bc1c5a7d41aeb11d6535e767131e0eeb0",
         "release": null
       }
     },
@@ -67,9 +69,10 @@
           "https://github.com/vercel/ai/commit/14ecfdc34a0cd75e41ca146c9a216f3b89e635f5",
           "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/rest-api",
           "https://vercel.com/docs/ai-gateway/models-and-providers/model-filtering",
-          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok"
+          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "688965c9254cb8503924813e31c75d838c155c58",
+        "adam_commit": "bf0f119bc1c5a7d41aeb11d6535e767131e0eeb0",
         "release": null
       }
     },
@@ -91,9 +94,10 @@
           "https://github.com/vercel/ai/commit/d3cc6ae28db0d2c9d3562482536516d3bca07d6f",
           "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/rest-api",
           "https://vercel.com/docs/ai-gateway/models-and-providers/model-filtering",
-          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok"
+          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "688965c9254cb8503924813e31c75d838c155c58",
+        "adam_commit": "bf0f119bc1c5a7d41aeb11d6535e767131e0eeb0",
         "release": null
       }
     },
@@ -115,9 +119,10 @@
           "https://github.com/vercel/ai/commit/af4a3e485a5f5aeb638f5f7e9b711cb139aa258b",
           "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/rest-api",
           "https://vercel.com/docs/ai-gateway/models-and-providers/model-filtering",
-          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok"
+          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "688965c9254cb8503924813e31c75d838c155c58",
+        "adam_commit": "bf0f119bc1c5a7d41aeb11d6535e767131e0eeb0",
         "release": null
       }
     },
@@ -139,9 +144,10 @@
           "https://github.com/vercel/ai/commit/35692983dd6bfeb5e80d4643769627f7a292148b",
           "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/rest-api",
           "https://vercel.com/docs/ai-gateway/models-and-providers/model-filtering",
-          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok"
+          "https://vercel.com/docs/ai-gateway/authentication-and-byok/byok",
+          "docs/upstream/integration/v0.1.17-source-map.json"
         ],
-        "adam_commit": "688965c9254cb8503924813e31c75d838c155c58",
+        "adam_commit": "bf0f119bc1c5a7d41aeb11d6535e767131e0eeb0",
         "release": null
       }
     }
