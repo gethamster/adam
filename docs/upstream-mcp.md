@@ -483,10 +483,55 @@ scope tests pass. All-target connection/session clippy with denied warnings also
 passes in the isolated MCP target. Independent runtime source review covers the
 joined fixture; no installed consumer or paid model was used.
 
-This qualifies successful initial common-stream ownership and scope cleanup.
-It does not claim recovery from an initial GET network failure: the native
-worker logs that failed optional open without scheduling a retry. Its
-GET-after-initialized architecture excludes the upstream pre-initialized
-GET/202/stale-timer race, but that broader recovery guarantee remains separately
-unqualified. Full #4794/#4797 closure must reconcile this limitation; package
-release and installed-consumer qualification remain separate gates.
+The first qualification established successful initial common-stream ownership
+and scope cleanup, but found that the native worker logged an initial optional
+GET network failure without retrying it. The follow-on native adaptation below
+closes that recovery gap. Package release and installed-consumer qualification
+remain separate gates.
+
+
+## Initial legacy GET recovery
+
+The complete pinned #4794/#4797 diffs add disposal, single-flight inbound streams
+and bounded termination; their other runtime edits clarify client/registry
+ownership. The TypeScript exact-snippet patch mechanism maps to Adam's pinned
+native SDK and source-derived regressions. Native registry definitions remain
+session-owned while each scope closes its clients. Reverse provider disposal on
+success and failure is supplied by the runtime-owned implementation; its generic
+failure-path tests and the joined real-network scope tests establish that seam.
+
+The additional native wrapper now recovers an initial legacy common GET network
+failure within the existing SDK-owned stream future. It matches the pinned AI
+SDK default of two retries, waiting one second and then 1.5 seconds. Eligibility
+requires a session ID, an explicitly negotiated supported legacy protocol and no
+Last-Event-ID. A shared single-session claim prevents duplicate initial retry
+loops without retaining an unbounded set of server session IDs. No timer or task
+is detached. Each attempt retains the existing request-time credential/header
+resolution. Only wrapped network request/connect/timeout failures without an
+HTTP status retry; builder, authorization and status failures propagate.
+
+Ten lifecycle tests cover the source scenarios and native boundaries: initial
+failure then one attached stream, no repeated initialize/initialized/list POSTs,
+the exact two-retry cap, close while a retry wait is armed, close of an attached
+stream's actual socket, HTTP401/403/404/405/500 refusal, and modern/resuming GET
+isolation. The timer test observes actual retry-future cancellation using a
+private per-client test-only drop guard, then advances past retry delays. It
+keeps ordinary real-clock DELETE qualification separate from virtual-time I/O.
+The original dropped-first-GET test failed before implementation. Wrapping the
+retry future in a detached task also failed the cancellation assertion; restoring
+inline ownership passed. The joined scope recovery test waits for the second
+actual GET before disposal and verifies the same session is then deleted.
+Disabling retries reproduced its timeout; restored source passes.
+
+All 417 connection library tests, 31 connection integrations and three joined
+scope tests pass; all-target connection/session Clippy denies warnings. Runtime
+peer review clears the bounded production retry seam. Existing established-stream
+reconnection stays with the pinned SDK; this change introduces no POST/effect
+retry, status fallback, modern reconnect extension, public route or agent grant.
+The full portable #4794/#4797 behavior is ready for integration disposition;
+release and installed consumer gates remain pending.
+After the fix, the native reference client also passed the pinned SDK 2.0.0
+modern-only server in both JSON and SSE response modes, retaining discovery,
+headers, call, projection and close behavior. Both synthetic loopback servers
+were stopped after qualification. These probes do not qualify mid-call
+notifications, an installed application or authorized Horde execution.

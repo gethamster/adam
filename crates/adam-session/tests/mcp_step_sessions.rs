@@ -32,6 +32,7 @@ struct State {
     next: u64,
     live: BTreeSet<String>,
     deletes: Vec<String>,
+    gets: Vec<String>,
 }
 struct Server {
     url: String,
@@ -46,6 +47,9 @@ impl Drop for Server {
 }
 impl Server {
     async fn new(stall_delete: bool) -> Self {
+        Self::with_get_failure(stall_delete, false).await
+    }
+    async fn with_get_failure(stall_delete: bool, drop_first_get: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(State::default()));
@@ -57,7 +61,13 @@ impl Server {
                 let mut children = tokio::task::JoinSet::new();
                 loop {
                     let (socket, _) = listener.accept().await.unwrap();
-                    children.spawn(serve(socket, state.clone(), changed.clone(), stall_delete));
+                    children.spawn(serve(
+                        socket,
+                        state.clone(),
+                        changed.clone(),
+                        stall_delete,
+                        drop_first_get,
+                    ));
                 }
             }
         });
@@ -74,6 +84,7 @@ async fn serve(
     state: Arc<Mutex<State>>,
     changed: watch::Sender<u64>,
     stall: bool,
+    drop_first_get: bool,
 ) {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
@@ -122,13 +133,24 @@ async fn serve(
                 None,
             )
         } else if method == "GET" {
-            (200, Value::Null, None)
+            state.gets.push(session.clone().unwrap());
+            (
+                if drop_first_get && state.gets.len() == 1 {
+                    0
+                } else {
+                    200
+                },
+                Value::Null,
+                None,
+            )
         } else {
             (400, Value::Null, None)
         }
     };
     changed.send_modify(|revision| *revision += 1);
-    if method == "DELETE" && stall {
+    if status == 0 {
+        drop(socket);
+    } else if method == "DELETE" && stall {
         let _ = socket.read_u8().await;
     } else if method == "GET" && status == 200 {
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n: ready\n\n\r\n").await.unwrap();
@@ -203,6 +225,14 @@ async fn step(
     session: &str,
     fail: bool,
 ) -> Result<(), adam_definitions::BoxError> {
+    step_with_recovery_wait(bundle, session, fail, None).await
+}
+async fn step_with_recovery_wait(
+    bundle: &Arc<CompiledRuntimeAgentBundle>,
+    session: &str,
+    fail: bool,
+    recovery: Option<(watch::Receiver<u64>, Arc<Mutex<State>>)>,
+) -> Result<(), adam_definitions::BoxError> {
     let registry = connection_registry_for_session(bundle, session);
     let mut ctx = ContextContainer::new();
     ctx.set(&BUNDLE_KEY, bundle.clone());
@@ -218,6 +248,11 @@ async fn step(
             Box::pin(async move {
                 let client = registry.get_client("stateful").await?;
                 assert_eq!(client.get_tool_metadata().await?.len(), 1);
+                if let Some((mut changes, state)) = recovery {
+                    while state.lock().gets.len() < 2 {
+                        changes.changed().await?;
+                    }
+                }
                 if fail {
                     return Err("step body failed".into());
                 }
@@ -230,6 +265,36 @@ async fn step(
     )
     .await
     .map(|_| ())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "Real HTTP integration outside durable workflow bodies"
+)]
+async fn scope_recovers_a_dropped_initial_get_before_terminating_its_session() {
+    let server = Server::with_get_failure(false, true).await;
+    let bundle = bundle(&server.url).await;
+    let session = format!("mcp-recovery-{}", server.url);
+    timeout(
+        Duration::from_secs(3),
+        step_with_recovery_wait(
+            &bundle,
+            &session,
+            false,
+            Some((server.changed.subscribe(), server.state.clone())),
+        ),
+    )
+    .await
+    .expect("initial common GET recovery")
+    .unwrap();
+    let state = server.state.lock();
+    assert_eq!(state.gets.len(), 2);
+    assert_eq!(state.gets[0], state.gets[1]);
+    assert_eq!(state.deletes, vec![state.gets[0].clone()]);
+    assert!(state.live.is_empty());
+    drop(state);
+    forget_connection_registry(&session);
 }
 
 #[tokio::test]
@@ -252,7 +317,10 @@ async fn successful_and_failed_scopes_delete_distinct_sessions_and_preserve_defi
 }
 
 #[tokio::test]
-#[allow(clippy::disallowed_methods, reason = "Real HTTP integration outside durable workflow bodies")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "Real HTTP integration outside durable workflow bodies"
+)]
 async fn scope_completion_is_bounded_when_the_stateful_server_stalls_termination() {
     let server = Server::new(true).await;
     let bundle = bundle(&server.url).await;

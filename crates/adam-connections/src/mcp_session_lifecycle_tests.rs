@@ -18,6 +18,11 @@ struct SessionState {
     inbound: BTreeSet<String>,
     requests: Vec<SessionRequest>,
 }
+#[derive(Clone, Copy)]
+enum GetFailure {
+    Network(usize),
+    Http(u16),
+}
 struct StatefulServer {
     url: String,
     state: Arc<Mutex<SessionState>>,
@@ -31,6 +36,9 @@ impl Drop for StatefulServer {
 }
 impl StatefulServer {
     async fn start(stall_delete: bool) -> Self {
+        Self::start_with_get_failure(stall_delete, None).await
+    }
+    async fn start_with_get_failure(stall_delete: bool, failure: Option<GetFailure>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(SessionState::default()));
@@ -42,7 +50,13 @@ impl StatefulServer {
                 let mut children = tokio::task::JoinSet::new();
                 loop {
                     let (socket, _) = listener.accept().await.unwrap();
-                    children.spawn(serve(socket, state.clone(), changed.clone(), stall_delete));
+                    children.spawn(serve(
+                        socket,
+                        state.clone(),
+                        changed.clone(),
+                        stall_delete,
+                        failure,
+                    ));
                 }
             }
         });
@@ -111,6 +125,7 @@ async fn serve(
     state: Arc<Mutex<SessionState>>,
     changed: watch::Sender<u64>,
     stall_delete: bool,
+    failure: Option<GetFailure>,
 ) {
     let (method, headers, body) = read_request(&mut socket).await;
     let session = headers.get("mcp-session-id").cloned();
@@ -135,10 +150,20 @@ async fn serve(
                 None,
             )
         } else if method == "GET" {
-            let status = if state.inbound.insert(session.clone().unwrap()) {
-                200
-            } else {
-                409
+            let status = match failure {
+                Some(GetFailure::Http(status)) => status,
+                Some(GetFailure::Network(count))
+                    if state
+                        .requests
+                        .iter()
+                        .filter(|request| request.method == "GET")
+                        .count()
+                        < count =>
+                {
+                    0 // Drop before any response: a genuine network failure.
+                }
+                _ if state.inbound.insert(session.clone().unwrap()) => 200,
+                _ => 409,
             };
             (status, JsonValue::Null, None)
         } else if method == "DELETE" {
@@ -161,6 +186,9 @@ async fn serve(
         status,
     });
     changed.send_modify(|revision| *revision += 1);
+    if status == 0 {
+        return;
+    }
     let (mut reader, mut writer) = socket.into_split();
     if (method == "GET" && status == 200) || (method == "DELETE" && stall_delete) {
         if method == "GET" {
@@ -170,6 +198,7 @@ async fn serve(
         let _ = reader.read(&mut byte).await;
         if method == "GET" {
             state.lock().inbound.remove(session.as_ref().unwrap());
+            changed.send_modify(|revision| *revision += 1);
         }
         return;
     }
@@ -180,6 +209,220 @@ async fn serve(
     let response =
         serde_json::to_vec(&json!({"jsonrpc":"2.0","id":body["id"],"result":result})).unwrap();
     write_response(&mut writer, status, "application/json", &extra, &response).await;
+}
+
+#[tokio::test]
+async fn initial_get_network_failure_recovers_one_stream_without_repeating_posts() {
+    let server = StatefulServer::start_with_get_failure(false, Some(GetFailure::Network(1))).await;
+    let client = server.client(Some(false));
+    client.get_tool_metadata().await.unwrap();
+    server
+        .wait(|state| {
+            state
+                .requests
+                .iter()
+                .filter(|request| request.method == "GET")
+                .count()
+                == 2
+        })
+        .await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    client.close().await;
+    let requests = server.state.lock().requests.clone();
+    let gets = requests
+        .iter()
+        .filter(|request| request.method == "GET")
+        .collect::<Vec<_>>();
+    assert_eq!(gets.len(), 2, "{requests:?}");
+    assert_eq!((gets[0].status, gets[1].status), (0, 200));
+    assert_eq!(gets[0].session, gets[1].session);
+    assert!(requests.iter().all(|request| request.status != 409));
+    for method in ["initialize", "notifications/initialized", "tools/list"] {
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.rpc.as_deref() == Some(method))
+                .count(),
+            1,
+            "{requests:?}"
+        );
+    }
+}
+
+fn observed_client(
+    server: &StatefulServer,
+) -> (
+    McpConnectionClient,
+    Arc<crate::mcp_http_client::GetRetryObserver>,
+) {
+    let observer = Arc::new(crate::mcp_http_client::GetRetryObserver::default());
+    let mut client = server.client(Some(false));
+    client.get_retry_started = Some(observer.clone());
+    (client, observer)
+}
+
+async fn retry_wait_started(observer: &crate::mcp_http_client::GetRetryObserver) {
+    timeout(Duration::from_secs(2), observer.started.notified())
+        .await
+        .expect("retry timer armed");
+}
+
+#[tokio::test]
+async fn initial_get_network_retries_stop_after_the_pinned_two_retries() {
+    let server = StatefulServer::start_with_get_failure(false, Some(GetFailure::Network(3))).await;
+    let (client, observer) = observed_client(&server);
+    client.get_tool_metadata().await.unwrap();
+    retry_wait_started(&observer).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+    retry_wait_started(&observer).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1500)).await;
+    tokio::time::resume();
+    server
+        .wait(|state| {
+            state
+                .requests
+                .iter()
+                .filter(|request| request.method == "GET")
+                .count()
+                == 3
+        })
+        .await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    client.close().await;
+    let state = server.state.lock();
+    assert_eq!(
+        state
+            .requests
+            .iter()
+            .filter(|request| request.method == "GET")
+            .count(),
+        3
+    );
+    assert!(
+        state
+            .requests
+            .iter()
+            .filter(|request| request.method == "GET")
+            .all(|request| request.status == 0)
+    );
+}
+
+#[tokio::test]
+async fn closing_the_client_cancels_an_armed_initial_get_retry_without_a_late_request() {
+    let server = StatefulServer::start_with_get_failure(false, Some(GetFailure::Network(1))).await;
+    let (client, observer) = observed_client(&server);
+    client.get_tool_metadata().await.unwrap();
+    retry_wait_started(&observer).await;
+    tokio::time::pause();
+    client.close().await;
+    assert!(
+        observer.cancelled.load(std::sync::atomic::Ordering::SeqCst),
+        "close must drop the armed retry future before its deadline"
+    );
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    let state = server.state.lock();
+    assert_eq!(
+        state
+            .requests
+            .iter()
+            .filter(|request| request.method == "GET")
+            .count(),
+        1
+    );
+    // Real-clock DELETE is covered independently: paused time can expire its
+    // best-effort network deadline before the loopback socket makes progress.
+}
+
+#[tokio::test]
+async fn closing_an_attached_common_get_cancels_its_socket_without_reopening() {
+    let server = StatefulServer::start(false).await;
+    let client = server.client(Some(false));
+    client.get_tool_metadata().await.unwrap();
+    server.wait(|state| state.inbound.len() == 1).await;
+    client.close().await;
+    server.wait(|state| state.inbound.is_empty()).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    assert_eq!(
+        server
+            .state
+            .lock()
+            .requests
+            .iter()
+            .filter(|request| request.method == "GET")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn initial_get_status_failures_are_not_network_retries() {
+    use rmcp::transport::streamable_http_client::StreamableHttpClient;
+    for status in [401, 403, 404, 405, 500] {
+        let server =
+            StatefulServer::start_with_get_failure(false, Some(GetFailure::Http(status))).await;
+        server.state.lock().live.insert("fixture-session".into());
+        let client = CredentialHttpClient::new(make_connection(&server.url, Overrides::default()));
+        let response = client
+            .get_stream(
+                server.url.clone().into(),
+                Some("fixture-session".into()),
+                None,
+                None,
+                [(
+                    http::HeaderName::from_static("mcp-protocol-version"),
+                    http::HeaderValue::from_static("2025-11-25"),
+                )]
+                .into(),
+            )
+            .await;
+        assert!(response.is_err());
+        assert_eq!(
+            server.state.lock().requests.len(),
+            1,
+            "HTTP {status} must not retry"
+        );
+    }
+}
+
+#[tokio::test]
+async fn modern_and_resuming_gets_do_not_gain_initial_open_retries() {
+    use rmcp::transport::streamable_http_client::StreamableHttpClient;
+    for (version, resume) in [(Some("2026-07-28"), None), (None, Some("event-1"))] {
+        let server =
+            StatefulServer::start_with_get_failure(false, Some(GetFailure::Network(3))).await;
+        server.state.lock().live.insert("fixture-session".into());
+        let client = CredentialHttpClient::new(make_connection(&server.url, Overrides::default()));
+        let headers = version
+            .map(|version| {
+                [(
+                    http::HeaderName::from_static("mcp-protocol-version"),
+                    http::HeaderValue::from_static(version),
+                )]
+                .into()
+            })
+            .unwrap_or_default();
+        let response = client
+            .get_stream(
+                server.url.clone().into(),
+                Some("fixture-session".into()),
+                resume.map(str::to_owned),
+                None,
+                headers,
+            )
+            .await;
+        assert!(response.is_err());
+        assert_eq!(server.state.lock().requests.len(), 1);
+    }
 }
 
 #[tokio::test]
