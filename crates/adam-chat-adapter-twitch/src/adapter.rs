@@ -9,7 +9,9 @@ use chrono::{DateTime, Utc};
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
+mod config;
 mod discovery;
+pub use config::TwitchConfigOverrides;
 
 pub(crate) type TwitchUserTokenProvider =
     Arc<dyn Fn() -> futures::future::BoxFuture<'static, Result<String, TwitchError>> + Send + Sync>;
@@ -162,20 +164,7 @@ impl TwitchAdapter {
         config: TwitchAdapterConfig,
         complete: bool,
     ) -> Result<Self, TwitchError> {
-        if complete && (!identifier(&config.bot_user_id) || config.user_name.is_empty())
-            || !config.bot_user_id.is_empty() && !identifier(&config.bot_user_id)
-            || !(10..=100).contains(&config.webhook_secret.len())
-            || !config.webhook_secret.is_ascii()
-            || [&config.client_id, &config.client_secret]
-                .iter()
-                .any(|s| s.is_empty() || s.contains(['\r', '\n']))
-            || config
-                .user_access_token
-                .as_ref()
-                .is_some_and(|s| s.contains(['\r', '\n']))
-        {
-            return Err(TwitchError::InvalidConfiguration);
-        }
+        Self::validate_config(&config, complete)?;
         Ok(Self {
             api_base: base(
                 config
@@ -200,6 +189,30 @@ impl TwitchAdapter {
             user_token: tokio::sync::Mutex::new(None),
             user_access_token_provider: None,
         })
+    }
+
+    fn validate_config(config: &TwitchAdapterConfig, complete: bool) -> Result<(), TwitchError> {
+        if complete && (!identifier(&config.bot_user_id) || config.user_name.is_empty())
+            || !config.bot_user_id.is_empty() && !identifier(&config.bot_user_id)
+            || !(10..=100).contains(&config.webhook_secret.len())
+            || !config.webhook_secret.is_ascii()
+            || [&config.client_id, &config.client_secret]
+                .iter()
+                .any(|s| s.is_empty() || s.contains(['\r', '\n']))
+            || config
+                .user_access_token
+                .as_ref()
+                .is_some_and(|s| s.contains(['\r', '\n']))
+        {
+            return Err(TwitchError::InvalidConfiguration);
+        }
+        if let Some(api_url) = &config.api_url {
+            base(api_url)?;
+        }
+        if let Some(auth_url) = &config.auth_url {
+            base(auth_url)?;
+        }
+        Ok(())
     }
 
     /// Supplies a host-owned fresh token for each user-authenticated request. A 401 re-reads
