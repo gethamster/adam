@@ -93,6 +93,20 @@ fn parse_sse_frame(block: &str) -> Option<SseFrame> {
     Some(frame)
 }
 
+fn resolve_post_endpoint(base: &url::Url, announced: &str) -> Result<url::Url, SseTransportError> {
+    let endpoint = base
+        .join(announced)
+        .map_err(|_| SseTransportError::Protocol("invalid MCP SSE message endpoint".into()))?;
+    if endpoint.origin() != base.origin()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err(SseTransportError::Protocol("MCP SSE message endpoint must retain the configured origin without credentials or fragments".into()));
+    }
+    Ok(endpoint)
+}
+
 /// A connected legacy HTTP+SSE MCP client transport.
 pub struct SseClientTransport {
     client: reqwest::Client,
@@ -163,15 +177,23 @@ impl SseClientTransport {
             }
         });
 
-        let endpoint = endpoint_rx.await.map_err(|_| {
-            SseTransportError::Protocol(
-                "the server closed the SSE stream before announcing its message endpoint".into(),
-            )
-        })?;
-        let endpoint = base
-            .join(&endpoint)
-            .map_err(|error| SseTransportError::Protocol(error.to_string()))?
-            .to_string();
+        let endpoint = match endpoint_rx.await {
+            Ok(endpoint) => endpoint,
+            Err(_) => {
+                stream_task.abort();
+                return Err(SseTransportError::Protocol(
+                    "the server closed the SSE stream before announcing its message endpoint"
+                        .into(),
+                ));
+            }
+        };
+        let endpoint = match resolve_post_endpoint(&base, &endpoint) {
+            Ok(endpoint) => endpoint.to_string(),
+            Err(error) => {
+                stream_task.abort();
+                return Err(error);
+            }
+        };
 
         Ok(Self {
             client,
@@ -272,3 +294,7 @@ mod tests {
         assert_eq!(SseTransportError::Protocol("nope".into()).status(), None);
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_sse_security_tests.rs"]
+mod security_tests;
