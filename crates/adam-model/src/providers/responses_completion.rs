@@ -13,9 +13,13 @@ pub(super) async fn collect_response(
     warnings: Vec<String>,
 ) -> ModelResult<GenerateResult> {
     let value = super::json_completion::read(PROVIDER, response, request.abort.as_ref()).await?;
+    if request.is_aborted() {
+        return Err(ModelError::Aborted);
+    }
     if !value["error"].is_null() || value["status"] == "failed" {
         return Err(ModelError::Other("OpenAI JSON response failed.".into()));
     }
+    validate_terminal_status(&value)?;
     let output = value["output"].as_array().ok_or_else(invalid)?;
     let mut parts = vec![
         ModelStreamPart::StreamStart { warnings },
@@ -57,6 +61,9 @@ pub(super) async fn collect_response(
             }
         }
     }
+    if request.is_aborted() {
+        return Err(ModelError::Aborted);
+    }
     parts.extend(super::openai_responses::json_finish(&value, calls)?);
     let mut result =
         crate::model::collect_stream(Box::pin(futures::stream::iter(parts.into_iter().map(Ok))))
@@ -83,6 +90,20 @@ pub(super) async fn collect_response(
         .get_or_insert_default()
         .insert("openai".into(), JsonValue::Object(metadata));
     Ok(result)
+}
+fn validate_terminal_status(value: &JsonValue) -> ModelResult<()> {
+    let details = &value["incomplete_details"];
+    if !details.is_null() && (!details.is_object() || details["reason"].as_str().is_none()) {
+        return Err(invalid());
+    }
+    match value.get("status") {
+        None => Ok(()), // Pinned JSON source schema allows the legacy status-less response.
+        Some(JsonValue::String(status)) if status == "completed" && details.is_null() => Ok(()),
+        Some(JsonValue::String(status)) if status == "incomplete" => Ok(()),
+        _ => Err(ModelError::Other(
+            "OpenAI JSON response has no valid terminal status.".into(),
+        )),
+    }
 }
 fn invalid() -> ModelError {
     ModelError::Parse {

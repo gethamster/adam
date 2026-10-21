@@ -634,7 +634,7 @@ pub(super) fn json_finish(
         finish_reason: function_calls.then_some(FinishReason::ToolCalls),
         ..Default::default()
     };
-    let kind = if response["incomplete_details"].is_object() {
+    let kind = if response["status"] == "incomplete" || response["incomplete_details"].is_object() {
         "response.incomplete"
     } else {
         "response.completed"

@@ -227,3 +227,68 @@ async fn explicit_json_transport_refuses_redirects_and_stream_entry_point_forces
     );
     assert_eq!(calls[0].headers.get("api-key").unwrap(), "fixture-custom");
 }
+
+#[tokio::test]
+async fn json_nonterminal_cancelled_or_unknown_explicit_status_never_qualifies_usage() {
+    let server = MockServer::start().await;
+    for status in [
+        json!("queued"),
+        json!("in_progress"),
+        json!("cancelled"),
+        json!("unknown"),
+        json!(true),
+        Value::Null,
+    ] {
+        server.reset().await;
+        let mut value = response(
+            json!([{"type":"message","id":"msg","role":"assistant","content":[{"type":"output_text","text":"Partial","annotations":[]}]}]),
+        );
+        value["status"] = status.clone();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(value))
+            .mount(&server)
+            .await;
+        let result = OpenAiResponsesModel::new("gpt-6-sol", "fixture")
+            .with_base_url(server.uri())
+            .generate(request("openai.web_search", "search"))
+            .await;
+        let error = result.expect_err(&format!(
+            "Explicit nonterminal status {status} cannot qualify a terminal receipt"
+        ));
+        assert!(!error.is_retryable());
+    }
+}
+
+#[tokio::test]
+async fn json_explicit_terminal_status_controls_finish_and_rejects_contradictory_details() {
+    let server = MockServer::start().await;
+    for (status, details, expected) in [
+        ("completed", Value::Null, Some(FinishReason::Stop)),
+        ("incomplete", Value::Null, Some(FinishReason::Other)),
+        (
+            "incomplete",
+            json!({"reason":"max_output_tokens"}),
+            Some(FinishReason::Length),
+        ),
+        ("completed", json!({"reason":"max_output_tokens"}), None),
+        ("incomplete", json!({"reason":42}), None),
+        ("incomplete", json!("invalid"), None),
+    ] {
+        server.reset().await;
+        let mut value = response(json!([]));
+        value["status"] = json!(status);
+        value["incomplete_details"] = details;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(value))
+            .mount(&server)
+            .await;
+        let result = OpenAiResponsesModel::new("gpt-6-sol", "fixture")
+            .with_base_url(server.uri())
+            .generate(request("openai.web_search", "search"))
+            .await;
+        match expected {
+            Some(reason) => assert_eq!(result.unwrap().finish_reason, Some(reason)),
+            None => assert!(result.is_err()),
+        }
+    }
+}

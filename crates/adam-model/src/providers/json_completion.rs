@@ -11,12 +11,15 @@ pub(super) async fn read(
     response: reqwest::Response,
     abort: Option<&CancelToken>,
 ) -> ModelResult<JsonValue> {
+    if abort.is_some_and(CancelToken::is_cancelled) {
+        return Err(ModelError::Aborted);
+    }
     let mut stream = crate::http::body_stream(provider, response);
     let mut bytes = Vec::new();
     loop {
         let next = match abort {
             Some(token) => {
-                tokio::select! {next=stream.next()=>next,_=token.cancelled()=>return Err(ModelError::Aborted)}
+                tokio::select! {biased; _=token.cancelled()=>return Err(ModelError::Aborted),next=stream.next()=>next}
             }
             None => stream.next().await,
         };
@@ -30,6 +33,9 @@ pub(super) async fn read(
         }
         bytes.extend_from_slice(&chunk);
     }
+    if abort.is_some_and(CancelToken::is_cancelled) {
+        return Err(ModelError::Aborted);
+    }
     serde_json::from_slice(&bytes)
         .map_err(|_| invalid(provider, "Invalid JSON completion response."))
 }
@@ -37,5 +43,34 @@ fn invalid(provider: &str, message: &str) -> ModelError {
     ModelError::Parse {
         provider: provider.into(),
         message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    #[tokio::test]
+    async fn already_cancelled_json_read_wins_even_when_body_eof_is_ready() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+            .mount(&server)
+            .await;
+        for _ in 0..32 {
+            let mut response = crate::http::credential_client()
+                .get(server.uri())
+                .send()
+                .await
+                .unwrap();
+            while response.chunk().await.unwrap().is_some() {}
+            let abort = CancelToken::new();
+            abort.cancel();
+            assert!(matches!(
+                read("fixture", response, Some(&abort)).await,
+                Err(ModelError::Aborted)
+            ));
+        }
     }
 }
