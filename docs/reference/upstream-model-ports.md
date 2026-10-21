@@ -945,3 +945,78 @@ native adaptation, held partial pending an exact native HTTP/independent peer
 fixture and audit of the separately missing provider/client-app adapters. Existing
 helper unit tests are evidence of its contract, not a new run in this read-only
 follow-on. No source, build, cache or live-provider action accompanies this audit.
+
+### Isolated Groq follow-on after the 0.1.16 candidate freeze
+
+This batch starts from exact candidate
+`0fabccd55d458bf09547b5bc7ddd0f83156540fa` on a separate branch. It does not
+change that candidate or its publication receipts. The full immutable
+[#21186](https://github.com/vercel/ai/commit/c0fd23be76fa8af8240a67b6da2cdf20f80541e3)
+and [#21989](https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417)
+diffs were inspected again before porting their actual Groq regression scenarios.
+The latter's pinned Groq constructor, request options, tool preparation, usage
+handling and shared response-tool converter were also read for dependencies.
+
+`GroqModel` introduces native `groq.chat` identity with the source default
+`https://api.groq.com/openai/v1`. Direct resolution reads `GROQ_API_KEY`, preserves
+an explicit `api_key_env` selection, rejects incompatible APIs, and retains gateway
+precedence for gateway-routed IDs. It reuses the existing redirect-disabled Chat
+credential transport and bounded JSON reader. The only shared Chat edits expose
+two existing helpers within the provider module; existing provider semantics stay
+unchanged. Strict budget capability remains false.
+
+#21186 concerns a nonstreaming response with no choices. Native JSON generation
+now returns `ModelError::Parse` with provider `groq.chat` and the exact source error
+message. This is a native typed-error adaptation, with no raw-response transcript
+added to the shared error vocabulary. A streamed empty choices array remains
+valid for Groq's `x_groq.usage` frames. The common parser validates those nested
+counters and certifies them only after an actual terminal receipt; malformed
+counters and an absent terminal marker remain unverified.
+
+The Groq portion of #21989 injects a request-scoped, collision-safe internal JSON
+function only when JSON schema output and application functions coexist. It
+removes native output formatting, forces parallel calls off, preserves named
+choice, maps None to the response function alone, and otherwise requires a tool.
+Without application functions, native JSON formatting remains available. Plain
+caller functions named `json` remain ordinary executable functions. Unknown raw
+provider options cannot replace the authored model, messages, tools or counters.
+
+The Groq-local converter suppresses conversational text, emits internal function
+arguments as text, retains metadata at text completion, and passes through
+application calls, reasoning and errors. Empty argument-delta sequences use the
+complete input. A response-only ToolCalls finish becomes Stop; application calls
+before or after it retain ToolCalls, and truncation retains Length. Cancellation
+also fences already queued projected parts. The converter does not authorize or
+execute tools and does not create usage receipts.
+
+Six original semantic REDs exposed explanation text, unstripped internal tools,
+missing request injection, wrong strict-schema default, and the unadapted empty
+choice error. All are now GREEN. Ten actual HTTP scenario functions cover the
+upstream choices/models/transport matrix, collisions, mixed calls, partial
+fragments/empty objects, native output controls, exact identity/credential
+selection, redirects, cancellation, option validation and receipt boundaries. A
+two-request application-tool then JSON-output journey runs separately over JSON
+and SSE, serializing/reloading native model history before the second POST and
+checking opaque call metadata replay. This is a native model journey; it does not
+claim a durable harness/database or live Groq canary.
+
+Two converter unit scenarios cover complete-input fallback, metadata,
+provider-executed versus application calls, error/reasoning pass-through and
+queued cancellation. Existing two opaque-history, three JSON audio, seven
+DeepSeek foundation, six resolver and two shared Chat unit regressions also pass. Model all-target
+Clippy passes with warnings denied. Tests use only synthetic local HTTP servers
+and a new private scoped target; the integration owner's cache remains untouched.
+
+#21989 stays partial for its unfinished Google and cross-provider facets. This
+batch does not implement Groq browser search, transcription, complete message/media
+conversion, richer raw/error metadata, strict tool options, or the remaining
+provider catalog. Unsupported provider tools produce explicit warnings rather
+than being silently accepted. No live-provider, System consumer, immutable-release
+or full workspace qualification follows from this isolated batch.
+
+Independent MCP-lane source/security review clears this bounded Groq slice against
+the exact pinned sources. The reviewer read source and fixtures without running
+builds or writing caches. Source code commit
+`64e9215b753eaf996739ebc3167b82ce7f7a7fe5` awaits integration and immutable
+publication qualification. The new `models-followup.json` overlay records #21186
+as source-complete adapted and #21989 as partial/pending, both with `release:null`.
