@@ -376,3 +376,24 @@ order and exact issuer checks. It does not add AI SDK's separate root-issuer
 fallback candidate, redirect handling, DNS pinning, or a production OAuth claim.
 The TypeScript changeset/package publication is represented by native Rust code
 and qualification rather than an npm package change.
+
+## Legacy SSE startup and reader ownership
+
+AI #21727 (`9384b9251333d7365c0d7a14be48317a0755dd62`) rejects startup when
+the stream closes before its endpoint event. Adam already returns a typed
+`SseTransportError::Protocol` from the closed endpoint oneshot; a real socket EOF
+regression verifies prompt failure. Auditing intentional cancellation exposed a
+native task-ownership gap: dropping startup's or the transport's plain join
+handle detached an idle reader. A private abort-on-drop owner now stops that
+reader in both lifetimes and preserves explicit close/error paths.
+
+Socket regressions first reproduced both detached readers, then passed. The
+startup cancellation test uses a private barrier after reader creation and
+before awaiting endpoint discovery, so it exercises that ownership gap without
+a timing sleep. Disabling abort-on-drop again reproduced its socket-close
+failure with the barrier retained. Normal endpoint delivery remains covered by
+the connected-drop case and existing transport tests. These changes do not add
+reconnection or promise a graceful asynchronous drain on drop. All 400 connection
+library tests, nine search-authorization integrations, and 22 tool-authorization
+integrations pass; all-target connection clippy with denied warnings also passes
+in the isolated MCP target.
