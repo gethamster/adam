@@ -126,14 +126,14 @@ expression: normalized
         "runtimeEntry": true
       }
     },
-    "eve:defaults:tools/connection_search.rs": {
+    "eve:defaults:tools/connection_tools.rs": {
       "backing": {
         "kind": "programmatic",
-        "moduleId": "tools/connection_search.rs",
+        "moduleId": "tools/connection_tools.rs",
         "registryId": "eve:defaults",
         "revision": "adam@<version>:compiled-manifest-v50"
       },
-      "logicalPath": "tools/connection_search.rs",
+      "logicalPath": "tools/connection_tools.rs",
       "owner": {
         "feature": "eve:defaults",
         "kind": "framework"
@@ -577,9 +577,9 @@ expression: normalized
       "eventNames": [
         "step.started"
       ],
-      "logicalPath": "tools/connection_search.rs",
-      "slug": "connection_search",
-      "sourceId": "eve:defaults:tools/connection_search.rs",
+      "logicalPath": "tools/connection_tools.rs",
+      "slug": "connection_tools",
+      "sourceId": "eve:defaults:tools/connection_tools.rs",
       "sourceKind": "module"
     }
   ],
@@ -1516,14 +1516,14 @@ expression: normalized
               "runtimeEntry": true
             }
           },
-          "eve:defaults:tools/connection_search.rs": {
+          "eve:defaults:tools/connection_tools.rs": {
             "backing": {
               "kind": "programmatic",
-              "moduleId": "tools/connection_search.rs",
+              "moduleId": "tools/connection_tools.rs",
               "registryId": "eve:defaults",
               "revision": "adam@<version>:compiled-manifest-v50"
             },
-            "logicalPath": "tools/connection_search.rs",
+            "logicalPath": "tools/connection_tools.rs",
             "owner": {
               "feature": "eve:defaults",
               "kind": "framework"
@@ -1625,9 +1625,9 @@ expression: normalized
             "eventNames": [
               "step.started"
             ],
-            "logicalPath": "tools/connection_search.rs",
-            "slug": "connection_search",
-            "sourceId": "eve:defaults:tools/connection_search.rs",
+            "logicalPath": "tools/connection_tools.rs",
+            "slug": "connection_tools",
+            "sourceId": "eve:defaults:tools/connection_tools.rs",
             "sourceKind": "module"
           }
         ],

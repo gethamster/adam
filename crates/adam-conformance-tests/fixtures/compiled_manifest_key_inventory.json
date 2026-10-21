@@ -142,7 +142,7 @@
   [
     "eve:defaults:sandbox.ts",
     "eve:defaults:tools/bash.ts",
-    "eve:defaults:tools/connection_search.ts",
+    "eve:defaults:tools/connection_tools.ts",
     "eve:defaults:tools/load_skill.ts",
     "eve:defaults:tools/read_file.ts",
     "eve:defaults:tools/task_cancel.ts",
