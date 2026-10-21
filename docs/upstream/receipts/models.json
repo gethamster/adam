@@ -454,18 +454,17 @@
     {
       "id": "vercel/ai#21979",
       "source_merge_commit": "b5dfea15a5f63079ed86f05591fd9be6e6f30004",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Actual merged and frozen source, unlike the PR body, unconditionally emits typed anthropic.message_start. Native event preserves raw initial usage as observation, cannot certify terminal usage, and is omitted on replay. Model regression verifies final output accounting and two-request serialized history; message_start.content and assembled consumer remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Independent coherent Custom source review is clear; integration-owner whole-item disposition, consumer qualification and immutable release evidence remain pending.",
+        "status": "implemented",
+        "reason": "Complete immutable provider/test/changeset diff reread: unlike the PR body, merged code unconditionally emits typed anthropic.message_start with id/model/raw initial usage; message_start.content handling is unchanged context outside this PR. Native Custom snapshot is implemented in integrated 4744cae8e1a94b7d096ab18d97a45d84fe68db6b, observational only, omitted on replay, and cannot certify terminal usage. Actual native two-POST recovered-harness fixture preserves usage/control boundaries; source-specific output_tokens present2/present0/absent matrix asserts exact immutable raw snapshot after terminal counters change, result serialization and no verified usage from Custom. Existing coherent Custom/model/harness source review and MCP peer supplemental source review are clear. Source review is complete. FUTURE INTEGRATION PREREQUISITE: regression 885f578d3e475833565e114fa7b783be6257d78a must join the next candidate; implementation adam_commit points to the actual integrated merge. Broader pre-populated tool content remains separately unfinished outside this insertion. Live/database/assembled consumer and immutable release qualification remain separate publication progress.",
         "evidence": [
-          "crates/adam-model/tests/upstream_anthropic_custom.rs",
-          "crates/adam-model/tests/upstream_custom_content.rs",
-          "crates/adam-model/src/providers/anthropic_custom.rs",
           "docs/reference/upstream-model-ports.md",
-          "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs::native_anthropic_signed_fallback_survives_harness_serialization_and_http_replay"
+          "crates/adam-model/tests/upstream_anthropic_custom.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs",
+          "https://github.com/vercel/ai/commit/b5dfea15a5f63079ed86f05591fd9be6e6f30004"
         ],
-        "adam_commit": "788f8cc9d941779d6a18c6e0c888c3050a7738b2",
+        "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
         "release": null
       }
     },
@@ -874,17 +873,17 @@
     {
       "id": "vercel/ai#23332",
       "source_merge_commit": "40a4ce1c661c82db41e4d27abb7fd13e587a3e24",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Complete pinned provider/preparation/test/docs/changeset diff reviewed. Manual Anthropic thinking falls back to automatic choice with warning; named choice restricts advertised definitions. Source-derived actual HTTP matrix covers required/named choices, typed/raw manual thinking, disabled/adaptive thinking and Haiku5.5 budget-to-adaptive normalization. The internal JSON response tool now returns generated text/Stop instead of an executable call, ignores explanatory text, streams progressive JSON with Length preserved, and retains terminal usage. Ordinary user tools named json and the raw parser are unchanged; explicit native mode retains ordinary text, malformed modes/data fail closed, and existing evaluator accepts projected text. Six HTTP scenario functions (first two semantic RED before implementation), 41 existing Anthropic and five evaluator regressions plus model all-target Clippy pass. FUTURE INTEGRATION PREREQUISITE: 441fb2e60e1179562fd7e248e3590b36ac51f4c6 and this source-matrix follow-on; peer source review/integration remain pending. General generate deliberately collects the native SSE adapter rather than requiring a parallel vendor JSON endpoint. Broader preexisting structured-output capability defaults are tracked outside this narrow forced-choice diff, not excluded. No live/consumer/publication qualification is claimed.",
+        "status": "adapted",
+        "reason": "Complete pinned provider/preparation/test/docs/changeset diff reviewed. Manual Anthropic thinking falls back to automatic choice with warning; named choice restricts advertised definitions. Source-derived actual HTTP matrix covers required/named choices, typed/raw manual thinking, disabled/adaptive thinking and Haiku5.5 budget-to-adaptive normalization. The internal JSON response tool now returns generated text/Stop instead of an executable call, ignores explanatory text, streams progressive JSON with Length preserved, and retains terminal usage. Ordinary user tools named json and the raw parser are unchanged; explicit native mode retains ordinary text, malformed modes/data fail closed, and existing evaluator accepts projected text. Six HTTP scenario functions (first two semantic RED before implementation), 41 existing Anthropic and five evaluator regressions plus model all-target Clippy pass. Independent MCP-lane source review clears both projection and exact forced-choice matrix. Source review is complete. FUTURE INTEGRATION PREREQUISITES: production 441fb2e60e1179562fd7e248e3590b36ac51f4c6 and source-matrix/evidence dea8e12b7577fa5777b2f8f7becceed370f28f86; map source-only adam_commit to the actual integration merge before publication. General generate deliberately collects the native SSE adapter rather than requiring a parallel vendor JSON endpoint. Broader preexisting structured-output capability defaults are tracked outside this narrow forced-choice diff, not excluded. No live/consumer/publication qualification is claimed.",
         "evidence": [
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_anthropic_json_tool.rs",
           "crates/adam-model/tests/upstream_anthropic_reasoning.rs",
           "https://github.com/vercel/ai/commit/40a4ce1c661c82db41e4d27abb7fd13e587a3e24"
         ],
-        "adam_commit": "441fb2e60e1179562fd7e248e3590b36ac51f4c6",
+        "adam_commit": "dea8e12b7577fa5777b2f8f7becceed370f28f86",
         "release": null
       }
     },
