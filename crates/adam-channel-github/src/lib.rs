@@ -26,6 +26,7 @@ pub mod env;
 pub mod github_channel;
 pub mod inbound;
 pub mod inbound_types;
+mod installation_scope;
 pub mod limits;
 pub mod pr_context;
 pub mod state;

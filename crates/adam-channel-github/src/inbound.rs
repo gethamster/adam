@@ -570,7 +570,7 @@ fn normalize_user(value: Option<&JsonValue>) -> Option<GitHubUser> {
 }
 
 fn read_installation_id(value: Option<&JsonValue>) -> Option<i64> {
-    value.and_then(JsonValue::as_object)?.get("id")?.as_i64()
+    crate::installation_scope::installation_id(value?.as_object()?.get("id")?)
 }
 
 fn read_github_hook_id(raw: &JsonObject<String, JsonValue>) -> Option<String> {
