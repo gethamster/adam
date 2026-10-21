@@ -13,6 +13,8 @@ const PROVIDER: &str = "anthropic.messages";
 struct StreamState {
     blocks: BTreeMap<u64, Block>,
     tools: Vec<ToolSpec>,
+    json_response_tool: bool,
+    saw_json_response: bool,
     call_names: BTreeMap<String, String>,
     usage: ModelUsage,
     input_received: bool,
@@ -25,6 +27,11 @@ struct StreamState {
 }
 
 enum Block {
+    JsonResponse {
+        id: String,
+        seed: Option<String>,
+        emitted: bool,
+    },
     Text {
         id: String,
     },
@@ -64,8 +71,21 @@ pub(super) fn parse_with_tools<S>(
 where
     S: futures::Stream<Item = ModelResult<crate::sse::SseEvent>> + Send + 'static,
 {
+    parse_with_response_tool(events, abort, tools, false)
+}
+
+pub(super) fn parse_with_response_tool<S>(
+    events: S,
+    abort: Option<adam_definitions::context::CancelToken>,
+    tools: Vec<ToolSpec>,
+    json_response_tool: bool,
+) -> ModelStream
+where
+    S: futures::Stream<Item = ModelResult<crate::sse::SseEvent>> + Send + 'static,
+{
     let state = StreamState {
         tools,
+        json_response_tool,
         finish_reason: FinishReason::Unknown,
         ..Default::default()
     };
@@ -188,6 +208,9 @@ fn handle_event(
                     });
                 }
                 "text" => {
+                    if state.json_response_tool {
+                        return Ok(parts);
+                    }
                     let id = format!("text_{index}");
                     state.blocks.insert(index, Block::Text { id: id.clone() });
                     parts.push(ModelStreamPart::TextStart {
@@ -245,6 +268,37 @@ fn handle_event(
                     }
                 }
                 "tool_use" | "server_tool_use" => {
+                    if state.json_response_tool
+                        && block["type"] == "tool_use"
+                        && block["name"] == "json"
+                    {
+                        let seed = match block.get("input").filter(|input| !input.is_null()) {
+                            None => None,
+                            Some(JsonValue::Object(input)) => Some(json!(input).to_string()),
+                            Some(_) => {
+                                return Err(parse_error(
+                                    "Anthropic JSON response tool input must be an object.",
+                                ));
+                            }
+                        };
+                        let id = format!("text_{index}");
+                        let emitted = seed.as_deref().is_some_and(|value| value != "{}");
+                        parts.push(ModelStreamPart::TextStart {
+                            id: id.clone(),
+                            provider_metadata: None,
+                        });
+                        if emitted {
+                            parts.push(ModelStreamPart::TextDelta {
+                                id: id.clone(),
+                                delta: seed.clone().unwrap(),
+                            });
+                        }
+                        state.saw_json_response = true;
+                        state
+                            .blocks
+                            .insert(index, Block::JsonResponse { id, seed, emitted });
+                        return Ok(parts);
+                    }
                     let id = block["id"].as_str().unwrap_or("").to_string();
                     let wire_name = block["name"].as_str().unwrap_or("");
                     let provider_executed = block["type"] == "server_tool_use";
@@ -363,12 +417,36 @@ fn handle_event(
                         delta: partial.to_string(),
                     });
                 }
+                (Some(Block::JsonResponse { id, emitted, .. }), "input_json_delta") => {
+                    let partial = delta["partial_json"].as_str().ok_or_else(|| {
+                        parse_error("Anthropic JSON response tool delta must be a string.")
+                    })?;
+                    if !partial.is_empty() {
+                        *emitted = true;
+                        parts.push(ModelStreamPart::TextDelta {
+                            id: id.clone(),
+                            delta: partial.into(),
+                        });
+                    }
+                }
                 _ => {}
             }
         }
         "content_block_stop" => {
             let index = data["index"].as_u64().unwrap_or(0);
             match state.blocks.remove(&index) {
+                Some(Block::JsonResponse { id, seed, emitted }) => {
+                    if !emitted && let Some(seed) = seed {
+                        parts.push(ModelStreamPart::TextDelta {
+                            id: id.clone(),
+                            delta: seed,
+                        });
+                    }
+                    parts.push(ModelStreamPart::TextEnd {
+                        id,
+                        provider_metadata: None,
+                    });
+                }
                 Some(Block::Text { id } | Block::Compaction { id }) => {
                     parts.push(ModelStreamPart::TextEnd {
                         id,
@@ -446,6 +524,9 @@ fn handle_event(
             state.output_received |= data["usage"]["output_tokens"].as_u64().is_some();
             if let Some(reason) = data["delta"]["stop_reason"].as_str() {
                 state.finish_reason = anthropic_finish_reason(Some(reason));
+                if state.saw_json_response && state.finish_reason == FinishReason::ToolCalls {
+                    state.finish_reason = FinishReason::Stop;
+                }
             }
             if let Some(output) = data["usage"]["output_tokens"].as_u64() {
                 state.usage.output_tokens = output;

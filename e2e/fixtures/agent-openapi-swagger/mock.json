@@ -6,7 +6,7 @@
         {
           "id": "dynamic-connection-search",
           "name": "connection_search",
-          "input": { "connection": "dynamic-catalog", "keywords": "status", "limit": 10 }
+          "input": { "connection": "dynamic-catalog", "query": "status", "limit": 10 }
         }
       ]
     },

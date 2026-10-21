@@ -77,7 +77,12 @@ impl OpenApiConnectionClient {
     pub fn new(connection: ResolvedConnection) -> Self {
         Self {
             connection,
-            client: reqwest::Client::new(),
+            // Every operation may carry credentials and hidden application arguments. Never
+            // replay those to another URL, including a same-origin redirect destination.
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("OpenAPI HTTP client configuration is valid"),
             tools: tokio::sync::Mutex::new(None),
         }
     }
@@ -320,9 +325,17 @@ impl OpenApiConnectionClient {
             }
             match parameter.location {
                 ParameterLocation::Path => {
+                    let value = scalar(value);
+                    // URL parsing normalizes exact dot segments even after URI encoding.
+                    if matches!(value.as_str(), "." | "..") {
+                        return Err(ConnectionToolError::Other(format!(
+                            "Path parameter \"{}\" for tool \"{}\" in connection \"{}\" must not be \".\" or \"..\".",
+                            parameter.name, operation.tool_name, self.connection.connection_name
+                        ).into()));
+                    }
                     path = path.replace(
                         &format!("{{{}}}", parameter.name),
-                        &encode_uri_component(&scalar(value)),
+                        &encode_uri_component(&value),
                     );
                 }
                 ParameterLocation::Query => append_query(&mut query, &parameter.name, value),

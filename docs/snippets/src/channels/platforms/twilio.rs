@@ -18,6 +18,7 @@ pub fn twilio_channel_env_credentials() -> TwilioChannel {
             from: Some("+15557654321".to_string()),
             messaging_service_sid: None,
             status_callback_url: None,
+            ..Default::default()
         }),
         ..Default::default()
     })
@@ -72,6 +73,7 @@ pub fn twilio_channel_explicit_credentials() -> TwilioChannel {
             from: Some("+15557654321".to_string()),
             messaging_service_sid: None,
             status_callback_url: None,
+            ..Default::default()
         }),
         ..Default::default()
     })

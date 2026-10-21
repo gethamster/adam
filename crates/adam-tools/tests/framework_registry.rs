@@ -33,7 +33,9 @@ fn compiles_real_framework_tools() {
         .iter()
         .map(|tool| tool.slug.as_str())
         .collect();
-    assert_eq!(dynamic, vec!["connection_search"]);
+    // Eve #4023 installs the fixed pair through one framework module. The legacy
+    // discovery module remains an explicit compatibility export, not a default slot.
+    assert_eq!(dynamic, vec!["connection_tools"]);
     let mut tools: Vec<serde_json::Value> = resources
         .tools
         .iter()
@@ -60,4 +62,17 @@ fn compiles_real_framework_tools() {
     );
     // TODO(golden): verify against a recorded eve compiled manifest once one is captured.
     insta::assert_json_snapshot!("framework_tools", tools);
+}
+
+#[test]
+fn new_fixed_connection_slot_coexists_with_the_legacy_discovery_slot() {
+    for slot in ["tools/connection_tools", "tools/connection_search"] {
+        assert!(
+            matches!(
+                adam_tools::framework::framework_slot_export(slot),
+                Some(adam_definitions::Export::DynamicTools(_))
+            ),
+            "missing {slot}"
+        );
+    }
 }

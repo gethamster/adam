@@ -221,6 +221,7 @@ impl ChatAdapter for TestAdapter {
             thread_id: thread_id.clone(),
             author: Self::test_author(),
             is_mention,
+            reply_to: None,
             formatted: parse_markdown(text.clone()),
             metadata: crate::message::MessageMetadata::default(),
             attachments: Vec::new(),

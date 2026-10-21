@@ -158,13 +158,29 @@ impl FrameDecoder {
     }
 }
 
+/// Owns the reader during both pending startup and the connected transport lifetime.
+/// A plain JoinHandle detaches its task on drop, leaving an idle stream alive indefinitely.
+struct StreamTask(tokio::task::JoinHandle<()>);
+
+impl StreamTask {
+    fn abort(&self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for StreamTask {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
 /// A connected legacy HTTP+SSE MCP client transport.
 pub struct SseClientTransport {
     client: reqwest::Client,
     endpoint: Arc<str>,
     headers: BTreeMap<String, String>,
     incoming: mpsc::Receiver<RxJsonRpcMessage<RoleClient>>,
-    stream_task: tokio::task::JoinHandle<()>,
+    stream_task: StreamTask,
 }
 
 impl SseClientTransport {
@@ -183,6 +199,16 @@ impl SseClientTransport {
         headers: BTreeMap<String, String>,
         max_frame_bytes: usize,
     ) -> Result<Self, SseTransportError> {
+        Self::connect_with_reader_started(client, url, headers, max_frame_bytes, || {}).await
+    }
+
+    async fn connect_with_reader_started(
+        client: reqwest::Client,
+        url: &str,
+        headers: BTreeMap<String, String>,
+        max_frame_bytes: usize,
+        reader_started: impl FnOnce() + Send,
+    ) -> Result<Self, SseTransportError> {
         let mut request = client.get(url).header("accept", "text/event-stream");
         for (name, value) in &headers {
             request = request.header(name, value);
@@ -200,7 +226,7 @@ impl SseClientTransport {
             tokio::sync::oneshot::channel::<Result<String, SseTransportError>>();
 
         let mut stream = response.bytes_stream();
-        let stream_task = tokio::spawn(async move {
+        let stream_task = StreamTask(tokio::spawn(async move {
             let mut decoder = FrameDecoder::new(max_frame_bytes);
             let mut endpoint_tx = Some(endpoint_tx);
             while let Some(chunk) = stream.next().await {
@@ -254,8 +280,9 @@ impl SseClientTransport {
                     }
                 }
             }
-        });
+        }));
 
+        reader_started();
         let endpoint = match endpoint_rx.await {
             Ok(Ok(endpoint)) => endpoint,
             Ok(Err(error)) => {
@@ -385,3 +412,7 @@ mod security_tests;
 #[cfg(test)]
 #[path = "mcp_sse_limit_tests.rs"]
 mod limit_tests;
+
+#[cfg(test)]
+#[path = "mcp_sse_lifecycle_tests.rs"]
+mod lifecycle_tests;

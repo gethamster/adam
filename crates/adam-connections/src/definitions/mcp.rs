@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(connection.protocol(), ConnectionProtocol::Mcp);
         assert_eq!(
             connection.definition_key().0,
-            "connection:https://mcp.linear.app/mcp"
+            r#"connection:["https://mcp.linear.app/mcp","Linear"]"#
         );
     }
 

@@ -367,5 +367,252 @@
     "diagnostics": "TurnCapture failure retains its30s deadline, then attempts one store snapshot with250ms timeout and100run limit. Reports run/workflow identifiers, registration, status, error code/name only; test excludes private input, output, error message, stack and data. Store failures are static messages.",
     "source_review": "Independent MCP worker reviewed the executor exit, process-lock queue and actual-destructor regression; no source blocker. Existing lease release, cancellation decision, durable replay and task ownership are unchanged.",
     "limits": "Original intermittent workflow_tool_run timeout root cause remains unproven. No full-workspace or release qualification claimed; no additional upstream PR disposition closed."
+  },
+  "connection_tools_4023_partial": {
+    "source_merge_commit": "cc14b3d8461fff828a3ff42c6867b8c2ced6cb23",
+    "coverage": "partial",
+    "commits": {
+      "compiler": "6a24524",
+      "composite_wire_and_consumers": "66d039a",
+      "nested_observation_producer": "002cb0c9c6bb6768468c15fccefc4d52671938c0",
+      "context_collector_prerequisite": "ce5f5313ad8ddaa85e405392f86d88df1fe46b4e",
+      "durable_connection_announcements": "76aadc29"
+    },
+    "behavior": [
+      "New compilation reserves connection_tools/search/execute against authored replacement or disable; defaultTools:false retains the new StepStarted framework slot. Existing compiled connection_search callback ownership remains supported.",
+      "Optional request/result parentCallId fields default absent and omit None, retaining legacy serialized fields and identifiers. Native reducer identity compares typed (parentCallId, callId); streaming partials and terminal results retain that identity.",
+      "Nested effect observations publish parent:N child requests/results before the parent settles. They never enter actual model call/result deduplication, action input state, model-visible history, or execution dispatch. A real model call named parent:1 remains independent of the child (parent,parent:1).",
+      "TUI, ACP, instrumentation and model-call evaluation projections currently exclude only child observations; they preserve actual None-parent call state. Full child rendering/telemetry remains portable pending work, not an inapplicable disposition.",
+      "Configured static and dynamic connection catalogs are announced through ordered keyed durable context rather than changing the modern system prefix. Silent initial-empty baselines, approval-tail deferral, additions/removals/description deltas and fresh compaction baselines follow the pinned source. Legacy compiled connection_search resolvers retain old system instructions and suppress modern catalog announcements."
+    ],
+    "regressions": [
+      {
+        "test": "action_types::tests::nested_tool_call_preserves_parent_while_legacy_wire_stays_unchanged",
+        "red": "old strict wire rejected parentCallId",
+        "green": "request conversion roundtrips parent; legacy omission unchanged",
+        "log": "/tmp/adam-runtime-nested-wire-red.log"
+      },
+      {
+        "test": "action_types::tests::nested_tool_result_preserves_parent_and_legacy_omission",
+        "red": "old strict result wire rejected parentCallId",
+        "green": "result parent and legacy omission roundtrip",
+        "log": "/tmp/adam-runtime-nested-result-wire-red.log"
+      },
+      {
+        "test": "ported::nested_actions::publishes_nested_results_before_parent_without_adding_model_history_or_effects",
+        "red": "only parent result was published",
+        "green": "child request/result order, success/error, serialized history excludes children, one actual execution"
+      },
+      {
+        "test": "ported::nested_actions::a_child_identity_cannot_consume_a_real_model_call_with_the_same_wire_id",
+        "red": "two requests instead of three because child collided with real parent:1",
+        "green": "all actual calls and child observations remain independently present",
+        "log": "/tmp/adam-runtime-nested-collision-red.log"
+      },
+      {
+        "test": "repeated_serialized_child_pairs_and_actual_calls_keep_separate_outputs",
+        "red": "one merged client part instead of two",
+        "green": "replayed serialized pairs upsert independently with original inputs/outputs"
+      },
+      {
+        "test": "child_partial_cannot_overwrite_an_unsettled_actual_call_with_the_same_id",
+        "red": "child partial replaced actual InputAvailable state",
+        "green": "partial lookup and next identity retain parent; actual call unchanged",
+        "log": "/tmp/adam-runtime-nested-client-partial-red.log"
+      },
+      {
+        "test": "client_turns::tests::child_observations_do_not_replace_or_settle_real_tool_blocks_with_colliding_ids",
+        "red": "child-tool replaced actual-tool",
+        "green": "unsupported child observations do not alter actual TUI block/results",
+        "log": "/tmp/adam-runtime-nested-tui-red.log"
+      },
+      {
+        "test": "span_tree::one_turn_with_one_tool_call_produces_the_eve_span_tree",
+        "red": "child-only claimed actual echo span correlation",
+        "green": "child observation does not own actual action correlation/settlement",
+        "log": "/tmp/adam-runtime-nested-instrumentation-red.log"
+      }
+    ],
+    "local_checks": {
+      "compiler": "208 compiler tests and all-target Clippy passed",
+      "protocol": "190 passed",
+      "harness": "892 lib tests passed",
+      "client": "348 passed",
+      "tui_translator": "23 passed",
+      "otel_span_tree": "3 passed",
+      "consumer_check_and_lint": "all-target check and Clippy -D warnings passed for14 affected packages; final client-only partial fix rechecked by full client tests and all-target Clippy",
+      "target": "/Users/andrew/.codex/worktrees/adam-upstream-runtime/target",
+      "qualification_limit": "Local combined working-tree checks include queued announcement work and compatibility prerequisites; integration owner must qualify the assembled immutable head. No release or consumer-package qualification claimed.",
+      "announcements": "13 current-message tests;19 connection/runtime tests;6 compaction and6 prompt tests; all-target harness/runtime Clippy passed. Three current-message and two connection-announcement regressions were observed RED before implementation."
+    },
+    "peer_review": "MCP worker reviewed optional request/result fields, typed producer bypass, native terminal/partial client identity, collision/replay regressions and unsupported-consumer fences; final source review clear. Security reviewer separately compared pinned announcement source and traced history reset/registry lifecycle; no source blocker.",
+    "remaining": [
+      "Actual MCP transport parked authorization/reconnect journey across serialization and fresh discovery",
+      "Complete child rendering and composite instrumentation/ACP/evaluation projections",
+      "Full repository CI, immutable release and System native consumer qualification"
+    ],
+    "joined_qualification": {
+      "base": "e831bb74d0e59411915c1c1f69fc0b98a7b8af7e",
+      "branch": "codex/runtime-fixed-connections",
+      "tests": [
+        "crates/adam-runtime/tests/fixed_connection_framework.rs::compiled_fixed_tools_keep_the_model_prefix_across_catalog_changes_and_serialized_history",
+        "crates/adam-runtime/tests/fixed_connection_framework/approval.rs::cold_approval_rebind_executes_only_the_original_connection_instance"
+      ],
+      "behavior": [
+        "The actual framework registry is compiled and loaded through bundled artifacts with a configured static connection and defaultTools:false. StepStarted exposes the fixed pair even with an empty current registry; both model ToolSpecs remain byte-equivalent across populated/removed catalogs; missing registry exposes neither. Real composed system instructions omit connection metadata while serialized keyed context history carries changes.",
+        "The actual ToolLoopHarness parks for approval; HarnessSession and durable context are serialized, callback registrations cleared, and a fresh runtime factory rebinds. The unchanged instance executes exactly once, a changed instance executes zero times, and an evicted original pin after50 genuine policy calls plus removed current policy executes zero times. The following actual model request receives the parent result/error with stable tools, while successful child observations precede the parent result and never enter model history."
+      ],
+      "sensitivity": "Temporarily removing only the recovered-policy with_approval_recheck marker reproduced an incorrect saved=true effect in the evicted-pin/policy-removed case. Restored source passes; this is an integration mutation regression, not a claim of a newly discovered production defect.",
+      "checks": "368 runtime library tests plus2 joined integration tests and runtime all-target Clippy -D warnings pass on the coherent future branch using its existing private target.",
+      "logs": [
+        "/tmp/adam-runtime-fixed-framework-recheck-mutation.log",
+        "/tmp/adam-runtime-fixed-framework-combined-green.log",
+        "/tmp/adam-runtime-fixed-framework-clippy.log"
+      ],
+      "limits": "Registry is a controlled native implementation. No actual MCP HTTP authorization, production OAuth, Horde journey, full repository CI, release or assembled System qualification is claimed.",
+      "peer_review": "MCP worker independently reviewed final compiled-prefix and cold approval fixtures, including actual50-pin eviction and policy removal, serialized callback clearing/rebind and child-before-parent projection; source clear. No reviewer builds."
+    }
+  },
+  "empty_continuation_4822_4823": {
+    "source_commits": {
+      "vercel/eve#4822": "62ddee47fb7f62a2188097341a0609ba379ba4b6",
+      "vercel/eve#4823": "910705caaac842ebda550d1f60da44cf7e5442cc"
+    },
+    "coverage": "complete",
+    "review": "Both complete pinned patches read: the regression commits an agent call with empty optional taskId, and the fix treats that value like omission before allocating a task. The changeset also names ordinary serve calls. No unrelated behavior is added by either PR.",
+    "adaptation": "Adam retains the existing agentId continuation wire identifier rather than renaming durable history. project_subagent_task and owner dispatch classification filter empty/blank continuation values before choosing a fresh deterministic Start; authored background workflow tools already take the fresh task path. The control field is native routing metadata; message content remains unchanged. Native task/run ownership and existing nonempty continuation IDs are preserved.",
+    "evidence": [
+      "crates/adam-session/tests/empty_agent_continuation.rs::an_empty_optional_continuation_selects_the_same_fresh_task_as_omission",
+      "crates/adam-session/src/tasks/parent/subagent_task_projection.rs::project_subagent_task",
+      "crates/adam-subagents/src/tools/invoke_preparation.rs::plan_agent_dispatch",
+      "crates/adam-subagents/src/execute_workflow.rs::register_subagent_tool_execute_workflow",
+      "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::persists_the_creating_turns_auth_on_the_background_task",
+      "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_tool",
+      "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::persists_a_tool_derived_task_label_without_changing_its_subagent_identity"
+    ],
+    "checks": "New focused test1 and real task/workflow startup suite17 pass; focused session test-target Clippy -D warnings passes. Mutation removing only existing blank filtering fails with empty continuation identity instead of a fresh agent ID; source restored and both suites pass.",
+    "logs": [
+      "/tmp/adam-runtime-empty-continuation-mutation-red.log",
+      "/tmp/adam-runtime-empty-continuation-green.log",
+      "/tmp/adam-runtime-empty-continuation-clippy.log"
+    ],
+    "peer_review": "MCP worker independently read both complete pinned patches, the new fixture, native projection, workflow and dispatch consumers; full portable adapted mapping clear. Reviewer did not build.",
+    "release": null
+  },
+  "approval_cancellation_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "c6b0043b0266660b1e7a97392ab1c4909a40d95a",
+    "finding": "The public native coordinator directly settled a policy-owned Cancel before evaluating the configured response policy. The actual integration regression reproduced that veto with zero policy calls. The identical bypass exists in v0.1.14; real harness response-policy requests and attributed deliveries reach this coordinator, but no newly exposed first-candidate route or unauthorized execution was demonstrated.",
+    "behavior": "Policy-owned Approve and Cancel now both create a persisted responder-bound candidate before authorization. The saved decision is passed to the current policy after cold recovery. Allowed Cancel settles Cancelled; rejection, errors and a removed policy leave the request unsettled. Active and terminal candidate history preserves the decision; old records default to Approve and unchanged Approve records omit the additive field. Existing request IDs and candidate collision sequence remain intact.",
+    "tests": [
+      "crates/adam-session/tests/approval_response_policy.rs::cancellation_requires_authorization_after_cold_recovery",
+      "crates/adam-harness/src/approval_candidates.rs::legacy_approve_candidates_keep_their_wire_shape_and_cancellations_recover"
+    ],
+    "checks": "Semantic RED before implementation; four-case cold coordinator matrix GREEN; full harness900 tests and approval subset112 GREEN; coherent fixed-framework2 tests GREEN; definitions/harness all-target and new session-target Clippy with denied warnings GREEN.",
+    "logs": [
+      "/tmp/adam-runtime-approval-response-policy-red.log",
+      "/tmp/adam-runtime-approval-response-policy-final.log",
+      "/tmp/adam-runtime-approval-response-policy-harness-all.log",
+      "/tmp/adam-runtime-approval-response-policy-fixed-framework.log",
+      "/tmp/adam-runtime-approval-response-policy-clippy.log",
+      "/tmp/adam-runtime-approval-response-policy-session-clippy.log"
+    ],
+    "peer_review": "Security reviewer and MCP worker independently reviewed the frozen three production files and new session fixture; both found no source blocker for the narrow policy-owned cancellation fix. Neither reviewer built.",
+    "remaining": [
+      "Full pinned first-answer/repeated-answer settlement semantics",
+      "Direct requester binding and anonymous response behavior",
+      "Responder text persistence into the settlement",
+      "Actual callback-required cancellation authorization journey and full upstream regression matrix"
+    ],
+    "compatibility": "Existing records load with unchanged Approve meaning/omission. Older binaries are not qualified to own new Cancel records; existing exact deployment admission remains the ownership boundary.",
+    "release": null
+  },
+  "approval_duplicate_delivery_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "7ea3911008c6926bc8e3aca28a5166f8b37bd3ae",
+    "behavior": "Repeated policy-owned answers that deduplicate against a saved candidate, and direct sibling settlements, no longer skip that candidate’s current authorizer. Only newly created candidates force a persist-first coordination pass. Valid direct responses are consumed and final pending settlements are recomputed so the authoritative answer is appended once. Active candidates trigger callback preparation even when a delivery arrives; anonymous duplicate input cannot replace the saved responder and authentication feedback survives processing.",
+    "tests": [
+      "crates/adam-session/tests/approval_duplicate_delivery.rs::consumed_duplicate_authorizes_once_after_cold_recovery",
+      "crates/adam-session/tests/approval_duplicate_delivery.rs::direct_sibling_answer_does_not_skip_the_active_candidate",
+      "crates/adam-session/tests/approval_duplicate_delivery.rs::unauthenticated_duplicate_cannot_replace_the_persisted_responder",
+      "crates/adam-session/tests/approval_duplicate_delivery.rs::consumed_cancel_duplicate_prepares_the_saved_authorizer"
+    ],
+    "checks": "Duplicate and direct sibling regressions each reproduced RED (policy called zero times instead of once). Restoring only the former callback-preparation predicate reproduced a separate Cancel-duplicate RED. Restored source passes all four scenarios plus the existing four-case Cancel matrix, full harness 900 unit tests, and harness all-target/new session-target Clippy with denied warnings.",
+    "logs": [
+      "/tmp/adam-runtime-approval-duplicate-red.log",
+      "/tmp/adam-runtime-approval-duplicate-preparation-red.log",
+      "/tmp/adam-runtime-approval-duplicate-final.log",
+      "/tmp/adam-runtime-approval-duplicate-harness.log",
+      "/tmp/adam-runtime-approval-duplicate-clippy.log"
+    ],
+    "peer_review": "MCP worker independently reviewed the frozen coordinator and four recovery fixtures, including callback preparation, authoritative settlement collection, saved responder and feedback; no source blocker. Reviewer did not build.",
+    "remaining": [
+      "Duplicate-only Park shortcut with unrelated active work",
+      "Full first-answer/settlement-note semantics",
+      "Direct original-requester and anonymous response policy",
+      "Actual full dynamic callback-required cancellation journey"
+    ],
+    "release": null
+  },
+  "approval_retired_duplicate_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "4f5c62785ef2980ae0b0af8b68eae952d069092f",
+    "behavior": "A duplicate of a settled request whose pending batch has already completed cannot suppress an unrelated active approval candidate. The native duplicate-only idle Park optimization remains available only when no active candidates remain after expiry. Authoritative response reconstruction includes only currently pending requests.",
+    "test": "crates/adam-session/tests/approval_duplicate_delivery.rs::a_retired_settlement_duplicate_does_not_park_unrelated_active_authorization",
+    "checks": "Actual direct settlement, completed-batch removal, unrelated candidate persistence and JSON cold recovery reproduced RED policy calls0expected1; restored guard GREEN, all five duplicate scenarios plus existing Cancel matrix GREEN, full harness900 and harness-all-target/new-session-target Clippy GREEN.",
+    "logs": [
+      "/tmp/adam-runtime-approval-retired-duplicate-red.log",
+      "/tmp/adam-runtime-approval-retired-duplicate-green.log",
+      "/tmp/adam-runtime-approval-retired-duplicate-harness.log",
+      "/tmp/adam-runtime-approval-retired-duplicate-clippy.log"
+    ],
+    "peer_review": "MCP worker independently reviewed the one-line production guard and actual retired-batch recovery fixture; no source blocker. Reviewer did not build.",
+    "release": null
+  },
+  "approval_response_attribution_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "8f8c1dbd5addf462d55aa2dd797ff501d216c42b",
+    "finding": "Native pre-ingestion settled-response dedup called a helper that flattened all remaining attributed responses. Actual coordinator settlement/cold-recovery replay replaced verified Alice with ambient Mallory on a sibling candidate. The identical helper exists in v0.1.14. No unauthorized tool execution was demonstrated. Pinned Eve removes the pre-ingestion dedup call; its flattening helper only runs after known approval responses are interpreted.",
+    "behavior": "Native filtering preserves complete attributed wrappers, including explicit absent authentication. Settled sibling replay cannot substitute ambient authorization for the verified sender; plain legacy responses retain their existing ambient lookup behavior.",
+    "test": "crates/adam-session/tests/approval_response_attribution.rs::a_settled_answer_replay_cannot_replace_a_siblings_explicit_sender",
+    "checks": "Actual verified-Alice versus ambient-Mallory candidate RED reproduced. Verified-Alice and explicit-anonymous controls GREEN; five duplicate cases and existing four-case Cancel policy matrix GREEN; full harness900 and harness-all-target/new-session-target Clippy GREEN.",
+    "logs": [
+      "/tmp/adam-runtime-approval-attribution-red.log",
+      "/tmp/adam-runtime-approval-attribution-green.log",
+      "/tmp/adam-runtime-approval-attribution-harness.log",
+      "/tmp/adam-runtime-approval-attribution-clippy.log"
+    ],
+    "peer_review": "Independent security reviewer read the filtering change, new actual-coordinator/cold-recovery fixture and both duplicate prerequisites; no scoped source blocker. Reviewer did not build. First-answer, note and requester work remains outside this claim.",
+    "release": null
+  },
+  "approval_first_answer_notes_4825_partial": {
+    "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+    "coverage": "partial",
+    "adam_commit": "02af50f358f80440c4e3da49b6bb05e5dbd52765",
+    "behavior": "The original direct settlement decision and note survive cold recovery and later agreeing/disagreeing answers while a sibling remains pending. Policy-owned candidates save their original note before authorization; same-responder/same-decision duplicates do not replace it. Only the authorized winning note reaches the immutable settlement and reconstructed response. Terminal candidate audit intentionally excludes note content. Existing no-note creation/settlement APIs remain compatible wrappers.",
+    "tests": [
+      "crates/adam-session/tests/approval_first_answer.rs::a_direct_settlement_retains_its_first_decision_and_note_after_recovery",
+      "crates/adam-session/tests/approval_first_answer.rs::an_authorized_cancel_keeps_the_original_candidate_note",
+      "crates/adam-harness/src/approval_candidates.rs::legacy_approve_candidates_keep_their_wire_shape_and_cancellations_recover",
+      "crates/adam-harness/src/approval_candidates.rs::legacy_settlements_without_notes_retain_their_wire_shape"
+    ],
+    "checks": "Both actual-coordinator note scenarios reproduced semantic RED before implementation. Direct agreeing/disagreeing replay matrix and policy-owned Cancel original-note case GREEN; all nine session recovery functions plus four-case Cancel matrix contents GREEN; full harness901 unit tests GREEN; harness-all-target/new-session-target Clippy-Dwarnings GREEN. Legacy records default missing text to None and omit absent text on serialization.",
+    "logs": [
+      "/tmp/adam-runtime-approval-first-answer-red.log",
+      "/tmp/adam-runtime-approval-first-answer-green.log",
+      "/tmp/adam-runtime-approval-first-answer-harness.log",
+      "/tmp/adam-runtime-approval-first-answer-clippy.log"
+    ],
+    "peer_review": "Independent security reviewer source-clear on frozen candidate/settlement persistence, wrapper compatibility, note exclusion from terminal audit and actual cold-recovery fixtures. Reviewer did not build.",
+    "remaining": [
+      "Direct original-requester binding and anonymous response handling",
+      "Invalid option/text-alone feedback and ACP deny normalization",
+      "Full dynamic callback-required authorization journey and remaining pinned harness matrix"
+    ],
+    "release": null
   }
 }

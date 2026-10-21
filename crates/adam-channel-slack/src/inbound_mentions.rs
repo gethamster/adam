@@ -4,6 +4,13 @@ use regex::Regex;
 use serde_json::Value;
 use std::{collections::HashSet, sync::LazyLock};
 
+#[path = "inbound_attachment_mentions.rs"]
+mod attachment_mentions;
+
+#[cfg(test)]
+#[path = "inbound_mentions_upstream_tests.rs"]
+pub(crate) mod upstream_tests;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Evidence {
     None,
@@ -115,60 +122,68 @@ fn body(event: &Value, id: Option<&str>) -> Evidence {
     }
 }
 
-fn attachments(event: &Value, id: Option<&str>) -> Evidence {
-    event["attachments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|attachment| {
-            attachment["is_msg_unfurl"] != true
-                && attachment["is_app_unfurl"] != true
-                && attachment.get("from_url").is_none()
-                && attachment.get("original_url").is_none()
-        })
-        .map(|attachment| {
-            if attachment["blocks"]
-                .as_array()
-                .is_some_and(|blocks| !blocks.is_empty())
-            {
-                return blocks(&attachment["blocks"], id, false);
+fn block_ids(value: &Value, ids: &mut HashSet<String>) {
+    if let Some(values) = value.as_array() {
+        for value in values {
+            block_ids(value, ids);
+        }
+    } else if let Some(value) = value.as_object() {
+        if value.get("type").and_then(Value::as_str) == Some("user")
+            && let Some(id) = value.get("user_id").and_then(Value::as_str)
+        {
+            ids.insert(id.to_ascii_uppercase());
+        }
+        if let Some(text) = value.get("text").and_then(Value::as_str) {
+            ids.extend(token_ids(text));
+        }
+        for key in ["elements", "rows", "fields", "text"] {
+            if let Some(child) = value.get(key) {
+                block_ids(child, ids);
             }
-            ["pretext", "title", "text", "fallback"]
-                .iter()
-                .filter_map(|key| attachment[*key].as_str().map(|text| (*key, text)))
-                .map(|(key, text)| {
-                    if attachment["mrkdwn_in"]
-                        .as_array()
-                        .is_some_and(|fields| fields.iter().any(|field| field == key))
-                    {
-                        mrkdwn(text, id)
-                    } else if matches(text, id) {
-                        Evidence::Mention
-                    } else {
-                        Evidence::None
-                    }
-                })
-                .max()
-                .unwrap_or(Evidence::None)
-        })
-        .max()
-        .unwrap_or(Evidence::None)
+        }
+    }
+}
+
+fn renders_any_user_mention(event: &Value) -> bool {
+    if blocks(&event["blocks"], None, false) == Evidence::Mention {
+        return true;
+    }
+    if !event["blocks"]
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "rich_text"))
+    {
+        let mut literal_ids = HashSet::new();
+        block_ids(&event["blocks"], &mut literal_ids);
+        if token_ids(&without_code(event["text"].as_str().unwrap_or_default()))
+            .iter()
+            .any(|id| !literal_ids.contains(id))
+        {
+            return true;
+        }
+    }
+    attachment_mentions::classify(event, None) == Evidence::Mention
+}
+
+fn legacy_app_mention(event: &Value) -> bool {
+    token_ids(event["text"].as_str().unwrap_or_default()).is_empty()
+        && event.get("blocks").is_none()
+        && event.get("attachments").is_none()
 }
 
 /// Whether the event's rendered content invokes the bot. The native Eve channel retains its
-/// explicit app_mention signal for legacy payloads omitting both tokens and blocks; a literal
-/// token or rendered block is definitive evidence and overrides that signal.
+/// explicit app_mention signal for legacy payloads omitting tokens, blocks and attachments;
+/// rendered content is definitive evidence and overrides that signal.
 pub fn slack_event_mentions_bot(event: &Value, bot_user_id: Option<&str>) -> bool {
-    let evidence = body(event, bot_user_id).max(attachments(event, bot_user_id));
+    if bot_user_id.is_none() {
+        return event["type"] == "app_mention"
+            && (renders_any_user_mention(event) || legacy_app_mention(event));
+    }
+    let evidence = body(event, bot_user_id).max(attachment_mentions::classify(event, bot_user_id));
     match evidence {
         Evidence::Mention => true,
         Evidence::Literal => false,
         Evidence::None if event["type"] == "app_mention" => {
-            let any = body(event, None).max(attachments(event, None));
-            any == Evidence::Mention
-                || any == Evidence::None
-                    && token_ids(event["text"].as_str().unwrap_or_default()).is_empty()
-                    && event.get("blocks").is_none()
+            renders_any_user_mention(event) || legacy_app_mention(event)
         }
         Evidence::None => false,
     }
@@ -178,6 +193,27 @@ pub fn slack_event_mentions_bot(event: &Value, bot_user_id: Option<&str>) -> boo
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dense_inline_code_keeps_mentions_literal_without_cross_line_masking() {
+        // Chat #1060's adversarial shape: many short inline spans followed by the
+        // token that forces code masking. No timing assertion is needed; the native
+        // bounded code-token regex has no repeated suffix-wide newline search.
+        let dense = "`a`a".repeat(50_000);
+        let literal = format!("{dense}`<@U_BOT>`");
+        assert!(!slack_event_mentions_bot(
+            &json!({"type":"app_mention","text":literal}),
+            Some("U_BOT")
+        ));
+        assert!(slack_event_mentions_bot(
+            &json!({"type":"app_mention","text":format!("{dense}`code\n<@U_BOT>`")}),
+            Some("U_BOT")
+        ));
+        assert!(slack_event_mentions_bot(
+            &json!({"type":"app_mention","text":format!("{dense}`<@U_BOT>` <@U_BOT>")}),
+            Some("U_BOT")
+        ));
+    }
 
     #[test]
     fn literal_bot_references_do_not_invoke_even_when_slack_sends_app_mention() {

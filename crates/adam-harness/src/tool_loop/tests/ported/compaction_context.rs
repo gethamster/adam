@@ -164,6 +164,7 @@ async fn reannounces_unchanged_context_after(replacement: Replacement) {
         delivery_instruction: Some(
             adam_tasks::delivery_context::TASK_DELIVERY_INITIATING_INSTRUCTION.into(),
         ),
+        ..Default::default()
     };
     assert_eq!(history_state(&ctx), Some(expected.clone()));
 
@@ -261,5 +262,51 @@ async fn keeps_ephemeral_client_context_out_of_compaction_and_its_token_baseline
     assert_eq!(
         result.session.compaction.last_known_prompt_message_count,
         None
+    );
+}
+
+#[tokio::test]
+async fn keyed_announcements_rebaseline_after_real_compaction_and_serialized_recovery() {
+    use crate::announcements::{Announcement, set_pending_announcement};
+    let ctx = context_with(|ctx| {
+        set_pending_announcement(
+            ctx,
+            "connections",
+            Some(Announcement::new("catalog-v1", |previous| {
+                Some(if previous.is_none() {
+                    "Connection baseline".into()
+                } else {
+                    "Connection delta".into()
+                })
+            })),
+        )
+    });
+    let model = summarizing_model(0, 7);
+    let harness = ok_harness(RunMode::Conversation, &model);
+    let first = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(test_session(), Some(user_input("Start"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(count_content(&first.session, "Connection baseline"), 1);
+    assert_eq!(
+        history_state(&ctx).unwrap().announcements["connections"],
+        "catalog-v1"
+    );
+    let restored: HarnessSession =
+        serde_json::from_value(serde_json::to_value(first.session).unwrap()).unwrap();
+    let next = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(over_threshold(restored), Some(user_input("Continue"))),
+    )
+    .await
+    .unwrap();
+    assert!(is_compacted(&next.session));
+    assert_eq!(count_content(&next.session, "Connection baseline"), 1);
+    assert_eq!(count_content(&next.session, "Connection delta"), 0);
+    assert_eq!(
+        history_state(&ctx).unwrap().announcements["connections"],
+        "catalog-v1"
     );
 }

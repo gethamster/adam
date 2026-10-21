@@ -8,6 +8,62 @@ use adam_protocol::{JsonObject, JsonValue};
 
 use crate::chat_adapter_slack::format::format_slack_link;
 
+/// Renders typed layout text while retaining Eve's additional controls, descriptions and
+/// attachment context. Other event shapes retain the existing enriched fallback behavior.
+pub fn resolve_slack_inbound_markdown(text: &str, raw: &JsonObject) -> String {
+    resolve_slack_inbound_markdown_with(text, raw, crate::mrkdwn::slack_mrkdwn_to_gfm)
+}
+
+pub(crate) fn resolve_slack_inbound_markdown_with(
+    text: &str,
+    raw: &JsonObject,
+    convert: impl Fn(&str) -> String,
+) -> String {
+    let Some(body) =
+        crate::chat_adapter_slack::layout::layout_block_body(&JsonValue::Object(raw.clone()))
+    else {
+        return convert(&resolve_slack_inbound_mrkdwn(text, raw));
+    };
+    let mut segments = vec![body.markdown_with(&convert)];
+    let mut context = layout_context_lines(raw.get("blocks"));
+    context.extend(extract_legacy_attachment_lines(raw.get("attachments")));
+    if !context.is_empty() {
+        segments.push(convert(&context.join("\n")));
+    }
+    segments.join("\n")
+}
+
+fn layout_context_lines(blocks: Option<&JsonValue>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for block in blocks.and_then(JsonValue::as_array).into_iter().flatten() {
+        let Some(block) = block.as_object() else {
+            continue;
+        };
+        match block.get("type").and_then(JsonValue::as_str) {
+            Some("section") => append_section_accessory_line(&mut lines, block.get("accessory")),
+            Some("actions") => append_actions_line(&mut lines, block.get("elements")),
+            Some("image") => push_non_empty(&mut lines, block.get("alt_text")),
+            Some("table" | "data_table") => {
+                append_text_object_line(&mut lines, block.get("caption"))
+            }
+            Some("context") => {
+                for element in block
+                    .get("elements")
+                    .and_then(JsonValue::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if element["type"] == "image" {
+                        push_non_empty(&mut lines, element.get("alt_text"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
 /// Derives inbound mrkdwn from top-level text plus Block Kit and legacy attachments.
 ///
 /// eve wraps the whole derivation in a `try`/`catch` that falls back to the raw text; the Rust

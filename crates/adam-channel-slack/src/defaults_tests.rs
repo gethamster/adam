@@ -97,6 +97,7 @@ fn tool_input(pairs: &[(&str, &str)]) -> JsonObject {
 fn approval_request(request_id: &str) -> InputRequest {
     InputRequest {
         action: ToolCallActionRequest {
+            parent_call_id: None,
             call_id: "call-1".to_string(),
             input: tool_input(&[("answer", "private draft")]),
             kind: ToolCallKind,
@@ -128,6 +129,7 @@ fn approval_request(request_id: &str) -> InputRequest {
 fn question_request(request_id: &str) -> InputRequest {
     InputRequest {
         action: ToolCallActionRequest {
+            parent_call_id: None,
             call_id: "call-1".to_string(),
             input: tool_input(&[("prompt", "Share the result?")]),
             kind: ToolCallKind,

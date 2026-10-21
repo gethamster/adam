@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#21186",
+      "source_merge_commit": "c0fd23be76fa8af8240a67b6da2cdf20f80541e3",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full pinned guard, exact regression and changeset reviewed. Native Groq identity uses ModelError::Parse with groq.chat and exact empty-choice message for JSON generation. Native architecture does not add a raw-response transcript to its shared Parse vocabulary. Actual HTTP identity fixture was a semantic RED and is GREEN; default/explicit-key, JSON/SSE usage-only frames and transport/cancellation controls pass. Independent MCP-lane source/security review clear. This completes the narrow PR, not the entire Groq foundation; integration/consumer/release qualification remain separate.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/groq.rs",
+          "crates/adam-model/src/providers/groq_json.rs",
+          "crates/adam-model/src/resolve.rs",
+          "crates/adam-model/tests/upstream_groq.rs",
+          "https://github.com/vercel/ai/commit/c0fd23be76fa8af8240a67b6da2cdf20f80541e3"
+        ],
+        "adam_commit": "4fd07bb2018b6811b4147d3ff7654dc4bffb658b",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21989",
+      "source_merge_commit": "59116e6952784647bcf50f493319b52fc9463417",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned diff plus Groq dependent constructor/options/tools/usage and shared converter inspected. Groq JSON-schema+functions now uses collision-safe request-local internal tool, named/None/required choices, no native response_format, parallel false; converter suppresses conversational text, preserves ordinary calls/reasoning/errors/metadata, complete-input fallback and Length; app-vs-provider-executed call finish mapping and terminal usage/cancellation stay fenced. Six semantic REDs now GREEN;10 local HTTP scenarios +2 converter units and serialized native two-POST JSON/SSE journey; independent MCP source/security clear. Remaining whole-PR work: Google explanation-text suppression and full pre-3/modern Auto/forced/None/collision/empty-input/signature/finish matrix, reusable cross-provider helper and assembled harness journey. Groq browser/media/transcription/full metadata/options foundations are separate unfinished work. No live provider, System consumer or immutable release qualification.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/groq.rs",
+          "crates/adam-model/src/providers/groq_json.rs",
+          "crates/adam-model/src/resolve.rs",
+          "crates/adam-model/tests/upstream_groq.rs",
+          "crates/adam-model/src/providers/google_options.rs",
+          "crates/adam-model/src/providers/google_stream.rs",
+          "https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417"
+        ],
+        "adam_commit": "4fd07bb2018b6811b4147d3ff7654dc4bffb658b",
+        "release": null
+      }
+    }
+  ]
+}

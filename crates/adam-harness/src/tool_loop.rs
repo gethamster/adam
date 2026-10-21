@@ -1961,7 +1961,13 @@ impl<'a> ModelCallState<'a> {
             available_skills,
             task_state: task_context,
             delivery_instruction: self.delivery_instruction.clone(),
+            ..Default::default()
         });
+        if let Some(store) = &self.store {
+            current.add_keyed_announcements(&crate::announcements::get_pending_announcements(
+                &store.lock(),
+            ));
+        }
         let pending_requests: Vec<adam_protocol::InputRequest> =
             get_pending_input_batches(self.session.state.as_ref())
                 .into_iter()

@@ -20,6 +20,8 @@
 pub mod api;
 pub mod attachments;
 mod authorization;
+pub mod entities;
+pub use entities::{TeamsAiGeneratedEntity, TeamsMessageEntity};
 pub mod defaults;
 pub(crate) mod error_hint;
 pub mod hitl;

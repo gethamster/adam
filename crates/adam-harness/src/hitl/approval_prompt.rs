@@ -73,6 +73,7 @@ mod tests {
     ) -> InputRequest {
         InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: format!("{request_id}-call"),
                 input,
                 kind: Default::default(),

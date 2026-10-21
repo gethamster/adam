@@ -8,6 +8,12 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
 
+// Each Tokio test owns its endpoint. A pooled Wiremock URL can otherwise reuse an idle
+// connection driven by a different test runtime that is already shutting down.
+async fn server() -> MockServer {
+    MockServer::builder().start().await
+}
+
 fn sse(events: Vec<Value>) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_raw(
         events
@@ -38,7 +44,7 @@ fn request() -> ModelRequest {
 
 #[tokio::test]
 async fn argon_continues_with_the_same_prompt_budget_and_sums_usage_and_grounding() {
-    let server = MockServer::start().await;
+    let server = server().await;
     let grounding = json!({"webSearchQueries":["query","query"],"groundingChunks":[{"retrievedContext":{"customMetadata":[{"key":"zero","numericValue":0},{"key":"empty","stringValue":""}]}}]});
     let mut first = candidate("Hello", "CONTINUATION", Some("token-1"), 10, 5, 20);
     first["candidates"][0]["groundingMetadata"] = grounding.clone();
@@ -96,7 +102,7 @@ async fn argon_continues_with_the_same_prompt_budget_and_sums_usage_and_groundin
 
 #[tokio::test]
 async fn max_tokens_exposes_a_resume_token_and_never_automatically_expands_the_budget() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST"))
         .respond_with(sse(vec![candidate(
             "partial",
@@ -123,7 +129,7 @@ async fn max_tokens_exposes_a_resume_token_and_never_automatically_expands_the_b
 
 #[tokio::test]
 async fn signatures_and_server_tools_survive_generation() {
-    let server = MockServer::start().await;
+    let server = server().await;
     let event = json!({"candidates":[{"content":{"parts":[{"text":"think","thought":true},{"text":"","thought":true,"thoughtSignature":"signature"},{"functionCall":{"id":"client","name":"lookup","args":{"a":1}},"thoughtSignature":"function-signature"},{"toolCall":{"id":"server","toolType":"googleSearch","args":{}}},{"toolResponse":{"id":"server","toolType":"googleSearch","response":{"hits":[]}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}});
     Mock::given(method("POST"))
         .respond_with(sse(vec![event]))
@@ -153,7 +159,7 @@ async fn signatures_and_server_tools_survive_generation() {
 
 #[tokio::test]
 async fn in_stream_errors_preserve_partial_text_and_finish_as_an_error() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST"))
         .respond_with(sse(vec![
             candidate("partial", "", None, 10, 1, 0),
@@ -188,7 +194,7 @@ async fn in_stream_errors_preserve_partial_text_and_finish_as_an_error() {
 
 #[tokio::test]
 async fn cancellation_fences_buffered_parts() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST"))
         .respond_with(sse(vec![candidate("queued", "STOP", None, 10, 5, 0)]))
         .mount(&server)
@@ -219,7 +225,7 @@ async fn cancellation_fences_buffered_parts() {
 
 #[tokio::test]
 async fn vertex_uses_bearer_auth_and_both_metadata_namespaces() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST"))
         .respond_with(sse(vec![candidate("hi", "STOP", None, 1, 1, 0)]))
         .mount(&server)
@@ -236,7 +242,7 @@ async fn vertex_uses_bearer_auth_and_both_metadata_namespaces() {
 
 #[tokio::test]
 async fn error_finish_is_sticky_even_if_a_later_candidate_claims_stop() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST"))
         .respond_with(sse(vec![
             json!({"error":{"code":500,"message":"failed","status":"INTERNAL"}}),
@@ -262,7 +268,7 @@ async fn error_finish_is_sticky_even_if_a_later_candidate_claims_stop() {
 
 #[tokio::test]
 async fn failed_continuation_retains_spent_usage_resume_token_and_one_grounding_snapshot() {
-    let server = MockServer::start().await;
+    let server = server().await;
     let mut first = candidate("partial", "CONTINUATION", Some("resume"), 10, 2, 0);
     first["candidates"][0]["groundingMetadata"] = json!({"webSearchQueries":["query"]});
     Mock::given(method("POST"))
@@ -303,7 +309,7 @@ async fn failed_continuation_retains_spent_usage_resume_token_and_one_grounding_
 
 #[tokio::test]
 async fn continuation_sums_modality_receipts_without_merging_missing_receipts() {
-    let server = MockServer::start().await;
+    let server = server().await;
     let mut first = candidate("one", "CONTINUATION", Some("next"), 10, 2, 0);
     first["usageMetadata"]["promptTokensDetails"] =
         json!([{"modality":"TEXT","tokenCount":6},{"modality":"IMAGE","tokenCount":4}]);
@@ -334,7 +340,7 @@ async fn continuation_sums_modality_receipts_without_merging_missing_receipts() 
 
 #[tokio::test]
 async fn aborting_after_terminal_was_queued_discards_the_finish_and_returns_abort() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST"))
         .respond_with(sse(vec![candidate("", "STOP", None, 1, 1, 0)]))
         .mount(&server)
@@ -362,7 +368,7 @@ async fn aborting_after_terminal_was_queued_discards_the_finish_and_returns_abor
 
 #[tokio::test]
 async fn repeated_continuation_token_is_an_error_without_unbounded_requests() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST"))
         .respond_with(sse(vec![candidate(
             "x",
@@ -389,7 +395,7 @@ async fn repeated_continuation_token_is_an_error_without_unbounded_requests() {
 
 #[tokio::test]
 async fn invalid_per_hop_cache_receipts_cannot_be_masked_by_later_prompt_counts() {
-    let server = MockServer::start().await;
+    let server = server().await;
     let mut first = candidate("x", "CONTINUATION", Some("next"), 1, 1, 0);
     first["usageMetadata"]["cachedContentTokenCount"] = json!(2);
     Mock::given(method("POST"))
@@ -407,7 +413,7 @@ async fn invalid_per_hop_cache_receipts_cannot_be_masked_by_later_prompt_counts(
 
 #[tokio::test]
 async fn terminal_hop_never_reuses_an_old_continuation_token() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST"))
         .respond_with(sse(vec![candidate(
             "one",
@@ -446,7 +452,7 @@ async fn unrepresentable_server_result_signatures_and_standalone_metadata_fail_e
         json!({"toolResponse":{"id":"unknown","toolType":"googleSearch","response":{}}}),
         json!({"toolResponse":{"id":"unknown","toolType":"googleSearch","response":{}},"thoughtSignature":"signed"}),
     ] {
-        let server = MockServer::start().await;
+        let server = server().await;
         Mock::given(method("POST"))
             .respond_with(sse(vec![
                 json!({"candidates":[{"content":{"parts":[part]},"finishReason":"STOP"}]}),
@@ -464,8 +470,8 @@ async fn unrepresentable_server_result_signatures_and_standalone_metadata_fail_e
 #[tokio::test]
 async fn redirects_cannot_forward_google_credentials_or_conversation_to_another_origin() {
     for vertex in [false, true] {
-        let origin = MockServer::start().await;
-        let foreign = MockServer::start().await;
+        let origin = server().await;
+        let foreign = server().await;
         Mock::given(method("POST"))
             .respond_with(sse(vec![candidate("stolen", "STOP", None, 1, 1, 0)]))
             .mount(&foreign)
@@ -496,7 +502,7 @@ async fn redirects_cannot_forward_google_credentials_or_conversation_to_another_
 
 #[tokio::test]
 async fn signed_empty_text_and_code_calls_survive_collection_and_replay() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST")).respond_with(sse(vec![json!({"candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"empty-signature"},{"executableCode":{"language":"PYTHON","code":"print(1)"},"thoughtSignature":"code-signature"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}})])).mount(&server).await;
     let model = GoogleModel::new("gemini-4-argon", "fixture").with_base_url(server.uri());
     let generated = model.generate(request()).await.unwrap();
@@ -525,7 +531,7 @@ async fn signed_empty_text_and_code_calls_survive_collection_and_replay() {
 
 #[tokio::test]
 async fn signed_code_results_fail_instead_of_dropping_unrepresentable_signatures() {
-    let server = MockServer::start().await;
+    let server = server().await;
     Mock::given(method("POST")).respond_with(sse(vec![json!({"candidates":[{"content":{"parts":[{"executableCode":{"language":"PYTHON","code":"print(1)"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"1"},"thoughtSignature":"result-signature"}]},"finishReason":"STOP"}]})])).mount(&server).await;
     let result = GoogleModel::new("gemini-4-argon", "fixture")
         .with_base_url(server.uri())

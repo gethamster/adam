@@ -13,6 +13,7 @@
 #![allow(clippy::large_enum_variant)]
 
 pub mod accessors;
+pub mod approval_recheck;
 pub mod callback_context;
 pub mod container;
 pub mod durable_callbacks;
@@ -26,6 +27,7 @@ pub mod key_names;
 pub mod keys;
 pub mod lifecycles;
 pub mod memory_state;
+pub mod nested_actions;
 pub mod provider;
 pub mod sandbox_access;
 pub mod serialize;

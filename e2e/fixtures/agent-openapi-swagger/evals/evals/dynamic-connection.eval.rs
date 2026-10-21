@@ -36,7 +36,7 @@ async fn dynamic_connection(t: adam_evals::EvalContext) -> Result<(), adam_evals
 }
 
 fn has_dynamic_status_tool(value: Option<&JsonValue>) -> bool {
-    let Some(JsonValue::Array(entries)) = value else {
+    let Some(JsonValue::Array(entries)) = value.and_then(|value| value.get("tools")) else {
         return false;
     };
     entries.iter().any(|entry| {
@@ -44,7 +44,6 @@ fn has_dynamic_status_tool(value: Option<&JsonValue>) -> bool {
             return false;
         };
         entry.get("connection").and_then(JsonValue::as_str) == Some("dynamic-catalog")
-            && entry.get("qualifiedName").and_then(JsonValue::as_str)
-                == Some("dynamic-catalog__getStatus")
+            && entry.get("tool").and_then(JsonValue::as_str) == Some("getStatus")
     })
 }

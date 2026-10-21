@@ -1,12 +1,10 @@
 //! `api.ts`: the Twilio REST API wrapper (Basic auth, form-encoded bodies, non-throwing HTTP
 //! error handling).
 //!
-//! eve delegates the low-level HTTP call to the un-vendored `@chat-adapter/twilio` package
-//! (`callTwilioApi`, `encodeTwilioForm`, `resolveTwilioCredential`). adam reimplements the same
-//! observable behavior directly against `reqwest` since that package's source is not available;
-//! `api.test.ts`'s request-shape assertions (Basic auth header, form body fields, path, and the
-//! non-throwing `{ ok: false, status, body }` shape for non-2xx responses) are transliterated as
-//! `wiremock`-backed tests below and pin the wire behavior exactly.
+//! The original port reconstructed the un-vendored SDK dependency from Eve's wire fixtures.
+//! This native wrapper retains Eve's Basic auth, form/path encoding and non-throwing
+//! `{ ok: false, status, body }` response shape. New higher-level template sends reject failed
+//! delivery separately; current pinned SDK source review is recorded in the channel receipts.
 
 use std::collections::BTreeMap;
 

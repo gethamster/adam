@@ -215,6 +215,11 @@ pub fn framework_slot_export(slot: &str) -> Option<Export> {
                 DynamicEvent::SessionStarted,
             ])))
         }
+        "tools/connection_tools" => {
+            Export::DynamicTools(Arc::new(stub_dynamic::<DynamicToolResult>(&[
+                DynamicEvent::StepStarted,
+            ])))
+        }
         "tools/ask_question" => Export::Tool(stub_native_tool(
             "Ask the user a question.",
             ToolExecution::Native,

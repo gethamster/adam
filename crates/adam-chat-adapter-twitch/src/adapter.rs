@@ -1,13 +1,20 @@
 use adam_channel::http::{ChannelRequest, ChannelResponse};
 use adam_chat_adapter::{
-    AdapterPostableMessage, Author, ChatAdapter, ChatAdapterError, ChatInstance, ChatResult,
-    FetchMessagesOptions, FetchResult, FormattedContent, IsBot, Message, MessageMetadata,
-    RawMessage, ThreadInfo, WebhookOptions,
+    AdapterPostableMessage, ChatAdapter, ChatAdapterError, ChatInstance, ChatResult,
+    FetchMessagesOptions, FetchResult, Message, RawMessage, ThreadInfo, WebhookOptions,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
+use std::sync::Arc;
+mod config;
+mod discovery;
+mod messages;
+pub use config::TwitchConfigOverrides;
+
+pub(crate) type TwitchUserTokenProvider =
+    Arc<dyn Fn() -> futures::future::BoxFuture<'static, Result<String, TwitchError>> + Send + Sync>;
 
 /// Credentials are deliberately not Debug/Serialize: callers supply them from their secret store.
 pub struct TwitchAdapterConfig {
@@ -31,6 +38,8 @@ pub enum TwitchError {
     InvalidThread,
     #[error("Twitch message ID is required")]
     InvalidMessage,
+    #[error("Twitch user ID is invalid")]
+    InvalidUser,
     #[error("Twitch API response is invalid")]
     InvalidResponse,
     #[error("Twitch API failed with status {0}")]
@@ -45,6 +54,12 @@ pub enum TwitchError {
     MissingUserToken,
     #[error("Twitch durable state operation failed")]
     State,
+    #[error("Twitch legacy user token requires host reconciliation")]
+    LegacyTokenReconciliationRequired,
+    #[error("Twitch token record changed during reconciliation")]
+    TokenRecordChanged,
+    #[error("Twitch token reconciliation scope does not match")]
+    InvalidTokenReconciliationScope,
     #[error("Twitch adapter has not been initialized")]
     NotInitialized,
     #[error("Twitch does not support this operation")]
@@ -59,6 +74,7 @@ pub struct TwitchAdapter {
     pub(crate) chat: parking_lot::Mutex<Option<ChatInstance>>,
     pub(crate) app_token: tokio::sync::Mutex<Option<crate::auth::Token>>,
     pub(crate) user_token: tokio::sync::Mutex<Option<crate::auth::Token>>,
+    pub(crate) user_access_token_provider: Option<TwitchUserTokenProvider>,
 }
 
 fn error(e: TwitchError) -> ChatAdapterError {
@@ -88,6 +104,7 @@ fn base(value: &str) -> Result<url::Url, TwitchError> {
 
 fn identifier(value: &str) -> bool {
     !value.is_empty()
+        && value.len() <= 64
         && value.bytes().all(|c| c.is_ascii_digit())
         && value.bytes().any(|c| c != b'0')
 }
@@ -147,20 +164,14 @@ impl TwitchAdapter {
         }
     }
     pub fn new(config: TwitchAdapterConfig) -> Result<Self, TwitchError> {
-        if !identifier(&config.bot_user_id)
-            || config.user_name.is_empty()
-            || !(10..=100).contains(&config.webhook_secret.len())
-            || !config.webhook_secret.is_ascii()
-            || [&config.client_id, &config.client_secret]
-                .iter()
-                .any(|s| s.is_empty() || s.contains(['\r', '\n']))
-            || config
-                .user_access_token
-                .as_ref()
-                .is_some_and(|s| s.contains(['\r', '\n']))
-        {
-            return Err(TwitchError::InvalidConfiguration);
-        }
+        Self::new_with_identity_validation(config, true)
+    }
+
+    fn new_with_identity_validation(
+        config: TwitchAdapterConfig,
+        complete: bool,
+    ) -> Result<Self, TwitchError> {
+        Self::validate_config(&config, complete)?;
         Ok(Self {
             api_base: base(
                 config
@@ -183,7 +194,46 @@ impl TwitchAdapter {
             chat: parking_lot::Mutex::new(None),
             app_token: tokio::sync::Mutex::new(None),
             user_token: tokio::sync::Mutex::new(None),
+            user_access_token_provider: None,
         })
+    }
+
+    fn validate_config(config: &TwitchAdapterConfig, complete: bool) -> Result<(), TwitchError> {
+        if complete && (!identifier(&config.bot_user_id) || config.user_name.is_empty())
+            || !config.bot_user_id.is_empty() && !identifier(&config.bot_user_id)
+            || !(10..=100).contains(&config.webhook_secret.len())
+            || !config.webhook_secret.is_ascii()
+            || [&config.client_id, &config.client_secret]
+                .iter()
+                .any(|s| s.is_empty() || s.contains(['\r', '\n']))
+            || config
+                .user_access_token
+                .as_ref()
+                .is_some_and(|s| s.contains(['\r', '\n']))
+        {
+            return Err(TwitchError::InvalidConfiguration);
+        }
+        if let Some(api_url) = &config.api_url {
+            base(api_url)?;
+        }
+        if let Some(auth_url) = &config.auth_url {
+            base(auth_url)?;
+        }
+        Ok(())
+    }
+
+    /// Supplies a host-owned fresh token for each user-authenticated request. A 401 re-reads
+    /// it once. Provider tokens override static/managed user tokens and are never persisted.
+    pub fn with_user_access_token_provider<F, Fut>(self, provider: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String, TwitchError>> + Send + 'static,
+    {
+        let provider: TwitchUserTokenProvider = Arc::new(move || Box::pin(provider()));
+        Self {
+            user_access_token_provider: Some(provider),
+            ..self
+        }
     }
 
     async fn api(
@@ -405,6 +455,43 @@ impl ChatAdapter for TwitchAdapter {
             ..Default::default()
         })
     }
+    async fn get_user(&self, id: &str) -> ChatResult<Option<adam_chat_adapter::UserInfo>> {
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(error(TwitchError::InvalidUser));
+        }
+        let response = self
+            .api(Method::GET, "users", &[("id", id)], None, false)
+            .await
+            .map_err(error)?;
+        let users = response["data"]
+            .as_array()
+            .ok_or_else(|| error(TwitchError::InvalidResponse))?;
+        let Some(user) = users.first() else {
+            return Ok(None);
+        };
+        if user["id"].as_str() != Some(id) {
+            return Err(error(TwitchError::InvalidResponse));
+        }
+        let login = user["login"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| error(TwitchError::InvalidResponse))?;
+        Ok(Some(adam_chat_adapter::UserInfo {
+            user_id: id.to_string(),
+            user_name: login.to_string(),
+            full_name: user["display_name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(login)
+                .to_string(),
+            is_bot: false,
+            avatar_url: user["profile_image_url"]
+                .as_str()
+                .filter(|url| !url.is_empty())
+                .map(str::to_string),
+            email: None,
+        }))
+    }
     async fn fetch_messages(&self, id: &str, _: FetchMessagesOptions) -> ChatResult<FetchResult> {
         thread(id).map_err(error)?;
         Ok(FetchResult::default())
@@ -444,79 +531,7 @@ impl ChatAdapter for TwitchAdapter {
         Ok(())
     }
     fn parse_message(&self, raw: &Value) -> ChatResult<Message> {
-        let event = &raw["event"];
-        let whisper = raw["kind"] == "whisper";
-        let (sender, login, name, id, text, thread_id) = if whisper {
-            let sender = event["from_user_id"]
-                .as_str()
-                .ok_or_else(|| error(TwitchError::InvalidResponse))?;
-            (
-                sender,
-                event["from_user_login"].as_str().unwrap_or(sender),
-                event["from_user_name"].as_str().unwrap_or(sender),
-                event["whisper_id"].as_str(),
-                event["whisper"]["text"].as_str(),
-                format!("twitch:whisper:{sender}"),
-            )
-        } else {
-            let sender = event["chatter_user_id"]
-                .as_str()
-                .ok_or_else(|| error(TwitchError::InvalidResponse))?;
-            let broadcaster = event["broadcaster_user_id"]
-                .as_str()
-                .ok_or_else(|| error(TwitchError::InvalidResponse))?;
-            (
-                sender,
-                event["chatter_user_login"].as_str().unwrap_or(sender),
-                event["chatter_user_name"].as_str().unwrap_or(sender),
-                event["message_id"].as_str(),
-                event["message"]["text"].as_str(),
-                format!("twitch:{broadcaster}"),
-            )
-        };
-        thread(&thread_id).map_err(error)?;
-        if !identifier(sender) {
-            return Err(error(TwitchError::InvalidResponse));
-        }
-        let text = text.ok_or_else(|| error(TwitchError::InvalidResponse))?;
-        let mention = !whisper
-            && (event["reply"]["parent_user_id"] == self.config.bot_user_id
-                || event["message"]["fragments"]
-                    .as_array()
-                    .is_some_and(|fragments| {
-                        fragments.iter().any(|fragment| {
-                            fragment["type"] == "mention"
-                                && fragment["mention"]["user_id"] == self.config.bot_user_id
-                        })
-                    }));
-        Ok(Message {
-            id: id
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| error(TwitchError::InvalidResponse))?
-                .into(),
-            thread_id,
-            author: Author {
-                user_id: sender.into(),
-                user_name: login.into(),
-                full_name: name.into(),
-                is_me: sender == self.config.bot_user_id,
-                is_bot: IsBot::Unknown(adam_chat_adapter::IsBotUnknown),
-                ..Default::default()
-            },
-            text: text.into(),
-            formatted: FormattedContent(text.into()),
-            is_mention: Some(mention),
-            raw: raw.clone(),
-            metadata: MessageMetadata {
-                date_sent: raw["receivedAt"]
-                    .as_str()
-                    .and_then(|date| DateTime::parse_from_rfc3339(date).ok())
-                    .map(|date| date.with_timezone(&Utc))
-                    .unwrap_or_else(Utc::now),
-                edited: false,
-            },
-            ..Default::default()
-        })
+        self.parse_provider_message(raw).map_err(error)
     }
     async fn handle_webhook(
         &self,
@@ -548,7 +563,7 @@ impl ChatAdapter for TwitchAdapter {
             }
             Some("revocation") => return Ok(ChannelResponse::new(StatusCode::OK)),
             Some("notification") => {}
-            _ => return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST)),
+            _ => return Ok(ChannelResponse::new(StatusCode::OK)),
         }
         let whisper = match body["subscription"]["type"].as_str() {
             Some("channel.chat.message") => false,
@@ -564,6 +579,18 @@ impl ChatAdapter for TwitchAdapter {
             return Ok(ChannelResponse::new(StatusCode::OK));
         }
         if whisper && body["event"]["to_user_id"] != self.config.bot_user_id {
+            return Ok(ChannelResponse::new(StatusCode::OK));
+        }
+        // A shared-chat copy has its own provider message ID, so delivery-ID deduplication
+        // cannot suppress it. Only the source broadcaster processes the original message.
+        if !whisper
+            && body["event"]["source_broadcaster_user_id"]
+                .as_str()
+                .is_some_and(|source| {
+                    !source.is_empty()
+                        && Some(source) != body["event"]["broadcaster_user_id"].as_str()
+                })
+        {
             return Ok(ChannelResponse::new(StatusCode::OK));
         }
         let raw = json!({"kind":if whisper{"whisper"}else{"chat"},"event":body["event"],"receivedAt":request.header("twitch-eventsub-message-timestamp")});

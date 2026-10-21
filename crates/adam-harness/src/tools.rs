@@ -1228,6 +1228,7 @@ mod tests {
      {
         let request = InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "approval-call".into(),
                 input: object(json!({})),
                 kind: Default::default(),

@@ -150,6 +150,11 @@ pub struct Message {
     /// merely looks like a mention (e.g. inside a code sample).
     #[serde(default)]
     pub is_mention: Option<bool>,
+    /// Provider-supplied context for a direct reply, without any authorization meaning.
+    /// Absent in historical payloads. Adapters should reconstruct only the immediate parent;
+    /// serde's normal recursion limit remains enabled for externally decoded JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Box<Message>>,
     /// The provider's original payload, kept for adapter-specific follow-up calls.
     #[serde(default)]
     pub raw: JsonValue,
@@ -165,5 +170,41 @@ impl Message {
     /// `SerializedThread`'s explicit `to_json`).
     pub fn to_json(&self) -> JsonValue {
         serde_json::to_value(self).unwrap_or(JsonValue::Null)
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_messages_keep_their_wire_shape_and_reply_parents_round_trip() {
+        let old = Message {
+            id: "child".into(),
+            text: "why?".into(),
+            ..Default::default()
+        };
+        let legacy = old.to_json();
+        assert!(legacy.get("replyTo").is_none());
+        assert_eq!(Message::from_json(legacy).unwrap().reply_to, None);
+        let current = Message {
+            reply_to: Some(Box::new(Message {
+                id: "parent".into(),
+                ..Default::default()
+            })),
+            ..old
+        };
+        assert_eq!(current.to_json()["replyTo"]["id"], "parent");
+        assert_eq!(Message::from_json(current.to_json()).unwrap(), current);
+    }
+
+    #[test]
+    fn externally_decoded_reply_json_retains_the_default_parser_depth_limit() {
+        let leaf = serde_json::to_string(&Message::default()).unwrap();
+        let mut json = leaf.clone();
+        for _ in 0..130 {
+            json = format!("{},\"replyTo\":{json}}}", leaf.trim_end_matches('}'));
+        }
+        assert!(serde_json::from_str::<Message>(&json).is_err());
     }
 }

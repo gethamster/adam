@@ -74,6 +74,7 @@ pub fn workflow_tool_run_input_requests(
 
 fn tool_call_action(from: &WorkflowToolRunRef) -> ToolCallActionRequest {
     ToolCallActionRequest {
+        parent_call_id: None,
         call_id: from.call_id.clone(),
         input: from.input.clone(),
         kind: Default::default(),

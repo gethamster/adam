@@ -365,6 +365,7 @@ mod tests {
             result,
             vec![InputRequest {
                 action: adam_protocol::ToolCallActionRequest {
+                    parent_call_id: None,
                     call_id: "call-1".into(),
                     input: json!({
                         "options": [{ "id": "yes", "label": "Approve" }],
@@ -455,6 +456,7 @@ mod tests {
             result,
             vec![InputRequest {
                 action: adam_protocol::ToolCallActionRequest {
+                    parent_call_id: None,
                     call_id: "call-1".into(),
                     input: json!({ "command": "rm -rf /tmp" })
                         .as_object()

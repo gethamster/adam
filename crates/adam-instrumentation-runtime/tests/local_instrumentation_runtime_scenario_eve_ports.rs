@@ -233,6 +233,7 @@ async fn persists_the_agent_trace_hierarchy_in_local_trace_segments() {
             publisher(
                 StreamEventBody::ActionsRequested(ActionsRequestedData {
                     actions: vec![RuntimeActionRequest::ToolCall {
+                        parent_call_id: None,
                         call_id: "tool-1".into(),
                         input: serde_json::json!({}).as_object().cloned().expect("object"),
                         tool_name: "weather".into(),
@@ -251,6 +252,7 @@ async fn persists_the_agent_trace_hierarchy_in_local_trace_segments() {
                     error: None,
                     presentation: None,
                     result: RuntimeActionResult::ToolResult(ToolResultActionResult {
+                        parent_call_id: None,
                         call_id: "tool-1".into(),
                         is_error: None,
                         kind: adam_protocol::action_types::ToolResultKind,

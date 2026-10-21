@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 use crate::{GitLabSubject, GitLabThreadId, GitLabWebhookVerification};
 mod operations;
+mod profiles;
 mod reactions;
 pub use operations::{GitLabFile, GitLabThreadPage};
 
@@ -24,6 +25,8 @@ pub enum GitLabError {
     InvalidThread,
     #[error("GitLab note ID is invalid")]
     InvalidNote,
+    #[error("GitLab user ID is invalid")]
+    InvalidUser,
     #[error("GitLab response is invalid")]
     InvalidResponse,
     #[error("GitLab API request failed with status {0}")]
@@ -403,11 +406,7 @@ impl ChatAdapter for GitLabAdapter {
                 user_id: user_id.clone(),
                 user_name: username.into(),
                 full_name: user["name"].as_str().unwrap_or(username).into(),
-                is_bot: IsBot::Known(
-                    user["bot"] == true
-                        || username.starts_with("project_") && username.contains("_bot")
-                        || username.starts_with("group_") && username.contains("_bot"),
-                ),
+                is_bot: IsBot::Known(profiles::is_bot_user(user)),
                 is_me: self.bot_user_id() == Some(user_id.as_str()),
                 ..Default::default()
             },
@@ -423,6 +422,9 @@ impl ChatAdapter for GitLabAdapter {
         })
     }
 
+    async fn get_user(&self, user_id: &str) -> ChatResult<Option<adam_chat_adapter::UserInfo>> {
+        self.lookup_user(user_id).await.map_err(chat_error)
+    }
     async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo> {
         let subject = self.fetch_subject(thread_id).await.map_err(chat_error)?;
         Ok(ThreadInfo {

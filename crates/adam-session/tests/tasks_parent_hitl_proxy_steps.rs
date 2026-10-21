@@ -103,6 +103,7 @@ fn session_with_observed_task(
 fn request_delivery(request_id: &str) -> TaskInputRequestDelivery {
     let request = InputRequest {
         action: ToolCallActionRequest {
+            parent_call_id: None,
             call_id: "call-1".to_string(),
             input: adam_protocol::JsonObject::new(),
             kind: ToolCallKind,

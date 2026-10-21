@@ -138,6 +138,7 @@ mod tests {
 
     fn tool_call(tool_name: &str, input: serde_json::Value) -> RuntimeActionRequest {
         RuntimeActionRequest::ToolCall {
+            parent_call_id: None,
             call_id: "c1".to_string(),
             input: input.as_object().expect("object").clone(),
             tool_name: tool_name.to_string(),

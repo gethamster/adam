@@ -63,24 +63,54 @@ mod tests {
 
     #[test]
     fn button_visibility_is_optional_display_metadata_and_omits_empty_lists() {
-        let mut approve = crate::card::button("approve", "Approve");
-        let mut details = crate::card::link_button("https://example.com", "Details");
-        if let ActionsChild::Button(button) = &mut approve {
-            button.visible_to = Some(vec!["U123".into()]);
-        }
-        if let ActionsChild::LinkButton(button) = &mut details {
-            button.visible_to = Some(vec![]);
-        }
-        let result = card_to_blocks(&card(vec![actions(vec![approve, details])]));
+        let button = |id: &str, users: Option<Vec<String>>| {
+            ActionsChild::Button(crate::card::ButtonElement {
+                id: id.into(),
+                label: id.into(),
+                style: None,
+                value: None,
+                visible_to: users,
+            })
+        };
+        let details = ActionsChild::LinkButton(crate::card::LinkButtonElement {
+            id: None,
+            url: "https://example.com".into(),
+            label: "Details".into(),
+            style: None,
+            visible_to: Some(vec!["U123".into(), "U456".into()]),
+        });
+        let source = card(vec![actions(vec![
+            button("approve", Some(vec!["U123".into()])),
+            details,
+            button("everyone", None),
+            button("empty", Some(vec![])),
+        ])]);
+        let wire = serde_json::to_value(&source).unwrap();
+        assert_eq!(
+            wire["children"][0]["children"][1]["visibleTo"],
+            json!(["U123", "U456"])
+        );
+        let restored: CardElement = serde_json::from_value(wire).unwrap();
+        let result = card_to_blocks(&restored);
         assert_eq!(
             result[0]["elements"][0]["visible_to_user_ids"],
             json!(["U123"])
         );
-        assert!(
-            result[0]["elements"][1]
-                .get("visible_to_user_ids")
-                .is_none()
+        assert_eq!(
+            result[0]["elements"][1]["visible_to_user_ids"],
+            json!(["U123", "U456"])
         );
+        assert_eq!(
+            result[0]["elements"][1]["action_id"],
+            "link:https://example.com"
+        );
+        for index in [2, 3] {
+            assert!(
+                result[0]["elements"][index]
+                    .get("visible_to_user_ids")
+                    .is_none()
+            );
+        }
     }
 
     #[test]

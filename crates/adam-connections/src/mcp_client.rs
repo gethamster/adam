@@ -64,6 +64,8 @@ pub struct McpConnectionClient {
     session: tokio::sync::Mutex<Option<McpSession>>,
     tools: tokio::sync::Mutex<Option<McpToolCache>>,
     tool_bearer: Arc<parking_lot::Mutex<Option<String>>>,
+    #[cfg(test)]
+    get_retry_started: Option<Arc<crate::mcp_http_client::GetRetryObserver>>,
 }
 
 impl McpConnectionClient {
@@ -78,6 +80,8 @@ impl McpConnectionClient {
             session: tokio::sync::Mutex::new(None),
             tools: tokio::sync::Mutex::new(None),
             tool_bearer: Arc::default(),
+            #[cfg(test)]
+            get_retry_started: None,
         }
     }
 
@@ -172,8 +176,7 @@ impl McpConnectionClient {
             }
         };
         let transport = StreamableHttpClientTransport::with_client(
-            CredentialHttpClient::new(self.connection.clone())
-                .with_tool_bearer(self.tool_bearer.clone()),
+            self.credential_http_client(),
             config.clone(),
         );
         match ().serve_with_lifecycle(transport, lifecycle).await {
@@ -184,8 +187,7 @@ impl McpConnectionClient {
                 // Discovery has no application side effects. Reopening HTTP for the legacy
                 // handshake is safe; protocol fallback never repeats a tool call (the HTTP client separately handles an authenticated 401 once).
                 let transport = StreamableHttpClientTransport::with_client(
-                    CredentialHttpClient::new(self.connection.clone())
-                        .with_tool_bearer(self.tool_bearer.clone()),
+                    self.credential_http_client(),
                     config,
                 );
                 ().serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
@@ -194,6 +196,14 @@ impl McpConnectionClient {
             }
             result => result.map_err(Box::new),
         }
+    }
+
+    fn credential_http_client(&self) -> CredentialHttpClient {
+        let client = CredentialHttpClient::new(self.connection.clone())
+            .with_tool_bearer(self.tool_bearer.clone());
+        #[cfg(test)]
+        let client = client.with_get_retry_observer(self.get_retry_started.clone());
+        client
     }
 
     /// The startup handshake for this connection. With `protocol_version_discovery` unset or

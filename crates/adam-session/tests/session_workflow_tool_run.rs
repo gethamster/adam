@@ -176,6 +176,7 @@ async fn settles_the_agent_request_once_and_treats_workflow_completion_as_an_ord
         outcome,
         WorkflowMessageOutcome::ToolResult(RuntimeActionResult::ToolResult(
             ToolResultActionResult {
+                parent_call_id: None,
                 call_id: "call".to_string(),
                 is_error: None,
                 kind: Default::default(),

@@ -372,6 +372,7 @@ mod tests {
     fn request() -> InputRequest {
         InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "TC".into(),
                 input: JsonObject::new(),
                 kind: Default::default(),

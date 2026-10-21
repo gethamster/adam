@@ -91,6 +91,8 @@ pub struct TeamsChannelContext {
     pub teams: TeamsHandle,
     pub thread: TeamsThread,
     pub adaptive_card_version: String,
+    /// Explicit opt-in for AI-generated labels on completed model-output chunks.
+    pub ai_generated: Option<bool>,
     state: SharedAdapterState,
 }
 
@@ -266,6 +268,8 @@ pub type TeamsChannelEvents = ChannelEvents<TeamsChannelContext>;
 /// Configuration for [`teams_channel`].
 #[derive(Default)]
 pub struct TeamsChannelConfig {
+    /// Label every native completed model-output chunk when true. Static status messages stay unlabeled.
+    pub ai_generated: Option<bool>,
     /// Adaptive Card schema version emitted for HITL input and connection-auth cards. Defaults
     /// to `"1.5"`.
     pub adaptive_card_version: Option<String>,
@@ -617,6 +621,7 @@ fn rebuild_teams_context(
     TeamsChannelContext {
         teams: binding.teams,
         thread: binding.thread,
+        ai_generated: config.ai_generated,
         adaptive_card_version: config
             .adaptive_card_version
             .clone()

@@ -111,6 +111,11 @@ impl SessionLifecycles {
         let connections = bind_dynamic_connections(
             agent.dynamic_connection_resolvers.clone(),
             input.connection_registry,
+        )
+        .with_connection_announcements(
+            !super::connection_announcement::uses_legacy_connection_tools(
+                &agent.dynamic_tool_resolvers,
+            ),
         );
         let memories = to_memory_definitions(&agent.memories);
         let mut dynamic_tool_resolvers = agent.dynamic_tool_resolvers.clone();
@@ -120,10 +125,8 @@ impl SessionLifecycles {
                 .iter()
                 .map(create_memory_tool_dynamic_resolver),
         );
-        // The framework `tools/connection_search` slot is itself a `step.started` dynamic tool
-        // resolver that re-exposes whatever `connection_search` discovered (eve's
-        // `resolveConnectionSearchDynamicTools`); it arrives through the manifest's dynamic
-        // tools like any other, so nothing is appended here.
+        // Framework connection tools arrive as manifest dynamic resolvers. New artifacts use
+        // the fixed pair in `tools/connection_tools`; legacy search callbacks remain replayable.
         SessionLifecycles {
             turn_agent: input.turn_agent,
             catalog: input.catalog,

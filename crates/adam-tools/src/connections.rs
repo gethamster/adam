@@ -78,6 +78,13 @@ pub trait ConnectionRegistryAccess: Send + Sync {
     }
     /// The approval policy configured for the connection.
     fn connection_approval(&self, connection_name: &str) -> Option<Approval>;
+    /// Resolves interactive capability without starting a sign-in attempt.
+    fn can_start_authorization(
+        &self,
+        _connection_name: &str,
+    ) -> BoxFuture<'_, Result<bool, ConnectionAuthError>> {
+        Box::pin(async { Ok(false) })
+    }
     /// Starts interactive authorization after an authorization-required failure; `None` when
     /// the connection has no interactive strategy.
     fn start_authorization(

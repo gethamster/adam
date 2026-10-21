@@ -56,14 +56,14 @@ mod tests {
     }
 
     #[test]
-    fn keys_on_the_base_url_then_the_spec_url_then_the_description() {
+    fn keys_on_the_base_url_and_description_with_an_empty_url_for_spec_only() {
         let with_base = define_openapi_connection(definition(
             Some("https://api.vercel.com"),
             OpenApiSpecSource::Url("https://api.vercel.com/openapi.json".into()),
         ));
         assert_eq!(
             with_base.definition_key().0,
-            "connection:https://api.vercel.com"
+            r#"connection:["https://api.vercel.com","Vercel"]"#
         );
 
         let with_spec_url = define_openapi_connection(definition(
@@ -72,14 +72,14 @@ mod tests {
         ));
         assert_eq!(
             with_spec_url.definition_key().0,
-            "connection:https://api.vercel.com/openapi.json"
+            r#"connection:["","Vercel"]"#
         );
 
         let inline = define_openapi_connection(definition(
             None,
             OpenApiSpecSource::Inline(json!({ "openapi": "3.0.0" })),
         ));
-        assert_eq!(inline.definition_key().0, "connection:Vercel");
+        assert_eq!(inline.definition_key().0, r#"connection:["","Vercel"]"#);
     }
 
     #[test]

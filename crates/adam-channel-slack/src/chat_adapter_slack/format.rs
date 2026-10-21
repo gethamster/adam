@@ -1,8 +1,7 @@
 //! `@chat-adapter/slack/format`: mrkdwn <-> Markdown primitives.
 //!
-//! Ported from the package's own source (`packages/adapter-slack/src/format/index.ts`). eve pins
-//! `@chat-adapter/slack@4.34.0`; the source available here is 4.41.0, so where the two disagree
-//! this port keeps the behaviour eve's `mrkdwn.test.ts` asserts and says so at the call site.
+//! Ported from the pinned Chat SDK format source and reconciled with Eve's current consumer;
+//! source and behavioral evidence is recorded in `docs/upstream-channels.md`.
 //!
 //! - [`format_slack_link`] builds `<url|label>`, escaping Slack's three control characters in the
 //!   label and rejecting a URL that already contains one (eve catches that rejection as a
@@ -14,6 +13,9 @@
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
+mod inbound;
+#[cfg(test)]
+mod upstream_tests;
 
 /// Raised by [`format_slack_link`] for a URL Slack's link syntax cannot express. eve models this
 /// as a `TypeError` and falls back to the unconverted Markdown.
@@ -63,11 +65,9 @@ pub fn markdown_bold_to_slack_mrkdwn(input: &str) -> String {
 
 /// `convertSlackTokens(mrkdwn)`: rewrites Slack's `<…>` control tokens.
 ///
-/// One deliberate difference from the 4.41.0 source: a labelled channel reference renders as
-/// `#label`, not `#label (C1)`. eve pins 4.34.0 and `mrkdwn.test.ts` asserts
-/// `"see <#C1|general> and <#C2>"` becomes `"see #general and #C2"`, so this port keeps eve's
-/// behaviour.
-fn convert_slack_tokens(input: &str) -> String {
+/// Labelled channel references retain their platform ID, as the current Chat SDK and Eve
+/// consumer both require. Special mentions are disabled for literal fenced-code content.
+fn convert_slack_tokens(input: &str, special: bool) -> String {
     static USER_LABELLED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"<@([A-Z0-9_]+)\|([^<>]+)>").unwrap());
     static USER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<@([A-Z0-9_]+)>").unwrap());
@@ -89,12 +89,18 @@ fn convert_slack_tokens(input: &str) -> String {
     static CONTACT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"<((?:mailto|tel):([^|<>]+))(?:\|([^<>]+))?>").unwrap());
 
-    let output = SPECIAL.replace_all(input, "@$1").into_owned();
-    let output = GROUP_LABELLED.replace_all(&output, "@$2").into_owned();
-    let output = GROUP.replace_all(&output, "@$1").into_owned();
+    let output = if special {
+        let output = SPECIAL.replace_all(input, "@$1").into_owned();
+        let output = GROUP_LABELLED.replace_all(&output, "@$2").into_owned();
+        GROUP.replace_all(&output, "@$1").into_owned()
+    } else {
+        input.to_string()
+    };
     let output = USER_LABELLED.replace_all(&output, "@$2").into_owned();
     let output = USER.replace_all(&output, "@$1").into_owned();
-    let output = CHANNEL_LABELLED.replace_all(&output, "#$2").into_owned();
+    let output = CHANNEL_LABELLED
+        .replace_all(&output, "#$2 ($1)")
+        .into_owned();
     let output = CHANNEL.replace_all(&output, "#$1").into_owned();
     // `<label|https://…>`: the package normalizes the reversed form before decoding it. The
     // negative lookahead `(?!https?://)` on the label has no Rust equivalent, so the guard is a
@@ -142,28 +148,10 @@ fn escape_markdown_label(label: &str) -> String {
 /// `slackMrkdwnToMarkdown(input)`: decodes Slack mrkdwn into GFM.
 ///
 /// Rewrites Slack's control tokens, upgrades paired `*bold*` and `~strike~` to `**bold**` /
-/// `~~strike~~`, and finally unescapes Slack's HTML entities. eve's `mrkdwn.ts` splits fenced and
-/// inline code out before calling this, so the package's fence-normalization path is unreachable
-/// from the Slack channel and is not ported.
+/// `~~strike~~`, normalizes paired code fences, and finally unescapes Slack's HTML entities.
+/// Eve's consumer still splits complete code segments before calling this primitive.
 pub fn slack_mrkdwn_to_markdown(input: &str) -> String {
-    let output = wrap_paired_emphasis(input, '*', "**");
-    let output = wrap_paired_emphasis(&output, '~', "~~");
-    // Token conversion must not interpret literal Slack tokens in code (chat#960/#957).
-    static CODE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?s)```.*?```|`[^`\r\n]*`").unwrap());
-    let mut result = String::with_capacity(output.len());
-    let mut start = 0;
-    for code in CODE.find_iter(&output) {
-        result.push_str(&unescape_slack_text(&convert_slack_tokens(
-            &output[start..code.start()],
-        )));
-        result.push_str(code.as_str());
-        start = code.end();
-    }
-    result.push_str(&unescape_slack_text(&convert_slack_tokens(
-        &output[start..],
-    )));
-    result
+    unescape_slack_text(&inbound::convert(input))
 }
 
 /// The package guards both emphasis rewrites with lookarounds
@@ -194,7 +182,10 @@ fn wrap_paired_emphasis(input: &str, marker: char, replacement: &str) -> String 
         }
         let body_start = index + 1;
         let mut cursor = body_start;
-        while cursor < chars.len() && chars[cursor] != marker && chars[cursor] != '\n' {
+        while cursor < chars.len()
+            && (chars[cursor] != marker || protected[cursor])
+            && chars[cursor] != '\n'
+        {
             cursor += 1;
         }
         if cursor >= chars.len()
@@ -229,6 +220,10 @@ fn protected_characters(chars: &[char]) -> Vec<bool> {
     let mut protected = vec![false; chars.len()];
     let mut index = 0;
     while index < chars.len() {
+        if chars[index..].starts_with(&['`', '`', '`']) {
+            index += 3;
+            continue;
+        }
         let delimiter = match chars[index] {
             '`' => '`',
             '<' => '>',
@@ -249,7 +244,7 @@ fn protected_characters(chars: &[char]) -> Vec<bool> {
             protected[index..=end].fill(true);
             index = end + 1;
         } else {
-            index = end;
+            index += 1;
         }
     }
     protected

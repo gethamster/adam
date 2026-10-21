@@ -1,5 +1,11 @@
 //! Request-time credentials for the MCP HTTP transport. No bearer is frozen into a session.
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use adam_context::{SharedContext, current_context, scoped};
 use adam_definitions::connection::ConnectionAuthError;
@@ -20,6 +26,30 @@ use crate::{
     resolved::ResolvedConnection,
     scoped_authorization::{ScopedAuthorization, invalidate_rejected_scoped_token},
 };
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct GetRetryObserver {
+    pub started: tokio::sync::Notify,
+    pub cancelled: std::sync::atomic::AtomicBool,
+}
+#[cfg(test)]
+struct RetryWaitGuard {
+    observer: Option<Arc<GetRetryObserver>>,
+    finished: bool,
+}
+#[cfg(test)]
+impl Drop for RetryWaitGuard {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Some(observer) = &self.observer
+        {
+            observer
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("MCP HTTP request failed{status_text}", status_text = .status.map(|status| format!(" (HTTP {status})")).unwrap_or_default())]
@@ -51,6 +81,9 @@ pub(crate) struct CredentialHttpClient {
     connection: ResolvedConnection,
     context: Option<SharedContext>,
     tool_bearer: Arc<parking_lot::Mutex<Option<String>>>,
+    first_get_session: Arc<parking_lot::Mutex<Option<Arc<str>>>>,
+    #[cfg(test)]
+    get_retry_started: Option<Arc<GetRetryObserver>>,
 }
 
 impl CredentialHttpClient {
@@ -63,6 +96,9 @@ impl CredentialHttpClient {
             connection,
             context: current_context(),
             tool_bearer: Arc::default(),
+            first_get_session: Arc::default(),
+            #[cfg(test)]
+            get_retry_started: None,
         }
     }
 
@@ -72,6 +108,96 @@ impl CredentialHttpClient {
     ) -> Self {
         self.tool_bearer = bearer;
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_get_retry_observer(
+        mut self,
+        observer: Option<Arc<GetRetryObserver>>,
+    ) -> Self {
+        self.get_retry_started = observer;
+        self
+    }
+
+    fn claim_initial_legacy_get(
+        &self,
+        session: &Option<Arc<str>>,
+        headers: &HashMap<HeaderName, HeaderValue>,
+    ) -> bool {
+        let Some(session) = session else {
+            return false;
+        };
+        if !legacy_get_headers(headers) {
+            return false;
+        }
+        // rmcp aborts the previous session's stream task before opening the next.
+        // Keep one session identity, without accumulating server-controlled IDs.
+        let mut previous = self.first_get_session.lock();
+        if previous.as_ref() == Some(session) {
+            return false;
+        }
+        *previous = Some(session.clone());
+        true
+    }
+
+    async fn open_get(
+        &self,
+        uri: Arc<str>,
+        session: Option<Arc<str>>,
+        last: Option<String>,
+        headers: HashMap<HeaderName, HeaderValue>,
+        max: usize,
+    ) -> Result<BoxedSseResponse, StreamableHttpError<McpHttpError>> {
+        let retry_initial = last.is_none() && self.claim_initial_legacy_get(&session, &headers);
+        let outbound_legacy = AtomicBool::new(false);
+        let mut retry = 0;
+        loop {
+            let result = self
+                .send(headers.clone(), |auth, headers| {
+                    // Authored headers merge during send. Classify the final headers of
+                    // this exact attempt without resolving credentials a second time.
+                    outbound_legacy.store(legacy_get_headers(&headers), Ordering::Relaxed);
+                    self.inner.get_stream_with_max_sse_event_size(
+                        uri.clone(),
+                        session.clone(),
+                        last.clone(),
+                        auth,
+                        headers,
+                        max,
+                    )
+                })
+                .await;
+            if !retry_initial
+                || !outbound_legacy.load(Ordering::Relaxed)
+                || retry == 2
+                || !result.as_ref().err().is_some_and(get_network_failure)
+            {
+                return result.map(crate::mcp_tool_response::normalize_event_stream);
+            }
+            // Match the pinned AI SDK initial-open policy: two retries, 1s then 1.5s.
+            // This future stays owned by rmcp's single common-stream task. Drop/close
+            // aborts its wait; no detached timer can reopen a stopped session.
+            let wait = tokio::time::sleep(std::time::Duration::from_millis(if retry == 0 {
+                1000
+            } else {
+                1500
+            }));
+            retry += 1;
+            #[cfg(test)]
+            let mut wait_guard = RetryWaitGuard {
+                observer: self.get_retry_started.clone(),
+                finished: false,
+            };
+            #[cfg(test)]
+            if let Some(observer) = &self.get_retry_started {
+                observer.started.notify_one();
+            }
+            wait.await;
+            #[cfg(test)]
+            {
+                wait_guard.finished = true;
+            }
+        }
     }
 
     async fn headers(
@@ -175,6 +301,34 @@ impl CredentialHttpClient {
     }
 }
 
+fn legacy_get_headers(headers: &HashMap<HeaderName, HeaderValue>) -> bool {
+    !headers.contains_key(&HeaderName::from_static("last-event-id"))
+        && headers
+            .get(&HeaderName::from_static("mcp-protocol-version"))
+            .is_some_and(|value| {
+                value.to_str().is_ok_and(|version| {
+                    matches!(
+                        version,
+                        "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+                    )
+                })
+            })
+}
+
+fn get_network_failure(error: &StreamableHttpError<McpHttpError>) -> bool {
+    let StreamableHttpError::Client(error) = error else {
+        return false;
+    };
+    let Some(StreamableHttpError::Client(error)) = error
+        .source
+        .downcast_ref::<StreamableHttpError<reqwest_mcp::Error>>()
+    else {
+        return false;
+    };
+    error.status().is_none()
+        && (error.is_connect() || error.is_timeout() || (error.is_request() && !error.is_builder()))
+}
+
 fn read_http_status_generic(error: &StreamableHttpError<reqwest_mcp::Error>) -> Option<u16> {
     read_http_status(error)
 }
@@ -272,12 +426,8 @@ impl StreamableHttpClient for CredentialHttpClient {
         _auth: Option<String>,
         headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<BoxedSseResponse, StreamableHttpError<Self::Error>> {
-        self.send(headers, |auth, headers| {
-            self.inner
-                .get_stream(uri.clone(), session.clone(), last.clone(), auth, headers)
-        })
-        .await
-        .map(crate::mcp_tool_response::normalize_event_stream)
+        self.open_get(uri, session, last, headers, 16 * 1024 * 1024)
+            .await
     }
     async fn get_stream_with_max_sse_event_size(
         &self,
@@ -288,17 +438,6 @@ impl StreamableHttpClient for CredentialHttpClient {
         headers: HashMap<HeaderName, HeaderValue>,
         max: usize,
     ) -> Result<BoxedSseResponse, StreamableHttpError<Self::Error>> {
-        self.send(headers, |auth, headers| {
-            self.inner.get_stream_with_max_sse_event_size(
-                uri.clone(),
-                session.clone(),
-                last.clone(),
-                auth,
-                headers,
-                max,
-            )
-        })
-        .await
-        .map(crate::mcp_tool_response::normalize_event_stream)
+        self.open_get(uri, session, last, headers, max).await
     }
 }

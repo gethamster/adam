@@ -44,3 +44,48 @@ fn omits_agent_messaging_instructions_when_subagents_are_unavailable() {
     assert!(!contains(&prompt, "agentId"));
     assert!(!contains(&prompt, "<agents>"));
 }
+
+#[test]
+fn connection_catalog_changes_do_not_change_cached_system_prompt() {
+    use adam_definitions::{
+        connection::{ConnectionDefinition, McpClientConnectionDefinition},
+        source_ref::ModuleSourceRef,
+    };
+    let definition = ConnectionDefinition::Mcp(McpClientConnectionDefinition {
+        url: "https://example.test/mcp".into(),
+        protocol_version_discovery: None,
+        description: "Private catalog".into(),
+        auth: None,
+        instance_key: None,
+        approval: None,
+        headers: None,
+        tool_call: None,
+        tools: None,
+    });
+    let connection = crate::lifecycles::resolve_dynamic_connection_value(
+        definition,
+        "private-catalog".into(),
+        &ModuleSourceRef::new("catalog", "connections/catalog.rs"),
+    );
+    let authored = [];
+    let baseline = compose_runtime_base_prompt(ComposeRuntimeBasePromptInput {
+        instructions: &authored,
+        ..Default::default()
+    });
+    let connected = compose_runtime_base_prompt(ComposeRuntimeBasePromptInput {
+        connections: std::slice::from_ref(&connection),
+        instructions: &authored,
+        ..Default::default()
+    });
+    assert_eq!(connected, baseline);
+    let legacy = compose_runtime_base_prompt(ComposeRuntimeBasePromptInput {
+        connections: &[connection],
+        legacy_connection_tools: true,
+        ..Default::default()
+    });
+    assert!(
+        legacy
+            .join("\n")
+            .contains("Discovered tools become directly callable by their qualified name")
+    );
+}

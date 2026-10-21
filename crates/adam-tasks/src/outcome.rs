@@ -11,6 +11,7 @@ pub fn workflow_tool_run_outcome_to_tool_result(
     let from = &message.from;
     match &message.result {
         WorkflowToolRunOutcome::Completed { output } => ToolResultActionResult {
+            parent_call_id: None,
             call_id: from.call_id.clone(),
             is_error: None,
             kind: Default::default(),
@@ -18,6 +19,7 @@ pub fn workflow_tool_run_outcome_to_tool_result(
             tool_name: from.tool_name.clone(),
         },
         WorkflowToolRunOutcome::Failed { .. } => ToolResultActionResult {
+            parent_call_id: None,
             call_id: from.call_id.clone(),
             is_error: Some(true),
             kind: Default::default(),
@@ -25,6 +27,7 @@ pub fn workflow_tool_run_outcome_to_tool_result(
             tool_name: from.tool_name.clone(),
         },
         WorkflowToolRunOutcome::Cancelled { reason } => ToolResultActionResult {
+            parent_call_id: None,
             call_id: from.call_id.clone(),
             is_error: Some(true),
             kind: Default::default(),

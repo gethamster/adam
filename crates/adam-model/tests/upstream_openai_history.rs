@@ -1,4 +1,4 @@
-//! Existing native equivalents of vercel/ai#15889, #22214, #23123, #21353.
+//! Native equivalents of AI #15889/#22214/#23123/#21353 and their reviewed backports.
 #![allow(clippy::result_large_err)]
 use adam_model::providers::{OpenAiResponsesModel, openai_responses};
 use adam_model::{FinishReason, ModelRequest, ModelStreamPart, ToolSpec};
@@ -50,6 +50,36 @@ fn multipart_stored_text_is_replayed_inline_without_duplicate_or_orphan_referenc
             .iter()
             .all(|item| item["type"] != "item_reference" && item.get("id").is_none())
     );
+}
+
+#[test]
+fn pruned_reasoning_keeps_text_and_client_calls_inline_without_orphan_item_ids() {
+    for model in ["gpt-5.1", "gpt-5.5", "gpt-6-sol"] {
+        for store in [false, true] {
+            let messages=serde_json::from_value(json!([
+                {"role":"assistant","content":[
+                    {"type":"tool-call","toolCallId":"call_123","toolName":"weather","input":{"location":"Berlin"},"providerOptions":{"openai":{"itemId":"fc_123"}}},
+                    {"type":"text","text":"Hello","providerOptions":{"openai":{"itemId":"msg_123"}}}
+                ]}
+            ])).unwrap();
+            let mut request = ModelRequest::new(messages);
+            request.provider_options = json!({"openai":{"store":store}}).as_object().cloned();
+            let body = OpenAiResponsesModel::new(model, "fixture")
+                .build_body(&request)
+                .unwrap();
+            let input = body["input"].as_array().unwrap();
+            assert_eq!(input.len(), 2);
+            assert_eq!(input[0]["type"], "function_call");
+            assert_eq!(input[0]["call_id"], "call_123");
+            assert_eq!(input[0]["arguments"], "{\"location\":\"Berlin\"}");
+            assert_eq!(input[1]["content"][0]["text"], "Hello");
+            assert!(
+                input
+                    .iter()
+                    .all(|item| item["type"] != "item_reference" && item.get("id").is_none())
+            );
+        }
+    }
 }
 
 #[tokio::test]

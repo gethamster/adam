@@ -56,17 +56,43 @@ pub async fn send_twilio_typing_indicator(
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
     };
-    let response = client
+    let mut response = client
         .post(format!(
             "{}/v3/Indicators/Typing.json",
             base.trim_end_matches('/')
         ))
+        .timeout(std::time::Duration::from_secs(5))
         .basic_auth(account, Some(token))
         .json(&body)
         .send()
         .await?;
     let status = response.status();
-    let result = response.json::<JsonValue>().await?;
+    const MAX_TYPING_RESPONSE_BYTES: usize = 64 * 1024;
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_TYPING_RESPONSE_BYTES as u64)
+    {
+        return Err("Twilio typing response exceeds size limit".into());
+    }
+    let read_body = async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Twilio typing response failed")?
+        {
+            if chunk.len() > MAX_TYPING_RESPONSE_BYTES.saturating_sub(bytes.len()) {
+                return Err("Twilio typing response exceeds size limit");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    };
+    let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), read_body)
+        .await
+        .map_err(|_| "Twilio typing response timed out")??;
+    let result: JsonValue =
+        serde_json::from_slice(&bytes).map_err(|_| "Twilio typing response is not valid JSON")?;
     if !status.is_success() || !result.is_object() || result["success"] == false {
         let code = result["code"]
             .as_i64()
@@ -97,6 +123,7 @@ pub struct TwilioSendTemplateInput<'a> {
 }
 
 /// Sends an already approved Content API template without a plain-text Body field.
+/// A provider HTTP rejection returns an error without reflecting the provider's body.
 pub async fn send_twilio_template(
     input: TwilioSendTemplateInput<'_>,
 ) -> Result<TwilioApiResponse, BoxError> {
@@ -142,7 +169,7 @@ pub async fn send_twilio_template(
                 .map(|s| TwilioFormValue::Text(s.into())),
         ),
     ]);
-    call_twilio_api(
+    let response = call_twilio_api(
         input.credentials,
         input.api,
         &format!(
@@ -151,7 +178,11 @@ pub async fn send_twilio_template(
         ),
         &body,
     )
-    .await
+    .await?;
+    if let Some(status) = response.status() {
+        return Err(format!("Twilio template send failed: HTTP {status}").into());
+    }
+    Ok(response)
 }
 
 #[cfg(test)]

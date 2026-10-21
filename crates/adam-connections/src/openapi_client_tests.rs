@@ -1120,3 +1120,9 @@ async fn keeps_operations_whose_input_schemas_cannot_be_validated_locally() {
         Some(&json!({ "enum": "not-an-array" }))
     );
 }
+
+#[path = "openapi_followup_tests.rs"]
+mod followup;
+
+#[path = "openapi_redirect_tests.rs"]
+mod redirect_boundary;

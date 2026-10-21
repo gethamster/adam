@@ -185,6 +185,33 @@ mod tests {
         );
         assert!(strict_body(&model, &request, 7).is_err());
     }
+    #[test]
+    fn hosted_search_and_replayed_context_remain_outside_strict_budget_qualification() {
+        let model = OpenAiResponsesModel::new("gpt-6-sol", "fixture");
+        let mut request = ModelRequest::new(vec![ModelMessage::user_text("Search")]);
+        request.tools = vec![ToolSpec::Provider {
+            name: "search".into(),
+            id: "openai.web_search".into(),
+            args: JsonObject::new(),
+            provider_options: None,
+        }];
+        assert!(strict_body(&model, &request, 7).is_err());
+        request.tools.clear();
+        request.messages=serde_json::from_value(json!([{"role":"assistant","content":[{"type":"tool-result","toolCallId":"ws","toolName":"web_search","output":{"type":"json","value":{"action":{"type":"search","query":"AI"}}}}]}])).unwrap();
+        assert_eq!(
+            model.build_body(&request).unwrap()["input"][0]["type"],
+            "web_search_call"
+        );
+        assert!(strict_body(&model, &request, 7).is_err());
+        request.provider_options = Some(
+            json!({"openai":{"store":true}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert!(strict_body(&model, &request, 7).is_err());
+    }
+
     #[tokio::test]
     async fn exact_count_uses_provider_endpoint_without_generation() {
         use wiremock::{

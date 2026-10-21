@@ -289,6 +289,7 @@ fn build_rejected_action_batch(
             continue;
         }
         results.push(ToolResultActionResult {
+            parent_call_id: None,
             call_id: request.action.call_id.clone(),
             is_error: Some(true),
             kind: Default::default(),

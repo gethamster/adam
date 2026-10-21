@@ -63,6 +63,7 @@ pub async fn handle_workflow_tool_run_message(
             let event = StreamEventBody::ActionPartial(ActionPartialData {
                 presentation: None,
                 result: adam_protocol::ToolResultActionResult {
+                    parent_call_id: None,
                     call_id: report.from.call_id.clone(),
                     is_error: None,
                     kind: Default::default(),

@@ -1299,6 +1299,7 @@ mod tests {
         let (signing_key, public_key) = test_keys();
         let components = render_input_request_components(&InputRequest {
             action: adam_protocol::ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "call_1".to_string(),
                 input: Default::default(),
                 kind: adam_protocol::ToolCallKind,
@@ -1360,6 +1361,7 @@ mod tests {
         let (signing_key, public_key) = test_keys();
         let components = render_input_request_components(&InputRequest {
             action: adam_protocol::ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "call_1".to_string(),
                 input: Default::default(),
                 kind: adam_protocol::ToolCallKind,

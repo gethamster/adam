@@ -70,6 +70,9 @@ fn config(server: &MockServer) -> SlackChannelConfig {
 
 static MENTION_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+#[path = "slack_mention_upstream_route_tests.rs"]
+mod slack_mention_upstream_route_tests;
+
 #[derive(Default)]
 struct MentionOverrides {
     channel: Option<&'static str>,

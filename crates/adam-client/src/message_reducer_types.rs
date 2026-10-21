@@ -132,6 +132,8 @@ pub struct ToolApproval {
 /// A tool-call part of an assistant message, following the AI SDK `dynamic-tool` convention.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EveDynamicToolPart {
+    /// Child observations are keyed by this parent plus the unmodified call ID.
+    pub parent_call_id: Option<String>,
     pub step_index: Option<u64>,
     pub tool_call_id: String,
     pub tool_metadata: Option<EveMessageToolMetadata>,

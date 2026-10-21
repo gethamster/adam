@@ -13,10 +13,11 @@
           "crates/adam-definitions/src/schedule.rs::only_one_and_true_disable_schedules",
           "crates/adam-host/tests/host.rs::disabled_production_schedules_do_not_resolve_or_dispatch_authored_handlers",
           "crates/adam-cli/tests/cli_scenario.rs::passes_schedule_suppression_to_the_production_start_host",
-          "docs/upstream/runtime-evidence.json"
+          "docs/upstream/runtime-evidence.json",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "6865d096f599d708f31625fe215c98482421a294",
-        "release": null
+        "adam_commit": "abf8892af3c47676f791d2efe7de98705c45235b",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -28,10 +29,11 @@
         "reason": "Shared skill metadata is retained only when it is a flat string map; structured, mixed, scalar and array metadata are ignored as an entire field. Previously supported unknown frontmatter remains ignored. Upstream markdown scenarios now pass with valid maps preserved, independent of Rust/TypeScript authoring.",
         "evidence": [
           "crates/adam-discover/src/markdown_eve_tests.rs::treats_metadata_outside_eves_flat_string_map_as_a_no_op",
-          "docs/upstream/runtime-evidence.json"
+          "docs/upstream/runtime-evidence.json",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "82f775d4366cd54c56a4b862368a2d5f35dda2cb",
-        "release": null
+        "adam_commit": "ae03a7287602291469ebe9604db0067992041052",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -43,40 +45,11 @@
         "reason": "An ancestor directory named agent remains its own project when it has project markers. The source algorithm is ported and the regression matrix verifies root/file starting paths, flat/nested layouts, and Eve/Rust project grammars.",
         "evidence": [
           "crates/adam-discover/tests/project_integration.rs::a_project_named_agent_uses_its_own_manifest",
-          "docs/upstream/runtime-evidence.json"
+          "docs/upstream/runtime-evidence.json",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "82f775d4366cd54c56a4b862368a2d5f35dda2cb",
-        "release": null
-      }
-    },
-    {
-      "id": "vercel/eve#4797",
-      "source_merge_commit": "24cf2b848438e8121663811999de3fdbf21ce4f7",
-      "coverage": "partial",
-      "review": {
-        "status": "pending",
-        "reason": "Context-provider dispose hook, reverse cleanup on success and every failure path, and per-step ConnectionRegistry disposal are implemented. MCP transport DELETE/session-close and single-flight inbound SSE portions require the separately owned MCP implementation and network qualification; this receipt does not close the PR.",
-        "evidence": [
-          "crates/adam-context/tests/provider_disposal.rs::disposes_created_providers_in_reverse_order_after_success_and_failures",
-          "crates/adam-session/src/connection_provider.rs::disposing_the_provider_releases_its_live_clients",
-          "docs/upstream/runtime-evidence.json"
-        ],
-        "release": null
-      }
-    },
-    {
-      "id": "vercel/eve#4794",
-      "source_merge_commit": "932a56169b7ea6bc3780791ece39349309969aef",
-      "coverage": "partial",
-      "review": {
-        "status": "pending",
-        "reason": "Provider lifecycle and connection registry cache-release regressions are ported. The stateful MCP server and duplicate SSE GET network regression portions are owned by the MCP lane and are not qualified by these tests; this receipt does not close the PR.",
-        "evidence": [
-          "crates/adam-context/tests/provider_disposal.rs::disposes_created_providers_in_reverse_order_after_success_and_failures",
-          "crates/adam-session/src/connection_provider.rs::disposing_the_provider_releases_its_live_clients",
-          "docs/upstream/runtime-evidence.json"
-        ],
-        "release": null
+        "adam_commit": "ae03a7287602291469ebe9604db0067992041052",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -186,6 +159,67 @@
           "docs/upstream/runtime-evidence.json",
           "crates/adam-channel/src/route_context.rs::route_dispatch_preserves_the_initial_delivery_key"
         ],
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4822",
+      "source_merge_commit": "62ddee47fb7f62a2188097341a0609ba379ba4b6",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Complete pinned regression/fix patches reviewed. Native optional continuation control retains its established agentId wire identifier. Empty values select the same fresh deterministic task/agent identity as omission; the delegation workflow removes empty continuation metadata before constructing AgentInput, while ordinary background tools already start fresh. Nonempty continuation IDs and authored messages are preserved. Source-derived projection and actual fresh workflow/task-start scenarios qualify the complete portable behavior.",
+        "evidence": [
+          "crates/adam-session/tests/empty_agent_continuation.rs::an_empty_optional_continuation_selects_the_same_fresh_task_as_omission",
+          "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_subagent",
+          "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_tool",
+          "crates/adam-subagents/src/execute_workflow.rs::register_subagent_tool_execute_workflow",
+          "docs/upstream/runtime-evidence.json::empty_continuation_4822_4823"
+        ],
+        "adam_commit": "285e97b6f78caf8d6cf41b63b37896e1491058ca",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4823",
+      "source_merge_commit": "910705caaac842ebda550d1f60da44cf7e5442cc",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Complete pinned regression/fix patches reviewed. Native optional continuation control retains its established agentId wire identifier. Empty values select the same fresh deterministic task/agent identity as omission; the delegation workflow removes empty continuation metadata before constructing AgentInput, while ordinary background tools already start fresh. Nonempty continuation IDs and authored messages are preserved. Source-derived projection and actual fresh workflow/task-start scenarios qualify the complete portable behavior.",
+        "evidence": [
+          "crates/adam-session/tests/empty_agent_continuation.rs::an_empty_optional_continuation_selects_the_same_fresh_task_as_omission",
+          "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_subagent",
+          "crates/adam-session/tests/tasks_parent_tool_execution.rs::fresh_dispatch::retains_activity_identity_for_parent_owned_settlement_tool",
+          "crates/adam-subagents/src/execute_workflow.rs::register_subagent_tool_execute_workflow",
+          "docs/upstream/runtime-evidence.json::empty_continuation_4822_4823"
+        ],
+        "adam_commit": "285e97b6f78caf8d6cf41b63b37896e1491058ca",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4825",
+      "source_merge_commit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Policy-owned Cancel persists its responder and decision before current authorization. Repeated duplicate/direct sibling/retired settlement deliveries process existing candidates without losing verified attribution or adopting ambient authentication. Original accepted decisions and notes survive cold recovery and disagreeing repeats; absent-note legacy shapes remain compatible and terminal candidate audit excludes note contents. Direct original-requester/anonymous policy, invalid-answer feedback/deny normalization and remaining actual callback/harness journeys are unfinished portable work; this does not close the whole PR. Integration review also reproduced and fixed mixed approval/nonapproval delivery: known question/session-limit answers project before freeform fallback, while protected and unknown answers retain verified attribution.",
+        "evidence": [
+          "crates/adam-session/tests/approval_response_policy.rs::cancellation_requires_authorization_after_cold_recovery",
+          "crates/adam-harness/src/approval_candidates.rs::legacy_approve_candidates_keep_their_wire_shape_and_cancellations_recover",
+          "docs/upstream/runtime-evidence.json::approval_cancellation_4825_partial",
+          "crates/adam-session/tests/approval_duplicate_delivery.rs",
+          "docs/upstream/runtime-evidence.json::approval_duplicate_delivery_4825_partial",
+          "crates/adam-session/tests/approval_duplicate_delivery.rs::a_retired_settlement_duplicate_does_not_park_unrelated_active_authorization",
+          "docs/upstream/runtime-evidence.json::approval_retired_duplicate_4825_partial",
+          "crates/adam-session/tests/approval_response_attribution.rs",
+          "docs/upstream/runtime-evidence.json::approval_response_attribution_4825_partial",
+          "crates/adam-session/tests/approval_first_answer.rs",
+          "docs/upstream/runtime-evidence.json::approval_first_answer_notes_4825_partial",
+          "crates/adam-session/tests/approval_nonapproval_siblings.rs"
+        ],
+        "adam_commit": "6615365fb32065eeb34b065fcf35435c6d4f7e7d",
         "release": null
       }
     }

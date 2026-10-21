@@ -337,6 +337,7 @@ mod tests {
     fn approval(request_id: &str, call_id: &str) -> InputRequest {
         InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: call_id.into(),
                 input: Default::default(),
                 kind: Default::default(),
@@ -354,6 +355,7 @@ mod tests {
     fn question(request_id: &str, call_id: &str) -> InputRequest {
         InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: call_id.into(),
                 input: Default::default(),
                 kind: Default::default(),

@@ -55,6 +55,7 @@ pub fn create_task_views_result(
     views: &[TaskView],
 ) -> SessionResult<ToolResultActionResult> {
     Ok(ToolResultActionResult {
+        parent_call_id: None,
         call_id: action.call_id.clone(),
         is_error: None,
         kind: Default::default(),
@@ -70,6 +71,7 @@ pub fn create_task_control_error(
     message: impl Into<String>,
 ) -> ToolResultActionResult {
     ToolResultActionResult {
+        parent_call_id: None,
         call_id: action.call_id.clone(),
         is_error: Some(true),
         kind: Default::default(),

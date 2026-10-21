@@ -154,3 +154,57 @@ fn other_adapters_never_interpret_opaque_custom_content_as_text_or_protocol() {
     assert!(!serde_json::to_string(&google).unwrap().contains("injected"));
     assert!(!serde_json::to_string(&google).unwrap().contains("fallback"));
 }
+
+#[tokio::test]
+async fn initial_usage_snapshot_retains_zero_present_and_absent_output_independently_of_terminal_usage()
+ {
+    let server = MockServer::start().await;
+    for initial_output in [Some(2), Some(0), None] {
+        server.reset().await;
+        let mut initial = json!({"input_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":30,"service_tier":"standard"});
+        if let Some(output) = initial_output {
+            initial["output_tokens"] = json!(output);
+        }
+        let frames = [
+            json!({"type":"message_start","message":{"id":"msg_initial_usage","model":"claude-haiku-4-5","usage":initial}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":12,"output_tokens":7,"cache_read_input_tokens":22,"cache_creation_input_tokens":32}}),
+            json!({"type":"message_stop"}),
+        ].into_iter().map(|event|format!("data: {event}\n\n")).collect::<String>();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(frames, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let model = AnthropicModel::new("claude-haiku-4-5", "fixture").with_base_url(server.uri());
+        let result = model
+            .generate(ModelRequest::new(vec![ModelMessage::user_text("Hi")]))
+            .await
+            .unwrap();
+        let GeneratedPart::Custom {
+            kind,
+            provider_metadata,
+        } = &result.content[0]
+        else {
+            panic!("missing initial usage");
+        };
+        assert_eq!(kind, "anthropic.message_start");
+        assert_eq!(
+            provider_metadata.as_ref().unwrap()["anthropic"],
+            json!({"id":"msg_initial_usage","model":"claude-haiku-4-5","usage":initial})
+        );
+        assert_eq!(result.usage.input_tokens, 12);
+        assert_eq!(result.usage.output_tokens, 7);
+        assert_eq!(result.usage.cache_read_tokens, 22);
+        assert_eq!(result.usage.cache_write_tokens, 32);
+        assert!(
+            model
+                .verified_terminal_usage(&adam_model::ModelStreamPart::Custom {
+                    kind: kind.clone(),
+                    provider_metadata: provider_metadata.clone()
+                })
+                .is_none()
+        );
+        let restored: adam_model::GenerateResult =
+            serde_json::from_slice(&serde_json::to_vec(&result).unwrap()).unwrap();
+        assert_eq!(restored.content, result.content);
+    }
+}

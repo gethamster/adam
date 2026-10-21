@@ -171,7 +171,7 @@ pub fn github_channel(config: GitHubChannelConfig) -> GitHubChannel {
 pub fn try_github_channel(config: GitHubChannelConfig) -> Result<GitHubChannel, BoxError> {
     if config
         .installation_id
-        .is_some_and(|id| !(1..=9_007_199_254_740_991).contains(&id))
+        .is_some_and(|id| !(1..=crate::installation_scope::MAX_INSTALLATION_ID).contains(&id))
     {
         return Err("githubChannel: installation_id must be a positive safe integer".into());
     }
@@ -315,11 +315,15 @@ async fn handle_webhook_route(
     };
     // A valid HMAC authenticates the GitHub app, not the configured installation. Inspect the
     // raw value too so a string or fractional ID cannot disappear during normalization.
-    let raw: serde_json::Value = serde_json::from_str(&verified_body)?;
     if let Some(expected) = config.installation_id
-        && let Some(received) = raw.get("installation").and_then(|i| i.get("id"))
+        && event_will_dispatch(&event, &config)
+        && let Some(received) = event
+            .base()
+            .raw
+            .get("installation")
+            .and_then(|i| i.get("id"))
         && !received.is_null()
-        && received.as_i64() != Some(expected)
+        && crate::installation_scope::installation_id(received) != Some(expected)
     {
         return Ok(ChannelResponse::text(
             StatusCode::NOT_FOUND,
@@ -426,6 +430,20 @@ async fn handle_webhook_route(
     }
 
     Ok(json_ok(true))
+}
+
+// Preserve ACK-only events while enforcing the same boundary for native opt-in hooks too.
+fn event_will_dispatch(event: &GitHubInboundEvent, config: &GitHubChannelConfig) -> bool {
+    match event {
+        GitHubInboundEvent::IssueComment(event) => event.action == "created",
+        GitHubInboundEvent::PullRequestReviewComment(event) => event.action == "created",
+        GitHubInboundEvent::Issues(_) => config.on_issue.is_some(),
+        GitHubInboundEvent::PullRequest(_) => config.on_pull_request.is_some(),
+        GitHubInboundEvent::CheckSuite(_) => config.on_check_suite.is_some(),
+        GitHubInboundEvent::CheckRun(_) => config.on_check_run.is_some(),
+        GitHubInboundEvent::WorkflowRun(_) => config.on_workflow_run.is_some(),
+        GitHubInboundEvent::Ping(_) => false,
+    }
 }
 
 fn default_comment_handler(

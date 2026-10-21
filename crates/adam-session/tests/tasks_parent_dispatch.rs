@@ -287,6 +287,7 @@ mod task_cancellation {
             async move {
                 let mut cursor = parent_session_cursor(&ctx, session).await.map_err(failed)?;
                 let action = ToolCallActionRequest {
+                    parent_call_id: None,
                     call_id: "cancel".to_string(),
                     input: json!({ "taskIds": ["task-1"] })
                         .as_object()
@@ -697,6 +698,7 @@ mod task_control_actions {
     #[test]
     fn recognizes_task_cancel_as_a_task_control() {
         let action = ToolCallActionRequest {
+            parent_call_id: None,
             call_id: "call-1".to_string(),
             input: JsonObject::new(),
             kind: ToolCallKind,
@@ -708,6 +710,7 @@ mod task_control_actions {
     #[test]
     fn does_not_recognize_task_update_as_a_task_control() {
         let action = ToolCallActionRequest {
+            parent_call_id: None,
             call_id: "call-1".to_string(),
             input: JsonObject::new(),
             kind: ToolCallKind,

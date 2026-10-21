@@ -10,16 +10,24 @@ use crate::source_graph::{
     AgentSourceCandidate, AgentSourceLayer, canonical_source_slot, compose_agent_module_candidates,
 };
 
-const REQUIRED_FRAMEWORK_TOOL_SLOTS: &[&str] = &["tools/connection_search"];
+const CONNECTION_TOOLS_SLOT: &str = "tools/connection_tools";
+const CONNECTION_TOOL_SLOTS: &[&str] = &[
+    CONNECTION_TOOLS_SLOT,
+    "tools/connection_search",
+    "tools/connection_execute",
+];
 
 pub fn assert_framework_tool_policy(
     candidate: &AgentSourceCandidate,
     result: &CompiledToolEntry,
 ) -> CompileResult<()> {
     let slot = canonical_source_slot(&candidate.logical_path)?;
-    if slot == "tools/connection_search" && matches!(result, CompiledToolEntry::Disabled { .. }) {
+    if candidate.layer != AgentSourceLayer::FrameworkDefault
+        && CONNECTION_TOOL_SLOTS.contains(&slot.as_str())
+    {
         return Err(compile_err!(
-            "The required \"connection_search\" tool cannot be disabled. Remove \"agent/tools/connection_search.ts\" or export a replacement tool from it."
+            "\"agent/{}\" is reserved. connection_search and connection_execute are framework tools that cannot be replaced or disabled; they exist only while the agent has connections. Rename the file.",
+            candidate.logical_path
         ));
     }
     let expected_action = match slot.as_str() {
@@ -103,7 +111,7 @@ pub fn apply_default_tool_policy(
         let slot = canonical_source_slot(&candidate.logical_path)?;
         if candidate.layer != AgentSourceLayer::FrameworkDefault
             || !slot.starts_with("tools/")
-            || REQUIRED_FRAMEWORK_TOOL_SLOTS.contains(&slot.as_str())
+            || slot == CONNECTION_TOOLS_SLOT
             || overridden_slots.contains(&slot)
         {
             filtered.push(candidate.clone());

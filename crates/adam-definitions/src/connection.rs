@@ -540,18 +540,19 @@ impl ConnectionDefinition {
             }
         }
     }
-    /// Stable identity stamped by the factory (`stampDefinitionKey`).
+    /// Fallback correlation identity shared by connection factories and runtime registration.
+    /// Source-stamped keys and the explicit legacy `DefinitionKey::connection` API are separate.
     pub fn definition_key(&self) -> DefinitionKey {
-        match self {
-            ConnectionDefinition::Mcp(c) => DefinitionKey::connection(&c.url),
+        let (url, description) = match self {
+            ConnectionDefinition::Mcp(c) => (c.url.as_str(), c.description.as_str()),
             ConnectionDefinition::OpenApi(c) => {
-                let identity = c.base_url.clone().unwrap_or_else(|| match &c.spec {
-                    OpenApiSpecSource::Url(url) => url.clone(),
-                    OpenApiSpecSource::Inline(_) => c.description.clone(),
-                });
-                DefinitionKey::connection(&identity)
+                (c.base_url.as_deref().unwrap_or(""), c.description.as_str())
             }
-        }
+        };
+        DefinitionKey(format!(
+            "connection:{}",
+            serde_json::json!([url, description])
+        ))
     }
 }
 
@@ -639,3 +640,7 @@ mod tests {
         assert!(!ToolFilter::Block(vec!["a".into()]).permits("a"));
     }
 }
+
+#[cfg(test)]
+#[path = "connection_identity_tests.rs"]
+mod identity_tests;

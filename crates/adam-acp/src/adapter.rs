@@ -661,6 +661,9 @@ impl EveAcpAdapter {
             }
             StreamEventBody::ActionsRequested(data) => {
                 for action in &data.actions {
+                    if action.parent_call_id().is_some() {
+                        continue;
+                    }
                     let tool_call = tool_call_for_action(action);
                     session
                         .tools
@@ -677,6 +680,9 @@ impl EveAcpAdapter {
                 Ok(())
             }
             StreamEventBody::ActionResult(data) => {
+                if data.result.parent_call_id().is_some() {
+                    return Ok(());
+                }
                 let result = &data.result;
                 let status =
                     if !matches!(data.status, ActionResultStatus::Completed) || result.is_error() {
@@ -1285,6 +1291,7 @@ mod tests {
             }),
             StreamEventBody::ActionsRequested(ActionsRequestedData {
                 actions: vec![RuntimeActionRequest::ToolCall {
+                    parent_call_id: None,
                     call_id: "call-1".into(),
                     input: serde_json::Map::new(),
                     tool_name: "bash".into(),

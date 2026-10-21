@@ -836,3 +836,30 @@ fn each_for_server_call_builds_an_independent_client_with_no_session() {
     assert_eq!(second.session_id(), None);
     assert!(!Arc::ptr_eq(&first.sessions, &second.sessions));
 }
+
+#[test]
+fn child_observations_do_not_replace_or_settle_real_tool_blocks_with_colliding_ids() {
+    let events = [
+        json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","callId":"parent:1","parentCallId":"parent","input":{},"toolName":"child-tool"}],"sequence":0,"stepIndex":0,"turnId":"turn"}}),
+        json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","callId":"parent:1","input":{},"toolName":"actual-tool"}],"sequence":0,"stepIndex":0,"turnId":"turn"}}),
+        json!({"type":"action.result","data":{"result":{"kind":"tool-result","callId":"parent:1","parentCallId":"parent","output":"child-value","toolName":"child-tool"},"status":"completed","sequence":0,"stepIndex":0,"turnId":"turn"}}),
+        json!({"type":"action.result","data":{"result":{"kind":"tool-result","callId":"parent:1","output":"actual-value","toolName":"actual-tool"},"status":"completed","sequence":0,"stepIndex":0,"turnId":"turn"}}),
+    ];
+    let (events, _) = translate(events.into());
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentTUIStreamEvent::ToolCall { tool_name, .. } => Some(tool_name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentTUIStreamEvent::ToolResult { output, .. } => Some(output),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, vec!["actual-tool"]);
+    assert_eq!(results, vec![&json!("actual-value")]);
+}

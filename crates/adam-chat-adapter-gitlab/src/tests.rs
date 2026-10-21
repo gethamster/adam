@@ -22,6 +22,68 @@ fn adapter(server: &MockServer) -> GitLabAdapter {
     .unwrap()
 }
 
+#[tokio::test]
+async fn user_profiles_only_expose_public_email_and_verified_numeric_identity() {
+    let server = MockServer::start().await;
+    for (id, status, body) in [
+        (
+            "1",
+            200,
+            json!({"id":1,"username":"ada","name":"Ada Lovelace","avatar_url":"https://example.com/ada.png","public_email":"ada@example.com","email":"private@example.com","bot":false}),
+        ),
+        (
+            "2",
+            200,
+            json!({"id":2,"username":"project_42_bot","name":"","email":"private@example.com","bot":false}),
+        ),
+        (
+            "4",
+            200,
+            json!({"id":4,"username":"project_human_bot","name":"Human","bot":false}),
+        ),
+        ("404", 404, json!({"message":"not found"})),
+        (
+            "3",
+            200,
+            json!({"id":99,"username":"foreign","public_email":"foreign@example.com"}),
+        ),
+        ("500", 500, json!({"error":"private diagnostic"})),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/users/{id}")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(&server)
+            .await;
+    }
+    let adapter = adapter(&server);
+    assert_eq!(
+        serde_json::to_value(adapter.get_user("1").await.unwrap().unwrap()).unwrap(),
+        json!({
+            "userId":"1","userName":"ada","fullName":"Ada Lovelace","isBot":false,
+            "avatarUrl":"https://example.com/ada.png","email":"ada@example.com"
+        })
+    );
+    let bot = adapter.get_user("2").await.unwrap().unwrap();
+    assert!(bot.is_bot);
+    assert_eq!(bot.full_name, "project_42_bot");
+    assert_eq!(bot.email, None);
+    assert!(!adapter.get_user("4").await.unwrap().unwrap().is_bot);
+    assert!(adapter.get_user("404").await.unwrap().is_none());
+    for id in [
+        "3",
+        "500",
+        "",
+        "0",
+        "1/../99",
+        "1?private=true",
+        "9007199254740992",
+    ] {
+        let error = adapter.get_user(id).await.unwrap_err().to_string();
+        assert!(!error.contains("foreign") && !error.contains("private"));
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 6);
+}
+
 #[test]
 fn thread_ids_cannot_escape_the_project_or_discussion_path() {
     let valid = GitLabThreadId::parse("gitlab:42:mr:3:abc123").unwrap();

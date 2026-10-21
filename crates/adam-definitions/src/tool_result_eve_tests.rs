@@ -92,7 +92,7 @@ fn register_fixtures() {
     );
     assert_eq!(
         register_definition_source(
-            "connection:https://mcp.linear.app",
+            &linear_connection().definition_key().0,
             DefinitionSourceEntry::connection("linear", None),
         ),
         None

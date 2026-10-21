@@ -105,6 +105,7 @@ fn binds_inbox_tool_results_to_the_recorded_run_by_call_id_and_tool_name() {
     );
     let recorded = register_workflow_tool_run(Some(&seeded), record()).unwrap();
     let result = ToolResultActionResult {
+        parent_call_id: None,
         call_id: "call_1".into(),
         is_error: None,
         kind: Default::default(),

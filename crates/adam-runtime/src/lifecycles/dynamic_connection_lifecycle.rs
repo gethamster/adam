@@ -256,6 +256,7 @@ pub async fn dispatch_dynamic_connection_event(
 pub struct BoundDynamicConnections {
     resolvers: Arc<Vec<ResolvedDynamicConnectionResolver>>,
     registry: Option<Arc<dyn DynamicConnectionRegistry>>,
+    announce_connections: bool,
 }
 
 impl std::fmt::Debug for BoundDynamicConnections {
@@ -275,10 +276,19 @@ pub fn bind_dynamic_connections(
     BoundDynamicConnections {
         resolvers: Arc::new(resolvers),
         registry,
+        announce_connections: true,
     }
 }
 
 impl BoundDynamicConnections {
+    /// Retains legacy discovery instructions when resuming an older compiled artifact.
+    pub fn with_connection_announcements(self, enabled: bool) -> Self {
+        Self {
+            announce_connections: enabled,
+            ..self
+        }
+    }
+
     pub async fn dispatch(
         &self,
         ctx: &SharedContext,
@@ -290,7 +300,11 @@ impl BoundDynamicConnections {
             event,
             registry: self.registry.as_deref(),
         })
-        .await
+        .await?;
+        if self.announce_connections && matches!(event, StreamEventBody::StepStarted(_)) {
+            super::connection_announcement::announce_connections(ctx);
+        }
+        Ok(())
     }
 
     /// Replays the session (and, mid-turn, the turn) boundary events after a durable step

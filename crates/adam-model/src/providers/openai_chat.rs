@@ -16,7 +16,6 @@ use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
 use crate::providers::convert::{
     file_data_url, openai_finish_reason, openai_reasoning_effort, openai_tool_result_text,
-    parse_tool_input,
 };
 use crate::sse::{SseEvent, sse_events};
 use crate::types::{
@@ -80,6 +79,60 @@ impl OpenAiChatModel {
         &self.base_url
     }
 
+    /// Executes the JSON Chat completion endpoint (`doGenerate`), retaining audio transcripts.
+    /// Ordinary `LanguageModel::generate` retains stream collection unless `stream:false` is
+    /// explicitly selected in this adapter's provider options.
+    pub fn generate_nonstream(
+        &self,
+        request: ModelRequest,
+    ) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        Box::pin(async move {
+            if request.is_aborted() {
+                return Err(ModelError::Aborted);
+            }
+            let (mut body, warnings) = self.prepare_body(&request)?;
+            body.insert("stream".into(), json!(false));
+            body.remove("stream_options");
+            let response = self.send_body(&request, &body, "application/json").await?;
+            super::chat_completion::collect_response(
+                &self.provider,
+                response,
+                request.abort.as_ref(),
+                warnings,
+            )
+            .await
+        })
+    }
+
+    pub(super) async fn send_body(
+        &self,
+        request: &ModelRequest,
+        body: &JsonObject,
+        accept: &str,
+    ) -> ModelResult<reqwest::Response> {
+        send_authenticated(
+            &self.provider,
+            &self.auth,
+            request.abort.as_ref(),
+            |credential| {
+                let builder =
+                    http::credential_client().post(format!("{}/chat/completions", self.base_url));
+                let mut builder = if self.provider == "azure.deepseek" {
+                    builder.header("api-key", &credential.token)
+                } else {
+                    apply_bearer(builder, credential)
+                }
+                .header("accept", accept)
+                .json(body);
+                for (name, value) in self.headers.iter().chain(request.headers.iter()) {
+                    builder = builder.header(name, value);
+                }
+                builder
+            },
+        )
+        .await
+    }
+
     /// Builds the Chat Completions request body.
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
         self.prepare_body(request).map(|(body, _)| body)
@@ -91,7 +144,7 @@ impl OpenAiChatModel {
         body.insert("model".into(), json!(self.model_id));
         body.insert(
             "messages".into(),
-            JsonValue::Array(convert_messages(request)?),
+            JsonValue::Array(convert_messages(request, &self.provider, &self.model_id)?),
         );
         if !request.tools.is_empty() {
             let tools: Vec<JsonValue> = request
@@ -177,7 +230,12 @@ impl OpenAiChatModel {
                 body.insert(key.clone(), value.clone());
             }
         }
-        let warnings = if self.provider == "openai.chat" {
+        if self.provider == "moonshotai.chat" {
+            super::moonshot_schema::normalize_body(&mut body)?;
+        }
+        let warnings = if super::deepseek::is_provider(&self.provider) {
+            super::deepseek::normalize_body(&mut body, &self.provider, &self.model_id, request)?
+        } else if self.provider == "openai.chat" {
             let mut warnings = super::openai_schema::normalize_body(&mut body)?;
             if body
                 .remove("reasoningSummary")
@@ -193,12 +251,22 @@ impl OpenAiChatModel {
     }
 }
 
-fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
+fn convert_messages(
+    request: &ModelRequest,
+    provider: &str,
+    model_id: &str,
+) -> ModelResult<Vec<JsonValue>> {
+    let deepseek = super::deepseek::is_provider(provider);
+    let current_deepseek = deepseek && super::deepseek::current_reasoning_protocol(model_id);
+    let last_user = request
+        .messages
+        .iter()
+        .rposition(|message| matches!(message, ModelMessage::User { .. }));
     let mut out = Vec::new();
     for system in &request.system {
         out.push(json!({ "role": "system", "content": system.content }));
     }
-    for message in &request.messages {
+    for (index, message) in request.messages.iter().enumerate() {
         match message {
             ModelMessage::System { content, .. } => {
                 out.push(json!({ "role": "system", "content": content }));
@@ -217,6 +285,7 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
             }
             ModelMessage::Assistant { content, .. } => {
                 let mut text = String::new();
+                let mut reasoning: Option<String> = None;
                 let mut tool_calls = Vec::new();
                 match content {
                     AssistantMessageContent::Text(value) => text.push_str(value),
@@ -225,6 +294,13 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
                             match part {
                                 AssistantContentPart::Text { text: value, .. } => {
                                     text.push_str(value);
+                                }
+                                AssistantContentPart::Reasoning { text, .. }
+                                    if deepseek
+                                        && (current_deepseek
+                                            || last_user.is_none_or(|last| index > last)) =>
+                                {
+                                    reasoning.get_or_insert_with(String::new).push_str(text);
                                 }
                                 AssistantContentPart::ToolCall {
                                     tool_call_id,
@@ -257,11 +333,14 @@ fn convert_messages(request: &ModelRequest) -> ModelResult<Vec<JsonValue>> {
                     }
                 }
                 let mut message = json!({ "role": "assistant" });
-                message["content"] = if text.is_empty() {
+                message["content"] = if text.is_empty() && !deepseek {
                     JsonValue::Null
                 } else {
                     json!(text)
                 };
+                if current_deepseek || reasoning.is_some() {
+                    message["reasoning_content"] = json!(reasoning.unwrap_or_default());
+                }
                 if !tool_calls.is_empty() {
                     message["tool_calls"] = JsonValue::Array(tool_calls);
                 }
@@ -330,31 +409,24 @@ impl LanguageModel for OpenAiChatModel {
     fn model_id(&self) -> &str {
         &self.model_id
     }
+    fn generate(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        if request
+            .provider_namespace(&self.options_namespace)
+            .and_then(|options| options.get("stream"))
+            == Some(&json!(false))
+        {
+            return self.generate_nonstream(request);
+        }
+        Box::pin(async move { crate::model::collect_stream(self.stream(request).await?).await })
+    }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
             if request.is_aborted() {
                 return Err(ModelError::Aborted);
             }
-            let (body, warnings) = self.prepare_body(&request)?;
-            let response = send_authenticated(
-                &self.provider,
-                &self.auth,
-                request.abort.as_ref(),
-                |credential| {
-                    let mut builder = apply_bearer(
-                        http::credential_client()
-                            .post(format!("{}/chat/completions", self.base_url)),
-                        credential,
-                    )
-                    .header("accept", "text/event-stream")
-                    .json(&body);
-                    for (name, value) in self.headers.iter().chain(request.headers.iter()) {
-                        builder = builder.header(name, value);
-                    }
-                    builder
-                },
-            )
-            .await?;
+            let (mut body, warnings) = self.prepare_body(&request)?;
+            body.insert("stream".into(), json!(true));
+            let response = self.send_body(&request, &body, "text/event-stream").await?;
             let events = sse_events(http::body_stream(&self.provider, response));
             Ok(super::convert::stream_warnings(
                 parse_chat_stream(&self.provider, events, request.abort.clone()),
@@ -368,25 +440,16 @@ impl LanguageModel for OpenAiChatModel {
 struct ChatState {
     text_open: bool,
     reasoning_open: bool,
-    tool_calls: BTreeMap<u64, PendingCall>,
+    tool_calls: super::chat_tool_tracker::ChatToolTracker,
     finish_reason: Option<FinishReason>,
     usage: Option<ModelUsage>,
+    usage_metadata: Option<JsonObject>,
     usage_verified: bool,
     usage_invalid: bool,
     terminal_received: bool,
     metadata_sent: bool,
     finished: bool,
     provider: String,
-}
-
-#[derive(Default)]
-struct PendingCall {
-    id: String,
-    name: String,
-    arguments: String,
-    // Opaque provider wire extension; never interpreted or mixed with tool input.
-    extra_content: Option<JsonValue>,
-    started: bool,
 }
 
 /// Turns Chat Completions SSE chunks into stream parts.
@@ -400,6 +463,7 @@ where
 {
     let state = ChatState {
         provider: provider.to_string(),
+        tool_calls: super::chat_tool_tracker::ChatToolTracker::new(provider),
         ..Default::default()
     };
     let started =
@@ -434,7 +498,10 @@ where
                         }
                         None => {
                             state.finished = true;
-                            queue.extend(finish_parts(&mut state).into_iter().map(Ok));
+                            match finish_parts(&mut state) {
+                                Ok(parts) => queue.extend(parts.into_iter().map(Ok)),
+                                Err(error) => queue.push_back(Err(error)),
+                            }
                         }
                     }
                 }
@@ -444,7 +511,7 @@ where
     Box::pin(started.chain(parts))
 }
 
-fn finish_parts(state: &mut ChatState) -> Vec<ModelStreamPart> {
+fn finish_parts(state: &mut ChatState) -> ModelResult<Vec<ModelStreamPart>> {
     let mut parts = Vec::new();
     if state.text_open {
         state.text_open = false;
@@ -460,34 +527,22 @@ fn finish_parts(state: &mut ChatState) -> Vec<ModelStreamPart> {
             provider_metadata: None,
         });
     }
-    for (_, call) in std::mem::take(&mut state.tool_calls) {
-        parts.push(ModelStreamPart::ToolInputEnd {
-            id: call.id.clone(),
-        });
-        let (input, invalid) = parse_tool_input(&call.arguments);
-        parts.push(ModelStreamPart::ToolCall {
-            tool_call_id: call.id,
-            tool_name: call.name,
-            input,
-            raw_input: call.arguments,
-            provider_executed: false,
-            invalid,
-            provider_metadata: call.extra_content.map(|extra| {
-                JsonObject::from_iter([("openaiChat".into(), json!({"extraContent": extra}))])
-            }),
-        });
-    }
+    parts.extend(state.tool_calls.finish()?);
     let finish_reason = state.finish_reason.unwrap_or(FinishReason::Unknown);
+    let mut metadata = state.usage_metadata.take().unwrap_or_default();
+    if state.terminal_received
+        && state.finish_reason.is_some()
+        && state.usage_verified
+        && !state.usage_invalid
+    {
+        metadata.extend(crate::model::terminal_usage_metadata());
+    }
     parts.push(ModelStreamPart::Finish {
         finish_reason,
         usage: state.usage.unwrap_or_default(),
-        provider_metadata: (state.terminal_received
-            && state.finish_reason.is_some()
-            && state.usage_verified
-            && !state.usage_invalid)
-            .then(crate::model::terminal_usage_metadata),
+        provider_metadata: (!metadata.is_empty()).then_some(metadata),
     });
-    parts
+    Ok(parts)
 }
 
 fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<ModelStreamPart>> {
@@ -498,7 +553,7 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
     if data == "[DONE]" {
         state.terminal_received = true;
         state.finished = true;
-        return Ok(finish_parts(state));
+        return finish_parts(state);
     }
     let chunk: JsonValue = serde_json::from_str(data).map_err(|e| ModelError::Parse {
         provider: state.provider.clone(),
@@ -518,18 +573,26 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         }));
     }
     if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
-        let valid = usage["prompt_tokens"]
-            .as_u64()
-            .zip(usage["completion_tokens"].as_u64())
-            .is_some_and(|(input, output)| {
-                let cached = &usage["prompt_tokens_details"]["cached_tokens"];
-                let reasoning = &usage["completion_tokens_details"]["reasoning_tokens"];
-                (cached.is_null() || cached.as_u64().is_some_and(|n| n <= input))
-                    && (reasoning.is_null() || reasoning.as_u64().is_some_and(|n| n <= output))
-            });
-        state.usage_invalid |= !valid;
-        state.usage_verified = valid;
-        state.usage = Some(read_usage(usage));
+        if super::deepseek::is_provider(&state.provider) {
+            let (usage, valid, metadata) = super::deepseek_usage::read(&state.provider, usage);
+            state.usage_invalid |= !valid;
+            state.usage_verified = valid;
+            state.usage = Some(usage);
+            state.usage_metadata = Some(metadata);
+        } else {
+            let valid = usage["prompt_tokens"]
+                .as_u64()
+                .zip(usage["completion_tokens"].as_u64())
+                .is_some_and(|(input, output)| {
+                    let cached = &usage["prompt_tokens_details"]["cached_tokens"];
+                    let reasoning = &usage["completion_tokens_details"]["reasoning_tokens"];
+                    (cached.is_null() || cached.as_u64().is_some_and(|n| n <= input))
+                        && (reasoning.is_null() || reasoning.as_u64().is_some_and(|n| n <= output))
+                });
+            state.usage_invalid |= !valid;
+            state.usage_verified = valid;
+            state.usage = Some(read_usage(usage));
+        }
     }
     let Some(choice) = chunk["choices"]
         .as_array()
@@ -575,34 +638,18 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         });
     }
     if let Some(tool_calls) = delta["tool_calls"].as_array() {
-        for call in tool_calls {
-            let index = call["index"].as_u64().unwrap_or(0);
-            let entry = state.tool_calls.entry(index).or_default();
-            if let Some(extra) = call.get("extra_content") {
-                entry.extra_content = Some(extra.clone());
-            }
-            if let Some(id) = call["id"].as_str() {
-                entry.id = id.to_string();
-            }
-            if let Some(name) = call["function"]["name"].as_str() {
-                entry.name.push_str(name);
-            }
-            if !entry.started && !entry.id.is_empty() && !entry.name.is_empty() {
-                entry.started = true;
-                parts.push(ModelStreamPart::ToolInputStart {
-                    id: entry.id.clone(),
-                    tool_name: entry.name.clone(),
-                    provider_executed: false,
-                });
-            }
-            if let Some(arguments) = call["function"]["arguments"].as_str() {
-                entry.arguments.push_str(arguments);
-                if entry.started && !arguments.is_empty() {
-                    parts.push(ModelStreamPart::ToolInputDelta {
-                        id: entry.id.clone(),
-                        delta: arguments.to_string(),
-                    });
-                }
+        for (position, call) in tool_calls.iter().enumerate() {
+            // Frozen Moonshot preserves positional correlation for index-less parallel
+            // frames. Generic/direct adapters retain their ambiguity rules (#21618).
+            if state.provider == "moonshotai.chat"
+                && call.is_object()
+                && call.get("index").is_none_or(JsonValue::is_null)
+            {
+                let mut positioned = call.clone();
+                positioned["index"] = json!(position);
+                parts.extend(state.tool_calls.process(&positioned)?);
+            } else {
+                parts.extend(state.tool_calls.process(call)?);
             }
         }
     }

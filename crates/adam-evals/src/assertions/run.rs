@@ -639,7 +639,10 @@ fn requested_tools(events: &[StreamEvent]) -> Vec<String> {
             StreamEventBody::ActionsRequested(data) => {
                 for action in &data.actions {
                     if let RuntimeActionRequest::ToolCall {
-                        call_id, tool_name, ..
+                        parent_call_id: None,
+                        call_id,
+                        tool_name,
+                        ..
                     } = action
                     {
                         append(call_id, tool_name, &mut entries);

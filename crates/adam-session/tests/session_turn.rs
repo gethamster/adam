@@ -82,6 +82,7 @@ fn state_with(continuation_token: &str) -> DurableSessionState {
 fn state_with_coordination_call(call_id: &str, tool_name: &str) -> DurableSessionState {
     let session = adam_harness::coordination::set_pending_coordination_batch(
         vec![adam_protocol::ToolCallActionRequest {
+            parent_call_id: None,
             call_id: call_id.to_string(),
             input: JsonObject::new(),
             kind: Default::default(),

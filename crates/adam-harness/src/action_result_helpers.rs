@@ -33,6 +33,7 @@ pub fn create_runtime_tool_result_from_value(
     is_error: bool,
 ) -> ToolResultActionResult {
     ToolResultActionResult {
+        parent_call_id: None,
         call_id: call_id.to_string(),
         is_error: is_error.then_some(true),
         kind: Default::default(),
@@ -139,6 +140,7 @@ mod tests {
                     false
                 ),
                 ToolResultActionResult {
+                    parent_call_id: None,
                     call_id: "call_empty".into(),
                     is_error: None,
                     kind: ToolResultKind,
@@ -158,6 +160,7 @@ mod tests {
                     true
                 ),
                 ToolResultActionResult {
+                    parent_call_id: None,
                     call_id: "call_failed".into(),
                     is_error: Some(true),
                     kind: ToolResultKind,
@@ -184,6 +187,7 @@ mod tests {
             assert_eq!(
                 create_runtime_tool_result_from_tool_error(&tool_error),
                 ToolResultActionResult {
+                    parent_call_id: None,
                     call_id: "call_load_skill".into(),
                     is_error: Some(true),
                     kind: ToolResultKind,

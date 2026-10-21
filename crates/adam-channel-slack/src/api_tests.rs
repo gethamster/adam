@@ -25,6 +25,9 @@ use crate::api_encoding::decode_slack_api_body;
 use crate::card::{FileUpload, card, card_text};
 use crate::testing::test_transport;
 
+#[path = "slack_layout_history_tests.rs"]
+mod slack_layout_history_tests;
+
 fn transport(server: &MockServer) -> SlackTransport {
     test_transport(server)
 }

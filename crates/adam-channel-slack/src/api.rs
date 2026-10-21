@@ -32,9 +32,8 @@ use crate::chat_adapter_slack::api::{
 };
 use crate::clock::{SharedSleeper, tokio_sleeper};
 use crate::env::{SharedEnv, process_env};
-use crate::inbound_content::resolve_slack_inbound_mrkdwn;
+use crate::inbound_content::{resolve_slack_inbound_markdown, resolve_slack_inbound_mrkdwn};
 use crate::limits::truncate_typing_status;
-use crate::mrkdwn::slack_mrkdwn_to_gfm;
 use crate::{BoxError, BoxFuture};
 
 pub use crate::chat_adapter_slack::api::{
@@ -1082,7 +1081,7 @@ fn parse_thread_message(
         && user.as_deref() == identity.bot_user_id.as_deref())
         || (identity.app_id.is_some() && app_id == identity.app_id.as_deref());
     SlackThreadMessage {
-        markdown: slack_mrkdwn_to_gfm(&text),
+        markdown: resolve_slack_inbound_markdown(&top_level_text, &raw),
         text,
         user,
         bot_id,

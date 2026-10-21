@@ -37,6 +37,9 @@ use crate::verify::{GitHubWebhookVerifierOutcome, sign_github_webhook_body};
 
 const SECRET: &str = "github-secret";
 
+#[path = "installation_scope_tests.rs"]
+mod installation_scope_tests;
+
 #[tokio::test]
 async fn fixed_installation_rejects_cross_installation_before_dispatch() {
     let channel = github_channel(GitHubChannelConfig {

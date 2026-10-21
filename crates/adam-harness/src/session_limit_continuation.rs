@@ -51,6 +51,7 @@ pub fn create_session_limit_continuation_request(
     .unwrap_or_default();
     InputRequest {
         action: ToolCallActionRequest {
+            parent_call_id: None,
             call_id: request_id.clone(),
             input: action_input,
             kind: Default::default(),

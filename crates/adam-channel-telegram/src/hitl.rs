@@ -225,6 +225,7 @@ mod tests {
 
     fn tool_call_action() -> adam_protocol::ToolCallActionRequest {
         ToolCallActionRequest {
+            parent_call_id: None,
             call_id: "call_1".to_string(),
             input: serde_json::Map::new(),
             kind: Default::default(),

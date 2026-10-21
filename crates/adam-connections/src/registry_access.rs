@@ -158,6 +158,20 @@ impl ConnectionRegistryAccess for RegistryAccess {
         self.registry.get_connection_approval(connection_name)
     }
 
+    fn can_start_authorization(
+        &self,
+        connection_name: &str,
+    ) -> BoxFuture<'_, Result<bool, ConnectionAuthError>> {
+        let connection_name = connection_name.to_string();
+        Box::pin(async move {
+            Ok(self.scoped(&connection_name).await?.is_some_and(|scoped| {
+                adam_definitions::connection::supports_interactive_authorization(
+                    scoped.authorization.as_ref(),
+                )
+            }))
+        })
+    }
+
     fn start_authorization(
         &self,
         connection_name: &str,
@@ -194,6 +208,22 @@ impl ConnectionRegistryAccess for RegistryAccess {
     ) -> BoxFuture<'_, Result<bool, ConnectionAuthError>> {
         let connection_name = connection_name.to_string();
         Box::pin(async move {
+            let instance = self
+                .registry
+                .get_connection(&connection_name)
+                .and_then(|c| c.instance_id.clone());
+            if adam_harness::authorization::get_authorization_results()
+                .iter()
+                .any(|result| {
+                    result.name == connection_name
+                        && result.result.instance_id.is_some()
+                        && result.result.instance_id != instance
+                })
+            {
+                return Err(ConnectionAuthError::Other(format!(
+                    "Authorization for \"{connection_name}\" cannot complete because its resolved connection changed while sign-in was pending. Start sign-in again."
+                )));
+            }
             let Some(scoped) = self.scoped(&connection_name).await? else {
                 return Ok(false);
             };
@@ -326,5 +356,39 @@ mod tests {
             .get(&adam_tools::connections::CONNECTION_REGISTRY_KEY)
             .expect("installed");
         assert_eq!(access.connection_names(), vec!["linear"]);
+    }
+    #[tokio::test]
+    async fn rejects_a_changed_pending_instance_even_without_an_interactive_strategy() {
+        use adam_harness::authorization::{
+            NamedAuthorizationResult, PENDING_AUTHORIZATION_RESULT_KEY, get_authorization_results,
+        };
+        let access = RegistryAccess::new(Arc::new(ConnectionRegistry::new(vec![mcp("linear")])));
+        let ctx = adam_context::share(ContextContainer::new());
+        let result:NamedAuthorizationResult=serde_json::from_value(json!({"name":"linear","instanceId":"connection:old","callback":{"params":{"code":"synthetic"},"method":"GET"},"hookUrl":"https://agent.test/callback"})).unwrap();
+        ctx.lock()
+            .set(&PENDING_AUTHORIZATION_RESULT_KEY, vec![result.clone()]);
+        adam_context::scoped(ctx, async {
+            let error = access
+                .complete_pending_authorization("linear")
+                .await
+                .expect_err("changed pending instance must fail before lookup/execution");
+            assert!(
+                error
+                    .to_string()
+                    .contains("changed while sign-in was pending")
+            );
+            assert_eq!(
+                get_authorization_results(),
+                vec![result],
+                "a mismatched attempt remains unconsumed"
+            );
+            assert!(
+                !access
+                    .complete_pending_authorization("unrelated")
+                    .await
+                    .unwrap()
+            );
+        })
+        .await;
     }
 }

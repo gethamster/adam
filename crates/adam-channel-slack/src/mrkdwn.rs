@@ -166,7 +166,7 @@ mod tests {
     fn decodes_channel_mentions() {
         assert_eq!(
             slack_mrkdwn_to_gfm("see <#C1|general> and <#C2>"),
-            "see #general and #C2"
+            "see #general (C1) and #C2"
         );
     }
 

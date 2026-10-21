@@ -1,0 +1,46 @@
+{
+  "sourceReviewOnly": true,
+  "integrated": true,
+  "items": [
+    {
+      "id": "vercel/eve#3678",
+      "sourceCommit": "19d911258fa71b4f2bda57e23c1018656b96db18",
+      "fullGitShowSha256": "f6b06ef6b9d5d0c3b603b8d901597959b369e939b3fc5947b2f92b1b63232dc4",
+      "paths": [
+        "apps/docs/app/[lang]/(home)/components/home-content.tsx"
+      ],
+      "diffBytes": 789
+    },
+    {
+      "id": "vercel/eve#4066",
+      "sourceCommit": "4d1491477a2e4f220131a3eb857a030c9eec0419",
+      "fullGitShowSha256": "492566a643f49b2a25ee8e5b5a71a443697c59a9c92b2ea766f9c887e9df2f63",
+      "paths": [
+        "apps/docs/app/[lang]/(home)/components/hero-audience.tsx",
+        "apps/docs/app/[lang]/(home)/components/home-content.tsx",
+        "apps/docs/lib/geistdocs/metadata-title.test.ts",
+        "apps/docs/lib/geistdocs/metadata-title.ts"
+      ],
+      "diffBytes": 3147
+    },
+    {
+      "id": "vercel/eve#4367",
+      "sourceCommit": "747db1934e11e73608ecb36d3e866a97550c6bc4",
+      "fullGitShowSha256": "845d8d979af2653d92f78ae1ec27cf37fe93eae52e8ab4283f2a409c759e0f4d",
+      "paths": [
+        "apps/docs/lib/templates/og-image.tsx"
+      ],
+      "diffBytes": 905
+    },
+    {
+      "id": "vercel/eve#4457",
+      "sourceCommit": "285d4e09b4b3cca49a316fbbd195c88b4a2e0e6f",
+      "fullGitShowSha256": "5c6857d4faf0d1d18b2be1e4e31b28a8db8d29cc74b6b55e32df31e34d9ae4ff",
+      "paths": [
+        "apps/docs/app/[lang]/(home)/components/eve-logo-shader/hooks.ts"
+      ],
+      "diffBytes": 1468
+    }
+  ],
+  "review_method": "Full immutable git show --format=fuller --no-ext-diff --no-renames SOURCE for each source; complete file paths matched frozen ledger; independent second source review reproduced all exact bytes."
+}

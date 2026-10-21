@@ -399,6 +399,10 @@ async fn publish_action_starts(
     };
     let captures_inputs = hooks.captures_inputs.unwrap_or(hooks.captures_content);
     for action in actions {
+        // Observational children do not own model-call correlation or settlement.
+        if action.parent_call_id().is_some() {
+            continue;
+        }
         let idempotency_key = action_idempotency_key(session_id, turn_id, action.call_id());
         if !published.lock().insert(idempotency_key) {
             continue;
@@ -428,6 +432,9 @@ async fn publish_action_terminal(
     status: ActionResultStatus,
     error: Option<&adam_protocol::ActionResultError>,
 ) {
+    if result.parent_call_id().is_some() {
+        return;
+    }
     let Some(correlation) = find_action_correlation(session_id, result.call_id()) else {
         return;
     };
@@ -799,6 +806,7 @@ mod tests {
     #[test]
     fn an_action_name_reads_the_tool_name() {
         let action = RuntimeActionRequest::ToolCall {
+            parent_call_id: None,
             call_id: "c".into(),
             input: Default::default(),
             tool_name: "bash".into(),
@@ -842,6 +850,7 @@ mod tests {
         };
         let result =
             RuntimeActionResult::ToolResult(adam_protocol::action_types::ToolResultActionResult {
+                parent_call_id: None,
                 call_id: "c".into(),
                 is_error: None,
                 kind: adam_protocol::action_types::ToolResultKind,
@@ -850,6 +859,7 @@ mod tests {
             });
         assert!(read_background_task_receipt(&result, &scope).is_none());
         let _ = ToolCallActionRequest {
+            parent_call_id: None,
             call_id: "c".into(),
             input: Default::default(),
             kind: adam_protocol::action_types::ToolCallKind,

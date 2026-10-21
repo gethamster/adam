@@ -1,14 +1,10 @@
 //! `twilioChannel.ts`: the Twilio channel factory, `TwilioHandle`, config and context types, and
 //! the inbound message/voice/transcription route handlers.
 //!
-//! **Non-finding, checked exhaustively against eve's twilio source**: eve's twilio channel
-//! implements *no* HITL / approval reply-keyword parsing over inbound SMS. It declares no
-//! `deliver()` hook on `defineChannel({...})` (so inbound SMS always flows through the
-//! framework's default deliver projection as a plain user message, never a synthesized
-//! `InputResponse`), and `defaultEvents` has no `input.requested` handler — that event is merely
-//! exposed on `TwilioChannelEvents` so an agent author can wire their own approval-prompt-over-SMS
-//! flow. This port mirrors that exactly: `input_requested` is a plain optional hook slot with no
-//! default handler, and no "yes"/"no"/"approve" keyword matching exists anywhere in this crate.
+//! The original port exposed `input_requested` as an optional hook without default SMS
+//! question/approval reply matching. The current pinned Eve source adds that behavior in
+//! #4169/#4265/#4411; its earlier absence is no longer evidence of parity. These portable
+//! paths remain pending in the upstream channel receipts.
 
 use std::sync::Arc;
 
@@ -212,9 +208,16 @@ pub type TwilioOnVoiceTranscription = Arc<
         + Sync,
 >;
 
-/// SMS defaults for Twilio outbound replies.
+#[path = "typing.rs"]
+mod typing;
+
+/// Messaging defaults for Twilio outbound replies.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TwilioMessagingConfig {
+    /// RCS sender agent used for verified RCS traffic received through a Messaging Service.
+    pub rcs_sender_id: Option<String>,
+    /// Host-controlled Messaging v3 endpoint override, ahead of the general API URL.
+    pub messaging_api_url: Option<String>,
     /// Sender phone number. Defaults to the inbound `To` number when available.
     pub from: Option<String>,
     /// Messaging Service SID. Used instead of `from` when supplied.
@@ -295,6 +298,10 @@ pub struct TwilioHandle {
     default_from: Option<String>,
     default_messaging_service_sid: Option<String>,
     default_status_callback_url: Option<String>,
+    typing_target: Option<crate::messaging::TwilioTypingIndicator>,
+    typing_state: Option<SharedAdapterState>,
+    typing_rcs_sender_id: Option<String>,
+    messaging_api_url: Option<String>,
 }
 
 /// Per-call overrides for [`TwilioHandle::send_message`].
@@ -375,6 +382,16 @@ fn build_twilio_handle(
         from: from.to_string(),
         to,
         call_sid,
+        typing_target: None,
+        typing_state: None,
+        typing_rcs_sender_id: config
+            .messaging
+            .as_ref()
+            .and_then(|m| m.rcs_sender_id.clone()),
+        messaging_api_url: config
+            .messaging
+            .as_ref()
+            .and_then(|m| m.messaging_api_url.clone()),
         credentials: config.credentials.clone(),
         api: config.api.clone(),
         default_from,
@@ -399,12 +416,16 @@ fn rebuild_twilio_context(
 ) -> Result<TwilioContext, BoxError> {
     let parsed = state_from_json(&state.lock());
     Ok(TwilioContext {
-        twilio: build_twilio_handle(
-            config,
-            parsed.from.as_deref().unwrap_or(""),
-            parsed.to,
-            parsed.last_call_sid,
-        ),
+        twilio: TwilioHandle {
+            typing_state: Some(state.clone()),
+            ..typing::build_message_handle(
+                config,
+                parsed.from.as_deref().unwrap_or(""),
+                parsed.to,
+                parsed.last_call_sid,
+                parsed.last_message_sid.as_deref(),
+            )
+        },
     })
 }
 
@@ -564,6 +585,14 @@ pub fn try_twilio_channel(config: TwilioChannelConfig) -> Result<TwilioChannel, 
         .context(move |state: SharedAdapterState, _session: SessionHandle| {
             rebuild_twilio_context(&state, &context_config)
         })
+        .deliver(
+            |payload, channel: ChannelContext<TwilioContext>| async move {
+                if let Some(patch) = &payload.state {
+                    channel.state.lock().extend(patch.clone());
+                }
+                Ok(adam_channel::default_deliver_result(&payload))
+            },
+        )
         .receive(move |input: ReceiveInput, ctx: ChannelReceiveContext| {
             let config = receive_config.clone();
             async move { handle_twilio_receive(input, ctx, config).await }
@@ -648,7 +677,13 @@ async fn dispatch_text(
     from_fn: ChannelFrom,
 ) {
     let context = TwilioContext {
-        twilio: build_twilio_handle(&config, &message.from, message.to.clone(), None),
+        twilio: typing::build_message_handle(
+            &config,
+            &message.from,
+            message.to.clone(),
+            None,
+            message.message_sid.as_deref(),
+        ),
     };
     let hook_result = match &config.on_text {
         Some(hook) => hook(context.clone(), message.clone()).await,
@@ -1755,4 +1790,12 @@ mod tests {
         assert_eq!(body.get("From").unwrap(), "+15557654321");
         assert_eq!(body.get("To").unwrap(), "+15551234567");
     }
+    mod typing_routes {
+        use super::*;
+        include!("typing_route_tests.rs");
+    }
 }
+
+#[cfg(test)]
+#[path = "typing_upstream_tests.rs"]
+mod typing_upstream_tests;

@@ -1,0 +1,562 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#21261",
+      "source_merge_commit": "bbcd297fcbdf275e64c2d8772b7d93ee3c624c9f",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/ai#21259; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/bbcd297fcbdf275e64c2d8772b7d93ee3c624c9f",
+          "https://github.com/vercel/ai/pull/21259"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21262",
+      "source_merge_commit": "2cc60edf831d02f389e19f833cede1b0cbc94395",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/ai#21258; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/2cc60edf831d02f389e19f833cede1b0cbc94395",
+          "https://github.com/vercel/ai/pull/21258"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21922",
+      "source_merge_commit": "7955520cd1db50cda289be9bb810ca1f89460546",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/ai#21826; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/7955520cd1db50cda289be9bb810ca1f89460546",
+          "https://github.com/vercel/ai/pull/21826"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21932",
+      "source_merge_commit": "63eecd18c8fe25b921021666fbaf1d9f43081f6d",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete production diff changes only npm propagation polling, release-warning comments and the composite action that invokes the npm notification script. These are the upstream npm publisher notification paths; no provider, model, transport, runtime API or Rust release artifact behavior is changed.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/63eecd18c8fe25b921021666fbaf1d9f43081f6d"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21933",
+      "source_merge_commit": "4a8a961e190de7fbea69fea553b0c0163696fc5d",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete production diff changes only npm propagation polling, release-warning comments and the composite action that invokes the npm notification script. These are the upstream npm publisher notification paths; no provider, model, transport, runtime API or Rust release artifact behavior is changed.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/4a8a961e190de7fbea69fea553b0c0163696fc5d"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21934",
+      "source_merge_commit": "354068e8cc26d3e73ac46f0388eb6535ebd30c63",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete production diff changes only npm propagation polling, release-warning comments and the composite action that invokes the npm notification script. These are the upstream npm publisher notification paths; no provider, model, transport, runtime API or Rust release artifact behavior is changed.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/354068e8cc26d3e73ac46f0388eb6535ebd30c63"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21976",
+      "source_merge_commit": "7ee80c045632e5ef28d9784f815098d39d213e41",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff excludes packages/*/scripts/* from npm Changesets requirements and adds script-only/mixed-source controls. It changes the upstream npm changeset-policy checker only; mixed package source still requires an entry. No product or runtime dependency changes.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/7ee80c045632e5ef28d9784f815098d39d213e41"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22078",
+      "source_merge_commit": "3a1072d9b0e799e9005ae75970d1e38d3506a549",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/ai#22094, vercel/ai#22019; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/3a1072d9b0e799e9005ae75970d1e38d3506a549",
+          "https://github.com/vercel/ai/pull/22094",
+          "https://github.com/vercel/ai/pull/22019"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22066",
+      "source_merge_commit": "3daaac06021000d76bc6b294b8dcc057e5f90205",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff separates npm PR/issue notifications into a successful-Release workflow_run job, carries the exact release revision and notification manifest, and removes notification waits from the npm publishing job. Main additionally carries npm snapshot package manifests and a short-SHA fallback. This is upstream npm/snapshot notification infrastructure only; it does not alter Adam or a portable agent interface.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/3daaac06021000d76bc6b294b8dcc057e5f90205"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22189",
+      "source_merge_commit": "7e3af92c5e60c3f897ba13cca5e48a2513c923a1",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff separates npm PR/issue notifications into a successful-Release workflow_run job, carries the exact release revision and notification manifest, and removes notification waits from the npm publishing job. Main additionally carries npm snapshot package manifests and a short-SHA fallback. This is upstream npm/snapshot notification infrastructure only; it does not alter Adam or a portable agent interface.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/7e3af92c5e60c3f897ba13cca5e48a2513c923a1"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22188",
+      "source_merge_commit": "7dd820dbf1cf8a780b7e23a41dba4a20e30e3d25",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff separates npm PR/issue notifications into a successful-Release workflow_run job, carries the exact release revision and notification manifest, and removes notification waits from the npm publishing job. Main additionally carries npm snapshot package manifests and a short-SHA fallback. This is upstream npm/snapshot notification infrastructure only; it does not alter Adam or a portable agent interface.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/7dd820dbf1cf8a780b7e23a41dba4a20e30e3d25"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22231",
+      "source_merge_commit": "1efa99158bd0dcb6139ccb6250178adca5944bfb",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff adds include-hidden-files:true only when uploading the .release-notification npm notification artifact (main also has the snapshot upload). There is no runtime, provider, dependency or native artifact delta.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/1efa99158bd0dcb6139ccb6250178adca5944bfb"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22232",
+      "source_merge_commit": "e4ae677a977a403509cd86e4b784888f4e2f8028",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff adds include-hidden-files:true only when uploading the .release-notification npm notification artifact (main also has the snapshot upload). There is no runtime, provider, dependency or native artifact delta.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/e4ae677a977a403509cd86e4b784888f4e2f8028"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22230",
+      "source_merge_commit": "2a3cfb77fb84ba0bcd5d865613bcef1472dff4bd",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff adds include-hidden-files:true only when uploading the .release-notification npm notification artifact (main also has the snapshot upload). There is no runtime, provider, dependency or native artifact delta.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/2a3cfb77fb84ba0bcd5d865613bcef1472dff4bd"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22234",
+      "source_merge_commit": "eaf8f6b3dc0540fd51888ee07a038a65793e3634",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "The full immutable one-line delta repins Changesets action ae32849d5ba541f9ae29e40e22a623bc13562f51 to a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d. This is the reverse of the action adoption in AI #19425/#19426. The action dependency can change portable release credential precedence, GitHub API versus Git pushes, tag-push failure handling and branch reset. The pinned action implementation deltas and native publication boundary qualification remain pending; lack of npm/Changesets in Adam does not itself exclude those behaviors. No duplicate/backport or release claim is assigned.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/eaf8f6b3dc0540fd51888ee07a038a65793e3634"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22235",
+      "source_merge_commit": "2136d29c3bbe375ae80ab71a63bfcc05020f9dc9",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "The full immutable one-line delta repins Changesets action ae32849d5ba541f9ae29e40e22a623bc13562f51 to a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d. This is the reverse of the action adoption in AI #19425/#19426. The action dependency can change portable release credential precedence, GitHub API versus Git pushes, tag-push failure handling and branch reset. The pinned action implementation deltas and native publication boundary qualification remain pending; lack of npm/Changesets in Adam does not itself exclude those behaviors. No duplicate/backport or release claim is assigned.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/2136d29c3bbe375ae80ab71a63bfcc05020f9dc9"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22236",
+      "source_merge_commit": "318bc206a97ac5da55cd91d0805bb7651fd8f5fb",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "The full immutable one-line delta repins Changesets action ae32849d5ba541f9ae29e40e22a623bc13562f51 to a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d. This is the reverse of the action adoption in AI #19425/#19426. The action dependency can change portable release credential precedence, GitHub API versus Git pushes, tag-push failure handling and branch reset. The pinned action implementation deltas and native publication boundary qualification remain pending; lack of npm/Changesets in Adam does not itself exclude those behaviors. No duplicate/backport or release claim is assigned.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/318bc206a97ac5da55cd91d0805bb7651fd8f5fb"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22246",
+      "source_merge_commit": "fb1f6b09a543851823990f93da34c8c6fb3b03c8",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff expands only the npm changeset-policy checker exclusions to package scripts/examples/docs and adds path-boundary and mixed-source controls plus workflow commentary. It changes no agent, adapter, dependency or native release implementation.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/fb1f6b09a543851823990f93da34c8c6fb3b03c8"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22243",
+      "source_merge_commit": "c5815174a13847f7ac19cda126c819353cb71989",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff moves npm package SLSA upload-provenance invocation from Release to Release Notifications, grants that job contents:write, and forwards publishedPackages after the exact release workflow succeeds. This is the upstream npm provenance-upload job relocation, not a change to signed model/runtime data or Adam native release verification; existing Adam shipping gates remain required.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/c5815174a13847f7ac19cda126c819353cb71989"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22245",
+      "source_merge_commit": "51da57b5d786995c93a2660449c5295a34041612",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff moves npm package SLSA upload-provenance invocation from Release to Release Notifications, grants that job contents:write, and forwards publishedPackages after the exact release workflow succeeds. This is the upstream npm provenance-upload job relocation, not a change to signed model/runtime data or Adam native release verification; existing Adam shipping gates remain required.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/51da57b5d786995c93a2660449c5295a34041612"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22244",
+      "source_merge_commit": "14916c778be77efa57382095711198609f0de55d",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete diff moves npm package SLSA upload-provenance invocation from Release to Release Notifications, grants that job contents:write, and forwards publishedPackages after the exact release workflow succeeds. This is the upstream npm provenance-upload job relocation, not a change to signed model/runtime data or Adam native release verification; existing Adam shipping gates remain required.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/14916c778be77efa57382095711198609f0de55d"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22273",
+      "source_merge_commit": "974af09d31f8fcfe441c52535209f8c917c55e3b",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/ai#22270; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/974af09d31f8fcfe441c52535209f8c917c55e3b",
+          "https://github.com/vercel/ai/pull/22270"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22252",
+      "source_merge_commit": "1fae647ff9f44cf2ec030634314530c5a027c99f",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable diff reviewed: package version/changelog/consumed-changeset metadata accompanies real examples/ai-e2e-next dependency and pnpm lock specifier changes (@ai-sdk/amazon-bedrock 4.0.192\u21924.0.193; @ai-sdk/mcp 1.0.91\u21921.0.92). Keep pending: dependency activation requires behavior reconciliation with vercel/ai#22267, vercel/ai#22249. No version-number match or missing Rust provider establishes parity; this receipt claims collection/source inspection only.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/1fae647ff9f44cf2ec030634314530c5a027c99f",
+          "https://github.com/vercel/ai/pull/22267",
+          "https://github.com/vercel/ai/pull/22249"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23372",
+      "source_merge_commit": "46a5d9788bc75ff1236b8e3475d0067d1ef98892",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/ai#23371; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/46a5d9788bc75ff1236b8e3475d0067d1ef98892",
+          "https://github.com/vercel/ai/pull/23371"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23414",
+      "source_merge_commit": "ffcd52f0ec6939d57ba3f80dd1608e2840b30b57",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/ai#14227, vercel/ai#23410, vercel/ai#23362; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/ai/commit/ffcd52f0ec6939d57ba3f80dd1608e2840b30b57",
+          "https://github.com/vercel/ai/pull/14227",
+          "https://github.com/vercel/ai/pull/23410",
+          "https://github.com/vercel/ai/pull/23362"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3599",
+      "source_merge_commit": "44e39a3945690f248f49c500b5f45ecb62f9266d",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: the Vercel pkg.eve.dev npm PR-artifact application permits same-repository stacked PR bases while retaining current open head-SHA/repository guards; tests/docs cover main and stacked targets. This is the upstream Vercel/npm preview-package publication surface, not agent task publication, session delivery or a portable runtime API. No Rust runtime or dependency changes are excluded.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/44e39a3945690f248f49c500b5f45ecb62f9266d"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3737",
+      "source_merge_commit": "77fbc693279ef02877ab1606cf2ca6fa35f95c83",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/eve#3734, vercel/eve#3751, vercel/eve#3733; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/77fbc693279ef02877ab1606cf2ca6fa35f95c83",
+          "https://github.com/vercel/eve/pull/3734",
+          "https://github.com/vercel/eve/pull/3751",
+          "https://github.com/vercel/eve/pull/3733"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3770",
+      "source_merge_commit": "205413b5cf049faef3ab50ec109ec28a51de9b01",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/eve#3605, vercel/eve#3697, vercel/eve#3775, vercel/eve#3709; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/205413b5cf049faef3ab50ec109ec28a51de9b01",
+          "https://github.com/vercel/eve/pull/3605",
+          "https://github.com/vercel/eve/pull/3697",
+          "https://github.com/vercel/eve/pull/3775",
+          "https://github.com/vercel/eve/pull/3709"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3868",
+      "source_merge_commit": "bf1fed8539a32dde3b4d51cf77b5f6cc429436c9",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/eve#3851, vercel/eve#3865, vercel/eve#3861; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/bf1fed8539a32dde3b4d51cf77b5f6cc429436c9",
+          "https://github.com/vercel/eve/pull/3851",
+          "https://github.com/vercel/eve/pull/3865",
+          "https://github.com/vercel/eve/pull/3861"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3870",
+      "source_merge_commit": "04fa5b9d9b4f8d1aaef2df485c68a5b135e29b74",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/eve#3869, vercel/eve#3874, vercel/eve#3873; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/04fa5b9d9b4f8d1aaef2df485c68a5b135e29b74",
+          "https://github.com/vercel/eve/pull/3869",
+          "https://github.com/vercel/eve/pull/3874",
+          "https://github.com/vercel/eve/pull/3873"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4308",
+      "source_merge_commit": "6ea109ffd963dd1c23cb8a2ad9bf6795434ea42d",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/eve#4300, vercel/eve#4309; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/6ea109ffd963dd1c23cb8a2ad9bf6795434ea42d",
+          "https://github.com/vercel/eve/pull/4300",
+          "https://github.com/vercel/eve/pull/4309"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4355",
+      "source_merge_commit": "143fe5717aa8a77d64185c00d1dbb363f307882f",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/eve#4265, vercel/eve#3403; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/143fe5717aa8a77d64185c00d1dbb363f307882f",
+          "https://github.com/vercel/eve/pull/4265",
+          "https://github.com/vercel/eve/pull/3403"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4436",
+      "source_merge_commit": "3cb71dfff9b32f79da7876d9964313193cce34ca",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/eve#4415, vercel/eve#4438; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/3cb71dfff9b32f79da7876d9964313193cce34ca",
+          "https://github.com/vercel/eve/pull/4415",
+          "https://github.com/vercel/eve/pull/4438"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4573",
+      "source_merge_commit": "ea80c4b743fd2cb46bd2f00a7c249cb24fc88e89",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The full diff adds only CONTRIBUTING.md instructions for pnpm dlx of pkg.eve.dev main/PR tarballs and full-SHA URLs to avoid pnpm cache reuse. It defines no product behavior, dependency update, exported API or native packaging implementation.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/ea80c4b743fd2cb46bd2f00a7c249cb24fc88e89"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4642",
+      "source_merge_commit": "d72c98a30a693df56d6d7fbbe8a1a32ecde7b6aa",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable diff reviewed: only npm package version fields, changelog entries and consumed Changesets markdown change. Parsed package.json before/after comparison confirms every changed key is version; no dependency range, export, script, code or API field changes. Exclude these npm release bookkeeping bytes only. Announced portable behavior remains separately owned by vercel/eve#4639; this receipt neither disposes nor implements those source rows.",
+        "evidence": [
+          "docs/upstream-packaging.md",
+          "https://github.com/vercel/eve/commit/d72c98a30a693df56d6d7fbbe8a1a32ecde7b6aa",
+          "https://github.com/vercel/eve/pull/4639"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    }
+  ]
+}

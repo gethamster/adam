@@ -296,6 +296,7 @@ async fn clear_reasoning_accumulator(
 
 fn tool_call_action(call_id: &str, input: JsonValue, tool_name: &str) -> ToolCallActionRequest {
     ToolCallActionRequest {
+        parent_call_id: None,
         call_id: call_id.to_string(),
         input: json_object(input),
         kind: ToolCallKind,
@@ -599,6 +600,7 @@ async fn surfaces_pre_tool_assistant_text_when_the_following_action_is_requested
     (events.actions_requested.unwrap())(
         ActionsRequestedData {
             actions: vec![RuntimeActionRequest::ToolCall {
+                parent_call_id: None,
                 call_id: "call_1".to_string(),
                 input: JsonObject::new(),
                 tool_name: "search".to_string(),
@@ -1543,16 +1545,19 @@ async fn actions_requested_typing_indicator_is_truncated_to_slacks_length_cap() 
         ActionsRequestedData {
             actions: vec![
                 RuntimeActionRequest::ToolCall {
+                    parent_call_id: None,
                     call_id: "c1".to_string(),
                     input: JsonObject::new(),
                     tool_name: long_tool.to_string(),
                 },
                 RuntimeActionRequest::ToolCall {
+                    parent_call_id: None,
                     call_id: "c2".to_string(),
                     input: JsonObject::new(),
                     tool_name: long_tool.to_string(),
                 },
                 RuntimeActionRequest::ToolCall {
+                    parent_call_id: None,
                     call_id: "c3".to_string(),
                     input: JsonObject::new(),
                     tool_name: long_tool.to_string(),

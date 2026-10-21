@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/eve#3678",
+      "source_merge_commit": "19d911258fa71b4f2bda57e23c1018656b96db18",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The full one-file delta reorders CTA and FeatureGrid only on Eve\u2019s marketing homepage. This does not change SDK, authored-agent, discovery, compiler, model, tool, client-session, or deployment behavior; Adam retains its own product branding and website layout.",
+        "evidence": [
+          "docs/upstream/integration/docs-site-source-evidence.json",
+          "https://github.com/vercel/eve/pull/3678",
+          "https://github.com/vercel/eve/commit/19d911258fa71b4f2bda57e23c1018656b96db18"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4066",
+      "source_merge_commit": "4d1491477a2e4f220131a3eb857a030c9eec0419",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete four-file delta changes Eve homepage headline/tagline, the marketing metadata title constant, and the matching title-string assertion. It adds no behavior to the SDK or authored agents. These Eve-specific promotional claims and branding are not Adam API or runtime parity requirements.",
+        "evidence": [
+          "docs/upstream/integration/docs-site-source-evidence.json",
+          "https://github.com/vercel/eve/pull/4066",
+          "https://github.com/vercel/eve/commit/4d1491477a2e4f220131a3eb857a030c9eec0419"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4367",
+      "source_merge_commit": "747db1934e11e73608ecb36d3e866a97550c6bc4",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete one-file delta wraps titles within Eve\u2019s generated template-gallery Open Graph marketing image using balanced text and fixed width. The image renderer is not packaged in the Eve SDK or Adam runtime, compiler, registry, or authored templates; this receipt excludes only that promotional image layout.",
+        "evidence": [
+          "docs/upstream/integration/docs-site-source-evidence.json",
+          "https://github.com/vercel/eve/pull/4367",
+          "https://github.com/vercel/eve/commit/747db1934e11e73608ecb36d3e866a97550c6bc4"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4457",
+      "source_merge_commit": "285d4e09b4b3cca49a316fbbd195c88b4a2e0e6f",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "The complete one-file delta recognizes dark-theme/light-theme CSS classes only in the Eve homepage logo shader theme hook. Adam does not embed or distribute that Eve-branded marketing shader. No SDK/client-session theme handling, runtime state, compiler output, tool, or authorization behavior changes.",
+        "evidence": [
+          "docs/upstream/integration/docs-site-source-evidence.json",
+          "https://github.com/vercel/eve/pull/4457",
+          "https://github.com/vercel/eve/commit/285d4e09b4b3cca49a316fbbd195c88b4a2e0e6f"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    }
+  ]
+}

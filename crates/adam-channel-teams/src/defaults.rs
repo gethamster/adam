@@ -237,7 +237,16 @@ pub fn default_events() -> TeamsChannelEvents {
                 return Ok(());
             };
             for chunk in split_teams_message_text(message) {
-                channel.channel.thread.post(chunk).await?;
+                channel
+                    .channel
+                    .thread
+                    .post(crate::TeamsMessageBody {
+                        text: Some(chunk),
+                        text_format: Some("markdown".into()),
+                        ai_generated: channel.channel.ai_generated,
+                        ..Default::default()
+                    })
+                    .await?;
             }
             Ok(())
         })

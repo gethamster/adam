@@ -93,6 +93,7 @@ pub async fn start_workflow_task(
         Ok(value) => value.as_str().unwrap_or_default().to_string(),
         Err(error) => {
             return Ok(Some(ToolResultActionResult {
+                parent_call_id: None,
                 call_id: input.task.call_id.clone(),
                 is_error: Some(true),
                 kind: Default::default(),

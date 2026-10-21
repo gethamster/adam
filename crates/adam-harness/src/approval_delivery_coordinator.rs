@@ -2,10 +2,9 @@
 //!
 //! | State | Input | Transition |
 //! | --- | --- | --- |
-//! | pending request | Approve | create responder-bound candidate |
-//! | pending request | Cancel | settle cancelled and stale candidates |
-//! | pending candidate | coordinator pass | run current authorizer |
-//! | pending candidate | allowed | settle approved and stale competitors |
+//! | pending request | Approve or Cancel | create responder-bound candidate |
+//! | pending candidate | coordinator pass or repeated answer | run current authorizer |
+//! | pending candidate | allowed | settle its decision and stale competitors |
 //! | pending candidate | rejected/error/expiry | append terminal history |
 //! | pending candidate | authorization required | persist private challenge |
 //! | authorization required | matching callback | re-run current authorizer |
@@ -25,12 +24,14 @@ use adam_definitions::approval::{
 use adam_definitions::context::SessionContext;
 use adam_protocol::{InputRequest, InputResponse, SessionAuthContext, UserContent};
 
+#[cfg(test)]
+use crate::approval_candidates::settle_direct_approval_response;
 use crate::approval_candidates::{
     ActiveApprovalCandidate, ApprovalCandidateStatus, ApprovalSettlementAuditRecord,
-    ApprovalSettlementOutcome, CreateApprovalCandidateInput, create_approval_candidate,
+    ApprovalSettlementOutcome, CreateApprovalCandidateInput, create_approval_candidate_with_note,
     expire_approval_candidates, finish_approval_candidate, get_active_approval_candidate,
     get_approval_audit_state, mark_approval_candidate_authorization_required,
-    settle_allowed_candidate, settle_direct_approval_response,
+    settle_allowed_candidate, settle_direct_approval_response_with_note,
 };
 use crate::authorization::{
     AuthorizationChallenge, clear_pending_authorization, get_authorization_result,
@@ -83,18 +84,8 @@ fn all_responses(step_input: Option<&StepInput>) -> Vec<InputResponse> {
 pub fn should_prepare_approval_policy_tools(
     now: u64,
     session: &HarnessSession,
-    step_input: Option<&StepInput>,
+    _step_input: Option<&StepInput>,
 ) -> bool {
-    let batches = get_pending_input_batches(session.state.as_ref());
-    let responses = all_responses(step_input);
-    if batches.iter().any(|batch| {
-        batch.requests.iter().any(|request| {
-            is_approval_request(request)
-                && responses.iter().any(|r| r.request_id == request.request_id)
-        })
-    }) {
-        return false;
-    }
     get_approval_audit_state(session.state.as_ref())
         .active_candidates
         .iter()
@@ -200,7 +191,7 @@ pub async fn coordinate_approval_delivery(
         .iter()
         .flat_map(|batch| batch.requests.iter().map(|r| r.request_id.clone()))
         .collect();
-    let mut pending_settlements: Vec<ApprovalSettlementAuditRecord> = audit
+    let pending_settlements: Vec<ApprovalSettlementAuditRecord> = audit
         .settlements
         .iter()
         .filter(|settlement| pending_request_ids.contains(&settlement.request_id))
@@ -218,6 +209,7 @@ pub async fn coordinate_approval_delivery(
         step_input.cloned()
     };
     if discarded_duplicate
+        && audit.active_candidates.is_empty()
         && pending_settlements.is_empty()
         && !has_meaningful_input(deduplicated_input.as_ref())
     {
@@ -304,43 +296,25 @@ pub async fn coordinate_approval_delivery(
                 } else {
                     ApprovalSettlementOutcome::Cancelled
                 };
-                let settled = settle_direct_approval_response(
+                let settled = settle_direct_approval_response_with_note(
                     &responder,
                     outcome,
                     &response.request_id,
                     now,
                     session.state.as_ref(),
+                    response.text.clone(),
                 );
                 session = session.with_state(settled.state);
-                did_commit |= settled.changed;
+                consumed.insert(response.request_id.clone());
             }
             continue;
         }
         consumed.insert(response.request_id.clone());
-        if response.option_id.as_deref() == Some("cancel") {
-            let responder = if attributed {
-                attributed_responder.clone()
-            } else {
-                callback_responder()
-            };
-            let Some(responder) = responder else {
-                feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
-                continue;
-            };
-            let settled = settle_direct_approval_response(
-                &responder,
-                ApprovalSettlementOutcome::Cancelled,
-                &response.request_id,
-                now,
-                session.state.as_ref(),
-            );
-            session = session.with_state(settled.state);
-            did_commit |= settled.changed;
-            continue;
-        }
-        if response.option_id.as_deref() != Some("approve") {
-            continue;
-        }
+        let decision = match response.option_id.as_deref() {
+            Some("approve") => ApprovalResponseKind::Approve,
+            Some("cancel") => ApprovalResponseKind::Cancel,
+            _ => continue,
+        };
         let responder = if attributed {
             attributed_responder.clone()
         } else {
@@ -350,38 +324,33 @@ pub async fn coordinate_approval_delivery(
             feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
             continue;
         };
-        let created = create_approval_candidate(CreateApprovalCandidateInput {
-            candidate_id_prefix: approval_candidate_id_prefix(&request.request_id, &responder),
-            created_at: now,
-            expires_at: now + APPROVAL_CANDIDATE_TTL_MS,
-            request_id: request.request_id.clone(),
-            responder,
-            state: session.state.as_ref(),
-        })?;
+        let created = create_approval_candidate_with_note(
+            CreateApprovalCandidateInput {
+                candidate_id_prefix: approval_candidate_id_prefix(&request.request_id, &responder),
+                created_at: now,
+                expires_at: now + APPROVAL_CANDIDATE_TTL_MS,
+                request_id: request.request_id.clone(),
+                responder,
+                state: session.state.as_ref(),
+            },
+            decision,
+            response.text.clone(),
+        )?;
         session = session.with_state(created.state);
         did_commit |= created.changed;
     }
 
-    let remaining_step_input = remove_consumed_responses(step_input.as_ref(), &consumed);
-    if !consumed.is_empty() {
-        let kind = if did_commit {
-            ApprovalDeliveryKind::ContinueCoordination
-        } else {
-            ApprovalDeliveryKind::Continue
-        };
-        return Ok(delivery_result(
-            session,
-            remaining_step_input,
-            kind,
-            vec![],
-            feedback,
-        ));
-    }
+    let remaining_step_input = project_nonapproval_responses(
+        remove_consumed_responses(step_input.as_ref(), &consumed),
+        &requests,
+    );
+    // New candidates commit before any authorizer runs. Repeated answers and direct
+    // settlements need no new pass, so they must not skip already-persisted candidates.
     if did_commit {
         return Ok(delivery_result(
             session,
             remaining_step_input,
-            ApprovalDeliveryKind::Continue,
+            ApprovalDeliveryKind::ContinueCoordination,
             vec![],
             feedback,
         ));
@@ -432,15 +401,14 @@ pub async fn coordinate_approval_delivery(
         session = processed.session;
         did_commit |= processed.did_commit;
         challenges.extend(processed.challenges);
-        if let Some(settlement) = get_approval_audit_state(session.state.as_ref())
-            .settlements
-            .into_iter()
-            .find(|entry| entry.request_id == candidate.request_id)
-        {
-            pending_settlements.push(settlement);
-        }
     }
 
+    let pending_settlements: Vec<ApprovalSettlementAuditRecord> =
+        get_approval_audit_state(session.state.as_ref())
+            .settlements
+            .into_iter()
+            .filter(|settlement| pending_request_ids.contains(&settlement.request_id))
+            .collect();
     let resumed_step_input = append_settled_responses(remaining_step_input, &pending_settlements);
     if !pending_settlements.is_empty() {
         return Ok(delivery_result(
@@ -448,7 +416,7 @@ pub async fn coordinate_approval_delivery(
             resumed_step_input,
             ApprovalDeliveryKind::Continue,
             vec![],
-            vec![],
+            feedback,
         ));
     }
     if did_commit {
@@ -457,7 +425,7 @@ pub async fn coordinate_approval_delivery(
             resumed_step_input,
             ApprovalDeliveryKind::ContinueCoordination,
             vec![],
-            vec![],
+            feedback,
         ));
     }
     let kind = if challenges.is_empty() {
@@ -470,7 +438,7 @@ pub async fn coordinate_approval_delivery(
         resumed_step_input,
         kind,
         challenges,
-        vec![],
+        feedback,
     ))
 }
 
@@ -490,13 +458,15 @@ async fn authorize_candidate(
 ) -> HarnessResult<AuthorizedCandidate> {
     // Expiry is checked again immediately before callback/policy execution.
     let session = session.with_state(expire_approval_candidates(now, session.state.as_ref()));
-    if get_active_approval_candidate(session.state.as_ref(), candidate_id).is_none() {
+    let Some(active_candidate) =
+        get_active_approval_candidate(session.state.as_ref(), candidate_id)
+    else {
         return Ok(AuthorizedCandidate {
             challenges: vec![],
             did_commit: false,
             session,
         });
-    }
+    };
     let Some(response_policy) = tools
         .get(&request.action.tool_name)
         .and_then(|tool| tool.approval.as_ref())
@@ -524,7 +494,7 @@ async fn authorize_candidate(
             tool_name: request.action.tool_name.clone(),
         },
         response: ApprovalResponse {
-            decision: ApprovalResponseKind::Approve,
+            decision: active_candidate.decision,
         },
         responder: responder.clone(),
         session: ApprovalResponseSession {
@@ -671,7 +641,7 @@ fn append_settled_responses(
                 .into(),
             ),
             request_id: settlement.request_id.clone(),
-            text: None,
+            text: settlement.text.clone(),
         }
     }));
     input.input_responses = Some(responses);
@@ -683,18 +653,14 @@ fn remove_consumed_responses(
     consumed: &HashSet<String>,
 ) -> Option<StepInput> {
     let input = step_input?;
-    let attributed: Vec<InputResponse> = input
-        .attributed_input_responses
-        .as_ref()
-        .map(|entries| {
-            entries
-                .iter()
-                .filter(|entry| !consumed.contains(&entry.response.request_id))
-                .map(|entry| entry.response.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut plain: Vec<InputResponse> = input
+    let attributed = input.attributed_input_responses.as_ref().map(|entries| {
+        entries
+            .iter()
+            .filter(|entry| !consumed.contains(&entry.response.request_id))
+            .cloned()
+            .collect()
+    });
+    let plain = input
         .input_responses
         .as_ref()
         .map(|responses| {
@@ -705,11 +671,39 @@ fn remove_consumed_responses(
                 .collect()
         })
         .unwrap_or_default();
-    plain.extend(attributed);
     let mut result = input.clone();
-    result.attributed_input_responses = None;
+    result.attributed_input_responses = attributed;
     result.input_responses = Some(plain);
     Some(result)
+}
+
+// Pending question/session-limit resolution reads plain answers before trying freeform text.
+// Project only known non-approval answers after approval authority has been interpreted;
+// pre-ingestion filtering must retain every verified wrapper, including explicit None.
+fn project_nonapproval_responses(
+    step_input: Option<StepInput>,
+    requests: &[InputRequest],
+) -> Option<StepInput> {
+    let mut input = step_input?;
+    let Some(attributed) = input.attributed_input_responses.take() else {
+        return Some(input);
+    };
+    let nonapproval_ids: HashSet<&str> = requests
+        .iter()
+        .filter(|request| !is_approval_request(request))
+        .map(|request| request.request_id.as_str())
+        .collect();
+    let mut retained = Vec::new();
+    let plain = input.input_responses.get_or_insert_with(Vec::new);
+    for entry in attributed {
+        if nonapproval_ids.contains(entry.response.request_id.as_str()) {
+            plain.push(entry.response);
+        } else {
+            retained.push(entry);
+        }
+    }
+    input.attributed_input_responses = Some(retained);
+    Some(input)
 }
 
 fn delivery_result(

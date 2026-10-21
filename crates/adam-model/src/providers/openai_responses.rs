@@ -48,6 +48,24 @@ impl std::fmt::Debug for OpenAiResponsesModel {
 }
 
 impl OpenAiResponsesModel {
+    /// Executes a native JSON Responses request. Ordinary `generate` keeps stream collection
+    /// unless the caller explicitly selects `openai.stream:false`.
+    pub fn generate_nonstream(
+        &self,
+        request: ModelRequest,
+    ) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        Box::pin(async move {
+            if request.is_aborted() {
+                return Err(ModelError::Aborted);
+            }
+            let (mut body, warnings) = self.prepare_body(&request)?;
+            body.insert("stream".into(), json!(false));
+            let response = self
+                .send_response(&request, &body, "application/json")
+                .await?;
+            super::responses_completion::collect_response(response, &request, warnings).await
+        })
+    }
     pub fn new(model_id: impl Into<String>, api_key: impl Into<ModelAuth>) -> Self {
         Self {
             model_id: model_id.into(),
@@ -104,7 +122,15 @@ impl OpenAiResponsesModel {
                         if let Some(description) = description {
                             function["description"] = json!(description);
                         }
-                        Some(function)
+                        Some(Ok(function))
+                    }
+                    ToolSpec::Provider { id, args, .. }
+                        if matches!(
+                            id.as_str(),
+                            "openai.web_search" | "openai.web_search_preview"
+                        ) =>
+                    {
+                        Some(super::openai_web_search::prepare_tool(id, args))
                     }
                     ToolSpec::Provider { id, args, .. } => {
                         id.strip_prefix("openai.").map(|tool_type| {
@@ -112,11 +138,11 @@ impl OpenAiResponsesModel {
                             for (key, value) in args {
                                 tool[key] = value.clone();
                             }
-                            tool
+                            Ok(tool)
                         })
                     }
                 })
-                .collect();
+                .collect::<ModelResult<Vec<_>>>()?;
             if !tools.is_empty() {
                 body.insert("tools".into(), JsonValue::Array(tools));
             }
@@ -166,6 +192,7 @@ impl OpenAiResponsesModel {
                 body.insert(key.clone(), value.clone());
             }
         }
+        super::openai_web_search::include_sources(&mut body, &request.tools)?;
         warnings.extend(super::openai_reasoning::normalize(
             &self.model_id,
             &mut body,
@@ -175,7 +202,11 @@ impl OpenAiResponsesModel {
     }
 }
 
-pub(super) fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
+pub(super) fn convert_input(
+    messages: &[ModelMessage],
+    request: &ModelRequest,
+    warnings: &mut Vec<String>,
+) -> ModelResult<Vec<JsonValue>> {
     let mut out = Vec::new();
     for message in messages {
         match message {
@@ -246,6 +277,35 @@ pub(super) fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonVa
                                 .and_then(JsonValue::as_str)
                                 {
                                     group.encrypted_content = Some(encrypted.to_string());
+                                }
+                            }
+                            AssistantContentPart::ToolResult {
+                                tool_call_id,
+                                tool_name,
+                                output,
+                                provider_options,
+                                ..
+                            } if super::openai_web_search::wire_name(tool_name, &request.tools)
+                                .is_some() =>
+                            {
+                                flush_reasoning_group(&mut reasoning_group, &mut out);
+                                let id =
+                                    provider_option(provider_options.as_ref(), "openai", "itemId")
+                                        .and_then(JsonValue::as_str)
+                                        .unwrap_or(tool_call_id);
+                                if request
+                                    .provider_namespace("openai")
+                                    .and_then(|options| options.get("store"))
+                                    .and_then(JsonValue::as_bool)
+                                    == Some(true)
+                                {
+                                    out.push(json!({"type":"item_reference","id":id}));
+                                } else if let Some(replayed) =
+                                    super::openai_web_search::replay(id, output)
+                                {
+                                    out.push(replayed);
+                                } else {
+                                    warnings.push(format!("Results for OpenAI tool {tool_name} are not sent to the API when store is false"));
                                 }
                             }
                             AssistantContentPart::ToolCall {
@@ -368,6 +428,16 @@ fn unsupported_file() -> ModelError {
 }
 
 impl LanguageModel for OpenAiResponsesModel {
+    fn generate(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        if request
+            .provider_namespace("openai")
+            .and_then(|options| options.get("stream"))
+            == Some(&json!(false))
+        {
+            return self.generate_nonstream(request);
+        }
+        Box::pin(async move { crate::model::collect_stream(self.stream(request).await?).await })
+    }
     fn verified_terminal_usage(&self, part: &ModelStreamPart) -> Option<ModelUsage> {
         crate::model::verified_terminal_usage(part)
     }
@@ -395,7 +465,8 @@ impl LanguageModel for OpenAiResponsesModel {
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
-            let body = self.build_body(&request)?;
+            let mut body = self.build_body(&request)?;
+            body.insert("stream".into(), json!(true));
             self.send_body(request, body).await
         })
     }
@@ -406,30 +477,40 @@ impl OpenAiResponsesModel {
             return Err(ModelError::Aborted);
         }
         let (_, warnings) = self.prepare_body(&request)?;
-        let response =
-            send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
-                let mut builder = apply_bearer(
-                    http::credential_client().post(format!("{}/responses", self.base_url)),
-                    credential,
-                )
-                .header("accept", "text/event-stream")
-                .json(&body);
-                for (name, value) in self.headers.iter().chain(request.headers.iter()) {
-                    builder = builder.header(name, value);
-                }
-                builder
-            })
+        let response = self
+            .send_response(&request, &body, "text/event-stream")
             .await?;
         let events = sse_events(http::body_stream(PROVIDER, response));
         Ok(super::convert::stream_warnings(
-            parse_responses_stream(events, request.abort.clone()),
+            parse_responses_stream_with_tools(events, request.abort.clone(), request.tools.clone()),
             warnings,
         ))
+    }
+    async fn send_response(
+        &self,
+        request: &ModelRequest,
+        body: &JsonObject,
+        accept: &str,
+    ) -> ModelResult<reqwest::Response> {
+        send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
+            let mut builder = apply_bearer(
+                http::credential_client().post(format!("{}/responses", self.base_url)),
+                credential,
+            )
+            .header("accept", accept)
+            .json(body);
+            for (name, value) in self.headers.iter().chain(request.headers.iter()) {
+                builder = builder.header(name, value);
+            }
+            builder
+        })
+        .await
     }
 }
 
 #[derive(Default)]
 struct ResponsesState {
+    tools: Vec<ToolSpec>,
     items: BTreeMap<String, Item>,
     output_started: bool,
     finished: bool,
@@ -439,6 +520,9 @@ struct ResponsesState {
 }
 
 enum Item {
+    WebSearch {
+        name: String,
+    },
     Message {
         text_id: String,
         open: bool,
@@ -469,12 +553,26 @@ pub fn parse_responses_stream<S>(
 where
     S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
 {
+    parse_responses_stream_with_tools(events, abort, Vec::new())
+}
+
+pub(crate) fn parse_responses_stream_with_tools<S>(
+    events: S,
+    abort: Option<adam_definitions::context::CancelToken>,
+    tools: Vec<ToolSpec>,
+) -> ModelStream
+where
+    S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
+{
     let started =
         futures::stream::once(async { Ok(ModelStreamPart::StreamStart { warnings: vec![] }) });
     let parts = futures::stream::unfold(
         (
             Box::pin(events),
-            ResponsesState::default(),
+            ResponsesState {
+                tools,
+                ..Default::default()
+            },
             std::collections::VecDeque::new(),
         ),
         move |(mut events, mut state, mut queue)| {
@@ -524,6 +622,31 @@ fn parse_error(message: impl Into<String>) -> ModelError {
         provider: PROVIDER.to_string(),
         message: message.into(),
     }
+}
+
+/// Reuse terminal usage validation for an actual, complete HTTP JSON response. JSON API
+/// failures are terminal (upstream `doGenerate` never classifies a body error as retryable).
+pub(super) fn json_finish(
+    response: &JsonValue,
+    function_calls: bool,
+) -> ModelResult<Vec<ModelStreamPart>> {
+    let mut state = ResponsesState {
+        output_started: true,
+        finish_reason: function_calls.then_some(FinishReason::ToolCalls),
+        ..Default::default()
+    };
+    let kind = if response["status"] == "incomplete" || response["incomplete_details"].is_object() {
+        "response.incomplete"
+    } else {
+        "response.completed"
+    };
+    handle_event(
+        &mut state,
+        &SseEvent {
+            data: json!({"type":kind,"response":response}).to_string(),
+            ..Default::default()
+        },
+    )
 }
 
 fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec<ModelStreamPart>> {
@@ -583,6 +706,11 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                         id: reasoning_id,
                         provider_metadata: None,
                     });
+                }
+                "web_search_call" => {
+                    let name = super::openai_web_search::custom_name(&state.tools);
+                    parts.extend(super::openai_web_search::call(&id, &name));
+                    state.items.insert(id, Item::WebSearch { name });
                 }
                 "function_call" => {
                     let call_id = item["call_id"].as_str().unwrap_or("").to_string();
@@ -669,6 +797,8 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             }
         }
         "response.output_item.done" => {
+            // A terminal item is irreversible output even if a gateway omitted its added frame.
+            state.output_started = true;
             let item = &value["item"];
             let id = item["id"].as_str().unwrap_or("");
             match state.items.remove(id) {
@@ -691,6 +821,9 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                             provider_metadata: metadata.as_object().cloned(),
                         });
                     }
+                }
+                Some(Item::WebSearch { name }) => {
+                    parts.push(super::openai_web_search::result(id, &name, item)?);
                 }
                 Some(Item::FunctionCall {
                     call_id,
@@ -716,15 +849,9 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                 }
                 None => {
                     if item["type"] == "web_search_call" {
-                        parts.push(ModelStreamPart::ToolCall {
-                            tool_call_id: id.to_string(),
-                            tool_name: "web_search".into(),
-                            input: item["action"].clone(),
-                            raw_input: item["action"].to_string(),
-                            provider_executed: true,
-                            invalid: None,
-                            provider_metadata: None,
-                        });
+                        let name = super::openai_web_search::custom_name(&state.tools);
+                        parts.extend(super::openai_web_search::call(id, &name));
+                        parts.push(super::openai_web_search::result(id, &name, item)?);
                     }
                 }
             }

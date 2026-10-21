@@ -148,6 +148,11 @@ pub enum HarnessStreamPart {
         id: String,
     },
     ToolCall(StepToolCall),
+    /// Observational child effect; it does not add a model-visible call or tool result.
+    NestedToolAction {
+        parent_call_id: String,
+        action: adam_context::nested_actions::NestedToolAction,
+    },
     ToolResult(StepToolResult),
     ToolError(StepToolError),
     FinishStep {
@@ -469,6 +474,12 @@ fn spawn_tool(
                 }
             }
         };
+        for action in adam_context::nested_actions::take_nested_tool_actions(&tool_call_id) {
+            let _ = part_tx.send(HarnessStreamPart::NestedToolAction {
+                parent_call_id: tool_call_id.clone(),
+                action,
+            });
+        }
         match &finished {
             Executed::Result(result) => {
                 let _ = part_tx.send(HarnessStreamPart::ToolResult(result.clone()));
@@ -514,6 +525,41 @@ async fn drive(
             let Some(execute) = tool.execute.clone() else {
                 continue;
             };
+            if let Some(approval) = tool
+                .approval
+                .as_ref()
+                .filter(|_| settings.approvals_enabled)
+            {
+                let status = adam_context::approval_recheck::with_approval_recheck(async {
+                    approval(
+                        resume.input.clone(),
+                        resume.tool_call_id.clone(),
+                        Some(settings.abort.clone()),
+                    )
+                    .await
+                })
+                .await?;
+                if let Some(ApprovalStatus::Denied { reason }) = status {
+                    let error = StepToolError {
+                        tool_call_id: resume.tool_call_id.clone(),
+                        tool_name: resume.tool_name.clone(),
+                        input: resume.input.clone(),
+                        error: reason
+                            .clone()
+                            .unwrap_or_else(|| "Tool execution was denied.".into()),
+                        provider_executed: false,
+                    };
+                    content.push(StepContentPart::ToolError(error.clone()));
+                    let _ = part_tx.send(HarnessStreamPart::ToolError(error));
+                    resumed_parts.push(ToolContentPart::ToolResult {
+                        tool_call_id: resume.tool_call_id.clone(),
+                        tool_name: resume.tool_name.clone(),
+                        output: ToolResultOutput::ExecutionDenied { reason },
+                        provider_options: None,
+                    });
+                    continue;
+                }
+            }
             spawned += 1;
             spawn_tool(
                 ToolTask {
@@ -1293,6 +1339,7 @@ mod tests {
                 HarnessStreamPart::ToolInputDelta { .. } => "tool-input-delta",
                 HarnessStreamPart::ToolInputEnd { .. } => "tool-input-end",
                 HarnessStreamPart::ToolCall(_) => "tool-call",
+                HarnessStreamPart::NestedToolAction { .. } => "nested-tool-action",
                 HarnessStreamPart::ToolResult(_) => "tool-result",
                 HarnessStreamPart::ToolError(_) => "tool-error",
                 HarnessStreamPart::FinishStep { .. } => "finish-step",

@@ -55,7 +55,7 @@ fn respond(request: adam::model::mock::MockModelRequest) -> adam::model::mock::M
 
     if message.contains("private-catalog") {
         return match find_tool_result(&request, "connection_search") {
-            None => tool_call("connection_search", adam::serde_json::json!({ "connection": "private-catalog", "keywords": "items" })),
+            None => tool_call("connection_search", adam::serde_json::json!({ "connection": "private-catalog", "query": "items", "signIn": true })),
             Some(result) => MockModelResponse::from(output_text(&result.output)),
         };
     }

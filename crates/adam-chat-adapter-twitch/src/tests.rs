@@ -24,6 +24,71 @@ fn adapter(server: &MockServer) -> TwitchAdapter {
     .unwrap()
 }
 
+#[tokio::test]
+async fn helix_user_lookup_preserves_provider_identity_and_empty_results() {
+    use wiremock::matchers::query_param;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token":"app-test","expires_in":3600})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    for (id, data) in [
+        (
+            "42",
+            json!([{"id":"42","login":"alice","display_name":"Alice","profile_image_url":"https://example.com/alice.png"}]),
+        ),
+        (
+            "43",
+            json!([{"id":"43","login":"bob","display_name":"","profile_image_url":""}]),
+        ),
+        ("0", json!([])),
+        (
+            "44",
+            json!([{"id":"foreign","login":"private","display_name":"Private"}]),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/helix/users"))
+            .and(query_param("id", id))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":data})))
+            .mount(&server)
+            .await;
+    }
+    let adapter = adapter(&server);
+    let alice = adapter.get_user("42").await.unwrap().unwrap();
+    assert_eq!(alice.user_id, "42");
+    assert_eq!(alice.user_name, "alice");
+    assert_eq!(alice.full_name, "Alice");
+    assert_eq!(
+        alice.avatar_url.as_deref(),
+        Some("https://example.com/alice.png")
+    );
+    assert!(!alice.is_bot);
+    assert_eq!(alice.email, None);
+    assert_eq!(
+        serde_json::to_value(&alice).unwrap(),
+        json!({
+            "userId":"42", "userName":"alice", "fullName":"Alice", "isBot":false,
+            "avatarUrl":"https://example.com/alice.png"
+        })
+    );
+    let bob = adapter.get_user("43").await.unwrap().unwrap();
+    assert_eq!(bob.full_name, "bob");
+    assert_eq!(bob.avatar_url, None);
+    assert!(adapter.get_user("0").await.unwrap().is_none());
+    let error = adapter.get_user("44").await.unwrap_err().to_string();
+    assert!(!error.contains("foreign") && !error.contains("private"));
+    for id in ["", "42&login=private", "../users", "42\n"] {
+        assert!(adapter.get_user(id).await.is_err());
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 5);
+}
+
 fn signed(kind: &str, mut body: serde_json::Value) -> ChannelRequest {
     use hmac::{Hmac, Mac};
     let timestamp = chrono::Utc::now().to_rfc3339();
@@ -208,8 +273,9 @@ async fn cold_start_reuses_encrypted_app_token_and_does_not_store_credentials_in
 }
 
 #[tokio::test]
-async fn expired_rotated_user_token_refreshes_with_the_persisted_refresh_token() {
+async fn expired_bound_user_token_refreshes_with_the_persisted_rotated_refresh_token() {
     use adam_chat_adapter::StateAdapter;
+    use sha2::{Digest, Sha256};
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth2/token"))
@@ -225,6 +291,7 @@ async fn expired_rotated_user_token_refreshes_with_the_persisted_refresh_token()
     let state = std::sync::Arc::new(adam_chat_adapter::MemoryState::new());
     let mut adapter = adapter(&server);
     adapter.config.encryption_key = None;
+    adapter.config.refresh_token = Some("initial-test".into());
     let adapter = std::sync::Arc::new(adapter);
     adapter
         .initialize(chat(adapter.clone(), state.clone()))
@@ -233,7 +300,7 @@ async fn expired_rotated_user_token_refreshes_with_the_persisted_refresh_token()
     state
         .set(
             &adapter.token_key(true),
-            json!({"access_token":"expired-test","expires_at":1,"refresh_token":"rotated-test"}),
+            json!({"access_token":"expired-test","expires_at":1,"refresh_token":"rotated-test","seed":format!("{:x}",Sha256::digest(b"initial-test"))}),
         )
         .await
         .unwrap();
@@ -450,4 +517,221 @@ async fn failed_delivery_requires_explicit_reconciliation_before_retry() {
         StatusCode::OK
     );
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn signed_text_mentions_fall_back_and_shared_chat_copies_do_not_dispatch() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let server = MockServer::start().await;
+    let adapter = Arc::new(adapter(&server));
+    let chat = chat(
+        adapter.clone(),
+        Arc::new(adam_chat_adapter::MemoryState::new()),
+    );
+    let mentions = Arc::new(AtomicUsize::new(0));
+    let observed = mentions.clone();
+    chat.on_new_mention(move |_, _| {
+        let observed = observed.clone();
+        async move {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    adapter.initialize(chat).await.unwrap();
+    let base = json!({"subscription":{"type":"channel.chat.message"},"event":{
+        "broadcaster_user_id":"42","chatter_user_id":"8","chatter_user_login":"alice",
+        "message_id":"one","message":{"text":"@helper why?","fragments":[]}
+    }});
+    let mut foreign_copy = base.clone();
+    foreign_copy["event"]["source_broadcaster_user_id"] = json!("99");
+    assert_eq!(
+        adapter
+            .handle_webhook(signed("notification", foreign_copy), Default::default())
+            .await
+            .unwrap()
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(mentions.load(Ordering::SeqCst), 0);
+    let mut original = base.clone();
+    original["event"]["source_broadcaster_user_id"] = json!("42");
+    adapter
+        .handle_webhook(signed("notification", original), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(mentions.load(Ordering::SeqCst), 1);
+    adapter
+        .handle_webhook(signed("notification", base), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(mentions.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn parsed_authors_whisper_peers_and_reply_parents_preserve_provider_context() {
+    use adam_chat_adapter::IsBot;
+    let server = MockServer::start().await;
+    let adapter = adapter(&server);
+    let raw = json!({"kind":"chat","receivedAt":"2026-10-20T22:00:00Z","event":{
+        "broadcaster_user_id":"42","broadcaster_user_login":"channel","broadcaster_user_name":"Channel",
+        "chatter_user_id":"8","chatter_user_login":"","chatter_user_name":"",
+        "message_id":"child","message":{"text":"why?","fragments":[]},
+        "reply":{"parent_message_id":"parent","parent_message_body":"Celeste is a great pick",
+            "parent_user_id":"7","parent_user_login":"provider-old-name","parent_user_name":""}
+    }});
+    let message = adapter.parse_message(&raw).unwrap();
+    assert_eq!(message.author.user_name, "8");
+    assert_eq!(message.author.full_name, "8");
+    assert_eq!(message.author.is_bot, IsBot::Known(false));
+    assert_eq!(message.is_mention, Some(true));
+    let parent = message.reply_to.as_deref().expect("source replyTo");
+    assert_eq!(parent.thread_id, "twitch:42");
+    assert_eq!(parent.id, "parent");
+    assert_eq!(parent.text, "Celeste is a great pick");
+    assert!(parent.author.is_me);
+    assert_eq!(parent.author.user_name, "helper");
+    assert_eq!(parent.author.full_name, "helper");
+    assert_eq!(parent.author.is_bot, IsBot::Known(true));
+    assert_eq!(
+        parent.metadata.date_sent,
+        message.metadata.date_sent - chrono::Duration::milliseconds(1)
+    );
+    assert!(parent.reply_to.is_none());
+    assert_eq!(parent.raw["event"]["message_id"], "parent");
+    assert_eq!(parent.raw["event"]["chatter_user_id"], "7");
+    assert_eq!(parent.raw["event"]["message"]["text"], parent.text);
+    assert!(parent.raw["event"]["reply"].is_null());
+    let encoded = message.to_json();
+    assert_eq!(encoded["replyTo"]["id"], "parent");
+    assert_eq!(
+        adam_chat_adapter::Message::from_json(encoded).unwrap(),
+        message
+    );
+    let self_whisper = adapter
+        .parse_message(&json!({"kind":"whisper","event":{
+            "from_user_id":"7","from_user_login":"old-name","from_user_name":"Helper",
+            "to_user_id":"8","whisper_id":"whisper","whisper":{"text":"hello"}
+        }}))
+        .unwrap();
+    assert_eq!(self_whisper.thread_id, "twitch:whisper:8");
+    assert_eq!(self_whisper.author.user_name, "helper");
+    assert!(self_whisper.author.is_bot.is_true());
+    assert_eq!(self_whisper.is_mention, None);
+    assert!(self_whisper.to_json().get("replyTo").is_none());
+}
+
+#[tokio::test]
+async fn reply_metadata_rejects_invalid_parent_identity_without_recursive_reconstruction() {
+    let server = MockServer::start().await;
+    let adapter = adapter(&server);
+    let base = json!({"kind":"chat","event":{
+        "broadcaster_user_id":"42","chatter_user_id":"8","message_id":"child",
+        "message":{"text":"why?"},"reply":{
+            "parent_user_id":"7","parent_message_id":"parent","parent_message_body":"hello",
+            "reply":{"parent_message_id":"forged-deep-parent"}
+        }
+    }});
+    assert!(
+        adapter
+            .parse_message(&base)
+            .unwrap()
+            .reply_to
+            .unwrap()
+            .reply_to
+            .is_none()
+    );
+    for (field, value) in [
+        ("parent_user_id", "../private".to_string()),
+        ("parent_message_id", String::new()),
+        ("parent_message_id", "x".repeat(513)),
+        ("parent_message_id", "one\ntwo".to_string()),
+    ] {
+        let mut invalid = base.clone();
+        invalid["event"]["reply"][field] = json!(value);
+        assert!(adapter.parse_message(&invalid).is_err());
+    }
+    let mut no_reply = base.clone();
+    no_reply["event"]["reply"] = serde_json::Value::Null;
+    assert!(adapter.parse_message(&no_reply).unwrap().reply_to.is_none());
+    assert!(
+        adapter
+            .parse_message(&json!({"kind":"unsupported","event":base["event"]}))
+            .is_err()
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn signed_shared_chat_copy_is_suppressed_independently_of_mention_routing() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let server = MockServer::start().await;
+    let adapter = Arc::new(adapter(&server));
+    let chat = chat(
+        adapter.clone(),
+        Arc::new(adam_chat_adapter::MemoryState::new()),
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    chat.on_any_new_message(move |_, _| {
+        let observed = observed.clone();
+        async move {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    adapter.initialize(chat).await.unwrap();
+    let base = json!({"subscription":{"type":"channel.chat.message"},"event":{
+        "broadcaster_user_id":"42","chatter_user_id":"8","message_id":"copy-in-this-channel",
+        "source_broadcaster_user_id":"99","source_message_id":"original-id",
+        "message":{"text":"hello","fragments":[]}
+    }});
+    assert_eq!(
+        adapter
+            .handle_webhook(signed("notification", base.clone()), Default::default())
+            .await
+            .unwrap()
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let mut original = base;
+    original["event"]["source_broadcaster_user_id"] = json!("42");
+    adapter
+        .handle_webhook(signed("notification", original), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn signed_unknown_eventsub_kinds_are_acknowledged_without_dispatch_or_http() {
+    let server = MockServer::start().await;
+    let adapter = adapter(&server);
+    let request = signed(
+        "future-message-kind",
+        json!({"event":{"private":"ignored"}}),
+    );
+    assert_eq!(
+        adapter
+            .handle_webhook(request.clone(), Default::default())
+            .await
+            .unwrap()
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        adapter
+            .handle_webhook(request.with_body(b"changed".to_vec()), Default::default())
+            .await
+            .unwrap()
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

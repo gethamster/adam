@@ -371,6 +371,7 @@ pub fn create_runtime_action_request_from_tool_call(
             workflow_id,
         }),
         None => Ok(RuntimeActionRequest::ToolCall {
+            parent_call_id: None,
             call_id: tool_call.tool_call_id.clone(),
             input,
             tool_name: tool_call.tool_name.clone(),
@@ -399,6 +400,7 @@ pub fn create_coordination_request_from_tool_call(
         == Some(HarnessRuntimeActionDefinition::TaskControl)
     {
         return Ok(CoordinationRequest::RuntimeAction(ToolCallActionRequest {
+            parent_call_id: None,
             call_id: tool_call.tool_call_id.clone(),
             input,
             kind: Default::default(),
@@ -873,6 +875,7 @@ mod tests {
         assert_eq!(
             request,
             CoordinationRequest::RuntimeAction(ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "call-1".into(),
                 input: json!({"taskIds": ["task-1"]}).as_object().cloned().unwrap(),
                 kind: Default::default(),
@@ -1203,6 +1206,7 @@ mod tests {
             &session,
             Some(&step_input(vec![RuntimeActionResult::ToolResult(
                 ToolResultActionResult {
+                    parent_call_id: None,
                     call_id: "call-1".into(),
                     is_error: None,
                     kind: Default::default(),
@@ -1272,6 +1276,7 @@ mod tests {
             &parked,
             Some(&step_input(vec![RuntimeActionResult::ToolResult(
                 ToolResultActionResult {
+                    parent_call_id: None,
                     call_id: "call-1".into(),
                     is_error: None,
                     kind: Default::default(),
@@ -1667,6 +1672,7 @@ mod tests {
         assert!(is_result_bound_to_running_handle(
             state,
             &RuntimeActionResult::ToolResult(ToolResultActionResult {
+                parent_call_id: None,
                 call_id: "call-1".into(),
                 is_error: None,
                 kind: Default::default(),

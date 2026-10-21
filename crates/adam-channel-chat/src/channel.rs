@@ -1053,6 +1053,7 @@ mod tests {
     fn renders_input_requests_as_a_card_with_buttons() {
         let request = InputRequest {
             action: adam_protocol::action_types::ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "call-1".into(),
                 input: serde_json::Map::new(),
                 kind: Default::default(),

@@ -6,6 +6,42 @@ coverage or release qualification. The upstream ledger owns collection, whole-PR
 disposition, and publication progress. Unlisted changes remain unreviewed here;
 missing providers and APIs remain implementation work.
 
+## Source review and publication are separate
+
+Full pinned-diff review, native regression evidence and independent peer review
+support source-complete reconciliation for the twenty-one narrow changes below with
+the stated native architecture adaptations. Their existing machine receipts are updated in place;
+there are no duplicate complete receipts and every `review.release` remains null.
+This closes source review for these changes only. It does not certify a released
+artifact, assembled consumer, tenant canary, or unrelated provider foundation.
+
+| Source PRs | Source disposition | Code and integration prerequisites |
+|---|---|---|
+| #21338, #21377 | adapted | Native JSON Chat/audio behavior uses explicit `generate_nonstream`/`stream:false`; ordinary generation retains SSE collection. Future source-only commit `8a706508dbae80cb24ab2cbc089b18202ad66632` includes the implementation/shared-reader fixes and must be mapped to its actual integration merge before publication. |
+| #21354 | already_present | Native incomplete function-call behavior and its regression are integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. The v5 diff does not include the still-missing custom-call case from #21353. |
+| #21362 | implemented | Null-code retry classification is integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`; native errors travel through the Rust part stream. |
+| #22007 | implemented | Chain-less fallback beta and actual two-POST serialized recovered-harness evidence are integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. |
+| #22149 | implemented | Future source-only tracker commit `5c0fa4e31e18e9f13b90226b4791f88a0151caec` and its regressions require integration and merge-SHA mapping before publication. |
+| #22440 | already_present | Native none preserves prepared definitions; the source-derived two-model regression is integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. |
+| #21979 | implemented | Unconditional observational initial-usage snapshot is integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. Future regression `885f578d3e475833565e114fa7b783be6257d78a` adds the exact present/zero/absent initial-output source matrix. |
+| #23332 | adapted | Native generation collects the SSE adapter. Future projection `441fb2e60e1179562fd7e248e3590b36ac51f4c6` plus exact source matrix `dea8e12b7577fa5777b2f8f7becceed370f28f86` require integration and merge-SHA mapping before publication. |
+| #22493, #22517, #22519 | implemented | Future source-only `7e94d17ce7539287c19af67fda2c1b93f5c2efb9` ports the shared DeepSeek reasoning predicate and affected request/history behavior, including Azure caller distinctions; source-reviewed and awaiting integration/merge-SHA mapping. |
+| #21811, #21812, #21817 | adapted | Source-only `fa8920cb73065afdee2239533b2648091d0c3a50` applies normalized counters to native typed usage across both identities/transports; security peer source-cleared, awaiting integration/merge-SHA mapping. |
+| #21815 | duplicate/superseded | Its temporary Azure activation is removed by #21817. The final shared fallback and branch-specific metadata are ported in the same cache batch. |
+| #23335 | implemented | Referenced image/document conversion, typed normalization and Files beta are integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. Upload lifecycle is outside this conversion-only diff. |
+| #22214, #23123 | adapted | Native always-inline text/client calls avoid duplicate and orphan stored IDs. Code/regressions are integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`; the stored-reference payload optimization is intentionally not introduced. |
+| #23127, #23129 | adapted | The same inline behavior is integrated in `4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. Future regression commit `61a6255994bc2996dcdc14c354a32c8ca41d8809` adds the six-case branch-specific text/client-call matrix and must join the next qualified candidate. |
+
+The older bounded implementation tables below retain historical context; the
+machine receipts govern source disposition. Generic live-provider or publication
+qualification is not by itself a reason to leave changed source behavior pending.
+Concrete missing portable behavior remains partial: #15889 lacks explicit per-tool
+strict opt-in and #21353 includes incomplete custom calls. The #23332 general
+JSON-tool result projection is now implemented and independently reviewed in a
+future batch awaiting integration, as documented below. Azure resolver/options reuse remains unfinished for the
+shared OpenAI schema/warning changes. These are implementation gaps, rather than
+requests for unrelated vendor canaries.
+
 The regressions below were derived from the upstream request builders, stream
 parsers, converters, and regression diffs. Assertions inspect native request
 bodies, errors, model results, and durable message projections. Similar test
@@ -18,7 +54,7 @@ under `crates/adam-harness/src/tool_loop/tests/ported`.
 | [#21362](https://github.com/vercel/ai/pull/21362), `4cf5a99287d33cdf3c3e0d5f55102f460236f7ad` | `openai_stream_error.rs` accepts null error codes and classifies early errors. `upstream_provider_errors.rs` checks retryable early failures, quota refusal, and irreversible output preventing retries after item completion. | Whole-provider/release qualification; these tests use synthetic Responses frames. |
 | [#22209](https://github.com/vercel/ai/pull/22209), `32ff7ad300654f82d44e5519e9d42fe95b55a38f` | Native Chat and Responses function outputs encode error text/JSON with an error marker; successful output is unchanged. `upstream_provider_errors.rs` compares both wire shapes. | Google, custom-tool outputs, and omitted provider surfaces. |
 | [#21286](https://github.com/vercel/ai/pull/21286), `49295bbf5f34dd4d249388fa2e6135d6a1bc1f3c`; [#21631](https://github.com/vercel/ai/pull/21631), `e361d39285adf56f6a50ce112156513710a1af0a`; [#22239](https://github.com/vercel/ai/pull/22239), `866e884645407d17aa439d7ffa92c5283e677f69` | `anthropic_reasoning.rs` selects adaptive/between-tools/disabled thinking, removes rejected sampling, converts manual budgets, preserves explicit effort, lowers unsupported disabled/between-tools effort, and adapts forced tools/native JSON. `upstream_anthropic_reasoning.rs` inspects all three 5.5 families, provider overrides, invalid options, and warnings from an HTTP stream. | Computer toolsets, effort-update controls, other provider adapters, batches, model-default output ceilings, and complete model-capability coverage. Existing native default output budgets are retained. |
-| [#23332](https://github.com/vercel/ai/pull/23332), `40a4ce1c661c82db41e4d27abb7fd13e587a3e24` | Manual Anthropic thinking falls back to automatic choice; a named forced tool restricts the advertised tool set. Tests exercise typed and raw budgets, JSON-tool responses, parallel-use flags, and emitted warnings. | Broader provider and live-model qualification. |
+| [#23332](https://github.com/vercel/ai/pull/23332), `40a4ce1c661c82db41e4d27abb7fd13e587a3e24` | Manual Anthropic thinking falls back to automatic choice; a named forced tool restricts the advertised tool set. Tests exercise typed and raw budgets, JSON-tool request bodies, parallel-use flags, and emitted warnings. | The future JSON projection/source-matrix batch below is source-reviewed and awaits integration. Native SSE collection adapts the generate path; unrelated model capability defaults do not establish parity for other source items. |
 | [#22045](https://github.com/vercel/ai/pull/22045), `268225c9657606a1f625b29617f4d55557ae0239` | `Reasoning::Max` retains the `max` wire spelling and sends a distinct effort to native Anthropic/OpenAI. Manual Anthropic max reasoning uses a model-specific 95% budget. `upstream_anthropic_reasoning.rs` verifies parsing, serialization, and request output. | All other providers, batch APIs, and the full upstream reasoning matrix. |
 | [#21418](https://github.com/vercel/ai/pull/21418), `ca31b890a6a55f1f084bc807266bcdd2663a06e1`; [#21518](https://github.com/vercel/ai/pull/21518), `94d5d6d3e607f5cdaf112ca8674a86f1da03f8b7`; [#22304](https://github.com/vercel/ai/pull/22304), `6c59fb1d65b0d39cf96acc991733642579e7749a` | `openai_reasoning.rs` preserves positioned configuration updates, the initial effort, request-level deduplication, supported `none`, and sampling based on the final effective effort. `upstream_openai_reasoning.rs` checks ordering, rejection of invalid controls/modes/adjacency, unsupported-model warnings, and malformed options. | Azure capability/deployment handling and full other-provider parity. Codex retains its existing final wire-body normalization. |
 | [#21037](https://github.com/vercel/ai/pull/21037), `411b3f295e525c8722ccc2724455a47f7d77da1d`; [#21678](https://github.com/vercel/ai/pull/21678), `4e94782655bfd581ae1e27103cc9d42fa4de0d0d` | `openai_schema.rs` removes unsupported regex lookaround and string property-name constraints, preserves literal/escaped patterns and instance data, and unwraps singleton reference `allOf` schemas. `upstream_openai_schemas.rs` checks Chat/Responses tools and output schemas, nested recursion, reference resolution, untouched gateway behavior, and warnings through Codex. Caller schemas are not mutated. | Live-provider qualification and broader schema compatibility beyond these changes. |
@@ -26,7 +62,7 @@ under `crates/adam-harness/src/tool_loop/tests/ported`.
 | [#21254](https://github.com/vercel/ai/pull/21254), `3733d6edb2414ce098715a2c155dfee48a37ea28` | Empty assistant text was already omitted during native replay. Collection and durable projection now also omit empty/null compaction results. `upstream_anthropic_compaction.rs` and `signed_compaction.rs` pin both directions, ordinary empty text from other providers, and omission of empty assistant blocks. | Batch conversion and verified release. |
 | [#21247](https://github.com/vercel/ai/pull/21247), `f7b7b2a6654091088893933cb791f5d93408ab17` | `anthropic_safeguards.rs` validates classifier configuration, maps `classifierContext`, and merges the automatic classifier beta with authored betas. The stream retains the last non-null verdict with extra wire fields intact. `upstream_anthropic_safeguards.rs` checks outgoing HTTP, final metadata, malformed configuration, and the empty/no-verdict case. These verdicts are metadata; they do not replace existing execution authorization. | Other Anthropic host adapters and live classifier qualification. |
 | [#15889](https://github.com/vercel/ai/pull/15889), `2abd503e955cc44b2147fe6621894f535ef67418`; [#22214](https://github.com/vercel/ai/pull/22214), `bccc1b7b77ff9d97b05746f8ce532245dd8a21e6`; [#23123](https://github.com/vercel/ai/pull/23123), `216e2c90b1fa4955c11cbb18709052a2d50a0451`; [#21353](https://github.com/vercel/ai/pull/21353), `ad8de8d3e98678dd0ea7d0fbf4caf13ac732d2d9` | `upstream_openai_history.rs` pins existing native behavior: `strict:false` leaves optional properties optional; stored assistant text is replayed inline without duplicate/orphan references; incomplete function-call status preserves partial arguments as an invalid call and terminates with length. | Stored-item-reference optimization and omitted custom-tool variants remain separate work; no provider capability is inferred from their absence. |
-| [#21178](https://github.com/vercel/ai/pull/21178), `5b8e63bad8209a8e86c1de8d352daaf3c14e2671` | Direct Chat Completions omits the Responses-only `reasoningSummary` option and emits an actionable warning when non-null. `upstream_openai_chat_options.rs` verifies outgoing HTTP and warning/null behavior. | Verified release and live-provider qualification. |
+| [#21178](https://github.com/vercel/ai/pull/21178), `5b8e63bad8209a8e86c1de8d352daaf3c14e2671` | Direct Chat Completions omits the Responses-only `reasoningSummary` option and emits an actionable warning when non-null. `upstream_openai_chat_options.rs` verifies outgoing HTTP and warning/null behavior. | Native configured Azure uses the generic identity and skips the direct OpenAI warning branch; the source explicitly includes Azure shared-class reuse. Azure foundation/options remain unfinished. |
 | [#21484](https://github.com/vercel/ai/pull/21484), `67f800090a9c3fdd3e9e97242066272dd807500f` | `anthropic_system.rs` preserves ordered initial and later effort-only controls, hoists initial instructions, retains positioned system instructions/turn reminders, and adds documented beta headers. `upstream_anthropic_effort_updates.rs` covers the five initial arrangements from upstream, consecutive later updates, request-level effort independence, and ignored initial control warnings over HTTP. | Tool-change controls, other Anthropic adapters, batch paths, and live cache/server qualification. |
 
 Model tests use local mocks and synthetic provider events. They establish no
@@ -345,3 +381,642 @@ the additive protocol variant; rollback to an older binary cannot deserialize
 them. The local model, normalizer, serde, and compaction fixtures do not qualify
 file upload/lifecycle, live Anthropic Files API, databases, or assembled consumers;
 those remain explicit whole-PR/consumer qualification work.
+
+
+## Chat streaming tool identity
+
+The native Chat transport now correlates streamed tool calls using the frozen
+shared-tracker behavior from AI #18445
+(`e3605f637ac1725466adaebeacd88844747630c1`), its V6 branch port #21574
+(`29dc427b16bbf1339d92ef5817fe8c9260f384ef`), and follow-up #22149
+(`5094ebda22dfc4f82b2eb5e53ab4cd869e71c0ae`). Complete source diffs and tracker,
+argument-state, OpenAI, and compatible-provider regression changes were read.
+The frozen helper was compared with the V6 patch so later empty-opening and
+unlabeled-continuation behavior is included once rather than duplicated.
+
+`chat_tool_tracker.rs` combines wire ID aliases, index sets, exact nonblank
+names, structural argument completeness, and fresh-start evidence. Reused
+labels cannot overwrite an already issued call ID. Missing/repeated IDs receive
+usable unique native IDs; a bounded suffix search also handles generator
+collisions. Fully indexed calls sort by their initial index; mixed streams keep
+insertion order. Ambiguous deltas are omitted as upstream specifies, while a
+sole incomplete candidate receives an unlabeled continuation. Compatible routes
+buffer indexed argument/signature fragments until a name arrives; missing names
+at stream completion fail explicitly. Native direct Chat validates new call
+types when supplied, while compatible routes retain their extension behavior.
+
+Incremental structural tracking handles nested arrays/objects, quotes and
+escapes across fragments; scalars and parsable prefixes never trigger early
+execution. Complete calls finalize only at stream end. Existing opaque
+`extra_content` preservation also survives initial buffered fragments and later
+argument chunks without weakening the private credential transport.
+
+All eight source-derived scenario functions first failed against native index-
+only aggregation (merged inputs, duplicated names, lost IDs, and arbitrary
+continuation attribution), then passed. Their matrices cover absent/blank/
+changed/repeated IDs and names, complete and partial starts, empty openings,
+reused/missing indices, ambiguity, ordering and buffered names. Five helper
+regressions cover structural boundaries, deterministic ID collisions, type
+validation, no early/double completion, and buffered progress/metadata. The two
+existing opaque-signature tests also pass; model all-target Clippy is clean.
+These are local stream/codec regressions, not live gateway or durable database
+qualification. Dedicated Groq, DeepSeek, Alibaba, Mistral, and Moonshot provider
+surfaces affected through upstream's shared utility still need whole-provider
+review and implementation; their absence is not an inapplicable disposition.
+
+
+## Chat JSON audio transcript fallback
+
+AI #21338 (`6d1f88113f9d5805aaa46343cfa7df5499e8a9ea`) was reviewed in full:
+the response schema adds nullable `audio.transcript`, and its nonstream
+converter uses that transcript only when regular message content is absent or
+empty, retaining coexisting tool calls. Its regression sends a complete JSON
+response rather than SSE. Adam previously had no JSON Chat generation path;
+that absence is implementation work, not a reason to exclude this behavior.
+
+Native `OpenAiChatModel::generate_nonstream(request)` now executes and validates
+that actual JSON endpoint. `LanguageModel::generate` also selects it when the
+adapter's provider options explicitly contain `stream:false`. Ordinary native
+generation retains Adam's existing stream-collection architecture; explicit
+`stream()` always requests SSE. JSON generation removes stream-only options,
+retains model parameters/tool definitions/authentication, and shares the same
+no-redirect, per-request credential and one-401-refresh transport as streaming.
+The retained response is bounded to 64 MiB (including any encoded audio), and
+body reading observes cancellation. It preserves exact opaque tool extensions,
+regular nonempty text wins over a transcript, and malformed choices/message/
+transcript/tool fields fail explicitly instead of producing silent empty text.
+Audio bytes are not advertised as a generated-media capability.
+
+Both source-derived JSON regression functions first failed: valid transcripts
+were lost and malformed JSON completion shapes silently succeeded. They now
+pass across null/empty/regular content, coexisting tool calls/signatures, and
+actual outgoing JSON request options. An additional explicit-entry regression
+checks cross-origin redirects reach no foreign server and preflight cancellation
+makes no extra request. The 12 development-broker regressions still pass after
+sharing the transport helper; the identity, opaque-metadata, and redirect suites
+also passed. Model all-target Clippy is clean. No real audio provider call or
+strict input/output budget capability was added or qualified. The provider's
+broader speech, generated-media, realtime and consumer journeys remain open.
+
+
+## Responses hosted web-search status and stateless context
+
+AI #22330 (`fb933f9b189bffbeb26ae831e8bf70d6f7c0bc08`) and #22346
+(`6aedb07c54c2af2ce6b7b50825f3d1be0e98c12c`) were reviewed in full, including
+stream/nonstream/batch status regressions and search/preview/page-action prompt
+replay cases. The pinned web-search output/argument schemas, mapping helper,
+and provider tool preparation were also read to establish native dependencies.
+
+Responses now emits a provider-executed empty-input search call and its actual
+result. Failed and incomplete statuses become error results containing their
+status, regardless of action presence; completed results retain mapped search,
+openPage, or findInPage actions and validated URL/API sources. Configured custom
+names survive both Responses and Codex parsing. A completed item without its
+added frame still fences retry classification, preventing later failure from
+being treated as a retryable before-output error after a search result was emitted.
+
+Stateless prompt conversion reconstructs validated completed web_search_call
+items from native JSON search results at their original history positions,
+including sources and page-action wire spellings. Stored mode uses the provider
+item ID (or call ID) as an item_reference. Invalid/missing actions and error
+outputs are warned and omitted instead of being replayed as a successful search.
+Unknown output fields cannot inject protocol items. A two-POST native model
+fixture collects a real search result, serializes/reloads the message history,
+and inspects the next actual request's restored context. It does not claim a
+database or full session-runtime recovery journey.
+
+The native provider definitions validate/map search options and strip unknown
+fields; the previously accepted native snake_case spellings remain compatible
+alongside source camelCase spellings, with conflicting values rejected. The
+provider's tool type cannot be overwritten through arbitrary arguments. The
+existing strict-budget validator continues to reject hosted search definitions,
+reconstructed search calls, and opaque stored references, verified by a dedicated
+regression. No budget capability or provider-execution authorization is expanded.
+
+All seven focused regressions pass. The initial three source regressions,
+option-mapping/compatibility cases and standalone-done retry fence were each
+observed RED before implementation. Existing history/reasoning/error suites
+(3/6/4 tests), the strict-budget guard, eleven Codex model transport cases, and
+model all-target Clippy pass. The following batch adds dedicated JSON Responses;
+whole-PR #22330 coverage remains partial until batch result conversion is implemented
+and qualified; absent APIs are not excluded. Full source events, every hosted
+tool/control, removed custom-tool mappings, live provider searches, assembled
+consumers and immutable publication remain separate pending work.
+
+### Native JSON Responses continuation
+
+The same immutable #22330 source's `doGenerate`, full response schema and shared
+web-search mapper were read to implement `OpenAiResponsesModel::generate_nonstream`.
+An explicit `openai.stream:false` also selects JSON generation; ordinary generation
+continues collecting SSE, and explicit `stream()` always requests SSE. This follows
+Adam's established generation architecture while exposing the upstream JSON behavior.
+The existing credential transport is shared unchanged, including redirect refusal,
+per-request credentials and at most one refresh after a 401. Chat and Responses now
+share the bounded, cancellable 64 MiB JSON body reader.
+
+Failed/incomplete search results retain `is_error` and `{status}` in JSON generation
+for both custom search variants, with and without actions. Following assistant text
+survives. The native projection also preserves ordered reasoning summaries (including
+an empty encrypted block), function calls and item/phase/caller metadata. Validated
+URL/file/container/path annotations remain text provider metadata; requested logprobs,
+response identity, service tier and reasoning context remain response metadata. The
+shared actual-terminal usage validator still withholds its verification marker from
+malformed accounting; these observations cannot manufacture budget credit. No new
+strict-budget capability is advertised.
+
+The initial three `upstream_responses_json.rs` regression functions were RED: the old
+SSE-only path silently returned empty success for JSON, losing search/text/reasoning
+and accepting malformed/missing output. All seven functions now pass, covering the
+12-case search matrix, ordered metadata, malformed/error bodies, empty signed reasoning,
+all annotation forms, incomplete finishes, invalid usage, refused cross-origin redirects,
+preflight cancellation and forced streaming. The seven search, three Chat audio,
+12 credential-broker and two redirect regressions still pass; model all-target Clippy
+is clean. Independent runtime-lane source review of the coherent JSON/search batch
+is clear after the two additional receipt/cancellation regressions below.
+
+Peer review identified explicit nonterminal JSON statuses being treated as completion
+and an already-cancelled read competing with ready EOF. Both were reproduced RED.
+Explicit queued/in-progress/cancelled/unknown/null/malformed statuses now fail before
+projection. Completed/incomplete states are validated against incomplete details, and
+an explicit incomplete state never becomes a completed finish when details are absent.
+Legacy status-less JSON remains supported because the pinned source schema permits it.
+The shared JSON reader checks cancellation before/after reading and gives cancellation
+priority when both futures are ready; Responses additionally checks after reading and
+before its final projection, including empty output. The seven JSON functions and
+the 32-iteration ready-EOF reader unit regression pass, along with all preceding
+focused search/audio checks and all-target model Clippy. The peer inspected the final
+fix commit and reported no remaining blocker in the reviewed scope.
+
+Unknown hosted output types and undeclared parallel wrappers fail explicitly until
+their native projections are implemented. Batch API conversion, full emitted URL/document
+source events, other hosted tools, parallel-wrapper expansion, live provider execution,
+database/assembled consumer qualification and immutable publication remain pending.
+
+### Search release-branch reconciliation
+
+The complete code/test/schema/changeset diffs for AI #22454
+(`ce4202b9aacb860dc47619bc87304537451059b5`, v6) and #22475
+(`b399a1d566cf3202c3390877a3d10158d3d5f64c`, v5) were reviewed separately.
+Their stateless page-action/source reconstruction, stored provider-item IDs,
+non-JSON warning/omission and configured search-name behavior share the existing
+native implementation. The v5 backport's explicit custom-name plumbing is handled
+by Adam's provider-tool resolver rather than a separate branch implementation.
+
+That review also exposed a native prerequisite: retrieved search sources were not
+automatically requested. `include_sources` now merges
+`web_search_call.action.sources` into authored includes for either configured
+search variant without duplicates, and rejects non-array/non-string options before
+sending. Its regression was RED before implementation. A separate actual two-POST
+JSON fixture serializes/reloads generated results and verifies restored custom-name
+search context for both variants. All nine focused search and seven JSON regressions
+plus model all-target Clippy pass. Independent runtime-lane source review is clear
+for both the narrow include/replay follow-on and the preceding search/JSON batch.
+
+Both backport ledger receipts remain partial/pending, with no release identity.
+Dedicated Azure provider-option namespaces, live provider and assembled consumer
+qualification are still unfinished portable work, rather than exclusions.
+
+### Chat release-branch reconciliation and Moonshot positional calls
+
+The complete diffs for AI #21377 (`a3e970be92754423e4386e0319bc2c8a90591015`)
+and #21378 (`1c05ff4fa09661743bec22640d8381db7dfecb5c`) were compared against
+the original #21338 port. Both transcript schema/converter regressions share the
+native JSON Chat implementation and actual HTTP audio/tool fixture. The v5 PR also
+synchronizes stream-abort tests with observed text/tool output; that portable native
+observation-before-abort journey remains pending rather than being inferred from the
+audio test or excluded as package mechanics.
+
+AI #21618 (`14810cbb3fac410597594c0f7c409c7530a26df5`) was reviewed in full,
+including both adapters, tracker/structural parser, all helper tests and snapshot
+ordering changes. The shared tracker port already covers repeated/missing IDs,
+reused indices, unique generated IDs, structural completion and finalization at stream
+end. The v5 compatible adapter additionally supplies array positions for missing/null
+indices. Frozen main's generic adapter deliberately does not, while its dedicated
+Moonshot adapter still supplies positions (`moonshotai-chat-language-model.ts`, lines
+741–749 at the frozen cutoff).
+
+Adam's `moonshotai.chat` path now retains that provider-specific behavior. The actual
+HTTP regression was RED with lost arguments, then passed for both missing and null
+indices after positional correlation. Direct OpenAI and generic compatible negative
+controls retain their existing ambiguity handling. All nine identity, two opaque-tool
+metadata, three Chat audio tests and model all-target Clippy pass. The narrow Moonshot
+implementation is independently MCP-peer source-reviewed. It does not advertise a full native
+Moonshot provider: the broader API/options/media/hosted-tool vocabulary and live
+consumer qualification remain unfinished. The v5 generic positional policy also
+remains separately unqualified; it is not silently applied to modern generic streams.
+
+### Existing native Responses backport behavior
+
+Full immutable diffs for #21354 (`0f8e4fed74b5274aaa81b87a7f056ef98baf4075`),
+#21913 (`d131a3bb06cf44c33c6826e57c59e71a9a33d12a`), #23127
+(`347b939171ad656150416dcecbf488d6f3f51c30`) and #23129
+(`c883c476963d56218ee177ffe52c31bd1c2311d4`) were reconciled independently,
+including examples and branch-specific text/function-call ID rules. No new provider
+mutation was needed: incomplete function-call items preserve raw partial arguments,
+report invalid JSON and finish with length; singleton recursive `allOf` wrappers
+are rewritten on provider copies while local schemas/defaults remain intact.
+
+Adam replays assistant text and client calls inline without stored item IDs, including
+when reasoning has been pruned. That native adaptation avoids both message and function
+orphan-reference failures across store modes; the stored-ID payload optimization remains
+separate work. A new six-case matrix explicitly verifies the v5 function-call difference
+and text together for GPT-5.1/5.5/6-Sol with storage enabled/disabled. It was GREEN on
+existing native code; no RED or new implementation is claimed. All four history and
+seven schema regression functions plus model all-target Clippy pass. Live equivalent
+examples, recovered runtime/database journeys, assembled consumers and verified release
+qualification remain pending in each backport receipt.
+
+### Moonshot future structured output
+
+Full diffs for #22497 (`c3b03a229919649bdbca4940dcb02f876046cf26`), #22523
+(`a8b07a4a37a6d7db1ec21adea8080adb7b759b83`) and #22525
+(`655c6397cce0b22dfb070155fdfebad5d0784f07`) were reviewed separately, along
+with frozen model/options/tool preparation and the complete MFJS normalizer/tests.
+`c248900730504050198dc877b44ea1df5c2989cd` adapts the native `moonshotai.chat`
+path: arbitrary future model IDs retain schema output, strict validation defaults
+to true (or a validated explicit boolean), and schema-free JSON stays object mode.
+The source-only `strictJsonSchema` option is consumed rather than leaked to the wire.
+
+The MFJS dependency adapts provider copies of output/tool schemas, preserving
+positional tuple order/min/max bounds, moving sibling types into untyped anyOf
+branches, and recursively traversing only the source's schema-valued keyword
+positions. Output schemas drop top-level `$schema`; original local schemas,
+instance defaults and unrelated compatible-provider behavior remain intact.
+Invalid roots/options fail before I/O, and native recursion is bounded. This
+does not change credential transport, wire identifiers or strict-budget support.
+
+All three source-derived scenario functions were observed RED (wrong strict
+default, unnormalized tuples and accepted invalid roots). They pass, including
+nine actual HTTP future-ID/strict combinations. Nine identity, two opaque-tool
+metadata, three Chat audio functions and model all-target Clippy also pass.
+The bounded batch is independently MCP-peer source-reviewed; its integration SHA
+awaits integration; full Moonshot reasoning/options/media/provider foundations, live
+execution and consumer/publication qualification remain separately unfinished.
+
+### Anthropic internal JSON response tool
+
+The complete immutable [#23332 diff](https://github.com/vercel/ai/commit/40a4ce1c661c82db41e4d27abb7fd13e587a3e24)
+changes the forced-tool rejection condition to include effective manual thinking.
+Its regressions also require the internal JSON response tool to yield text and a
+stop finish reason. Request-body parity alone previously missed that result path.
+Future source-only commit `441fb2e60e1179562fd7e248e3590b36ac51f4c6` makes
+the request-aware native parser emit text for the internal tool, ignore explanatory
+ordinary text, preserve progressive JSON deltas and truncation, and retain terminal
+usage. Seeded complete and empty objects are supported without generating a tool
+execution. Ordinary user tools named `json` and the context-free raw parser retain
+their existing tool-call semantics.
+
+`upstream_anthropic_json_tool.rs` contains six actual HTTP scenario functions.
+The initial general-generation and streaming scenarios were semantic RED before
+implementation: explanatory prose was returned instead of JSON, and JSON arrived
+as executable tool parts. Both are now GREEN. The additional source matrix checks
+required/named choice through raw/typed manual thinking, disabled/adaptive controls,
+and Haiku 5.5 manual-to-adaptive normalization. Native output-format mode retains
+ordinary text; invalid mode options fail before I/O and malformed tool data errors
+without executable output. The existing evaluator accepts projected JSON text.
+All six scenarios, 41 existing Anthropic regressions, five evaluator unit tests and
+model all-target Clippy pass in the owned cache.
+
+Independent MCP-lane source review clears the projection and exact forced-choice
+matrix. The source-complete adapted receipt retains `release:null`; integration and
+publication remain pending. Native generation collects the SSE adapter, an explicit
+architecture adaptation of upstream generate/stream rather than a second parser.
+Broader preexisting auto/native structured-output model defaults remain separately
+unimplemented provider foundation; they are outside this narrow forced-choice
+change. No live model, database, assembled consumer or publication is qualified by
+these fixtures.
+
+### Initial usage source-scope reconciliation
+
+Full reread of [#21979](https://github.com/vercel/ai/commit/b5dfea15a5f63079ed86f05591fd9be6e6f30004)
+confirms that its only provider insertion is the unconditional initial-usage Custom
+part. Processing pre-populated `message_start.content` is unchanged context outside
+this diff; it remains separate provider work. The existing native snapshot and
+coherent harness projection are already integrated in
+`4744cae8e1a94b7d096ab18d97a45d84fe68db6b`. The source-specific supplemental
+regression `885f578d3e475833565e114fa7b783be6257d78a` tests initial output tokens
+present as two, present as zero, and absent. Actual HTTP generation preserves the
+exact initial raw id/model/usage after terminal input/output/cache counters change;
+serialized results retain the snapshot, and Custom never yields verified terminal
+usage. All four Custom scenarios and model all-target Clippy pass. MCP peer source
+review clears the supplemental matrix and changed-source scope, in addition to the
+earlier coherent Custom review. Source disposition is implemented and complete,
+with `release:null` and the future regression integration prerequisite explicit.
+
+### DeepSeek current and future reasoning protocol
+
+The complete immutable code/tests/changeset diffs for
+[#22493](https://github.com/vercel/ai/commit/7b33cb0987a225b8996cdd562781da73a2fcb478),
+[#22517](https://github.com/vercel/ai/commit/fd1b82b5fa547dab03525458a4657c0572e155d4)
+and [#22519](https://github.com/vercel/ai/commit/e2e6cc67dc7ce38f620825c9b0aa77745726e2c1)
+were reviewed separately. All three replace an allowlist with known legacy
+exceptions. Unknown model IDs inherit the current reasoning protocol; known
+chat/reasoner aliases and pre-V4 versions retain their earlier turn handling.
+The same helper affects thinking-default sampling. Azure uses the message
+conversion but explicitly disables thinking configuration.
+
+Future source-only commit `7e94d17ce7539287c19af67fda2c1b93f5c2efb9` adds
+`DeepSeekModel`, direct `DEEPSEEK_API_KEY` resolution, and an explicit-base Azure
+API-key constructor/resolver retaining `azure.deepseek` and the `azure` options
+namespace. Existing generic Azure/OpenAI identities are unchanged. The shared
+Chat converter preserves concatenated reasoning and backfills required empty
+fields only for the dedicated identities. Legacy history strips reasoning before
+the latest user turn while retaining active tool-continuation reasoning. No
+authored history is mutated. Azure sends `api-key`; direct DeepSeek sends bearer
+auth. Both retain shared credential lookup/retry and deny redirects.
+
+`upstream_deepseek_reasoning.rs` contains seven scenario functions: 34 direct/Azure
+model-ID cases, thinking/sampling overrides and Azure suppression, mapped portable
+effort and invalid options, native constructor/resolver/API/header separation,
+a generic negative control, actual two-POST serialized generated-reasoning recovery,
+and synthetic foreign-origin redirects receiving zero requests. Initial missing
+reasoning, unremoved sampling and missing direct resolution were observed semantic
+REDs before implementation. All seven are GREEN. Nine identity, two opaque-call,
+three Chat audio, three Moonshot schema, two credential redirect and twelve broker
+regressions plus six resolver unit tests and all-target model Clippy pass.
+
+Independent MCP-lane source review clears the exact three diffs and affected native
+request/history cases. All three source-complete implemented receipts retain
+`release:null`; code integration and merge-SHA mapping remain pending. This is a
+bounded foundation, with no strict-token-budget claim. Direct DeepSeek structured
+JSON defaults, richer media/reference-file and message options, complete dedicated
+usage/error metadata, beta prefixes/strict tools and model-auth login integration
+remain unfinished. Azure resource/deployment URL discovery and Entra bearer auth
+are unimplemented; its constructor requires an explicit Chat API root before
+`/chat/completions`. Images from tools (#21177), Azure/legacy cache normalization
+(#21811/#21812/#21815/#21817), and other ledger entries retain their own review/port
+work. No live hypothetical-model, database, assembled-consumer or immutable-release
+qualification follows from the local fixtures.
+
+### Shared DeepSeek and Azure cache counters
+
+The full diffs for [#21811](https://github.com/vercel/ai/commit/ea54a1078605ca3fb180e670dc8b97726d08d407),
+[#21812](https://github.com/vercel/ai/commit/f6a20b42b71f721c3337cb03cb67fef75b7eb054),
+[#21815](https://github.com/vercel/ai/commit/e2831de4afdb0faafa06625b4469f007abf3cadb)
+and [#21817](https://github.com/vercel/ai/commit/8bcc957e63c94c68812f3c0830786c826f2786f9)
+were reviewed, including code, schemas, tests and changesets (711 diff lines). The
+main/v6 helper prefers native `prompt_cache_hit_tokens` and falls back to OpenAI's
+`prompt_tokens_details.cached_tokens`. The first v5 backport temporarily activates
+that fallback only through an Azure config flag; #21817 removes the flag and
+restores shared direct/Azure behavior. Final native behavior follows that unified
+policy rather than reintroducing the superseded activation switch.
+
+Future source-only commit `fa8920cb73065afdee2239533b2648091d0c3a50`, depending
+on `7e94d17ce7539287c19af67fda2c1b93f5c2efb9`, normalizes the chosen cache counter
+for both identities and both native transports. Explicit zero wins; native
+null/absence falls through. The v5 normalized cache observation is retained under
+`deepseek` or `azure` metadata with no new protocol variants. ModelUsage preserves
+its established output total, which includes the separately reported reasoning
+subset. Generic Chat counter interpretation is unchanged.
+
+Three new scenario functions cover 20 actual HTTP identity/transport/counter
+combinations, a generic negative control, malformed/inconsistent cache counters,
+and sticky invalidity across usage frames. Native60 previously lost to compatible80;
+malformed native101 previously received the verified-usage marker. Both semantic
+REDs are now GREEN. Invalid counters remain observable but never certify terminal
+usage, consistent with native accounting and admission boundaries. The complete
+HTTP JSON response and SSE terminal controls retain their existing receipt gates.
+All three scenarios, seven DeepSeek foundation, sixteen cache-accounting, two
+terminal-usage, two opaque-signature and three Chat audio regressions plus model
+all-target Clippy pass.
+
+Independent security-lane source review clears the coherent cache batch against all
+four full source diffs. Three receipts are source-complete adapted and the temporary
+#21815 activation is source-complete duplicate/superseded. All retain `release:null`;
+integration and source-to-merge SHA mapping remain pending. Their source comparisons distinguish the intermediate v5
+activation change from its later removal. Broader raw usage/error metadata and
+provider/media/options foundations remain unfinished; no database, live-model,
+assembled-consumer or immutable-publication qualification is inferred.
+
+### Reviewed DeepSeek tool-image work remains pending
+
+The entire 379-line [#21177 diff](https://github.com/vercel/ai/commit/7bed0ef10a0ec27d9be7e2ade5ca1660ef7de456)
+was reviewed, including its converter, API type, regression and changeset. Inline,
+URL and own-provider referenced images in content tool results must become ordered
+text/image_url/file_id parts. Non-image content must remain JSON text. The source
+shares user-image MIME/URL validation and preserves per-file imageDetail.
+
+This behavior is unimplemented. Tagged files are still rejected by the generic
+Chat guard, and legacy tool media still becomes string output. File parts lack a
+per-part provider-options slot needed by the exact source regression. The
+integration owner deferred shared protocol expansion from this frozen batch.
+The new pending receipt records these concrete dependencies; no provider absence
+is treated as an exclusion, and no image regression or canary is claimed.
+
+### Frozen next integration handoff
+
+Production is frozen through `5dce9b87af4d456a2f95a979d55292180418423f`. The
+next-candidate integration owner starts from first-publication merge
+`4744cae8e1a94b7d096ab18d97a45d84fe68db6b` and applies the 27 linear model-lane
+commits after `c7e0f5f2ebfa3fc85a9622503477b678fef76786`, beginning with
+`5c0fa4e31e18e9f13b90226b4791f88a0151caec`. Earlier model commits are already
+in the first candidate and must not be reapplied as a whole branch diff. This
+documentation-only final reconciliation follows separately.
+
+Runtime peer source review covers Chat tracker/JSON audio, hosted search/JSON
+Responses and terminal/cancellation corrections, and automatic source includes.
+MCP peer source review covers Anthropic JSON/forced-choice and initial-usage
+snapshots; MCP and security peers independently clear DeepSeek reasoning
+foundation, and security peer clears cache normalization. Peer reviewers performed
+read-only source review; all reported test runs belong to this model worktree.
+MCP peer exact source review also clears both Moonshot follow-ons
+(`9a46b59e66acae4420a4e544ca0f8602eeca848a` and
+`c248900730504050198dc877b44ea1df5c2989cd`), including the positional loop and
+main/v6/v5 schema diffs/MFJS dependency. Their receipts remain partial for the
+separately unfinished provider foundations, rather than peer review.
+
+This source handoff is not next-candidate CI, publication or consumer qualification.
+All release receipts stay null until the integration owner qualifies the assembled
+head and records its immutable artifact identity. No further production mutations
+are made in this lane while the integration owner assembles the candidate.
+
+### Final read-only provider audit before next-candidate assembly
+
+The following full pinned diffs were inspected, including changesets, runtime
+code, tests, examples and documentation. This follow-on changes documentation
+only. These receipts remain partial/pending, with no release qualification. New
+read-only receipts have no implementation commit; the existing #21989 receipt
+retains its earlier Google foundation attribution. The integration owner owns
+next-candidate testing and the mapping from worker commits to merge commits.
+
+#### Groq empty choices and browser search
+
+[#21186](https://github.com/vercel/ai/commit/c0fd23be76fa8af8240a67b6da2cdf20f80541e3)
+replaces an accidental exception for empty nonstreaming choices with a typed
+invalid-response error. The native shared JSON Chat parser already rejects empty
+choices with `ModelError::Parse`, and its actual HTTP malformed-choice regression
+exists in `upstream_chat_audio.rs`. That fixture exercises OpenAI identity; an
+exact Groq identity fixture and the dedicated Groq constructor/resolver remain
+pending. The JSON transport prerequisite is worker commit
+`935983eb404b5f3332f18b8ebcf5f3a0056fb0d6`, awaiting assembled-candidate
+qualification. Shared parser behavior alone does not complete the Groq PR.
+
+The complete diffs for [#22496](https://github.com/vercel/ai/commit/3569885e0f158126efb23bd5a79fd6d9339f9fc3),
+[#22522](https://github.com/vercel/ai/commit/976a7d747ae06993d2a5beea496572570e4c0cf1)
+and [#22524](https://github.com/vercel/ai/commit/a55a6d3e54516c448aa0b700d2c51830cbcee275)
+replace the two-model browser allowlist with known unsupported-model exceptions.
+Unknown IDs, including `openai/gpt-oss-240b`, `future/browser-model` and `new-model`,
+must retain browser search alongside application tools and required choice. The
+backports differ in their known Qwen identifier (`qwen/qwen3.6-27b` versus
+`qwen/qwen3-32b`) and warning vocabulary. Native reconciliation must preserve both
+known exceptions and the applicable warning behavior. Native generic Chat only
+recognizes `openai.*` provider tools, so `groq.browser_search` is currently omitted.
+Dedicated identity/key/API defaults, hosted-tool projection/results and exact
+unknown/known-ID request matrices remain implementation dependencies. Missing
+provider support is unfinished portable work.
+
+#### Google and Groq structured output with tools
+
+The entire 1,277-line [#21989 diff](https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417)
+was inspected. Native Google already injects a collision-safe internal response
+tool for forced-choice configurations and converts its arguments to text. Existing
+foundation tests cover a user tool named `json`, generated `json_1` and removal of
+native response formatting. These earlier implemented portions retain their code
+receipt; the broader PR remains partial.
+
+The exact source adds fallback for Groq JSON-with-schema plus function tools, and
+for pre-Gemini-3 or forced-choice Gemini configurations. Gemini 3+ auto choice,
+including future model IDs, keeps native structured output. Named choice is
+retained, None permits only the internal tool, and Groq disables parallel calls.
+Its shared converter suppresses explanation text, handles empty argument deltas
+using complete input, preserves thought signatures/metadata and application tools,
+and maps ToolCalls to Stop only when an internal response was emitted without a
+local application call. Provider-executed calls do not count as local application
+calls; truncation remains Length. Native Google currently emits ordinary text
+parts alongside converted JSON arguments; the full suppression, finish-reason,
+application-tool ordering, empty-input and metadata matrix remains unqualified.
+Groq fallback is absent. A reusable request-scoped converter and native two-step
+HTTP/harness regression are dependencies; the separate Anthropic conversion does
+not establish this cross-provider parity.
+
+#### GPT-6 Sol/Luna and GPT-6.1 Sol capability changes
+
+The complete main/v5/v6 [#21305](https://github.com/vercel/ai/commit/618dc1148169a41644c1a82d8726c51ad9792a29),
+[#21306](https://github.com/vercel/ai/commit/391ad4a4143c35d52a60c913f806f32832000950)
+and [#21307](https://github.com/vercel/ai/commit/0b9d00b9d40edff5ea99140f3308a5b756dbf5e3)
+diffs add Sol/Luna IDs and gateway variants, plus capability exceptions and actual
+Chat/Responses request tests for raw `openai.reasoningEffort:"none"`. Native model
+IDs are strings, and Responses has Sol/Luna normalization. Native Chat converts
+typed reasoning but copies raw namespace options without normalizing this alias;
+`reasoningEffort` can remain camelCase instead of `reasoning_effort`. Exact raw
+option/request matrices for both APIs and branch identities remain pending.
+Identifier acceptance alone does not implement the behavioral changes.
+
+The complete [#21747](https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480),
+[#21748](https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9)
+and [#21749](https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062)
+diffs add GPT-6.1 Sol with developer-system mode, flex/priority processing,
+configuration updates, async tool calling and low/medium/high/xhigh/max reasoning.
+It does not support nonreasoning sampling parameters. Native free-form IDs and
+major-version configuration-update gates cover only part of this contract.
+Request-level unsupported None/Minimal effort is not dropped or warned merely
+because update validation rejects it. Developer-role adaptation, flex/priority
+option aliases and async function fields require source-derived request evidence
+and any missing implementation. These model IDs remain pending as whole PRs.
+
+#### xAI Grok 4.7 foundation dependencies
+
+The complete [#21234](https://github.com/vercel/ai/commit/7cf7ceeb7a11d10b122fd57075b51a5ee557a1f1),
+[#21235](https://github.com/vercel/ai/commit/1096a2742d41548bfef8295cdbd41669b06a7486)
+and [#21236](https://github.com/vercel/ai/commit/d3e1726872b73980bb7430b2da133e5c74c812fc)
+diffs add model/gateway identifiers and documentation/examples. Main documents a
+Responses default; the release branches retain Chat defaults while adding the
+relevant IDs. Native string IDs can represent `grok-4.7`, but there is no dedicated
+xAI Responses-default factory or complete xAI resolver/server-tool foundation.
+Generic Chat fallback does not establish these branch-specific contracts. The
+provider foundation, identity/default-API fixtures and relevant examples' native
+behavior remain pending; no missing adapter is classified inapplicable.
+
+#### Standards-compliant User-Agent audit
+
+The complete 3,141-line, 148-file [#21344 diff](https://github.com/vercel/ai/commit/c2511c1d65c1756ef70887de0c8baae4bcc77bf8)
+was audited: 138 file blocks are exact SDK product-identifier replacements from
+`ai-sdk/<package>` to `ai-sdk-<package>`; the remaining ten changeset/runtime/test
+blocks were read in full. Runtime products use lowercased browser user-agent data,
+remove the `runtime/` prefix, use a single slash for Node, retain `vercel-edge` and
+omit an unknown runtime product. Source tests also preserve header/auth forwarding.
+
+Adam's established native identifier is `eve/<version>` and remains unchanged.
+The shared public and redirect-disabled credential clients, Google client and auth
+JSON client use that single-slash product. `append_user_agent_product` preserves
+existing products and appends idempotently. No native multi-slash AI SDK product or
+unknown-runtime product was found in these constructors. This is a candidate
+native adaptation, held partial pending an exact native HTTP/independent peer
+fixture and audit of the separately missing provider/client-app adapters. Existing
+helper unit tests are evidence of its contract, not a new run in this read-only
+follow-on. No source, build, cache or live-provider action accompanies this audit.
+
+### Isolated Groq follow-on after the 0.1.16 candidate freeze
+
+This batch starts from exact candidate
+`0fabccd55d458bf09547b5bc7ddd0f83156540fa` on a separate branch. It does not
+change that candidate or its publication receipts. The full immutable
+[#21186](https://github.com/vercel/ai/commit/c0fd23be76fa8af8240a67b6da2cdf20f80541e3)
+and [#21989](https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417)
+diffs were inspected again before porting their actual Groq regression scenarios.
+The latter's pinned Groq constructor, request options, tool preparation, usage
+handling and shared response-tool converter were also read for dependencies.
+
+`GroqModel` introduces native `groq.chat` identity with the source default
+`https://api.groq.com/openai/v1`. Direct resolution reads `GROQ_API_KEY`, preserves
+an explicit `api_key_env` selection, rejects incompatible APIs, and retains gateway
+precedence for gateway-routed IDs. It reuses the existing redirect-disabled Chat
+credential transport and bounded JSON reader. The only shared Chat edits expose
+two existing helpers within the provider module; existing provider semantics stay
+unchanged. Strict budget capability remains false.
+
+#21186 concerns a nonstreaming response with no choices. Native JSON generation
+now returns `ModelError::Parse` with provider `groq.chat` and the exact source error
+message. This is a native typed-error adaptation, with no raw-response transcript
+added to the shared error vocabulary. A streamed empty choices array remains
+valid for Groq's `x_groq.usage` frames. The common parser validates those nested
+counters and certifies them only after an actual terminal receipt; malformed
+counters and an absent terminal marker remain unverified.
+
+The Groq portion of #21989 injects a request-scoped, collision-safe internal JSON
+function only when JSON schema output and application functions coexist. It
+removes native output formatting, forces parallel calls off, preserves named
+choice, maps None to the response function alone, and otherwise requires a tool.
+Without application functions, native JSON formatting remains available. Plain
+caller functions named `json` remain ordinary executable functions. Unknown raw
+provider options cannot replace the authored model, messages, tools or counters.
+
+The Groq-local converter suppresses conversational text, emits internal function
+arguments as text, retains metadata at text completion, and passes through
+application calls, reasoning and errors. Empty argument-delta sequences use the
+complete input. A response-only ToolCalls finish becomes Stop; application calls
+before or after it retain ToolCalls, and truncation retains Length. Cancellation
+also fences already queued projected parts. The converter does not authorize or
+execute tools and does not create usage receipts.
+
+Six original semantic REDs exposed explanation text, unstripped internal tools,
+missing request injection, wrong strict-schema default, and the unadapted empty
+choice error. All are now GREEN. Ten actual HTTP scenario functions cover the
+upstream choices/models/transport matrix, collisions, mixed calls, partial
+fragments/empty objects, native output controls, exact identity/credential
+selection, redirects, cancellation, option validation and receipt boundaries. A
+two-request application-tool then JSON-output journey runs separately over JSON
+and SSE, serializing/reloading native model history before the second POST and
+checking opaque call metadata replay. This is a native model journey; it does not
+claim a durable harness/database or live Groq canary.
+
+Two converter unit scenarios cover complete-input fallback, metadata,
+provider-executed versus application calls, error/reasoning pass-through and
+queued cancellation. Existing two opaque-history, three JSON audio, seven
+DeepSeek foundation, six resolver and two shared Chat unit regressions also pass. Model all-target
+Clippy passes with warnings denied. Tests use only synthetic local HTTP servers
+and a new private scoped target; the integration owner's cache remains untouched.
+
+#21989 stays partial for its unfinished Google and cross-provider facets. This
+batch does not implement Groq browser search, transcription, complete message/media
+conversion, richer raw/error metadata, strict tool options, or the remaining
+provider catalog. Unsupported provider tools produce explicit warnings rather
+than being silently accepted. No live-provider, System consumer, immutable-release
+or full workspace qualification follows from this isolated batch.
+
+Independent MCP-lane source/security review clears this bounded Groq slice against
+the exact pinned sources. The reviewer read source and fixtures without running
+builds or writing caches. Source code commit
+`64e9215b753eaf996739ebc3167b82ce7f7a7fe5` awaits integration and immutable
+publication qualification. The new `models-followup.json` overlay records #21186
+as source-complete adapted and #21989 as partial/pending, both with `release:null`.
