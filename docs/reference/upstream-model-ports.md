@@ -539,3 +539,32 @@ for both the narrow include/replay follow-on and the preceding search/JSON batch
 Both backport ledger receipts remain partial/pending, with no release identity.
 Dedicated Azure provider-option namespaces, live provider and assembled consumer
 qualification are still unfinished portable work, rather than exclusions.
+
+### Chat release-branch reconciliation and Moonshot positional calls
+
+The complete diffs for AI #21377 (`a3e970be92754423e4386e0319bc2c8a90591015`)
+and #21378 (`1c05ff4fa09661743bec22640d8381db7dfecb5c`) were compared against
+the original #21338 port. Both transcript schema/converter regressions share the
+native JSON Chat implementation and actual HTTP audio/tool fixture. The v5 PR also
+synchronizes stream-abort tests with observed text/tool output; that portable native
+observation-before-abort journey remains pending rather than being inferred from the
+audio test or excluded as package mechanics.
+
+AI #21618 (`14810cbb3fac410597594c0f7c409c7530a26df5`) was reviewed in full,
+including both adapters, tracker/structural parser, all helper tests and snapshot
+ordering changes. The shared tracker port already covers repeated/missing IDs,
+reused indices, unique generated IDs, structural completion and finalization at stream
+end. The v5 compatible adapter additionally supplies array positions for missing/null
+indices. Frozen main's generic adapter deliberately does not, while its dedicated
+Moonshot adapter still supplies positions (`moonshotai-chat-language-model.ts`, lines
+741–749 at the frozen cutoff).
+
+Adam's `moonshotai.chat` path now retains that provider-specific behavior. The actual
+HTTP regression was RED with lost arguments, then passed for both missing and null
+indices after positional correlation. Direct OpenAI and generic compatible negative
+controls retain their existing ambiguity handling. All nine identity, two opaque-tool
+metadata, three Chat audio tests and model all-target Clippy pass. The narrow Moonshot
+implementation awaits independent source review. It does not advertise a full native
+Moonshot provider: the broader API/options/media/hosted-tool vocabulary and live
+consumer qualification remain unfinished. The v5 generic positional policy also
+remains separately unqualified; it is not silently applied to modern generic streams.

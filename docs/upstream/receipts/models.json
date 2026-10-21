@@ -194,6 +194,38 @@
       }
     },
     {
+      "id": "vercel/ai#21377",
+      "source_merge_commit": "a3e970be92754423e4386e0319bc2c8a90591015",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable v6 source schema/converter/test/changeset diff reviewed against #21338. Native JSON Chat transcript fallback and coexisting tool calls share the reviewed common implementation; actual HTTP null/empty/regular-text and tool/opaque-metadata fixtures pass. Whole-item release/live/assembled-consumer qualification remains pending.",
+        "evidence": [
+          "crates/adam-model/src/providers/chat_completion.rs",
+          "crates/adam-model/tests/upstream_chat_audio.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "935983eb404b5f3332f18b8ebcf5f3a0056fb0d6",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21378",
+      "source_merge_commit": "1c05ff4fa09661743bec22640d8381db7dfecb5c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable v5 source diff reviewed: audio behavior shares native #21338 JSON projection and actual HTTP fixtures. Additional stream-text test changes synchronize abort with observed text/tool output; that native observation-before-abort E2E behavior remains pending and is not inferred from audio coverage. Whole-item live/consumer/release qualification remains pending.",
+        "evidence": [
+          "crates/adam-model/src/providers/chat_completion.rs",
+          "crates/adam-model/tests/upstream_chat_audio.rs",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "935983eb404b5f3332f18b8ebcf5f3a0056fb0d6",
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#21402",
       "source_merge_commit": "2db56211b0906aa6c86baa784357dac797ef5ba8",
       "coverage": "partial",
@@ -281,6 +313,23 @@
           "docs/reference/upstream-model-ports.md"
         ],
         "adam_commit": "5c0fa4e31e18e9f13b90226b4791f88a0151caec",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21618",
+      "source_merge_commit": "14810cbb3fac410597594c0f7c409c7530a26df5",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable adapter/helper/parser/test/snapshot/changeset diff reviewed. Shared native tracker already ports unreliable ID/index correlation, bounded unique IDs, structural completion and finalization at stream end. Source-specific Moonshot positional fallback for missing/null indices is now ported on moonshotai.chat after an actual HTTP RED-to-GREEN regression, with generic/direct ambiguity negative controls. Nine identity, two opaque-tool metadata and three audio regressions plus all-target Clippy pass. Independent review of the narrow follow-on is pending. Modern frozen generic adapter does not apply positional fallback; v5 generic policy and broader Moonshot provider API/options/media/hosted tools, live/consumer/release qualification remain unfinished.",
+        "evidence": [
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/chat_tool_tracker.rs",
+          "crates/adam-model/tests/upstream_chat_tool_identity.rs::moonshot_parallel_calls_use_position_for_missing_or_null_indices_only_in_its_profile",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "9a46b59e66acae4420a4e544ca0f8602eeca848a",
         "release": null
       }
     },
