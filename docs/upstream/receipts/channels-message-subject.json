@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/chat#967",
+      "source_merge_commit": "6f17495b2e703fcffbd0c328c7f759088b5fb150",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Pinned Message/types contract and receiving-bot serialization scenario are adapted with explicit immutable native MessageHandle/reply ownership, exact registered Arc checks and unchanged Message wire. Initial subject lookup coalesces; subsequent cached access revalidates current provider scope, and error/timeout/negative lookup can recover instead of permanently retaining upstream promise-cache decisions. Native Chat bridge accessor reads fresh authorized thread state in an already cached context; delivery fences foreign adapter/thread/current-message identities and changed channel/audience facts and preserves stream/auth/anchor state. Actual GitLab HTTP plus two native context/event/delivery journeys observe message 9 changing to message 10 with receiving credentials/session identities; 56 core, 33 bridge, and 22 GitLab tests and three-package all-target Clippy pass. Partial only: generic Channel/nested/modal/Workflow/SentMessage revival and complete StreamingPlan/task-plan rendering remain missing. No live/provider, whole-PR, release or measured-coverage claim. A peer-found audience-fact gap was reproduced through warm delivery and fresh-context authorization HTTP, then fixed; public thread prompts retain no private challenge URL/code.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/6f17495b2e703fcffbd0c328c7f759088b5fb150",
+          "crates/adam-chat-adapter/src/message_handle.rs",
+          "crates/adam-chat-adapter/src/message_handle_tests.rs",
+          "crates/adam-channel-chat/src/message_restoration.rs",
+          "crates/adam-chat-adapter-gitlab/src/adapter/subjects.rs",
+          "crates/adam-chat-adapter-gitlab/src/subject_tests.rs",
+          "crates/adam-chat-adapter-gitlab/src/subject_bridge_tests.rs"
+        ],
+        "adam_commit": "b58e759c4a0cd0cdc0d85a8ac3c25c88cf4ee63c",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1006",
+      "source_merge_commit": "115cd399b649a0f0af28514910aab126e97c77e7",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Scoped exact fetchSubject source mapping is implemented through optional native message-subject capability and actual GitLab consumer. Restored note/thread/raw identity checks precede HTTP; current authenticated parent GET and confidentiality/identity guard run even after a populated cache. Field mapping includes issue/merge-request IID/type/title/description/state/URL/author/first assignee/labels/raw. Existing legacy subject identity remains unchanged. A shared subject-only 1 MiB incremental reader bounds advertised and chunked responses; existing origin/path/no-redirect policy remains. Actual provider fixtures cover separate receivers, revoked credentials, confidential/foreign/malformed parents and response limits; joined native bridge verifies warm current-message delivery and preserves original channel/audience facts through context reconstruction and authorization HTTP. 111 affected-package tests and all-target Clippy pass. This is a scoped partial follow-up, not a new full #1006 audit or complete adapter qualification; existing catalog/scaffolding/broader behavior and live GitLab gaps remain pending. Bot access never supplies per-user authorization.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "https://github.com/vercel/chat/commit/115cd399b649a0f0af28514910aab126e97c77e7",
+          "crates/adam-chat-adapter/src/message_handle.rs",
+          "crates/adam-chat-adapter/src/message_handle_tests.rs",
+          "crates/adam-channel-chat/src/message_restoration.rs",
+          "crates/adam-chat-adapter-gitlab/src/adapter/subjects.rs",
+          "crates/adam-chat-adapter-gitlab/src/subject_tests.rs",
+          "crates/adam-chat-adapter-gitlab/src/subject_bridge_tests.rs"
+        ],
+        "adam_commit": "b58e759c4a0cd0cdc0d85a8ac3c25c88cf4ee63c",
+        "release": null
+      }
+    }
+  ]
+}
