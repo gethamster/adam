@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/chat#1006",
+      "source_merge_commit": "115cd399b649a0f0af28514910aab126e97c77e7",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Scoped native identity follow-up: best-effort initialization, five-second discovery, thirty-second monotonic cooldown with single-flight retries, explicit-name fallback only while numeric identity is unknown, safe undispatched Note/Emoji hooks when identity is unavailable, shared fetched-author classification and first-created-note bot ID capture. Actual loopback HTTP and Chat dispatch regressions reproduce five baseline failures; final eight identity cases and all 119 affected-package tests pass. Cancellation after a received lookup releases followers without bypassing cooldown. Existing Message.subject implementation is reused. Whole #1006 remains partial for catalog/scaffolding, other unqualified adapter behavior and live qualification; no user authorization, release or assembled-consumer claim.",
+        "evidence": [
+          "https://github.com/vercel/chat/commit/115cd399b649a0f0af28514910aab126e97c77e7",
+          "docs/upstream-channels.md",
+          "crates/adam-chat-adapter-gitlab/src/adapter/identity.rs",
+          "crates/adam-chat-adapter-gitlab/src/identity_tests.rs",
+          "crates/adam-chat-adapter-gitlab/src/adapter.rs",
+          "crates/adam-chat-adapter-gitlab/src/adapter/reactions.rs",
+          "crates/adam-chat-adapter-gitlab/src/adapter/operations.rs"
+        ],
+        "adam_commit": "a3b93110df5b636619f05539ee3db687553c5333",
+        "release": null
+      }
+    }
+  ]
+}
