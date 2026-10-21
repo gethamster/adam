@@ -39,7 +39,7 @@ fn invalid(provider: &str) -> ModelError {
         message: "Invalid Chat JSON completion response.".into(),
     }
 }
-fn completion_chunk(provider: &str, mut value: JsonValue) -> ModelResult<JsonValue> {
+pub(super) fn completion_chunk(provider: &str, mut value: JsonValue) -> ModelResult<JsonValue> {
     let error = || invalid(provider);
     let choice = value["choices"]
         .as_array()

@@ -104,7 +104,7 @@ impl OpenAiChatModel {
         })
     }
 
-    async fn send_body(
+    pub(super) async fn send_body(
         &self,
         request: &ModelRequest,
         body: &JsonObject,

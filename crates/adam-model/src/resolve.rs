@@ -25,7 +25,8 @@ use crate::model_auth::transport::{
 };
 use crate::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL;
 use crate::providers::{
-    AnthropicModel, DeepSeekModel, GatewayModel, GoogleModel, OpenAiChatModel, OpenAiResponsesModel,
+    AnthropicModel, DeepSeekModel, GatewayModel, GoogleModel, GroqModel, OpenAiChatModel,
+    OpenAiResponsesModel,
 };
 
 /// Context key name under which the runtime binds the model resolver.
@@ -40,6 +41,7 @@ context_key!(
 /// Environment variables holding provider keys (`internal/model-auth/api-key.ts`).
 pub const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+pub const GROQ_API_KEY_ENV: &str = "GROQ_API_KEY";
 pub const DEEPSEEK_API_KEY_ENV: &str = "DEEPSEEK_API_KEY";
 pub const AZURE_API_KEY_ENV: &str = "AZURE_API_KEY";
 pub const GOOGLE_API_KEY_ENV: &str = "GOOGLE_GENERATIVE_AI_API_KEY";
@@ -251,6 +253,7 @@ impl DefaultModelResolver {
             "anthropic" => self.credentials.anthropic_api_key.clone(),
             "openai" => self.credentials.openai_api_key.clone(),
             "deepseek" => self.credentials.var(DEEPSEEK_API_KEY_ENV),
+            "groq" => self.credentials.var(GROQ_API_KEY_ENV),
             "google" => self
                 .credentials
                 .var(GOOGLE_API_KEY_ENV)
@@ -265,6 +268,10 @@ impl DefaultModelResolver {
             )));
         }
         match provider {
+            "groq" => match self.direct_auth(GROQ_API_KEY_ENV) {
+                Some(auth) => Ok(Arc::new(GroqModel::new(model_id, auth))),
+                None => Err(self.missing_key("Groq", GROQ_API_KEY_ENV)),
+            },
             "deepseek" => match self.direct_auth(DEEPSEEK_API_KEY_ENV) {
                 Some(auth) => Ok(Arc::new(DeepSeekModel::new(model_id, auth))),
                 None => Err(self.missing_key("DeepSeek", DEEPSEEK_API_KEY_ENV)),
@@ -363,6 +370,14 @@ impl DefaultModelResolver {
                 if let Some(url) = &instance.base_url {
                     model = model.with_base_url(url);
                 }
+                Arc::new(model)
+            }
+            "groq" => {
+                if !matches!(instance.provider.as_str(), "groq" | "groq.chat") || instance.api.is_some_and(|api| api != ModelApi::ChatCompletions) {
+                    return Err(ModelError::config("Groq requires the ChatCompletions API."));
+                }
+                let mut model = GroqModel::new(&instance.model_id, key(GROQ_API_KEY_ENV)?);
+                if let Some(base_url) = &instance.base_url { model = model.with_base_url(base_url); }
                 Arc::new(model)
             }
             "deepseek" => {
