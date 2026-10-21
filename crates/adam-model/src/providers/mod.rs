@@ -9,6 +9,7 @@ mod anthropic_reasoning;
 mod anthropic_safeguards;
 mod anthropic_stream;
 mod anthropic_system;
+mod chat_completion;
 mod chat_tool_tracker;
 pub mod convert;
 pub mod gateway;

@@ -79,6 +79,57 @@ impl OpenAiChatModel {
         &self.base_url
     }
 
+    /// Executes the JSON Chat completion endpoint (`doGenerate`), retaining audio transcripts.
+    /// Ordinary `LanguageModel::generate` retains stream collection unless `stream:false` is
+    /// explicitly selected in this adapter's provider options.
+    pub fn generate_nonstream(
+        &self,
+        request: ModelRequest,
+    ) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        Box::pin(async move {
+            if request.is_aborted() {
+                return Err(ModelError::Aborted);
+            }
+            let (mut body, warnings) = self.prepare_body(&request)?;
+            body.insert("stream".into(), json!(false));
+            body.remove("stream_options");
+            let response = self.send_body(&request, &body, "application/json").await?;
+            super::chat_completion::collect_response(
+                &self.provider,
+                response,
+                request.abort.as_ref(),
+                warnings,
+            )
+            .await
+        })
+    }
+
+    async fn send_body(
+        &self,
+        request: &ModelRequest,
+        body: &JsonObject,
+        accept: &str,
+    ) -> ModelResult<reqwest::Response> {
+        send_authenticated(
+            &self.provider,
+            &self.auth,
+            request.abort.as_ref(),
+            |credential| {
+                let mut builder = apply_bearer(
+                    http::credential_client().post(format!("{}/chat/completions", self.base_url)),
+                    credential,
+                )
+                .header("accept", accept)
+                .json(body);
+                for (name, value) in self.headers.iter().chain(request.headers.iter()) {
+                    builder = builder.header(name, value);
+                }
+                builder
+            },
+        )
+        .await
+    }
+
     /// Builds the Chat Completions request body.
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
         self.prepare_body(request).map(|(body, _)| body)
@@ -329,31 +380,24 @@ impl LanguageModel for OpenAiChatModel {
     fn model_id(&self) -> &str {
         &self.model_id
     }
+    fn generate(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<crate::GenerateResult>> {
+        if request
+            .provider_namespace(&self.options_namespace)
+            .and_then(|options| options.get("stream"))
+            == Some(&json!(false))
+        {
+            return self.generate_nonstream(request);
+        }
+        Box::pin(async move { crate::model::collect_stream(self.stream(request).await?).await })
+    }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         Box::pin(async move {
             if request.is_aborted() {
                 return Err(ModelError::Aborted);
             }
-            let (body, warnings) = self.prepare_body(&request)?;
-            let response = send_authenticated(
-                &self.provider,
-                &self.auth,
-                request.abort.as_ref(),
-                |credential| {
-                    let mut builder = apply_bearer(
-                        http::credential_client()
-                            .post(format!("{}/chat/completions", self.base_url)),
-                        credential,
-                    )
-                    .header("accept", "text/event-stream")
-                    .json(&body);
-                    for (name, value) in self.headers.iter().chain(request.headers.iter()) {
-                        builder = builder.header(name, value);
-                    }
-                    builder
-                },
-            )
-            .await?;
+            let (mut body, warnings) = self.prepare_body(&request)?;
+            body.insert("stream".into(), json!(true));
+            let response = self.send_body(&request, &body, "text/event-stream").await?;
             let events = sse_events(http::body_stream(&self.provider, response));
             Ok(super::convert::stream_warnings(
                 parse_chat_stream(&self.provider, events, request.abort.clone()),

@@ -387,3 +387,37 @@ These are local stream/codec regressions, not live gateway or durable database
 qualification. Dedicated Groq, DeepSeek, Alibaba, Mistral, and Moonshot provider
 surfaces affected through upstream's shared utility still need whole-provider
 review and implementation; their absence is not an inapplicable disposition.
+
+
+## Chat JSON audio transcript fallback
+
+AI #21338 (`6d1f88113f9d5805aaa46343cfa7df5499e8a9ea`) was reviewed in full:
+the response schema adds nullable `audio.transcript`, and its nonstream
+converter uses that transcript only when regular message content is absent or
+empty, retaining coexisting tool calls. Its regression sends a complete JSON
+response rather than SSE. Adam previously had no JSON Chat generation path;
+that absence is implementation work, not a reason to exclude this behavior.
+
+Native `OpenAiChatModel::generate_nonstream(request)` now executes and validates
+that actual JSON endpoint. `LanguageModel::generate` also selects it when the
+adapter's provider options explicitly contain `stream:false`. Ordinary native
+generation retains Adam's existing stream-collection architecture; explicit
+`stream()` always requests SSE. JSON generation removes stream-only options,
+retains model parameters/tool definitions/authentication, and shares the same
+no-redirect, per-request credential and one-401-refresh transport as streaming.
+The retained response is bounded to 64 MiB (including any encoded audio), and
+body reading observes cancellation. It preserves exact opaque tool extensions,
+regular nonempty text wins over a transcript, and malformed choices/message/
+transcript/tool fields fail explicitly instead of producing silent empty text.
+Audio bytes are not advertised as a generated-media capability.
+
+Both source-derived JSON regression functions first failed: valid transcripts
+were lost and malformed JSON completion shapes silently succeeded. They now
+pass across null/empty/regular content, coexisting tool calls/signatures, and
+actual outgoing JSON request options. An additional explicit-entry regression
+checks cross-origin redirects reach no foreign server and preflight cancellation
+makes no extra request. The 12 development-broker regressions still pass after
+sharing the transport helper; the identity, opaque-metadata, and redirect suites
+also passed. Model all-target Clippy is clean. No real audio provider call or
+strict input/output budget capability was added or qualified. The provider's
+broader speech, generated-media, realtime and consumer journeys remain open.
