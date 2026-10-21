@@ -340,7 +340,10 @@ pub async fn coordinate_approval_delivery(
         did_commit |= created.changed;
     }
 
-    let remaining_step_input = remove_consumed_responses(step_input.as_ref(), &consumed);
+    let remaining_step_input = project_nonapproval_responses(
+        remove_consumed_responses(step_input.as_ref(), &consumed),
+        &requests,
+    );
     // New candidates commit before any authorizer runs. Repeated answers and direct
     // settlements need no new pass, so they must not skip already-persisted candidates.
     if did_commit {
@@ -672,6 +675,35 @@ fn remove_consumed_responses(
     result.attributed_input_responses = attributed;
     result.input_responses = Some(plain);
     Some(result)
+}
+
+// Pending question/session-limit resolution reads plain answers before trying freeform text.
+// Project only known non-approval answers after approval authority has been interpreted;
+// pre-ingestion filtering must retain every verified wrapper, including explicit None.
+fn project_nonapproval_responses(
+    step_input: Option<StepInput>,
+    requests: &[InputRequest],
+) -> Option<StepInput> {
+    let mut input = step_input?;
+    let Some(attributed) = input.attributed_input_responses.take() else {
+        return Some(input);
+    };
+    let nonapproval_ids: HashSet<&str> = requests
+        .iter()
+        .filter(|request| !is_approval_request(request))
+        .map(|request| request.request_id.as_str())
+        .collect();
+    let mut retained = Vec::new();
+    let plain = input.input_responses.get_or_insert_with(Vec::new);
+    for entry in attributed {
+        if nonapproval_ids.contains(entry.response.request_id.as_str()) {
+            plain.push(entry.response);
+        } else {
+            retained.push(entry);
+        }
+    }
+    input.attributed_input_responses = Some(retained);
+    Some(input)
 }
 
 fn delivery_result(
