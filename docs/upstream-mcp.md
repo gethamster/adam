@@ -795,3 +795,116 @@ native diff and fixtures. New release fields remain unset: integration, protecte
 CI, immutable publication and consumer qualification are still delivery-owner
 gates. Other pending MCP/OAuth/events/skills capabilities are not changed by this
 follow-up. No live credential, model, runtime dispatch or public ingress was used.
+
+## OAuth target pinning follow-up (AI #21833 / #21835)
+
+This isolated batch starts from `f97366309a9b02593b5b2d0b4f7502739a0bcf33`.
+Both complete immutable backport diffs were reviewed, including MCP production
+and regression changes, the shared validated-endpoint/redirect helpers,
+connect-time lookup/pinning, real-socket wrapped-fetch tests, runtime selection,
+download fixture changes, changesets and deployment-tracer setup:
+
+| Upstream PR | Frozen merge commit | Current whole-PR disposition |
+| --- | --- | --- |
+| AI #21833 (release-v6) | `a9cea742389b987c7e48349defebc967ded1ff3b` | Partial/pending: native OAuth target transport implemented; general AI/provider downloads still require qualification. |
+| AI #21835 (release-v5) | `2b1c2df9a948ee4bd0a0b86706b5a8804ed58610` | Partial/pending: same shared transport, including this branch's credential-endpoint guard/redirect changes; broader downloads remain pending. |
+
+`OAuthHttpClient` owns its native HTTP policy. Before each hop it checks the
+HTTP(S) URL, user information, hostname and literal IP. For hostname connections,
+a custom reqwest `Resolve` implementation checks **every** address from one OS
+lookup and returns exactly that validated answer to the connector. An empty or
+mixed public/private answer fails. The original URL remains intact for Host,
+TLS hostname and certificate verification; the implementation never rewrites a
+hostname URL to an IP or disables certificate checks. Each hop builds its own
+client/pool with `no_proxy()` and redirects disabled. A process-isolated proxy
+fixture observes one target request and zero proxy requests. The actual HTTP
+Host is asserted; this is not a separate external TLS-provider canary.
+
+The native classifier reuses Adam's conservative shared reserved-network policy
+and adds the pinned AI source's site-local IPv6 and embedded IPv4-translated
+checks. Adam deliberately also rejects its existing documentation, multicast,
+transition and reserved ranges, including public-looking addresses inside those
+prefixes; this is not a claim that its allowed-address set is byte-for-byte
+identical to JavaScript's classifier. Inline `data:` download handling belongs to
+the remaining general-download work, not OAuth endpoints.
+
+Only owning application configuration grants access to private origins. The
+broker derives exact origins from its authored resource/static endpoints.
+Applications configure additional origins with
+`OAuthHttpClient::with_configured_origin` and supply that transport through
+`OAuthBroker::with_http_transport`; `BrokerConfig` retains its existing source
+shape. Origins include scheme, host and
+effective port. Unlike the pinned JavaScript local-loopback convenience rule,
+a metadata-selected authorization server at another private/loopback port must
+be configured explicitly. This is a deliberate tighter native adaptation:
+metadata, redirects, pending authorizations and stored credentials never add
+trusted origins. A blocked private target reports that its exact origin needs
+configuration. Existing same-origin local OAuth works, and regressions prove
+that a second private server works only with that explicit grant. Recreating a
+broker after removing the extra origin prevents a previously persisted pending
+attempt from sending credentials there.
+
+The default broker uses only policy-owned discovery and registration helpers.
+OAuth2 code exchange/refresh and OpenID discovery/JWKS use the same transport's
+`AsyncHttpClient` implementation. Standalone safe APIs have the
+`*_with_transport` suffix, including generic device authorization/polling;
+`adam-setup` reexports additive safe RFC 8628 wrappers. Its bespoke subscription
+login transports are outside this port. Metadata GETs follow at most ten
+redirects, validating every target before I/O and clearing headers when the
+origin changes. Credential POSTs reject redirects, including same-origin
+302/307/308, without replaying the code, verifier, refresh token or client
+metadata. Retained response bodies are capped at 4 MiB before extending the
+buffer, including OAuth2, OpenID/JWKS and direct safe helpers. There is no new
+retry or request deadline; caller cancellation drops its pending request/DNS
+future. This does not claim graceful joining of the OS resolver's internals.
+
+Existing APIs taking an explicit raw `reqwest::Client`, and
+`OAuthBroker::with_http_client`, remain source-compatible custom-transport paths.
+They execute the supplied client rather than silently ignoring it; a regression
+observes its authored default header. They delegate DNS, proxy and redirect
+safety to that caller and have **no native target-pinning qualification**. Prefer
+`OAuthBroker::with_http_transport` and the safe helpers. The default broker never
+falls back to a raw/custom path, and this is not a model-selectable policy option.
+The shared body-size cap also applies to the retained compatibility wrappers.
+
+Regression qualification includes actual malicious registration and code/PKCE
+journeys, a failed-refresh private target, mixed/empty/private DNS, canonical
+literal encodings and IPv6 embedding, per-hop redirects, original Host,
+exact-port/scheme trust, OpenID's response-selected JWKS, device helpers,
+configured-origin removal and cancellation. The malicious metadata fixture
+asserts the exact selected endpoint before making the call. Restoring only the
+original broker made both registration and code/PKCE security assertions fail;
+removing only the DNS guard made the public-hostname/private-address socket
+fixture fail. Removing `no_proxy()` also failed the isolated child by observing
+the proxy response instead of the target response. All mutations were restored
+before final checks. The implementation is
+`93c77631e3f6d80e89ae422d072094de9e1853e5`. All credentials
+are synthetic loopback fixtures; no live account or remote model was used.
+
+Focused checks use this worktree's own target with
+`CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`:
+
+```sh
+cargo test -p adam-oauth --lib
+cargo test -p adam-setup --lib flows::chatgpt_auth
+cargo clippy -p adam-oauth -p adam-setup --all-targets -- -D warnings
+cargo fmt -p adam-oauth -p adam-setup -- --check
+cargo xtask upstream check
+```
+
+The 150 OAuth library tests and six scoped setup tests pass. Independent source
+and security review examined the full native transport/default callers and the
+pinned primary patches. Release and assembled-consumer qualification remain
+unset and belong to the integration owner.
+
+Whole AI #21833/#21835 remain pending: this batch does not qualify the default
+transport for every AI/provider download surface, JavaScript runtime/global-fetch
+wrapper compatibility, or npm/Undici deployment packaging. Rust's policy-owned
+transport adapts the OAuth boundary without pretending those other surfaces are
+implemented. The separate AI #21862 (`4d0500e320d63aede7db2b7bdcdf96dd04539f70`)
+production change was rechecked to avoid conflation: generation-conditional
+`invalid_grant` refresh invalidation and authorization restart are still pending.
+The bundled AI #22065 (`5267a7a5390968e2d70b5d9ea944cd16df8a7d8c`)
+and #23581 (`b7927f67e1a442485c0d3ab2e4015cece4cbcc15`) remain dependent
+on that recovery work and whole-backport reconciliation. Existing callback-code
+preservation and issuer-binding evidence do not close those compound changes.
