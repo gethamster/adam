@@ -211,6 +211,27 @@ pub trait ChatAdapter: Send + Sync {
         })
     }
 
+    /// Informational parent subject for an already normalized message. No caller authority is
+    /// inferred from its fields; implementations enforce current provider visibility/scope.
+    async fn fetch_message_subject(
+        &self,
+        _message: &Message,
+    ) -> ChatResult<Option<crate::MessageSubject>> {
+        Ok(None)
+    }
+
+    /// A populated cache never waives access checks. Providers may reuse only after a fresh
+    /// access/scope check; default behavior refreshes through the current credential context.
+    async fn revalidate_message_subject(
+        &self,
+        message: &Message,
+        _cached: &crate::MessageSubject,
+    ) -> ChatResult<crate::SubjectCacheValidation> {
+        self.fetch_message_subject(message)
+            .await
+            .map(|subject| crate::SubjectCacheValidation::Refreshed(subject.map(Box::new)))
+    }
+
     /// Looks up a thread's channel id and visibility (`fetchThread`).
     async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo>;
 

@@ -27,5 +27,8 @@ http = "1"
 url = "2"
 
 [dev-dependencies]
+adam-channel-chat.workspace = true
+adam-context.workspace = true
+adam-protocol.workspace = true
 tokio.workspace = true
 wiremock.workspace = true

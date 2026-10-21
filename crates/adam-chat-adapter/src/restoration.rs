@@ -30,13 +30,7 @@ impl Chat {
         if serialized.type_marker != SERIALIZED_THREAD_TYPE {
             return Err("Invalid serialized Chat thread type".into());
         }
-        if !self
-            .inner
-            .config
-            .adapters
-            .values()
-            .any(|registered| Arc::ptr_eq(registered, &adapter))
-        {
+        if !self.owns_adapter(&adapter) {
             return Err("Thread adapter does not belong to this Chat".into());
         }
         let owner = ThreadOwner {
@@ -52,7 +46,7 @@ impl Chat {
 }
 
 impl Thread {
-    fn checked_owner(&self) -> Result<&ThreadOwner, BoxError> {
+    pub(crate) fn checked_owner(&self) -> Result<&ThreadOwner, BoxError> {
         let owner = self
             .owner
             .as_ref()

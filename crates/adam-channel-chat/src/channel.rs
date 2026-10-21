@@ -413,6 +413,12 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
                 streaming_edit_interval_ms,
             })
         })
+        .deliver(
+            |payload, channel: ChannelContext<ChatSdkChannelContext>| async move {
+                channel.channel.apply_message_delivery(&payload)?;
+                Ok(adam_channel::default_deliver_result(&payload))
+            },
+        )
         .receive(move |input, ctx| {
             let bot = bot_for_receive.clone();
             async move {

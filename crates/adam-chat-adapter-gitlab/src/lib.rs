@@ -9,3 +9,9 @@ pub use verify::{GitLabWebhookVerification, GitLabWebhookVerifier};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod subject_tests;
+
+#[cfg(test)]
+mod subject_bridge_tests;

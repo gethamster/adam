@@ -20,6 +20,7 @@ pub mod adapter;
 pub mod chat;
 pub mod memory_state;
 pub mod message;
+pub mod message_handle;
 pub mod postable;
 pub mod reaction;
 mod restoration;
@@ -33,6 +34,7 @@ pub use adapter::*;
 pub use chat::*;
 pub use memory_state::*;
 pub use message::*;
+pub use message_handle::*;
 pub use postable::*;
 pub use reaction::*;
 pub use state::*;
@@ -52,3 +54,6 @@ mod restoration_tests;
 
 #[cfg(test)]
 mod streaming_tests;
+
+#[cfg(test)]
+mod message_handle_tests;

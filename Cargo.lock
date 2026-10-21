@@ -593,7 +593,10 @@ name = "adam-chat-adapter-gitlab"
 version = "0.1.16"
 dependencies = [
  "adam-channel",
+ "adam-channel-chat",
  "adam-chat-adapter",
+ "adam-context",
+ "adam-protocol",
  "async-trait",
  "base64 0.22.1",
  "chrono",
