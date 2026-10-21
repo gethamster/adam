@@ -294,5 +294,32 @@
       "lint": "cargo clippy -p adam-session --test session_runtime -- -D warnings passed; cargo fmt --all -- --check and git diff --check passed"
     },
     "source_review": "Independent MCP worker reviewed exact test diff and reported no source blocker; runtime/cache globals isolated for entire test lifetime."
+  },
+  "oauth_broker_source_split": {
+    "base_adam_commit": "8f28ada4f60dfe513781224db39dc648b23fa695",
+    "change": "Moved unchanged BrokerConfig, ProviderEndpoints, and durable BrokerResume declarations into private broker_config.rs; existing broker and crate-root re-exports preserve source paths. Token exchange, issuer/principal checks, pending-state handling, and refresh code are untouched.",
+    "production_lines": {
+      "crates/adam-oauth/src/broker.rs": 653,
+      "crates/adam-oauth/src/broker_config.rs": 119
+    },
+    "checks": [
+      {
+        "command": "cargo test -p adam-oauth --lib",
+        "result": "129 passed",
+        "log": "/tmp/adam-runtime-oauth-split-green.log"
+      },
+      {
+        "command": "cargo clippy -p adam-oauth --all-targets -- -D warnings",
+        "result": "passed",
+        "log": "/tmp/adam-runtime-oauth-split-clippy.log"
+      },
+      {
+        "command": "cargo test -p xtask structural_tests::tests::keeps_production_source_files_below_the_line_count_cap",
+        "result": "OAuth source-cap failure resolved; global check still fails only on separately owned adam-channel-mcp/streamable_http_server.rs709lines on this frozen base. No allowlist relaxation.",
+        "log": "/tmp/adam-runtime-oauth-split-structural.log"
+      }
+    ],
+    "qualification_target": "/Users/andrew/.codex/worktrees/adam-runtime-qualification/target",
+    "disposition": "Maintenance refactor only; no additional upstream PR closed or release qualification claimed."
   }
 }

@@ -15,6 +15,7 @@
 #![allow(clippy::disallowed_methods, clippy::type_complexity)]
 
 pub mod broker;
+mod broker_config;
 mod broker_tokens;
 pub mod channel_credentials;
 pub mod clock;
