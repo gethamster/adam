@@ -148,6 +148,11 @@ pub enum HarnessStreamPart {
         id: String,
     },
     ToolCall(StepToolCall),
+    /// Observational child effect; it does not add a model-visible call or tool result.
+    NestedToolAction {
+        parent_call_id: String,
+        action: adam_context::nested_actions::NestedToolAction,
+    },
     ToolResult(StepToolResult),
     ToolError(StepToolError),
     FinishStep {
@@ -469,6 +474,12 @@ fn spawn_tool(
                 }
             }
         };
+        for action in adam_context::nested_actions::take_nested_tool_actions(&tool_call_id) {
+            let _ = part_tx.send(HarnessStreamPart::NestedToolAction {
+                parent_call_id: tool_call_id.clone(),
+                action,
+            });
+        }
         match &finished {
             Executed::Result(result) => {
                 let _ = part_tx.send(HarnessStreamPart::ToolResult(result.clone()));
@@ -1328,6 +1339,7 @@ mod tests {
                 HarnessStreamPart::ToolInputDelta { .. } => "tool-input-delta",
                 HarnessStreamPart::ToolInputEnd { .. } => "tool-input-end",
                 HarnessStreamPart::ToolCall(_) => "tool-call",
+                HarnessStreamPart::NestedToolAction { .. } => "nested-tool-action",
                 HarnessStreamPart::ToolResult(_) => "tool-result",
                 HarnessStreamPart::ToolError(_) => "tool-error",
                 HarnessStreamPart::FinishStep { .. } => "finish-step",

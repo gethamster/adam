@@ -84,7 +84,7 @@ mod tests {
             report_nested_tool_action("parent", action("private"))
         });
         assert!(
-            !serialize_context(&*context.lock())
+            !serialize_context(&context.lock())
                 .unwrap()
                 .contains_key("eve.nestedToolActions")
         );

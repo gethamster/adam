@@ -326,6 +326,8 @@ async fn consume_stream_content(
         std::collections::HashMap::new();
     let mut streaming_inputs: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
+    let mut nested_sequences: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     let empty_tools = HarnessToolMap::new();
     let tools = options.map(|o| &o.tools).unwrap_or(&empty_tools);
 
@@ -584,6 +586,58 @@ async fn consume_stream_content(
                         Err(error) => return Err(error),
                     }
                 }
+            }
+            HarnessStreamPart::NestedToolAction {
+                parent_call_id,
+                action,
+            } => {
+                let sequence = nested_sequences.entry(parent_call_id.clone()).or_default();
+                *sequence += 1;
+                let call_id = format!("{parent_call_id}:{sequence}");
+                // Child observations never reserve an actual model call's identity or input.
+                provider_batch.flush().await?;
+                flush_message_if_text!();
+                let projection = RuntimeActionRequestProjection {
+                    action: adam_protocol::RuntimeActionRequest::ToolCall {
+                        call_id: call_id.clone(),
+                        parent_call_id: Some(parent_call_id.clone()),
+                        input: action.input,
+                        tool_name: action.tool_name.clone(),
+                    },
+                    presentation_label: Some(action.tool_name.clone()),
+                };
+                emit(
+                    StreamEventBody::ActionsRequested(ActionsRequestedData {
+                        actions: vec![projection.action.clone()],
+                        presentation: collect_action_presentation(std::slice::from_ref(
+                            &projection,
+                        )),
+                        sequence: state.sequence,
+                        step_index: state.step_index,
+                        turn_id: state.turn_id.clone(),
+                    }),
+                    None,
+                )
+                .await?;
+                emit(
+                    create_action_result_event(
+                        None,
+                        false,
+                        adam_protocol::RuntimeActionResult::ToolResult(ToolResultActionResult {
+                            call_id,
+                            parent_call_id: Some(parent_call_id),
+                            is_error: action.is_error.then_some(true),
+                            kind: Default::default(),
+                            output: action.output,
+                            tool_name: action.tool_name,
+                        }),
+                        state.sequence,
+                        state.step_index,
+                        state.turn_id.clone(),
+                    ),
+                    None,
+                )
+                .await?;
             }
             HarnessStreamPart::ToolResult(tool_result) => {
                 if tool_result.preliminary {
