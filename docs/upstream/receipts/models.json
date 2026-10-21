@@ -877,11 +877,14 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Manual Anthropic thinking falls back to automatic choice; a named forced tool restricts the advertised tool set. Tests exercise typed and raw budgets, JSON-tool responses, parallel-use flags, and emitted warnings. Remaining: Broader provider and live-model qualification. Full-diff audit found a concrete remaining source scenario: general Anthropic generate should unwrap the internal JSON response tool to generated Text/Stop. Native model parsing returns a json ToolCall (only the evaluator unwraps it); request-body tests alone do not close this gap.",
+        "reason": "Complete pinned provider/preparation/test/docs/changeset diff reviewed. Manual Anthropic thinking falls back to automatic choice with warning; named choice restricts advertised definitions. Source-derived actual HTTP matrix covers required/named choices, typed/raw manual thinking, disabled/adaptive thinking and Haiku5.5 budget-to-adaptive normalization. The internal JSON response tool now returns generated text/Stop instead of an executable call, ignores explanatory text, streams progressive JSON with Length preserved, and retains terminal usage. Ordinary user tools named json and the raw parser are unchanged; explicit native mode retains ordinary text, malformed modes/data fail closed, and existing evaluator accepts projected text. Six HTTP scenario functions (first two semantic RED before implementation), 41 existing Anthropic and five evaluator regressions plus model all-target Clippy pass. FUTURE INTEGRATION PREREQUISITE: 441fb2e60e1179562fd7e248e3590b36ac51f4c6 and this source-matrix follow-on; peer source review/integration remain pending. General generate deliberately collects the native SSE adapter rather than requiring a parallel vendor JSON endpoint. Broader preexisting structured-output capability defaults are tracked outside this narrow forced-choice diff, not excluded. No live/consumer/publication qualification is claimed.",
         "evidence": [
-          "docs/reference/upstream-model-ports.md"
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/tests/upstream_anthropic_json_tool.rs",
+          "crates/adam-model/tests/upstream_anthropic_reasoning.rs",
+          "https://github.com/vercel/ai/commit/40a4ce1c661c82db41e4d27abb7fd13e587a3e24"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "441fb2e60e1179562fd7e248e3590b36ac51f4c6",
         "release": null
       }
     },

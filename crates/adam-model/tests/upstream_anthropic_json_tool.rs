@@ -3,7 +3,7 @@
 use adam_model::providers::AnthropicModel;
 use adam_model::{
     FinishReason, GeneratedPart, LanguageModel, ModelRequest, ModelStreamPart, ResponseFormat,
-    ToolSpec,
+    ToolChoice, ToolSpec,
 };
 use adam_protocol::ModelMessage;
 use futures::StreamExt;
@@ -222,5 +222,86 @@ async fn malformed_internal_json_tool_data_is_an_error_not_executable_output() {
             .generate(request())
             .await;
         assert!(matches!(result, Err(adam_model::ModelError::Parse { .. })));
+    }
+}
+
+#[tokio::test]
+async fn forced_choice_fallback_covers_manual_sources_and_preserves_nonmanual_choices() {
+    let server = MockServer::start().await;
+    let text = fixture(json!({}), &[], "end_turn");
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(text, "text/event-stream"))
+        .mount(&server)
+        .await;
+    for named in [false, true] {
+        for (model_id, thinking, typed, fallback) in [
+            ("claude-haiku-4-5", "enabled", false, true),
+            ("claude-haiku-4-5", "enabled", true, true),
+            ("claude-haiku-4-5", "disabled", false, false),
+            ("claude-sonnet-4-6", "adaptive", false, false),
+            ("claude-haiku-5-5", "enabled", false, false),
+        ] {
+            let mut req = ModelRequest::new(vec![ModelMessage::user_text("Use lookup")]);
+            req.tools = ["lookup", "other"]
+                .map(|name| {
+                    ToolSpec::function(
+                        name,
+                        None,
+                        json!({"type":"object"}).as_object().unwrap().clone(),
+                    )
+                })
+                .into();
+            req.tool_choice = Some(if named {
+                ToolChoice::Tool {
+                    tool_name: "lookup".into(),
+                }
+            } else {
+                ToolChoice::Required
+            });
+            if typed {
+                req.reasoning = Some(adam_definitions::agent::Reasoning::Low);
+            } else {
+                req.provider_options =
+                    json!({"anthropic":{"thinking":{"type":thinking,"budgetTokens":5000}}})
+                        .as_object()
+                        .cloned();
+            }
+            let result = AnthropicModel::new(model_id, "fixture")
+                .with_base_url(server.uri())
+                .generate(req)
+                .await
+                .unwrap();
+            let calls = server.received_requests().await.unwrap();
+            let body: Value = serde_json::from_slice(&calls.last().unwrap().body).unwrap();
+            assert_eq!(
+                body["tool_choice"]["type"],
+                if fallback {
+                    "auto"
+                } else if named {
+                    "tool"
+                } else {
+                    "any"
+                }
+            );
+            assert_eq!(
+                body["tools"].as_array().unwrap().len(),
+                if fallback && named { 1 } else { 2 }
+            );
+            assert_eq!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("toolChoice")),
+                fallback
+            );
+            assert_eq!(
+                body["thinking"]["type"],
+                if model_id == "claude-haiku-5-5" {
+                    "adaptive"
+                } else {
+                    thinking
+                }
+            );
+        }
     }
 }
