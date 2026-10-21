@@ -58,6 +58,8 @@ mod slack_channel_events_tests;
 mod slack_channel_hitl_tests;
 #[cfg(test)]
 mod slack_channel_route_tests;
+#[cfg(test)]
+mod slack_isolation_tests;
 pub mod slash_command;
 #[cfg(test)]
 pub(crate) mod testing;
