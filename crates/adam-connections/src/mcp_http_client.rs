@@ -1,5 +1,11 @@
 //! Request-time credentials for the MCP HTTP transport. No bearer is frozen into a session.
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use adam_context::{SharedContext, current_context, scoped};
 use adam_definitions::connection::ConnectionAuthError;
@@ -121,17 +127,7 @@ impl CredentialHttpClient {
         let Some(session) = session else {
             return false;
         };
-        if !headers
-            .get(&HeaderName::from_static("mcp-protocol-version"))
-            .is_some_and(|value| {
-                value.to_str().is_ok_and(|version| {
-                    matches!(
-                        version,
-                        "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
-                    )
-                })
-            })
-        {
+        if !legacy_get_headers(headers) {
             return false;
         }
         // rmcp aborts the previous session's stream task before opening the next.
@@ -153,10 +149,14 @@ impl CredentialHttpClient {
         max: usize,
     ) -> Result<BoxedSseResponse, StreamableHttpError<McpHttpError>> {
         let retry_initial = last.is_none() && self.claim_initial_legacy_get(&session, &headers);
+        let outbound_legacy = AtomicBool::new(false);
         let mut retry = 0;
         loop {
             let result = self
                 .send(headers.clone(), |auth, headers| {
+                    // Authored headers merge during send. Classify the final headers of
+                    // this exact attempt without resolving credentials a second time.
+                    outbound_legacy.store(legacy_get_headers(&headers), Ordering::Relaxed);
                     self.inner.get_stream_with_max_sse_event_size(
                         uri.clone(),
                         session.clone(),
@@ -168,6 +168,7 @@ impl CredentialHttpClient {
                 })
                 .await;
             if !retry_initial
+                || !outbound_legacy.load(Ordering::Relaxed)
                 || retry == 2
                 || !result.as_ref().err().is_some_and(get_network_failure)
             {
@@ -298,6 +299,20 @@ impl CredentialHttpClient {
         }
         result.map_err(McpHttpError::transport)
     }
+}
+
+fn legacy_get_headers(headers: &HashMap<HeaderName, HeaderValue>) -> bool {
+    !headers.contains_key(&HeaderName::from_static("last-event-id"))
+        && headers
+            .get(&HeaderName::from_static("mcp-protocol-version"))
+            .is_some_and(|value| {
+                value.to_str().is_ok_and(|version| {
+                    matches!(
+                        version,
+                        "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+                    )
+                })
+            })
 }
 
 fn get_network_failure(error: &StreamableHttpError<McpHttpError>) -> bool {

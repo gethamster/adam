@@ -10,6 +10,7 @@ struct SessionRequest {
     rpc: Option<String>,
     session: Option<String>,
     status: u16,
+    protocol: Option<String>,
 }
 #[derive(Default)]
 struct SessionState {
@@ -184,6 +185,7 @@ async fn serve(
         rpc,
         session: session.clone(),
         status,
+        protocol: headers.get("mcp-protocol-version").cloned(),
     });
     changed.send_modify(|revision| *revision += 1);
     if status == 0 {
@@ -422,6 +424,53 @@ async fn modern_and_resuming_gets_do_not_gain_initial_open_retries() {
             .await;
         assert!(response.is_err());
         assert_eq!(server.state.lock().requests.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn authored_modern_protocol_disables_retries_and_reserved_resume_header_stays_rejected() {
+    use rmcp::transport::streamable_http_client::StreamableHttpClient;
+    for (name, value) in [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("last-event-id", "authored-event"),
+    ] {
+        let server =
+            StatefulServer::start_with_get_failure(false, Some(GetFailure::Network(3))).await;
+        server.state.lock().live.insert("fixture-session".into());
+        let client = CredentialHttpClient::new(make_connection(
+            &server.url,
+            Overrides {
+                headers: Some(HeadersDefinition::Map(
+                    [(name.into(), HeaderValue::Static(value.into()))].into(),
+                )),
+                ..Default::default()
+            },
+        ));
+        let response = client
+            .get_stream(
+                server.url.clone().into(),
+                Some("fixture-session".into()),
+                None,
+                None,
+                [(
+                    http::HeaderName::from_static("mcp-protocol-version"),
+                    http::HeaderValue::from_static("2025-11-25"),
+                )]
+                .into(),
+            )
+            .await;
+        assert!(response.is_err());
+        let state = server.state.lock();
+        assert_eq!(
+            state.requests.len(),
+            if name == "mcp-protocol-version" { 1 } else { 0 },
+            "outbound {name}={value} must not gain legacy retries"
+        );
+        if name == "mcp-protocol-version" {
+            assert_eq!(state.requests[0].protocol.as_deref(), Some(value));
+        }
+        // The pinned backend rejects authored Last-Event-ID before I/O; it must
+        // remain a terminal local error rather than enter network retry logic.
     }
 }
 

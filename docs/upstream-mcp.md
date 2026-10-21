@@ -510,7 +510,7 @@ is detached. Each attempt retains the existing request-time credential/header
 resolution. Only wrapped network request/connect/timeout failures without an
 HTTP status retry; builder, authorization and status failures propagate.
 
-Ten lifecycle tests cover the source scenarios and native boundaries: initial
+Eleven lifecycle tests cover the source scenarios and native boundaries: initial
 failure then one attached stream, no repeated initialize/initialized/list POSTs,
 the exact two-retry cap, close while a retry wait is armed, close of an attached
 stream's actual socket, HTTP401/403/404/405/500 refusal, and modern/resuming GET
@@ -523,7 +523,7 @@ inline ownership passed. The joined scope recovery test waits for the second
 actual GET before disposal and verifies the same session is then deleted.
 Disabling retries reproduced its timeout; restored source passes.
 
-All 417 connection library tests, 31 connection integrations and three joined
+All 418 connection library tests, 31 connection integrations and three joined
 scope tests pass; all-target connection/session Clippy denies warnings. Runtime
 peer review clears the bounded production retry seam. Existing established-stream
 reconnection stays with the pinned SDK; this change introduces no POST/effect
@@ -535,3 +535,15 @@ modern-only server in both JSON and SSE response modes, retaining discovery,
 headers, call, projection and close behavior. Both synthetic loopback servers
 were stopped after qualification. These probes do not qualify mid-call
 notifications, an installed application or authorized Horde execution.
+
+
+Configured protocol headers are included in the retry boundary. An actual
+loopback regression reproduced three GETs after an authored modern-version
+override despite legacy negotiated metadata. Classification now records the
+final merged headers inside the existing per-attempt send closure; both the
+negotiated and actual outbound versions must remain legacy. This adds no second
+credential/header resolution and no cross-call observer. The regression now
+observes exactly one modern-version request. Authored Last-Event-ID remains a
+reserved-header error rejected by the pinned backend before I/O; its negative
+control observes zero requests, and explicit resumed GETs retain their prior
+retry behavior.
