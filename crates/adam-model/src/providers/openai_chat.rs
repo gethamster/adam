@@ -596,8 +596,19 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         });
     }
     if let Some(tool_calls) = delta["tool_calls"].as_array() {
-        for call in tool_calls {
-            parts.extend(state.tool_calls.process(call)?);
+        for (position, call) in tool_calls.iter().enumerate() {
+            // Frozen Moonshot preserves positional correlation for index-less parallel
+            // frames. Generic/direct adapters retain their ambiguity rules (#21618).
+            if state.provider == "moonshotai.chat"
+                && call.is_object()
+                && call.get("index").is_none_or(JsonValue::is_null)
+            {
+                let mut positioned = call.clone();
+                positioned["index"] = json!(position);
+                parts.extend(state.tool_calls.process(&positioned)?);
+            } else {
+                parts.extend(state.tool_calls.process(call)?);
+            }
         }
     }
     if let Some(reason) = choice["finish_reason"].as_str() {

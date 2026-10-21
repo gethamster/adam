@@ -63,6 +63,96 @@ fn unique_usable(calls: &[(String, String, String)]) {
     assert_eq!(ids.len(), calls.len());
     assert!(ids.iter().all(|id| !id.trim().is_empty()));
 }
+
+#[tokio::test]
+async fn moonshot_parallel_calls_use_position_for_missing_or_null_indices_only_in_its_profile() {
+    use adam_model::providers::OpenAiChatModel;
+    use adam_model::{LanguageModel, ModelRequest};
+    use adam_protocol::ModelMessage;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let server = MockServer::start().await;
+    for null_indices in [false, true] {
+        for provider in ["moonshotai.chat", "openai.chat", "compatible"] {
+            server.reset().await;
+            let mut batches = vec![
+                vec![
+                    call(None, Some("weather_0"), Some("weather"), Some("")),
+                    call(None, Some("time_1"), Some("time"), Some("")),
+                ],
+                vec![
+                    call(None, None, None, Some("{\"location\":")),
+                    call(None, None, None, Some("{\"zone\":")),
+                ],
+                vec![
+                    call(None, None, None, Some("\"San Francisco\"}")),
+                    call(None, None, None, Some("\"UTC\"}")),
+                ],
+            ];
+            if null_indices {
+                for calls in &mut batches {
+                    for delta in calls {
+                        delta["index"] = Value::Null;
+                    }
+                }
+            }
+            let mut frames = batches
+                .into_iter()
+                .map(|calls| {
+                    format!(
+                        "data: {}\n\n",
+                        json!({"choices":[{"delta":{"tool_calls":calls}}]})
+                    )
+                })
+                .collect::<String>();
+            frames.push_str("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n");
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(frames, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let model = OpenAiChatModel::new("kimi-k2.5", "fixture")
+                .with_base_url(server.uri())
+                .with_provider(provider, "moonshotai");
+            let result = model
+                .generate(ModelRequest::new(vec![ModelMessage::user_text(
+                    "weather and time",
+                )]))
+                .await
+                .unwrap();
+            let calls: Vec<_> = result
+                .content
+                .iter()
+                .filter_map(|part| {
+                    if let GeneratedPart::ToolCall {
+                        tool_call_id,
+                        tool_name,
+                        raw_input,
+                        ..
+                    } = part
+                    {
+                        Some((
+                            tool_call_id.as_str(),
+                            tool_name.as_str(),
+                            raw_input.as_str(),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].0, "weather_0");
+            assert_eq!(calls[1].0, "time_1");
+            if provider == "moonshotai.chat" {
+                assert_eq!(calls[0].2, "{\"location\":\"San Francisco\"}");
+                assert_eq!(calls[1].2, "{\"zone\":\"UTC\"}");
+            } else {
+                // Frozen generic/direct adapters do not infer position from ambiguous frames.
+                assert_eq!(calls[0].2, "");
+                assert_eq!(calls[1].2, "");
+            }
+        }
+    }
+}
 #[tokio::test]
 async fn repeated_or_missing_ids_and_reused_indices_keep_complete_and_partial_calls_separate() {
     for id in [None, Some("dup")] {
