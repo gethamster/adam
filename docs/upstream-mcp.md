@@ -702,3 +702,96 @@ on the native adapter prerequisite; the error-context part overlaps #21964 and
 must retain bounded ingestion and safe diagnostics. The remaining tests and
 whole-PR portable disposition are pending. No process spawning, shell execution,
 new endpoint or external qualification occurred during this documentation audit.
+
+## OpenAPI follow-up from candidate 0fabccd5
+
+This isolated follow-up starts from
+`0fabccd55d458bf09547b5bc7ddd0f83156540fa`. The earlier remaining-source
+inventory describes Adam `322bd251`; the three OpenAPI findings below now have
+native implementations and source-derived qualification. The complete immutable
+PR diffs were read, including their production changes, regression scenarios,
+documentation, npm changesets and TypeScript compatibility metadata:
+
+| Upstream PR | Frozen merge commit | Native disposition |
+| --- | --- | --- |
+| Eve #4785 | `d8414ad4aed35d90759736c68c9ad600c54aa13f` | Adapted: reserve collision suffix space inside the 64-character tool-name limit. |
+| Eve #4931 | `0857ff4ecade94f21b7f6a09ef6057a41d10b5cb` | Adapted: reject resolved path values equal to `.`/`..` before operation dispatch. |
+| Eve #4745 | `57d4272b7a39c6a179c7b88aff3111bafaf99b2c` | Adapted: share JSON `[url, description]` fallback correlation across factories and runtime lookup. |
+
+The #4785 unit regression preoccupies the maximum-length base and its `_2`
+variant, then checks suffixes `_3` through `_11`. A real OpenAPI client's metadata
+also retains three distinct provider-legal names for colliding operation IDs.
+Both regressions failed with the original suffix implementation, then passed.
+Sanitization and the initial 64-character cap retain their existing behavior.
+
+For #4931, validation runs after `providedArguments` resolves and overrides model
+arguments. Direct `.`/`..` values and an asynchronous application-provided `..`
+failed the new regressions by reaching a real loopback server before the fix.
+They now fail before operation HTTP dispatch. Positive requests retain the exact
+encoding of `release.v1/café 100%`, `folder/../item` and `folder/./item`, while
+query values equal to `..` remain valid. The error names the parameter, tool and
+connection without echoing its supplied value.
+
+For #4745, MCP fallback correlation uses endpoint URL and description; OpenAPI
+uses authored `baseUrl` or an empty string plus description. The spec URL is not
+an OpenAPI fallback substitute. The existing runtime resolver already registers
+`ConnectionDefinition::definition_key()`, and the generic `ToolResultSource`
+already accepts both protocols, so no production runtime/protocol change was
+needed. A new dedicated runtime test compiles actual framework/module bindings,
+resolves the authored connections and narrows historical result wire through
+freshly constructed MCP/OpenAPI definitions. Same-host Jira/Confluence copies
+match only their own result, and a spec-only OpenAPI copy matches correctly.
+Replacing only the tuple method with its original URL-only implementation made
+the joined same-host regression fail; restoration passes.
+
+Identical URL/description tuples still become ambiguous rather than selecting
+another connection. Explicit source stamps retain precise matching.
+`DefinitionKey::connection` keeps its existing URL-only format for callers that
+explicitly register/stamp that key; no automatic ambiguous legacy alias is
+introduced. Source-derived identifiers, authorization URLs, call IDs, qualified
+tool names and serialized result bytes are unchanged. Tests cover explicit
+legacy/source registration and round-tripping existing result wire. The pinned
+TypeScript epoch/export declarations map to Adam's existing generic Rust API and
+its compile/runtime regressions; npm changesets map to this native behavior and
+future release notes rather than a second JavaScript publication.
+
+### Separately discovered redirect boundary
+
+Review found that OpenAPI's default reqwest client followed redirects after
+attaching credentials and application-provided path/query/body values. This is
+an independently discovered native security correction
+(`739f07187361506359258094a3aa1e00fcad8a14`), not an implementation credited
+to #4785, #4931 or #4745. Both spec fetches and operations now use one
+client with redirects disabled. An operation's original 3xx remains its existing
+`status`/`statusText`/`body` result; a spec's 3xx fails its existing non-success
+check. Same-origin redirects also stop, preventing implicit effect replay or
+method rewriting. No operation retry is added.
+
+The original client reproduced a foreign 307 request carrying a synthetic custom
+API key and hidden body. A separate restored-source mutation reproduced a foreign
+GET whose generated `Referer` contained the source API-key query. Regressions
+now cover bearer, custom header and query credentials, authored headers and
+provided path/query/body values across same-origin and cross-origin 302/307/308;
+each retains exactly one original operation and zero destination requests.
+Actual redirected spec loading is also refused before fetching the foreign
+document. These are synthetic loopback fixtures, not evidence of exposed live
+credentials. The review and tests qualify redirect isolation; they make no broader
+claim about DNS pinning or bounded OpenAPI response-body ingestion.
+
+Focused qualification used this worktree's own target with
+`CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`:
+
+```sh
+cargo test -p adam-connections -p adam-definitions --lib
+cargo test -p adam-runtime --test connection_result_identity
+cargo clippy -p adam-connections -p adam-definitions --all-targets -- -D warnings
+cargo clippy -p adam-runtime --test connection_result_identity -- -D warnings
+```
+
+All 426 connection library tests, 69 definition tests and two joined runtime
+identity tests pass. Both scoped Clippy commands deny warnings. Independent
+source/security review read the pinned upstream patches and the restored final
+native diff and fixtures. New release fields remain unset: integration, protected
+CI, immutable publication and consumer qualification are still delivery-owner
+gates. Other pending MCP/OAuth/events/skills capabilities are not changed by this
+follow-up. No live credential, model, runtime dispatch or public ingress was used.
