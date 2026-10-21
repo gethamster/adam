@@ -1099,3 +1099,70 @@ Source code commit `5cc7b7393c4730a8d38ce70a20da7f4755fcbde3` is recorded as
 source-complete adapted in the new `models-google-followup.json` overlay, with
 `release:null`. Integration, required CI, consumer qualification and immutable
 publication remain the delivery owner's responsibility.
+
+### OpenAI Sol/Luna catalog and direct capability request follow-on
+
+This isolated batch starts at `893b32d9f442084bd75ef8f104e9295ae54fc0e6`.
+It reviews the full primary and branch-backport diffs for
+[#21305](https://github.com/vercel/ai/commit/618dc1148169a41644c1a82d8726c51ad9792a29),
+[#21306](https://github.com/vercel/ai/commit/391ad4a4143c35d52a60c913f806f32832000950),
+[#21307](https://github.com/vercel/ai/commit/0b9d00b9d40edff5ea99140f3308a5b756dbf5e3),
+[#21747](https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480),
+[#21748](https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9), and
+[#21749](https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062).
+The review includes the actual request tests, capability assertion, examples,
+model IDs, documentation and package change notes. The frozen capability helper
+and its Chat/Responses callers establish the native request dependencies.
+
+The new direct-OpenAI helper projects authored `reasoningEffort` into each API's
+native field, with provider-option precedence over typed reasoning. Exact GPT-6
+Sol/Luna IDs retain `none`; other recognized GPT-6 and later models omit unsupported
+`none`/`minimal` with warnings. ASCII numeric family parsing matches the upstream
+version predicate, including accepted nonempty variant suffixes; fine-tuned,
+provider-qualified and malformed model IDs do not acquire invented capabilities.
+Developer-role defaults, explicit system-message modes, service-tier aliases and
+flex/priority gates now apply at the direct Chat/Responses request boundary.
+Sampling follows the effective positioned effort and exact source exceptions.
+Responses Function tools project the native OpenAI `async` option, warning and
+omitting unsupported true values while retaining explicit false.
+
+Five source-derived semantic regressions failed before implementation: raw Chat
+reasoning alias, unsupported request effort, developer-role projection, service-tier
+alias and reasoning-model sampling. Nine scenario functions now pass across both
+APIs and local JSON/SSE responses. These include the source Sol/Luna disabled
+reasoning examples with output limit 128 and observed usage, all effort values
+against four model IDs, positioned configuration plus async Function dispatch,
+invalid-option rejection before I/O, exact role/tier/name boundaries, and unchanged
+Tuara opaque Google tool-signature history. Five Gateway IDs reach an actual local
+Chat endpoint unchanged; all three new direct IDs retain existing inline image,
+JSON-schema and function-tool request conversion. The latter validates wire
+projection only and does not claim that the synthetic text fixture conforms to a
+requested JSON schema or that a live vendor accepts every modality.
+
+The six existing reasoning, two opaque-history, three JSON audio, seven DeepSeek
+and ten Groq integration scenarios pass, as do seven Responses budget/receipt
+units. Model all-target Clippy passes with warnings denied. Tests use synthetic
+local servers and the lane-owned scoped target; no live models, credentials,
+shared protocol, authorization, budget capability or transport changes are part
+of this batch. Direct OpenAI rules do not rewrite compatible-provider requests;
+existing Tuara identity and signed history remain separate controls.
+
+The Sol/Luna primary and its two backports have source-complete native behavior:
+Rust's existing string model IDs adapt the TypeScript literal additions, the exact
+request regressions are implemented, and the changed catalog features use existing
+native converters. GPT-6.1 Sol and its backports remain partial: Function async
+and the observed request capability matrix are implemented, but custom-provider
+tool async preparation/name/defer semantics are not qualified by this batch.
+Host `ModelRequest.system` retains native Responses `instructions`; the explicit
+system-message mode controls typed history entries. This does not certify every
+broader source system-prompt/custom-tool surface. No new complete #21989 receipt
+is added; that earlier combined Google/Groq disposition remains authoritative.
+
+Independent security-lane source review clears the stable batch against all six
+full immutable diffs, regenerated from the pinned reference clone. The reviewer
+read production and fixtures without running builds or writing caches. Source
+commit `46c018865af09bb0de25e726d77fff1561d9bda7` and the new
+`models-openai-capabilities.json` overlay record three source-complete adapted
+Sol/Luna rows and three partial GPT-6.1 Sol rows. All retain `release:null`;
+assembled CI, System consumer and immutable release qualification belong to the
+integration owner.

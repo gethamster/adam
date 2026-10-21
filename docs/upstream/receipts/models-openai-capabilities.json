@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#21305",
+      "source_merge_commit": "618dc1148169a41644c1a82d8726c51ad9792a29",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full immutable primary and both branch-backport diffs reviewed, including model IDs, docs, examples, Chat/Responses disabled-reasoning request regressions and changesets. Native Rust string IDs adapt TS literal additions. Exact Sol/Luna raw reasoningEffort:none is preserved with no warnings in Chat and Responses across local JSON/SSE HTTP; provider options override typed reasoning. Existing image/JSON-schema/function converters remain available to both new IDs, qualified by native wire fixtures, and four Gateway IDs reach an actual local endpoint unchanged. Nine new scenario functions plus28related integrations and7Responsesbudgetunits pass; model all-targetClippy -Dwarnings passes. Five semantic REDs preceded implementation. Independent security-lane source review clears implementation and whole-row scope. No live vendor/modality/JSON-content, assembled consumer or immutable release qualification is inferred. Release progress remains separate.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_capabilities.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/src/providers/gateway.rs",
+          "crates/adam-model/tests/upstream_openai_capabilities.rs",
+          "crates/adam-model/tests/upstream_openai_reasoning.rs",
+          "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
+          "https://github.com/vercel/ai/commit/618dc1148169a41644c1a82d8726c51ad9792a29"
+        ],
+        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21306",
+      "source_merge_commit": "391ad4a4143c35d52a60c913f806f32832000950",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full immutable primary and both branch-backport diffs reviewed, including model IDs, docs, examples, Chat/Responses disabled-reasoning request regressions and changesets. Native Rust string IDs adapt TS literal additions. Exact Sol/Luna raw reasoningEffort:none is preserved with no warnings in Chat and Responses across local JSON/SSE HTTP; provider options override typed reasoning. Existing image/JSON-schema/function converters remain available to both new IDs, qualified by native wire fixtures, and four Gateway IDs reach an actual local endpoint unchanged. Nine new scenario functions plus28related integrations and7Responsesbudgetunits pass; model all-targetClippy -Dwarnings passes. Five semantic REDs preceded implementation. Independent security-lane source review clears implementation and whole-row scope. No live vendor/modality/JSON-content, assembled consumer or immutable release qualification is inferred. Release progress remains separate.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_capabilities.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/src/providers/gateway.rs",
+          "crates/adam-model/tests/upstream_openai_capabilities.rs",
+          "crates/adam-model/tests/upstream_openai_reasoning.rs",
+          "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
+          "https://github.com/vercel/ai/commit/391ad4a4143c35d52a60c913f806f32832000950"
+        ],
+        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21307",
+      "source_merge_commit": "0b9d00b9d40edff5ea99140f3308a5b756dbf5e3",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full immutable primary and both branch-backport diffs reviewed, including model IDs, docs, examples, Chat/Responses disabled-reasoning request regressions and changesets. Native Rust string IDs adapt TS literal additions. Exact Sol/Luna raw reasoningEffort:none is preserved with no warnings in Chat and Responses across local JSON/SSE HTTP; provider options override typed reasoning. Existing image/JSON-schema/function converters remain available to both new IDs, qualified by native wire fixtures, and four Gateway IDs reach an actual local endpoint unchanged. Nine new scenario functions plus28related integrations and7Responsesbudgetunits pass; model all-targetClippy -Dwarnings passes. Five semantic REDs preceded implementation. Independent security-lane source review clears implementation and whole-row scope. No live vendor/modality/JSON-content, assembled consumer or immutable release qualification is inferred. Release progress remains separate.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_capabilities.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/src/providers/gateway.rs",
+          "crates/adam-model/tests/upstream_openai_capabilities.rs",
+          "crates/adam-model/tests/upstream_openai_reasoning.rs",
+          "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
+          "https://github.com/vercel/ai/commit/0b9d00b9d40edff5ea99140f3308a5b756dbf5e3"
+        ],
+        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21747",
+      "source_merge_commit": "040033b608900c065c9f7ce02e3fc42eb2a71480",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable primary and both backport diffs reviewed. Native GPT-6.1 Sol request matrix now preserves low/medium/high/xhigh/max, warns and omits None/Minimal, applies exact developer-role, flex/priority and effective positioned sampling rules, and qualifies Function async plus configuration update over actual Responses JSON/SSE HTTP. Catalog ID reaches Gateway HTTP unchanged; Tuara provider identity and opaque tool signatures remain unchanged. Nine new scenario functions plus28related integrations and7Responsesbudgetunits and all-targetClippy pass; independent security-lane source review clears bounded implementation. Whole row remains pending for genuine custom-provider-tool async preparation/name/defer and broader host-system projection gaps; ModelRequest.system deliberately retains native Responses instructions while typed history uses explicit system-message mode. No live or release claim.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_capabilities.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/src/providers/gateway.rs",
+          "crates/adam-model/tests/upstream_openai_capabilities.rs",
+          "crates/adam-model/tests/upstream_openai_reasoning.rs",
+          "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
+          "https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480"
+        ],
+        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21748",
+      "source_merge_commit": "07e394b34d09bd1edff61531b9a19c1d5d7e16e9",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable primary and both backport diffs reviewed. Native GPT-6.1 Sol request matrix now preserves low/medium/high/xhigh/max, warns and omits None/Minimal, applies exact developer-role, flex/priority and effective positioned sampling rules, and qualifies Function async plus configuration update over actual Responses JSON/SSE HTTP. Catalog ID reaches Gateway HTTP unchanged; Tuara provider identity and opaque tool signatures remain unchanged. Nine new scenario functions plus28related integrations and7Responsesbudgetunits and all-targetClippy pass; independent security-lane source review clears bounded implementation. Whole row remains pending for genuine custom-provider-tool async preparation/name/defer and broader host-system projection gaps; ModelRequest.system deliberately retains native Responses instructions while typed history uses explicit system-message mode. No live or release claim.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_capabilities.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/src/providers/gateway.rs",
+          "crates/adam-model/tests/upstream_openai_capabilities.rs",
+          "crates/adam-model/tests/upstream_openai_reasoning.rs",
+          "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
+          "https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9"
+        ],
+        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21749",
+      "source_merge_commit": "4972874a2c416f08a92440beedd8e57e92dda062",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable primary and both backport diffs reviewed. Native GPT-6.1 Sol request matrix now preserves low/medium/high/xhigh/max, warns and omits None/Minimal, applies exact developer-role, flex/priority and effective positioned sampling rules, and qualifies Function async plus configuration update over actual Responses JSON/SSE HTTP. Catalog ID reaches Gateway HTTP unchanged; Tuara provider identity and opaque tool signatures remain unchanged. Nine new scenario functions plus28related integrations and7Responsesbudgetunits and all-targetClippy pass; independent security-lane source review clears bounded implementation. Whole row remains pending for genuine custom-provider-tool async preparation/name/defer and broader host-system projection gaps; ModelRequest.system deliberately retains native Responses instructions while typed history uses explicit system-message mode. No live or release claim.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_capabilities.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/src/providers/gateway.rs",
+          "crates/adam-model/tests/upstream_openai_capabilities.rs",
+          "crates/adam-model/tests/upstream_openai_reasoning.rs",
+          "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
+          "https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062"
+        ],
+        "adam_commit": "46c018865af09bb0de25e726d77fff1561d9bda7",
+        "release": null
+      }
+    }
+  ]
+}
