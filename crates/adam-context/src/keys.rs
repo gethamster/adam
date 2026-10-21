@@ -98,6 +98,9 @@ context_key!(
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryState {
+    /// Canonical values last announced in retained history.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub announcements: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_skills: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

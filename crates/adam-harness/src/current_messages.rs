@@ -84,6 +84,9 @@ impl CurrentMessages {
     }
 
     pub fn add_announcements(&mut self, announcements: &HistoryState) {
+        if !self.can_append_user_messages {
+            return;
+        }
         let entries = [
             (
                 announcements.available_skills.clone(),
@@ -121,6 +124,28 @@ impl CurrentMessages {
                     _ => self.history_state.delivery_instruction = Some(message),
                 }
             }
+        }
+    }
+
+    pub fn add_keyed_announcements(
+        &mut self,
+        announcements: &std::collections::BTreeMap<String, crate::announcements::Announcement>,
+    ) {
+        if !self.can_append_user_messages {
+            return;
+        }
+        for (key, announcement) in announcements {
+            let previous = self.history_state.announcements.get(key);
+            if previous == Some(&announcement.value) {
+                continue;
+            }
+            let message = (announcement.render)(previous.map(String::as_str));
+            if let Some(message) = message {
+                self.add(&message, UserMessageKind::ContextState, true);
+            }
+            self.history_state
+                .announcements
+                .insert(key.clone(), announcement.value.clone());
         }
     }
 
@@ -299,6 +324,7 @@ mod tests {
                 task_state: Some("completed".into()),
                 available_skills: Some("completed".into()),
                 delivery_instruction: None,
+                ..Default::default()
             }
         );
         assert_eq!(
@@ -318,11 +344,13 @@ mod tests {
             delivery_instruction: Some("report".into()),
             task_state: Some("working".into()),
             available_skills: Some("skills".into()),
+            ..Default::default()
         });
         current.add_announcements(&HistoryState {
             available_skills: Some(String::new()),
             task_state: None,
             delivery_instruction: None,
+            ..Default::default()
         });
 
         assert_eq!(
@@ -339,6 +367,7 @@ mod tests {
                 available_skills: Some("skills".into()),
                 task_state: Some("working".into()),
                 delivery_instruction: Some("report".into()),
+                ..Default::default()
             }
         );
     }
@@ -413,10 +442,7 @@ mod tests {
             ..Default::default()
         });
 
-        assert_eq!(
-            current.system_messages(),
-            vec![SystemMessage::new("task state")]
-        );
+        assert_eq!(current.system_messages(), Vec::<SystemMessage>::new());
         assert_eq!(current.non_system_messages().last(), Some(&approval_tail));
         assert_eq!(current.history_state(), HistoryState::default());
     }
@@ -445,5 +471,71 @@ mod tests {
             vec![SystemMessage::new("one"), SystemMessage::new("two")]
         );
         assert_eq!(current.non_system_messages(), Vec::new());
+    }
+    #[test]
+    fn keyed_announcements_append_in_key_order_only_when_the_canonical_value_changes() {
+        use crate::announcements::Announcement;
+        let pending = std::collections::BTreeMap::from([
+            ("z".into(), Announcement::new("v1", |_| Some("last".into()))),
+            (
+                "a".into(),
+                Announcement::new("v1", |_| Some("first".into())),
+            ),
+            ("silent".into(), Announcement::new("recorded", |_| None)),
+        ]);
+        let history = vec![user("old")];
+        let mut view = CurrentMessages::new(&history, None, &[], None);
+        view.add_keyed_announcements(&pending);
+        assert_eq!(
+            view.history(),
+            vec![
+                user("old"),
+                framework_user("first", UserMessageKind::ContextState),
+                framework_user("last", UserMessageKind::ContextState)
+            ]
+        );
+        assert!(view.system_messages().is_empty());
+        assert_eq!(view.history_state().announcements["silent"], "recorded");
+        let recorded = view.history_state();
+        let mut next = CurrentMessages::new(&view.history(), Some(&recorded), &[], None);
+        next.add_keyed_announcements(&pending);
+        assert_eq!(next.history(), view.history());
+        next.add_keyed_announcements(&std::collections::BTreeMap::from([(
+            "a".into(),
+            Announcement::new("v2", |previous| {
+                Some(format!("changed from {}", previous.unwrap()))
+            }),
+        )]));
+        assert_eq!(
+            next.history().last(),
+            Some(&framework_user(
+                "changed from v1",
+                UserMessageKind::ContextState
+            ))
+        );
+    }
+    #[test]
+    fn approval_tails_defer_keyed_announcements_without_recording_them_or_changing_system_prefix() {
+        use crate::announcements::Announcement;
+        let tail = ModelMessage::Tool {
+            content: vec![ToolContentPart::ToolApprovalResponse {
+                approval_id: "a".into(),
+                approved: true,
+                reason: None,
+            }],
+            provider_options: None,
+        };
+        let mut view = current(std::slice::from_ref(&tail));
+        let announcements = std::collections::BTreeMap::from([(
+            "connections".into(),
+            Announcement::new("v1", |_| Some("connections".into())),
+        )]);
+        view.add_keyed_announcements(&announcements);
+        assert!(view.system_messages().is_empty());
+        assert_eq!(view.history(), vec![tail]);
+        assert!(view.history_state().announcements.is_empty());
+        let mut next = current(&[user("next")]);
+        next.add_keyed_announcements(&announcements);
+        assert_eq!(next.history_state().announcements["connections"], "v1");
     }
 }

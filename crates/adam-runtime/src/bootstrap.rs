@@ -94,6 +94,10 @@ pub fn create_resolved_runtime_turn_agent(
     });
     let instructions = compose_runtime_base_prompt(ComposeRuntimeBasePromptInput {
         connections: &agent.connections,
+        legacy_connection_tools:
+            crate::lifecycles::connection_announcement::uses_legacy_connection_tools(
+                &agent.dynamic_tool_resolvers,
+            ),
         instructions: &agent.instructions,
         skills: &agent.skills,
         subagents_available: input.dynamic_subagents_available

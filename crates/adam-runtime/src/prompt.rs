@@ -15,7 +15,10 @@ pub const AGENT_MESSAGING_INSTRUCTION: &str = "Agent messaging\nSubagent calls s
 /// Input for composing the base authored instructions prompt for one resolved agent.
 #[derive(Default)]
 pub struct ComposeRuntimeBasePromptInput<'a> {
+    /// Retained for source compatibility; catalogs are announced as durable context messages.
     pub connections: &'a [ResolvedConnectionDefinition],
+    /// Old compiled search resolvers still advertise qualified tools after discovery.
+    pub legacy_connection_tools: bool,
     pub instructions: &'a [ResolvedInstructionsDefinition],
     pub skills: &'a [ResolvedSkillDefinition],
     pub subagents_available: bool,
@@ -37,7 +40,7 @@ pub fn compose_runtime_base_prompt(input: ComposeRuntimeBasePromptInput<'_>) -> 
     if input.subagents_available {
         blocks.push(AGENT_MESSAGING_INSTRUCTION.to_string());
     }
-    if !input.connections.is_empty() {
+    if input.legacy_connection_tools && !input.connections.is_empty() {
         blocks.push(format_connections_section(input.connections));
     }
     let skills: Vec<AvailableSkillDescription> = input
@@ -79,7 +82,7 @@ fn create_instructions_prompt_blocks(
     vec![format!("Instructions ({name})\n{content}")]
 }
 
-/// Formats the "Connections" system prompt section.
+/// Legacy formatter retained for callers composing prompts for persisted dynamic-search tools.
 pub fn format_connections_section(connections: &[ResolvedConnectionDefinition]) -> String {
     let mut lines = vec![
         "## Connections".to_string(),
