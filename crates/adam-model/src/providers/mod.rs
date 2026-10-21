@@ -19,6 +19,7 @@ mod google_messages;
 mod google_options;
 mod google_stream;
 mod json_completion;
+mod moonshot_schema;
 pub mod openai_chat;
 mod openai_reasoning;
 pub mod openai_responses;

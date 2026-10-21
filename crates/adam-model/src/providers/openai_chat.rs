@@ -227,6 +227,9 @@ impl OpenAiChatModel {
                 body.insert(key.clone(), value.clone());
             }
         }
+        if self.provider == "moonshotai.chat" {
+            super::moonshot_schema::normalize_body(&mut body)?;
+        }
         let warnings = if self.provider == "openai.chat" {
             let mut warnings = super::openai_schema::normalize_body(&mut body)?;
             if body
