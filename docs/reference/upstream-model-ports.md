@@ -515,3 +515,27 @@ Unknown hosted output types and undeclared parallel wrappers fail explicitly unt
 their native projections are implemented. Batch API conversion, full emitted URL/document
 source events, other hosted tools, parallel-wrapper expansion, live provider execution,
 database/assembled consumer qualification and immutable publication remain pending.
+
+### Search release-branch reconciliation
+
+The complete code/test/schema/changeset diffs for AI #22454
+(`ce4202b9aacb860dc47619bc87304537451059b5`, v6) and #22475
+(`b399a1d566cf3202c3390877a3d10158d3d5f64c`, v5) were reviewed separately.
+Their stateless page-action/source reconstruction, stored provider-item IDs,
+non-JSON warning/omission and configured search-name behavior share the existing
+native implementation. The v5 backport's explicit custom-name plumbing is handled
+by Adam's provider-tool resolver rather than a separate branch implementation.
+
+That review also exposed a native prerequisite: retrieved search sources were not
+automatically requested. `include_sources` now merges
+`web_search_call.action.sources` into authored includes for either configured
+search variant without duplicates, and rejects non-array/non-string options before
+sending. Its regression was RED before implementation. A separate actual two-POST
+JSON fixture serializes/reloads generated results and verifies restored custom-name
+search context for both variants. All nine focused search and seven JSON regressions
+plus model all-target Clippy pass. Independent runtime-lane source review is clear
+for both the narrow include/replay follow-on and the preceding search/JSON batch.
+
+Both backport ledger receipts remain partial/pending, with no release identity.
+Dedicated Azure provider-option namespaces, live provider and assembled consumer
+qualification are still unfinished portable work, rather than exclusions.

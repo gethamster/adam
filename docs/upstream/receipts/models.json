@@ -603,6 +603,42 @@
       }
     },
     {
+      "id": "vercel/ai#22454",
+      "source_merge_commit": "ce4202b9aacb860dc47619bc87304537451059b5",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable release-branch code/test/schema/changeset diff reviewed against main #22346. Native stateless search/page/source reconstruction, stored item IDs, missing-action and non-JSON warnings and configured search aliases share the common Rust implementation. The source prerequisite to request retrieved sources automatically was added after its RED regression; an actual two-POST JSON journey serializes/reloads generated results and verifies replay for both custom search variants. Nine search and seven JSON regressions plus model all-target Clippy pass. Independent runtime-lane source review is clear for the coherent search/JSON batches and the narrow include/replay follow-on. Whole-item coverage remains partial: dedicated Azure option namespaces and live/assembled consumer and release qualification remain unfinished, not excluded.",
+        "evidence": [
+          "crates/adam-model/src/providers/openai_web_search.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/tests/upstream_openai_web_search.rs::hosted_search_sources_are_requested_without_overwriting_authored_includes",
+          "crates/adam-model/tests/upstream_openai_web_search.rs::json_custom_search_results_replay_after_serialization_for_both_variants",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "51e7ce0d84d8b54eb8e2141c16a4e20d57d7f002",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22475",
+      "source_merge_commit": "b399a1d566cf3202c3390877a3d10158d3d5f64c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete immutable release-branch code/test/schema/changeset diff reviewed against main #22346. Native stateless search/page/source reconstruction, stored item IDs, missing-action and non-JSON warnings and configured search aliases share the common Rust implementation. The source prerequisite to request retrieved sources automatically was added after its RED regression; an actual two-POST JSON journey serializes/reloads generated results and verifies replay for both custom search variants. Nine search and seven JSON regressions plus model all-target Clippy pass. Independent runtime-lane source review is clear for the coherent search/JSON batches and the narrow include/replay follow-on. Whole-item coverage remains partial: dedicated Azure option namespaces and live/assembled consumer and release qualification remain unfinished, not excluded.",
+        "evidence": [
+          "crates/adam-model/src/providers/openai_web_search.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/tests/upstream_openai_web_search.rs::hosted_search_sources_are_requested_without_overwriting_authored_includes",
+          "crates/adam-model/tests/upstream_openai_web_search.rs::json_custom_search_results_replay_after_serialization_for_both_variants",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "51e7ce0d84d8b54eb8e2141c16a4e20d57d7f002",
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#23123",
       "source_merge_commit": "216e2c90b1fa4955c11cbb18709052a2d50a0451",
       "coverage": "partial",
