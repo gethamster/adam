@@ -254,6 +254,42 @@
         "adam_commit": "1b61d0e5fc524dd968d87278d240d6f312dd6c20",
         "release": null
       }
+    },
+    {
+      "id": "vercel/eve#4794",
+      "source_merge_commit": "932a56169b7ea6bc3780791ece39349309969aef",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Joined native context/provider disposal now qualifies actual stateful HTTP session termination after success/error/repeated scopes, definition preservation, exact distinct DELETE identities and a five-second stalled-termination upper bound. Direct transport regressions and pinned external SDK2.0.0 also qualify initial single GET after initialization, no duplicate attached stream and bare400 discovery fallback. Native rmcp architecture avoids the upstream pre-initialized GET/202 stale-timer race, but an initial optional GET network failure is logged without retry; recovery-equivalence remains unqualified, so whole PR coverage is not closed. Runtime disposal prerequisite34df758 is integrated separately as canonicalf6ad27c7.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-session/tests/mcp_step_sessions.rs::successful_and_failed_scopes_delete_distinct_sessions_and_preserve_definitions",
+          "crates/adam-session/tests/mcp_step_sessions.rs::scope_completion_is_bounded_when_the_stateful_server_stalls_termination",
+          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs",
+          "crates/adam-connections/examples/mcp_stateful_reference_server.mjs"
+        ],
+        "adam_commit": "dd293130485dbba59c9531943c24ca78a64619f6",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#4797",
+      "source_merge_commit": "24cf2b848438e8121663811999de3fdbf21ce4f7",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Joined native context/provider disposal now qualifies actual stateful HTTP session termination after success/error/repeated scopes, definition preservation, exact distinct DELETE identities and a five-second stalled-termination upper bound. Direct transport regressions and pinned external SDK2.0.0 also qualify initial single GET after initialization, no duplicate attached stream and bare400 discovery fallback. Native rmcp architecture avoids the upstream pre-initialized GET/202 stale-timer race, but an initial optional GET network failure is logged without retry; recovery-equivalence remains unqualified, so whole PR coverage is not closed. Runtime disposal prerequisite34df758 is integrated separately as canonicalf6ad27c7.",
+        "evidence": [
+          "docs/upstream-mcp.md",
+          "crates/adam-session/tests/mcp_step_sessions.rs::successful_and_failed_scopes_delete_distinct_sessions_and_preserve_definitions",
+          "crates/adam-session/tests/mcp_step_sessions.rs::scope_completion_is_bounded_when_the_stateful_server_stalls_termination",
+          "crates/adam-connections/src/mcp_session_lifecycle_tests.rs",
+          "crates/adam-connections/examples/mcp_stateful_reference_server.mjs"
+        ],
+        "adam_commit": "dd293130485dbba59c9531943c24ca78a64619f6",
+        "release": null
+      }
     }
   ]
 }
