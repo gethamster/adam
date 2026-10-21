@@ -376,6 +376,7 @@ mod tests {
     ) -> InputRequest {
         InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: call_id.into(),
                 input: object(input),
                 kind: Default::default(),
@@ -402,6 +403,7 @@ mod tests {
     ) -> InputRequest {
         InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: call_id.into(),
                 input: object(json!({ "prompt": "Pick one." })),
                 kind: Default::default(),
@@ -883,6 +885,7 @@ mod tests {
         assert_eq!(
             result.rejected_actions[0].results,
             vec![ToolResultActionResult {
+                parent_call_id: None,
                 call_id: "approval-call".into(),
                 is_error: Some(true),
                 kind: Default::default(),

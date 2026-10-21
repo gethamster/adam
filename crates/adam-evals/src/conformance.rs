@@ -491,6 +491,7 @@ pub mod testing {
     pub fn actions_requested_tool(call_id: &str, tool_name: &str, input: JsonValue) -> StreamEvent {
         event(StreamEventBody::ActionsRequested(ActionsRequestedData {
             actions: vec![RuntimeActionRequest::ToolCall {
+                parent_call_id: None,
                 call_id: call_id.to_string(),
                 input: json_object(input),
                 tool_name: tool_name.to_string(),
@@ -536,6 +537,7 @@ pub mod testing {
             error: None,
             presentation: None,
             result: RuntimeActionResult::ToolResult(ToolResultActionResult {
+                parent_call_id: None,
                 call_id: call_id.to_string(),
                 is_error,
                 kind: Default::default(),
@@ -593,6 +595,7 @@ pub mod testing {
     pub fn input_request(request_id: &str, call_id: &str, tool_name: &str) -> InputRequest {
         InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: call_id.to_string(),
                 input: JsonObject::new(),
                 kind: Default::default(),

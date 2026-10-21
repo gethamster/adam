@@ -91,6 +91,7 @@ mod tests {
     ) -> InputRequest {
         InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "call_1".to_string(),
                 input: JsonObject::new(),
                 kind: ToolCallKind,

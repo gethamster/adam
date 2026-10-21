@@ -195,9 +195,19 @@ async fn one_turn_with_one_tool_call_produces_the_eve_span_tree() {
         )
         .await
         .expect("step.started");
+        // A child may reuse an actual call's wire ID; unsupported telemetry must neither
+        // claim its correlation nor settle the real call from that observational result.
+        for wire in [
+            serde_json::json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","callId":CALL_ID,"parentCallId":"outer","input":{},"toolName":"child-only"}],"sequence":2,"stepIndex":0,"turnId":TURN_ID}}),
+            serde_json::json!({"type":"action.result","data":{"result":{"kind":"tool-result","callId":CALL_ID,"parentCallId":"outer","output":"child-only","toolName":"child-only"},"status":"completed","sequence":2,"stepIndex":0,"turnId":TURN_ID}}),
+        ] {
+            let event: adam_protocol::StreamEvent = serde_json::from_value(wire).unwrap();
+            publisher(event.body, None).await.expect("child observation");
+        }
         publisher(
             StreamEventBody::ActionsRequested(ActionsRequestedData {
                 actions: vec![RuntimeActionRequest::ToolCall {
+                    parent_call_id: None,
                     call_id: CALL_ID.into(),
                     input: serde_json::json!({ "text": "pong" })
                         .as_object()
@@ -219,6 +229,7 @@ async fn one_turn_with_one_tool_call_produces_the_eve_span_tree() {
                 error: None,
                 presentation: None,
                 result: RuntimeActionResult::ToolResult(ToolResultActionResult {
+                    parent_call_id: None,
                     call_id: CALL_ID.into(),
                     is_error: None,
                     kind: adam_protocol::action_types::ToolResultKind,

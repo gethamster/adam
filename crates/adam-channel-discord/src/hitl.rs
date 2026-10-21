@@ -333,6 +333,7 @@ mod tests {
     fn request(overrides: impl FnOnce(&mut InputRequest)) -> InputRequest {
         let mut request = InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "call_1".to_string(),
                 input: Default::default(),
                 kind: ToolCallKind,

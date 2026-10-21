@@ -13,7 +13,7 @@ use crate::message_action_parts::{
     normalize_action_result, stringify_unknown, to_message_input_request,
 };
 use crate::message_reducer_primitives::{
-    optimistic_user_message_id, part_key, project_received_parts,
+    optimistic_user_message_id, part_identity, project_received_parts,
     remove_streaming_tool_parts_for_turn, upsert_message,
 };
 use crate::message_reducer_types::{
@@ -165,6 +165,7 @@ fn reduce_server_event(
                     }),
                 });
             let next_part = EveDynamicToolPart {
+                parent_call_id: None,
                 step_index: Some(d.step_index),
                 tool_call_id: d.call_id.clone(),
                 tool_metadata: Some(tool_metadata),
@@ -187,6 +188,7 @@ fn reduce_server_event(
                 upsert_part(
                     message,
                     EveMessagePart::DynamicTool(EveDynamicToolPart {
+                        parent_call_id: action.parent_call_id().map(str::to_string),
                         step_index: Some(d.step_index),
                         tool_call_id: action.call_id().to_string(),
                         tool_metadata: Some(create_tool_metadata(&descriptor, None)),
@@ -207,6 +209,7 @@ fn reduce_server_event(
                 upsert_part(
                     message,
                     EveMessagePart::DynamicTool(EveDynamicToolPart {
+                        parent_call_id: request.action.parent_call_id.clone(),
                         step_index: Some(d.step_index),
                         tool_call_id: request.action.call_id.clone(),
                         tool_metadata: Some(create_tool_metadata(
@@ -263,7 +266,8 @@ fn reduce_server_event(
         StreamEventBody::ActionResult(d) => {
             let descriptor = normalize_action_result(&d.result);
             let call_id = d.result.call_id().to_string();
-            let existing = find_tool_part(&data, &call_id).cloned();
+            let existing =
+                find_tool_observation(&data, d.result.parent_call_id(), &call_id).cloned();
             let denied = d
                 .error
                 .as_ref()
@@ -313,6 +317,7 @@ fn reduce_server_event(
                 }
             };
             let next = EveDynamicToolPart {
+                parent_call_id: d.result.parent_call_id().map(str::to_string),
                 step_index: Some(d.step_index),
                 tool_call_id: call_id.clone(),
                 tool_metadata: Some(tool_metadata),
@@ -331,7 +336,8 @@ fn reduce_server_event(
         }
         StreamEventBody::ActionPartial(d) => {
             let call_id = d.result.call_id.clone();
-            let existing = find_tool_part(&data, &call_id).cloned();
+            let existing =
+                find_tool_observation(&data, d.result.parent_call_id.as_deref(), &call_id).cloned();
             if existing
                 .as_ref()
                 .is_some_and(EveDynamicToolPart::is_settled)
@@ -346,6 +352,7 @@ fn reduce_server_event(
                 .map(|e| e.tool_name.clone())
                 .unwrap_or_else(|| descriptor.tool_name.clone());
             let next = EveDynamicToolPart {
+                parent_call_id: d.result.parent_call_id.clone(),
                 step_index: Some(d.step_index),
                 tool_call_id: call_id.clone(),
                 tool_metadata: Some(merge_tool_metadata(
@@ -593,8 +600,11 @@ fn ensure_step_start_part(mut message: EveMessage, step_index: u64) -> EveMessag
 }
 
 fn upsert_part(mut message: EveMessage, next: EveMessagePart) -> EveMessage {
-    let key = part_key(&next);
-    let index = message.parts.iter().position(|p| part_key(p) == key);
+    let key = part_identity(&next);
+    let index = message
+        .parts
+        .iter()
+        .position(|part| part_identity(part) == key);
     let status = match &next {
         EveMessagePart::Text {
             state: Some(RunState::Done),
@@ -631,7 +641,7 @@ fn update_tool_part(
     let Some(message) = data
         .messages
         .iter()
-        .find(|m| m.role == MessageRole::Assistant && m.parts.iter().any(|p| matches!(p, EveMessagePart::DynamicTool(t) if t.tool_call_id == tool_call_id)))
+        .find(|m| m.role == MessageRole::Assistant && m.parts.iter().any(|p| matches!(p, EveMessagePart::DynamicTool(t) if t.tool_call_id == tool_call_id && t.parent_call_id == next.parent_call_id)))
         .cloned()
     else {
         return data;
@@ -687,11 +697,24 @@ fn find_tool_part<'a>(
     data: &'a EveMessageData,
     tool_call_id: &str,
 ) -> Option<&'a EveDynamicToolPart> {
+    find_tool_observation(data, None, tool_call_id)
+}
+
+fn find_tool_observation<'a>(
+    data: &'a EveMessageData,
+    parent_call_id: Option<&str>,
+    tool_call_id: &str,
+) -> Option<&'a EveDynamicToolPart> {
     data.messages
         .iter()
-        .flat_map(|m| &m.parts)
+        .flat_map(|message| &message.parts)
         .find_map(|part| match part {
-            EveMessagePart::DynamicTool(t) if t.tool_call_id == tool_call_id => Some(t),
+            EveMessagePart::DynamicTool(tool)
+                if tool.tool_call_id == tool_call_id
+                    && tool.parent_call_id.as_deref() == parent_call_id =>
+            {
+                Some(tool)
+            }
             _ => None,
         })
 }
@@ -817,6 +840,7 @@ mod tests {
         let reducer = default_message_reducer();
         let mut data = reducer.initial();
         let action = adam_protocol::action_types::RuntimeActionRequest::ToolCall {
+            parent_call_id: None,
             call_id: "call_1".into(),
             input: serde_json::Map::new(),
             tool_name: "bash".into(),
@@ -856,6 +880,7 @@ mod tests {
                     presentation: None,
                     result: adam_protocol::action_types::RuntimeActionResult::ToolResult(
                         adam_protocol::action_types::ToolResultActionResult {
+                            parent_call_id: None,
                             call_id: "call_1".into(),
                             is_error: None,
                             kind: Default::default(),

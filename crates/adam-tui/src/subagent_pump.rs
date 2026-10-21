@@ -841,6 +841,7 @@ impl SubagentPump {
                     finalize_current(run, call_id, &subagent_name, &mut calls);
                     for action in &data.actions {
                         if let RuntimeActionRequest::ToolCall {
+                            parent_call_id: None,
                             call_id: child_call_id,
                             input,
                             tool_name,
@@ -876,6 +877,7 @@ impl SubagentPump {
                 }
                 StreamEventBody::ActionResult(data) => {
                     if let RuntimeActionResult::ToolResult(result) = &data.result
+                        && result.parent_call_id.is_none()
                         && let Some(tool) = run.tools.get_mut(&result.call_id)
                     {
                         match data.status {
@@ -1420,6 +1422,7 @@ mod tests {
             event(
                 StreamEventBody::ActionsRequested(ActionsRequestedData {
                     actions: vec![RuntimeActionRequest::ToolCall {
+                        parent_call_id: None,
                         call_id: "registry-add".to_string(),
                         input: adam_protocol::json::JsonObject::new(),
                         tool_name: "registry_add".to_string(),
@@ -1437,6 +1440,7 @@ mod tests {
                     presentation: None,
                     result: RuntimeActionResult::ToolResult(
                         adam_protocol::action_types::ToolResultActionResult {
+                            parent_call_id: None,
                             call_id: "registry-add".to_string(),
                             is_error: None,
                             kind: adam_protocol::action_types::ToolResultKind,
@@ -1509,6 +1513,7 @@ mod tests {
             event(
                 StreamEventBody::ActionsRequested(ActionsRequestedData {
                     actions: vec![RuntimeActionRequest::ToolCall {
+                        parent_call_id: None,
                         call_id: "registry-add".to_string(),
                         input: adam_protocol::json::JsonObject::new(),
                         tool_name: "registry_add".to_string(),
@@ -1526,6 +1531,7 @@ mod tests {
                     presentation: None,
                     result: RuntimeActionResult::ToolResult(
                         adam_protocol::action_types::ToolResultActionResult {
+                            parent_call_id: None,
                             call_id: "registry-add".to_string(),
                             is_error: None,
                             kind: adam_protocol::action_types::ToolResultKind,

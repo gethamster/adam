@@ -19,6 +19,8 @@ crate::literal_marker!(WorkingStatus = "working");
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ToolCallActionRequest {
     pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_call_id: Option<String>,
     pub input: JsonObject,
     #[serde(default)]
     pub kind: ToolCallKind,
@@ -72,6 +74,12 @@ pub enum RuntimeActionRequest {
     ToolCall {
         #[serde(rename = "callId")]
         call_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "parentCallId"
+        )]
+        parent_call_id: Option<String>,
         input: JsonObject,
         #[serde(rename = "toolName")]
         tool_name: String,
@@ -122,6 +130,12 @@ enum RuntimeActionRequestWire {
     ToolCall {
         #[serde(rename = "callId")]
         call_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "parentCallId"
+        )]
+        parent_call_id: Option<String>,
         input: JsonObject,
         #[serde(rename = "toolName")]
         tool_name: String,
@@ -166,16 +180,23 @@ impl From<RuntimeActionRequest> for RuntimeActionRequestWire {
             },
             RuntimeActionRequest::ToolCall {
                 call_id,
+                parent_call_id,
                 input,
                 tool_name,
-            }
-            | RuntimeActionRequest::WorkflowToolCall {
+            } => RuntimeActionRequestWire::ToolCall {
+                call_id,
+                parent_call_id,
+                input,
+                tool_name,
+            },
+            RuntimeActionRequest::WorkflowToolCall {
                 call_id,
                 input,
                 tool_name,
                 ..
             } => RuntimeActionRequestWire::ToolCall {
                 call_id,
+                parent_call_id: None,
                 input,
                 tool_name,
             },
@@ -191,6 +212,13 @@ impl RuntimeActionRequest {
             | RuntimeActionRequest::SubagentCall { call_id, .. }
             | RuntimeActionRequest::ToolCall { call_id, .. }
             | RuntimeActionRequest::WorkflowToolCall { call_id, .. } => call_id,
+        }
+    }
+    /// A child observation has a distinct identity from any actual model call.
+    pub fn parent_call_id(&self) -> Option<&str> {
+        match self {
+            Self::ToolCall { parent_call_id, .. } => parent_call_id.as_deref(),
+            _ => None,
         }
     }
     pub fn input(&self) -> &JsonObject {
@@ -214,6 +242,7 @@ impl From<ToolCallActionRequest> for RuntimeActionRequest {
     fn from(value: ToolCallActionRequest) -> Self {
         RuntimeActionRequest::ToolCall {
             call_id: value.call_id,
+            parent_call_id: value.parent_call_id,
             input: value.input,
             tool_name: value.tool_name,
         }
@@ -226,10 +255,12 @@ impl TryFrom<RuntimeActionRequest> for ToolCallActionRequest {
         match value {
             RuntimeActionRequest::ToolCall {
                 call_id,
+                parent_call_id,
                 input,
                 tool_name,
             } => Ok(ToolCallActionRequest {
                 call_id,
+                parent_call_id,
                 input,
                 kind: ToolCallKind,
                 tool_name,
@@ -290,6 +321,8 @@ pub struct WorkflowTaskRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ToolResultActionResult {
     pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
     #[serde(default)]
@@ -397,6 +430,13 @@ pub enum RuntimeActionResult {
 }
 
 impl RuntimeActionResult {
+    pub fn parent_call_id(&self) -> Option<&str> {
+        match self {
+            Self::ToolResult(result) => result.parent_call_id.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn call_id(&self) -> &str {
         match self {
             RuntimeActionResult::LoadSkillResult(r) => &r.call_id,
@@ -510,6 +550,38 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn nested_tool_call_preserves_parent_while_legacy_wire_stays_unchanged() {
+        let nested = json!({"callId":"parent:1","parentCallId":"parent","input":{"x":1},"kind":"tool-call","toolName":"notes__save"});
+        let parsed: ToolCallActionRequest = serde_json::from_value(nested.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), nested);
+        let action = RuntimeActionRequest::from(parsed);
+        assert_eq!(serde_json::to_value(&action).unwrap(), nested);
+        let restored: RuntimeActionRequest = serde_json::from_value(nested.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(ToolCallActionRequest::try_from(restored).unwrap()).unwrap(),
+            nested
+        );
+        assert!(
+            serde_json::from_value::<RuntimeActionRequest>(
+                json!({"callId":"c","parentCallId":42,"input":{},"kind":"tool-call","toolName":"x"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn nested_tool_result_preserves_parent_and_legacy_omission() {
+        for parent in [None, Some("parent")] {
+            let mut value = json!({"callId":"parent:1","kind":"tool-result","toolName":"notes__save","output":true});
+            if let Some(parent) = parent {
+                value["parentCallId"] = json!(parent);
+            }
+            let result: RuntimeActionResult = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(result).unwrap(), value);
+        }
     }
 
     #[test]

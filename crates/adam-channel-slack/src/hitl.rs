@@ -660,6 +660,7 @@ mod tests {
     fn make_request(overrides: impl FnOnce(&mut InputRequest)) -> InputRequest {
         let mut request = InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "call_abc123".to_string(),
                 input: serde_json::Map::new(),
                 kind: Default::default(),
@@ -920,6 +921,7 @@ mod tests {
 
             let request = make_request(|r| {
                 r.action = ToolCallActionRequest {
+                    parent_call_id: None,
                     call_id: "call_mongo".to_string(),
                     input: input.clone(),
                     kind: Default::default(),
@@ -996,6 +998,7 @@ mod tests {
 
             let request = make_request(|r| {
                 r.action = ToolCallActionRequest {
+                    parent_call_id: None,
                     call_id: "call_long".to_string(),
                     input,
                     kind: Default::default(),
@@ -1308,6 +1311,7 @@ mod tests {
 
             let request = make_request(|r| {
                 r.action = ToolCallActionRequest {
+                    parent_call_id: None,
                     call_id: "call_mongo".to_string(),
                     input,
                     kind: Default::default(),

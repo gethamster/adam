@@ -39,6 +39,27 @@ pub fn project_received_parts(
     }
 }
 
+/// Complete reducer identity; child observations and actual calls use separate namespaces.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MessagePartIdentity<'a> {
+    Tool {
+        parent_call_id: Option<&'a str>,
+        call_id: &'a str,
+    },
+    Other(String),
+}
+
+pub fn part_identity(part: &EveMessagePart) -> MessagePartIdentity<'_> {
+    match part {
+        EveMessagePart::DynamicTool(tool) => MessagePartIdentity::Tool {
+            parent_call_id: tool.parent_call_id.as_deref(),
+            call_id: &tool.tool_call_id,
+        },
+        other => MessagePartIdentity::Other(part_key(other)),
+    }
+}
+
+/// Historical flat display key. Use [`part_identity`] for reducer upserts and correlation.
 pub fn part_key(part: &EveMessagePart) -> String {
     match part {
         EveMessagePart::Text { step_index, .. } => format!("text:{}", step_index.unwrap_or(0)),

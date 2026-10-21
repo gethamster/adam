@@ -363,6 +363,7 @@ mod tests {
 
     fn tool_result(call_id: &str, output: &str) -> ToolResultActionResult {
         ToolResultActionResult {
+            parent_call_id: None,
             call_id: call_id.into(),
             is_error: None,
             kind: ToolResultKind,

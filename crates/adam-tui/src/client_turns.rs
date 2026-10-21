@@ -557,6 +557,7 @@ impl EveStreamTranslator {
             StreamEventBody::ActionsRequested(data) => {
                 for action in &data.actions {
                     let RuntimeActionRequest::ToolCall {
+                        parent_call_id: None,
                         call_id,
                         input,
                         tool_name,
@@ -626,6 +627,10 @@ impl EveStreamTranslator {
                 }
             }
             StreamEventBody::ActionResult(data) => {
+                // The TUI tool protocol has no composite child identity yet.
+                if data.result.parent_call_id().is_some() {
+                    return out;
+                }
                 if data.status == ActionResultStatus::Completed
                     && is_background_receipt(data.result.output())
                 {

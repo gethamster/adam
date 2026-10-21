@@ -86,6 +86,7 @@ mod tests {
         InputRequest {
             kind: InputRequestKind::Question,
             action: adam_protocol::ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: "call_1".into(),
                 input: Default::default(),
                 kind: Default::default(),

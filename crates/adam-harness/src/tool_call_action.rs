@@ -12,6 +12,7 @@ pub fn create_runtime_tool_call_action_from_tool_call(
     input: &JsonValue,
 ) -> HarnessResult<ToolCallActionRequest> {
     Ok(ToolCallActionRequest {
+        parent_call_id: None,
         call_id: tool_call_id.to_string(),
         input: resolve_tool_call_input_object(input, tool_call_id, tool_name)?,
         kind: Default::default(),

@@ -188,6 +188,7 @@ async fn emit_background_receipt(ctx: &SharedContext, events: &Recorded) -> Stri
                 error: None,
                 presentation: None,
                 result: RuntimeActionResult::ToolResult(ToolResultActionResult {
+                    parent_call_id: None,
                     call_id: "workflow-1".into(),
                     is_error: None,
                     kind: ToolResultKind,
@@ -492,6 +493,7 @@ async fn a_settlement_through_the_session_seam_closes_the_background_action_span
                 error: None,
                 presentation: None,
                 result: RuntimeActionResult::ToolResult(ToolResultActionResult {
+                    parent_call_id: None,
                     call_id: CALL_ID.into(),
                     is_error: None,
                     kind: ToolResultKind,

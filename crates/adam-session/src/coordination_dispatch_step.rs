@@ -119,6 +119,7 @@ pub async fn dispatch_coordination(
             Ok(None) => {}
             Ok(Some(result)) => results.push(RuntimeActionResult::ToolResult(result)),
             Err(error) => results.push(RuntimeActionResult::ToolResult(ToolResultActionResult {
+                parent_call_id: None,
                 call_id: task.call_id.clone(),
                 is_error: Some(true),
                 kind: Default::default(),

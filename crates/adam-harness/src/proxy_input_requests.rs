@@ -422,6 +422,7 @@ mod tests {
     fn create_request(request_id: &str, kind: InputRequestKind) -> InputRequest {
         InputRequest {
             action: ToolCallActionRequest {
+                parent_call_id: None,
                 call_id: request_id.into(),
                 input: Default::default(),
                 kind: Default::default(),
