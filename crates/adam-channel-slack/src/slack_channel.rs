@@ -2002,6 +2002,7 @@ async fn handle_event_post(input: HandleEventPostInput) -> adam_channel::http::C
     if dispatch.is_none()
         && let Some(on_message) = config.on_message.clone()
         && let Some(message) = crate::inbound::parse_message_event(&envelope)
+            .or_else(|| crate::inbound::slack_message_from_webhook_payload(&payload))
         && !is_self_authored_slack_message(app_id, bot_user_id.as_deref(), &message)
     {
         // Slack also emits `message.channels` for an app mention. The `app_mention` callback owns
