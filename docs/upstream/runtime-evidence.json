@@ -367,5 +367,87 @@
     "diagnostics": "TurnCapture failure retains its30s deadline, then attempts one store snapshot with250ms timeout and100run limit. Reports run/workflow identifiers, registration, status, error code/name only; test excludes private input, output, error message, stack and data. Store failures are static messages.",
     "source_review": "Independent MCP worker reviewed the executor exit, process-lock queue and actual-destructor regression; no source blocker. Existing lease release, cancellation decision, durable replay and task ownership are unchanged.",
     "limits": "Original intermittent workflow_tool_run timeout root cause remains unproven. No full-workspace or release qualification claimed; no additional upstream PR disposition closed."
+  },
+  "connection_tools_4023_partial": {
+    "source_merge_commit": "cc14b3d8461fff828a3ff42c6867b8c2ced6cb23",
+    "coverage": "partial",
+    "commits": {
+      "compiler": "6a24524",
+      "composite_wire_and_consumers": "66d039a",
+      "nested_observation_producer": "002cb0c9c6bb6768468c15fccefc4d52671938c0",
+      "context_collector_prerequisite": "ce5f5313ad8ddaa85e405392f86d88df1fe46b4e"
+    },
+    "behavior": [
+      "New compilation reserves connection_tools/search/execute against authored replacement or disable; defaultTools:false retains the new StepStarted framework slot. Existing compiled connection_search callback ownership remains supported.",
+      "Optional request/result parentCallId fields default absent and omit None, retaining legacy serialized fields and identifiers. Native reducer identity compares typed (parentCallId, callId); streaming partials and terminal results retain that identity.",
+      "Nested effect observations publish parent:N child requests/results before the parent settles. They never enter actual model call/result deduplication, action input state, model-visible history, or execution dispatch. A real model call named parent:1 remains independent of the child (parent,parent:1).",
+      "TUI, ACP, instrumentation and model-call evaluation projections currently exclude only child observations; they preserve actual None-parent call state. Full child rendering/telemetry remains portable pending work, not an inapplicable disposition."
+    ],
+    "regressions": [
+      {
+        "test": "action_types::tests::nested_tool_call_preserves_parent_while_legacy_wire_stays_unchanged",
+        "red": "old strict wire rejected parentCallId",
+        "green": "request conversion roundtrips parent; legacy omission unchanged",
+        "log": "/tmp/adam-runtime-nested-wire-red.log"
+      },
+      {
+        "test": "action_types::tests::nested_tool_result_preserves_parent_and_legacy_omission",
+        "red": "old strict result wire rejected parentCallId",
+        "green": "result parent and legacy omission roundtrip",
+        "log": "/tmp/adam-runtime-nested-result-wire-red.log"
+      },
+      {
+        "test": "ported::nested_actions::publishes_nested_results_before_parent_without_adding_model_history_or_effects",
+        "red": "only parent result was published",
+        "green": "child request/result order, success/error, serialized history excludes children, one actual execution"
+      },
+      {
+        "test": "ported::nested_actions::a_child_identity_cannot_consume_a_real_model_call_with_the_same_wire_id",
+        "red": "two requests instead of three because child collided with real parent:1",
+        "green": "all actual calls and child observations remain independently present",
+        "log": "/tmp/adam-runtime-nested-collision-red.log"
+      },
+      {
+        "test": "repeated_serialized_child_pairs_and_actual_calls_keep_separate_outputs",
+        "red": "one merged client part instead of two",
+        "green": "replayed serialized pairs upsert independently with original inputs/outputs"
+      },
+      {
+        "test": "child_partial_cannot_overwrite_an_unsettled_actual_call_with_the_same_id",
+        "red": "child partial replaced actual InputAvailable state",
+        "green": "partial lookup and next identity retain parent; actual call unchanged",
+        "log": "/tmp/adam-runtime-nested-client-partial-red.log"
+      },
+      {
+        "test": "client_turns::tests::child_observations_do_not_replace_or_settle_real_tool_blocks_with_colliding_ids",
+        "red": "child-tool replaced actual-tool",
+        "green": "unsupported child observations do not alter actual TUI block/results",
+        "log": "/tmp/adam-runtime-nested-tui-red.log"
+      },
+      {
+        "test": "span_tree::one_turn_with_one_tool_call_produces_the_eve_span_tree",
+        "red": "child-only claimed actual echo span correlation",
+        "green": "child observation does not own actual action correlation/settlement",
+        "log": "/tmp/adam-runtime-nested-instrumentation-red.log"
+      }
+    ],
+    "local_checks": {
+      "compiler": "208 compiler tests and all-target Clippy passed",
+      "protocol": "190 passed",
+      "harness": "892 lib tests passed",
+      "client": "348 passed",
+      "tui_translator": "23 passed",
+      "otel_span_tree": "3 passed",
+      "consumer_check_and_lint": "all-target check and Clippy -D warnings passed for14 affected packages; final client-only partial fix rechecked by full client tests and all-target Clippy",
+      "target": "/Users/andrew/.codex/worktrees/adam-upstream-runtime/target",
+      "qualification_limit": "Local combined working-tree checks include queued announcement work and compatibility prerequisites; integration owner must qualify the assembled immutable head. No release or consumer-package qualification claimed."
+    },
+    "peer_review": "MCP worker reviewed optional request/result fields, typed producer bypass, native terminal/partial client identity, collision/replay regressions and unsupported-consumer fences; final source review clear.",
+    "remaining": [
+      "Independent announcement slice review and combined compiled runtime/fixed-framework prompt-prefix journey",
+      "Real fixed-tool parked approval/auth recovery journey across serialization and changed/evicted instances",
+      "Complete child rendering and composite instrumentation/ACP/evaluation projections",
+      "Full repository CI, immutable release and System native consumer qualification"
+    ]
   }
 }
