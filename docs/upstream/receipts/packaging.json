@@ -219,10 +219,10 @@
     {
       "id": "vercel/ai#22234",
       "source_merge_commit": "eaf8f6b3dc0540fd51888ee07a038a65793e3634",
-      "coverage": "complete",
+      "coverage": "partial",
       "review": {
-        "status": "inapplicable",
-        "reason": "The complete one-line production delta repins changesets/action from ae32849d5ba541f9ae29e40e22a623bc13562f51 to a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d for upstream pnpm ci:version/ci:release. Adam releases native archives with its existing tag/version gate and does not invoke this npm Changesets action. No product dependency or API changes.",
+        "status": "pending",
+        "reason": "The full immutable one-line delta repins Changesets action ae32849d5ba541f9ae29e40e22a623bc13562f51 to a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d. This is the reverse of the action adoption in AI #19425/#19426. The action dependency can change portable release credential precedence, GitHub API versus Git pushes, tag-push failure handling and branch reset. The pinned action implementation deltas and native publication boundary qualification remain pending; lack of npm/Changesets in Adam does not itself exclude those behaviors. No duplicate/backport or release claim is assigned.",
         "evidence": [
           "docs/upstream-packaging.md",
           "https://github.com/vercel/ai/commit/eaf8f6b3dc0540fd51888ee07a038a65793e3634"
@@ -234,10 +234,10 @@
     {
       "id": "vercel/ai#22235",
       "source_merge_commit": "2136d29c3bbe375ae80ab71a63bfcc05020f9dc9",
-      "coverage": "complete",
+      "coverage": "partial",
       "review": {
-        "status": "inapplicable",
-        "reason": "The complete one-line production delta repins changesets/action from ae32849d5ba541f9ae29e40e22a623bc13562f51 to a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d for upstream pnpm ci:version/ci:release. Adam releases native archives with its existing tag/version gate and does not invoke this npm Changesets action. No product dependency or API changes.",
+        "status": "pending",
+        "reason": "The full immutable one-line delta repins Changesets action ae32849d5ba541f9ae29e40e22a623bc13562f51 to a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d. This is the reverse of the action adoption in AI #19425/#19426. The action dependency can change portable release credential precedence, GitHub API versus Git pushes, tag-push failure handling and branch reset. The pinned action implementation deltas and native publication boundary qualification remain pending; lack of npm/Changesets in Adam does not itself exclude those behaviors. No duplicate/backport or release claim is assigned.",
         "evidence": [
           "docs/upstream-packaging.md",
           "https://github.com/vercel/ai/commit/2136d29c3bbe375ae80ab71a63bfcc05020f9dc9"
@@ -249,10 +249,10 @@
     {
       "id": "vercel/ai#22236",
       "source_merge_commit": "318bc206a97ac5da55cd91d0805bb7651fd8f5fb",
-      "coverage": "complete",
+      "coverage": "partial",
       "review": {
-        "status": "inapplicable",
-        "reason": "The complete one-line production delta repins changesets/action from ae32849d5ba541f9ae29e40e22a623bc13562f51 to a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d for upstream pnpm ci:version/ci:release. Adam releases native archives with its existing tag/version gate and does not invoke this npm Changesets action. No product dependency or API changes.",
+        "status": "pending",
+        "reason": "The full immutable one-line delta repins Changesets action ae32849d5ba541f9ae29e40e22a623bc13562f51 to a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d. This is the reverse of the action adoption in AI #19425/#19426. The action dependency can change portable release credential precedence, GitHub API versus Git pushes, tag-push failure handling and branch reset. The pinned action implementation deltas and native publication boundary qualification remain pending; lack of npm/Changesets in Adam does not itself exclude those behaviors. No duplicate/backport or release claim is assigned.",
         "evidence": [
           "docs/upstream-packaging.md",
           "https://github.com/vercel/ai/commit/318bc206a97ac5da55cd91d0805bb7651fd8f5fb"

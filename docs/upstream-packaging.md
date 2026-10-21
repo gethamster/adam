@@ -1,8 +1,8 @@
 # Upstream npm packaging source evidence
 
-This bounded review uses the existing frozen ledgers: AI `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`, Eve `8aba0f6a6ee3c719bd4465e5849b9a53011c126a`, interval September 20 through October 20, 2026 at `22:37:13Z`. It does not move collection cutoffs, alter existing receipts, implement behavior or certify a release.
+This bounded review uses the existing frozen ledgers: AI `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`, Eve `8aba0f6a6ee3c719bd4465e5849b9a53011c126a`, interval September 20 through October 20, 2026 at `22:37:13Z`. It does not move collection cutoffs, implement behavior or certify a release. Explicit source-disposition corrections are recorded below.
 
-Metadata selection found 96 AI and 40 Eve rows titled `Version Packages`. That is an inventory, not completed review. This first batch fully reads 16 such rows and 19 narrowly selected release/Changesets entries. The receipt records 34 packaging-only exclusions and keeps one real dependency-activation change pending. Every other row remains governed by its own ledger/receipt; no whole-backlog completion is claimed.
+Metadata selection found 96 AI and 40 Eve rows titled `Version Packages`. That is an inventory, not completed review. This first batch fully reads 16 such rows and 19 narrowly selected release/Changesets entries. After the release-authority follow-up below, the receipt records 31 packaging-only exclusions and keeps four changes pending: one real dependency activation and three Changesets action rollbacks. Every other row remains governed by its own ledger/receipt; no whole-backlog completion is claimed.
 
 ## Review boundary
 
@@ -28,9 +28,9 @@ The exclusion is npm/Vercel release infrastructure or version bookkeeping, never
 | [vercel/ai#22231](https://github.com/vercel/ai/pull/22231) | `1efa99158bd0dcb6139ccb6250178adca5944bfb` | `5dae3f305754b18e53fb12c8b8425cf9cf58ec16f40e9ca0defdb61e94a47ecd` | 12 / 1 | inapplicable: npm/Vercel packaging only |
 | [vercel/ai#22232](https://github.com/vercel/ai/pull/22232) | `e4ae677a977a403509cd86e4b784888f4e2f8028` | `45c927f1c9fcda6db0ba46407cb93837c8ef66a5e692b2480eef80921960be00` | 12 / 1 | inapplicable: npm/Vercel packaging only |
 | [vercel/ai#22230](https://github.com/vercel/ai/pull/22230) | `2a3cfb77fb84ba0bcd5d865613bcef1472dff4bd` | `9c73fe2a209dc828292c8ff5ce5557984e556757d408b256b7b478f0951e9b6d` | 18 / 1 | inapplicable: npm/Vercel packaging only |
-| [vercel/ai#22234](https://github.com/vercel/ai/pull/22234) | `eaf8f6b3dc0540fd51888ee07a038a65793e3634` | `ccbe7f64387ba8678c6885e2efaf3aa3709c0cdcf3236490b0cc94f420f66685` | 13 / 1 | inapplicable: npm/Vercel packaging only |
-| [vercel/ai#22235](https://github.com/vercel/ai/pull/22235) | `2136d29c3bbe375ae80ab71a63bfcc05020f9dc9` | `2c711f93a3e1f8575a90d8c5deebde38c934185ed421a908827adee50f2690e4` | 13 / 1 | inapplicable: npm/Vercel packaging only |
-| [vercel/ai#22236](https://github.com/vercel/ai/pull/22236) | `318bc206a97ac5da55cd91d0805bb7651fd8f5fb` | `97fa7dc0ec9021d4117293a2ce9b3cb79d6a44c5e7aea2638e3305119f3d7eff` | 13 / 1 | inapplicable: npm/Vercel packaging only |
+| [vercel/ai#22234](https://github.com/vercel/ai/pull/22234) | `eaf8f6b3dc0540fd51888ee07a038a65793e3634` | `ccbe7f64387ba8678c6885e2efaf3aa3709c0cdcf3236490b0cc94f420f66685` | 13 / 1 | pending: release-action authority |
+| [vercel/ai#22235](https://github.com/vercel/ai/pull/22235) | `2136d29c3bbe375ae80ab71a63bfcc05020f9dc9` | `2c711f93a3e1f8575a90d8c5deebde38c934185ed421a908827adee50f2690e4` | 13 / 1 | pending: release-action authority |
+| [vercel/ai#22236](https://github.com/vercel/ai/pull/22236) | `318bc206a97ac5da55cd91d0805bb7651fd8f5fb` | `97fa7dc0ec9021d4117293a2ce9b3cb79d6a44c5e7aea2638e3305119f3d7eff` | 13 / 1 | pending: release-action authority |
 | [vercel/ai#22246](https://github.com/vercel/ai/pull/22246) | `fb1f6b09a543851823990f93da34c8c6fb3b03c8` | `a8deb58c076d08e0b2be3c36e37e8d5141949a931de270cc990487cef3868c9a` | 137 / 3 | inapplicable: npm/Vercel packaging only |
 | [vercel/ai#22243](https://github.com/vercel/ai/pull/22243) | `c5815174a13847f7ac19cda126c819353cb71989` | `368fcf3fba99cd8bb69e66799d0adee8845237672794fe899ffe54a6a47864f2` | 53 / 2 | inapplicable: npm/Vercel packaging only |
 | [vercel/ai#22245](https://github.com/vercel/ai/pull/22245) | `51da57b5d786995c93a2660449c5295a34041612` | `2c7588d99cdfac639f83f6947d529d4d5dcd974e2c1a9591c36fb738e105e139` | 50 / 2 | inapplicable: npm/Vercel packaging only |
@@ -59,7 +59,7 @@ The exclusion is npm/Vercel release infrastructure or version bookkeeping, never
 
 - AI #22230/#22231/#22232: include the hidden notification directory in artifact uploads.
 
-- AI #22234/#22235/#22236: restore the pinned Changesets npm release action.
+- AI #22234/#22235/#22236: restore the pinned Changesets npm release action. These three rows are reopened as partial/pending: the adopted/reverted action can change portable credential selection, GitHub API versus Git pushes, tag-push failures and branch reset. Full pinned-action source and native release-boundary qualification are required before disposition; the npm-only caller is not enough evidence for exclusion.
 
 - AI #22243/#22244/#22245: relocate npm SLSA provenance uploads to the notification workflow with its required write permission. This is not a waiver of Adam artifact provenance checks.
 
@@ -102,7 +102,7 @@ At the end of this first batch, the other 120 `Version Packages` rows had only b
 
 ## Follow-up: remaining 120 version-package rows
 
-This separate follow-up completes source review of the remaining 120 metadata-selected rows (88 AI, 32 Eve) from the same frozen heads and interval. The prior first-batch receipt is unchanged. The new [packaging-next receipt](upstream/receipts/packaging-next.json) records **90 inapplicable version-bookkeeping deltas and 30 partial/pending changes**: 28 AI example dependency activations and two Eve registry compatibility requirements. These counts describe source review, not implementation, publication, consumer qualification or completion of the broader backlog.
+This separate follow-up completes source review of the remaining 120 metadata-selected rows (88 AI, 32 Eve) from the same frozen heads and interval. The version-package follow-up is separate from the three release-action corrections above. The new [packaging-next receipt](upstream/receipts/packaging-next.json) records **90 inapplicable version-bookkeeping deltas and 30 partial/pending changes**: 28 AI example dependency activations and two Eve registry compatibility requirements. These counts describe source review, not implementation, publication, consumer qualification or completion of the broader backlog.
 
 All 120 complete first-parent deltas were collected and structurally inspected: 4,232,391 AI bytes and 566,595 Eve bytes, 142,441 lines and 8,502 changed-path occurrences. Full path lists were checked against the frozen ledgers; there were no binary patches. Complete parsed package objects were compared, not selected fields alone. Every changed changelog and deleted changeset body was read, including multiline examples; repeated release boilerplate was deduplicated only for reading. All 1,067 consumed changesets were traced with `git log -1 --format=%H SOURCE^1 -- PATH`, and their actual last source commit was linked alongside explicit changelog commit references. Source IDs refer to the frozen ledger records, not an inference from a release version.
 
