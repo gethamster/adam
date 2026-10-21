@@ -720,6 +720,18 @@ async fn consume_stream_content(
                     handled_inline.insert(tool_error.tool_call_id.clone());
                     trailing_parts
                         .push(create_tool_result_message_part_from_tool_error(&tool_error));
+                } else if !tool_call_ids_seen.contains(&tool_error.tool_call_id) {
+                    // A call approved in an earlier step has no new request in this stream.
+                    emit_action_result(
+                        emit,
+                        state,
+                        tools,
+                        &mut emitted_action_result_call_ids,
+                        &action_inputs,
+                        create_runtime_tool_result_from_tool_error(&tool_error),
+                    )
+                    .await?;
+                    handled_inline.insert(tool_error.tool_call_id.clone());
                 }
             }
             HarnessStreamPart::FinishStep {
@@ -2137,5 +2149,39 @@ mod tests {
             serde_json::to_value(requested).unwrap()["data"]["presentation"],
             json!({ "search-1": { "label": "Search eve framework" } })
         );
+    }
+    #[tokio::test]
+    async fn emits_an_earlier_approved_calls_error_even_without_a_new_request() {
+        let log = EmitLog::new();
+        emit_stream_content(
+            &log.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                HarnessStreamPart::ToolError(StepToolError {
+                    tool_call_id: "prior-call".into(),
+                    tool_name: "connection_execute".into(),
+                    input: json!({"connection":"issues","tool":"delete"}),
+                    error: "Connection instance changed".into(),
+                    provider_executed: false,
+                }),
+                finish(adam_model::FinishReason::Stop),
+            ]),
+            Some(&options(HarnessToolMap::new())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(log.types(), vec!["action.result"]);
+        let StreamEventBody::ActionResult(result) = &log.events()[0] else {
+            panic!("expected resumed action result")
+        };
+        assert_eq!(result.result.call_id(), "prior-call");
+        assert_eq!(
+            result.result.output(),
+            &json!("Connection instance changed")
+        );
+        let adam_protocol::RuntimeActionResult::ToolResult(result) = &result.result else {
+            panic!("expected tool result")
+        };
+        assert_eq!(result.is_error, Some(true));
     }
 }

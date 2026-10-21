@@ -514,6 +514,41 @@ async fn drive(
             let Some(execute) = tool.execute.clone() else {
                 continue;
             };
+            if let Some(approval) = tool
+                .approval
+                .as_ref()
+                .filter(|_| settings.approvals_enabled)
+            {
+                let status = adam_context::approval_recheck::with_approval_recheck(async {
+                    approval(
+                        resume.input.clone(),
+                        resume.tool_call_id.clone(),
+                        Some(settings.abort.clone()),
+                    )
+                    .await
+                })
+                .await?;
+                if let Some(ApprovalStatus::Denied { reason }) = status {
+                    let error = StepToolError {
+                        tool_call_id: resume.tool_call_id.clone(),
+                        tool_name: resume.tool_name.clone(),
+                        input: resume.input.clone(),
+                        error: reason
+                            .clone()
+                            .unwrap_or_else(|| "Tool execution was denied.".into()),
+                        provider_executed: false,
+                    };
+                    content.push(StepContentPart::ToolError(error.clone()));
+                    let _ = part_tx.send(HarnessStreamPart::ToolError(error));
+                    resumed_parts.push(ToolContentPart::ToolResult {
+                        tool_call_id: resume.tool_call_id.clone(),
+                        tool_name: resume.tool_name.clone(),
+                        output: ToolResultOutput::ExecutionDenied { reason },
+                        provider_options: None,
+                    });
+                    continue;
+                }
+            }
             spawned += 1;
             spawn_tool(
                 ToolTask {

@@ -1252,3 +1252,121 @@ async fn emits_authorization_required_and_parks_when_an_approved_tool_returns_an
     assert_eq!(count("tool", "tool-result", "call-2"), 1, "{history:?}");
     assert_eq!(count("assistant", "tool-call", "call-2"), 1, "{history:?}");
 }
+
+#[tokio::test]
+async fn rechecks_approved_tool_policy_with_marker_before_executing_after_recovery() {
+    use adam_context::approval_recheck::is_approval_recheck;
+    let observations = StdArc::new(PlMutex::new(Vec::new()));
+    let observed = observations.clone();
+    let policy = Approval::Policy(Arc::new(move |_| {
+        let observed = observed.clone();
+        let during_construction = is_approval_recheck();
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            observed
+                .lock()
+                .push((during_construction, is_approval_recheck()));
+            Ok(adam_definitions::approval::ApprovalStatus::Approved { reason: None })
+        })
+    }));
+    let (tool, executions) = bash_tool(Some(policy));
+    let model = generate_model();
+    let session: HarnessSession =
+        serde_json::from_value(serde_json::to_value(one_pending(None)).unwrap()).unwrap();
+    let harness = resume_harness(&model, tool, &EventCollector::new());
+    adam_context::scoped(
+        test_context(),
+        harness.run_step(session, Some(approve_all(&[("approval-1", "approve")]))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(*observations.lock(), vec![(true, true)]);
+    assert_eq!(executions.lock().len(), 1);
+    assert!(!is_approval_recheck());
+}
+
+#[tokio::test]
+async fn denies_an_approved_call_when_the_rechecked_policy_revokes_it() {
+    let (tool, executions) = bash_tool(Some(Approval::Policy(Arc::new(|_| {
+        Box::pin(async {
+            Ok(adam_definitions::approval::ApprovalStatus::Denied {
+                reason: Some("Connection policy revoked".into()),
+            })
+        })
+    }))));
+    let model = generate_model();
+    let harness = resume_harness(&model, tool, &EventCollector::new());
+    let result = adam_context::scoped(
+        test_context(),
+        harness.run_step(
+            one_pending(None),
+            Some(approve_all(&[("approval-1", "approve")])),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(executions.lock().is_empty());
+    let history = history_values(&result.session);
+    let outcome = find_part(&history, "tool-result").unwrap();
+    assert_eq!(outcome["output"]["type"], "execution-denied");
+    assert!(
+        outcome["output"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Connection policy revoked")
+    );
+}
+
+#[tokio::test]
+async fn an_approved_call_failure_is_streamed_and_durable_after_recovery() {
+    let (mut tool, _) = bash_tool(None);
+    tool.execute = Some(HarnessToolDefinition::execute_fn(|_, _| async {
+        Err(adam_definitions::tool::ToolError::message(
+            "Connection instance changed",
+        ))
+    }));
+    let model = generate_model();
+    let collector = EventCollector::new();
+    let harness = resume_harness(&model, tool, &collector);
+    let restored: HarnessSession =
+        serde_json::from_value(serde_json::to_value(one_pending(None)).unwrap()).unwrap();
+    let result = harness
+        .run_step(restored, Some(approve_all(&[("approval-1", "approve")])))
+        .await
+        .unwrap();
+    let events = collector.events.lock();
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEventBody::ActionResult(result) if result.result.call_id() == "call-1" => {
+                Some(result)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 1);
+    let result_position=events.iter().position(|event|matches!(event,StreamEventBody::ActionResult(result) if result.result.call_id()=="call-1")).unwrap();
+    let answer_position = events
+        .iter()
+        .position(|event| matches!(event, StreamEventBody::MessageAppended(_)))
+        .unwrap();
+    assert!(
+        result_position < answer_position,
+        "resumed failure must precede the next model answer: {:?}",
+        events
+            .iter()
+            .map(StreamEventBody::event_type)
+            .collect::<Vec<_>>()
+    );
+    let adam_protocol::RuntimeActionResult::ToolResult(error) = &results[0].result else {
+        panic!("expected failed tool result")
+    };
+    assert_eq!(error.is_error, Some(true));
+    assert_eq!(error.output, json!("Connection instance changed"));
+    let history = history_values(&result.session);
+    let output = find_part(&history, "tool-result").unwrap();
+    assert_eq!(
+        output["output"],
+        json!({"type":"error-text","value":"Connection instance changed"})
+    );
+}
