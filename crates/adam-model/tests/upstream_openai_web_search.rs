@@ -298,3 +298,77 @@ async fn generated_hosted_search_survives_serialization_and_next_actual_http_req
     );
     assert_eq!(body["input"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn hosted_search_sources_are_requested_without_overwriting_authored_includes() {
+    let model = OpenAiResponsesModel::new("gpt-6-sol", "fixture");
+    for id in ["openai.web_search", "openai.web_search_preview"] {
+        for include in [
+            Value::Null,
+            json!([]),
+            json!(["file_search_call.results"]),
+            json!(["web_search_call.action.sources"]),
+        ] {
+            let mut req = request(json!([]), false, "custom_search", id);
+            req.provider_options.as_mut().unwrap()["openai"]["include"] = include.clone();
+            let body = model.build_body(&req).unwrap();
+            let includes = body["include"].as_array().unwrap();
+            assert_eq!(
+                includes
+                    .iter()
+                    .filter(|v| *v == "web_search_call.action.sources")
+                    .count(),
+                1
+            );
+            if include == json!(["file_search_call.results"]) {
+                assert_eq!(includes[0], "file_search_call.results");
+            }
+        }
+        let mut invalid = request(json!([]), false, "custom_search", id);
+        invalid.provider_options.as_mut().unwrap()["openai"]["include"] = json!("not-an-array");
+        assert!(model.build_body(&invalid).is_err());
+    }
+}
+
+#[tokio::test]
+async fn json_custom_search_results_replay_after_serialization_for_both_variants() {
+    let server = MockServer::start().await;
+    for id in ["openai.web_search", "openai.web_search_preview"] {
+        server.reset().await;
+        let action = json!({"type":"search","query":"AI SDK","sources":[{"type":"url","url":"https://ai-sdk.dev"}]});
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"status":"completed","output":[{"type":"web_search_call","id":"ws","status":"completed","action":action}],"usage":{"input_tokens":1,"output_tokens":1}}))).mount(&server).await;
+        let mut first = request(
+            json!([{"role":"user","content":"search"}]),
+            false,
+            "webSearch",
+            id,
+        );
+        first.provider_options.as_mut().unwrap()["openai"]["stream"] = json!(false);
+        let model = OpenAiResponsesModel::new("gpt-6-sol", "fixture").with_base_url(server.uri());
+        let generated = model.generate(first).await.unwrap();
+        let parts:Vec<Value>=generated.content.into_iter().map(|part|match part {
+            GeneratedPart::ToolCall{tool_call_id,tool_name,input,provider_executed,..}=>json!({"type":"tool-call","toolCallId":tool_call_id,"toolName":tool_name,"input":input,"providerExecuted":provider_executed}),
+            GeneratedPart::ToolResult{tool_call_id,tool_name,result,is_error:false}=>json!({"type":"tool-result","toolCallId":tool_call_id,"toolName":tool_name,"output":{"type":"json","value":result},"providerExecuted":true}),
+            _=>panic!("unexpected search output"),
+        }).collect();
+        let restored: Vec<adam_protocol::ModelMessage> = serde_json::from_slice(
+            &serde_json::to_vec(
+                &json!([{"role":"assistant","content":parts},{"role":"user","content":"continue"}]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut next = request(json!([]), false, "webSearch", id);
+        next.messages = restored;
+        next.provider_options.as_mut().unwrap()["openai"]["stream"] = json!(false);
+        assert!(model.generate(next).await.unwrap().warnings.is_empty());
+        let calls = server.received_requests().await.unwrap();
+        assert_eq!(calls.len(), 2);
+        let body: Value = serde_json::from_slice(&calls[1].body).unwrap();
+        assert_eq!(
+            body["input"][0],
+            json!({"type":"web_search_call","id":"ws","status":"completed","action":action})
+        );
+        assert_eq!(body["stream"], false);
+    }
+}

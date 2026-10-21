@@ -3,6 +3,30 @@ use crate::{ModelError, ModelResult, ModelStreamPart, ToolSpec};
 use adam_protocol::{JsonObject, JsonValue, ToolResultOutput};
 use serde_json::json;
 
+/// Upstream requests retrieved sources whenever either hosted search tool is configured.
+pub(super) fn include_sources(body: &mut JsonObject, tools: &[ToolSpec]) -> ModelResult<()> {
+    if !tools.iter().any(|tool| matches!(tool, ToolSpec::Provider{id,..} if matches!(id.as_str(),"openai.web_search"|"openai.web_search_preview"))) {
+        return Ok(());
+    }
+    let mut includes = match body.get("include").filter(|value| !value.is_null()) {
+        None => Vec::new(),
+        Some(JsonValue::Array(values)) if values.iter().all(JsonValue::is_string) => values.clone(),
+        Some(_) => {
+            return Err(ModelError::Config(
+                "OpenAI include options must be an array of strings.".into(),
+            ));
+        }
+    };
+    if !includes
+        .iter()
+        .any(|value| value == "web_search_call.action.sources")
+    {
+        includes.push(json!("web_search_call.action.sources"));
+    }
+    body.insert("include".into(), json!(includes));
+    Ok(())
+}
+
 pub(super) fn wire_name<'a>(name: &'a str, tools: &[ToolSpec]) -> Option<&'a str> {
     if matches!(name, "web_search" | "web_search_preview") {
         return Some(name);

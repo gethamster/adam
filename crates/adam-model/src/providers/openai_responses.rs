@@ -192,6 +192,7 @@ impl OpenAiResponsesModel {
                 body.insert(key.clone(), value.clone());
             }
         }
+        super::openai_web_search::include_sources(&mut body, &request.tools)?;
         warnings.extend(super::openai_reasoning::normalize(
             &self.model_id,
             &mut body,
