@@ -21,7 +21,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Native shared Chat tracker preserves exact original IDs/names, missing/repeated/generated identity, alias/index evidence, complete/partial boundaries, ambiguity and ordering;8 RED-to-GREEN scenario matrices and5 helper regressions cover frozen behavior. Other dedicated upstream providers affected by the utility, live gateways and database recovery remain unfinished; do not infer whole-provider parity.",
+        "reason": "Native shared Chat tracker preserves exact original IDs/names, missing/repeated/generated identity, alias/index evidence, complete/partial boundaries, ambiguity and ordering;8 RED-to-GREEN scenario matrices and5 helper regressions cover frozen behavior. Other dedicated upstream providers affected by the utility, live gateways and database recovery remain unfinished; do not infer whole-provider parity. Independent runtime-lane source review is clear for the coherent tracker/JSON generation batches; integration-owner whole-item and release qualification remain pending.",
         "evidence": [
           "crates/adam-model/src/providers/chat_tool_tracker.rs",
           "crates/adam-model/tests/upstream_chat_tool_identity.rs",
@@ -154,7 +154,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Complete source/schema/regression diff reviewed. Native dedicated generate_nonstream entry and explicit stream:false generation execute actual JSON Chat endpoint, preserve regular text or nullable audio transcript fallback plus coexisting tool calls/opaque signatures; malformed response shapes fail explicitly. Two source-derived HTTP regression functions RED-to-GREEN and explicit-entry redirect/preflight cancellation fixture pass, along with12 credential-broker regressions and existing identity/opaque tests. Ordinary Adam generate remains stream-collected unless explicitly selected, a documented native architecture adaptation. Independent source review, live audio/consumer qualification and immutable release remain pending.",
+        "reason": "Complete source/schema/regression diff reviewed. Native dedicated generate_nonstream entry and explicit stream:false generation execute actual JSON Chat endpoint, preserve regular text or nullable audio transcript fallback plus coexisting tool calls/opaque signatures; malformed response shapes fail explicitly. Two source-derived HTTP regression functions RED-to-GREEN and explicit-entry redirect/preflight cancellation fixture pass, along with12 credential-broker regressions and existing identity/opaque tests. Ordinary Adam generate remains stream-collected unless explicitly selected, a documented native architecture adaptation. Live audio/consumer qualification and immutable release remain pending. Independent runtime-lane source review is clear for the coherent tracker/JSON generation batches; integration-owner whole-item and release qualification remain pending.",
         "evidence": [
           "crates/adam-model/src/providers/chat_completion.rs",
           "crates/adam-model/tests/upstream_chat_audio.rs",
@@ -273,7 +273,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Complete V6 branch patch and regressions compared to main/frozen shared tracker; native shared Chat route adapts both direct OpenAI and compatible provider paths without duplicating implementation. Later #22149 behavior is included. Integration review, all affected provider surfaces and consumer qualification remain pending.",
+        "reason": "Complete V6 branch patch and regressions compared to main/frozen shared tracker; native shared Chat route adapts both direct OpenAI and compatible provider paths without duplicating implementation. Later #22149 behavior is included. Integration review, all affected provider surfaces and consumer qualification remain pending. Independent runtime-lane source review is clear for the coherent tracker/JSON generation batches; integration-owner whole-item and release qualification remain pending.",
         "evidence": [
           "crates/adam-model/src/providers/chat_tool_tracker.rs",
           "crates/adam-model/tests/upstream_chat_tool_identity.rs",
@@ -434,7 +434,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Native resolution separates named empty openings with unseen IDs after structured completion, retains incomplete alias changes, and routes unlabeled arguments only to the sole viable incomplete call. Source-derived matrices pass for repeated/omitted continuation labels. Bounded peer review and assembled consumer/release qualification remain pending.",
+        "reason": "Native resolution separates named empty openings with unseen IDs after structured completion, retains incomplete alias changes, and routes unlabeled arguments only to the sole viable incomplete call. Source-derived matrices pass for repeated/omitted continuation labels. Assembled consumer/release qualification remains pending. Independent runtime-lane source review is clear for the coherent tracker/JSON generation batches; integration-owner whole-item and release qualification remain pending.",
         "evidence": [
           "crates/adam-model/src/providers/chat_tool_tracker.rs",
           "crates/adam-model/tests/upstream_chat_tool_identity.rs",
@@ -514,6 +514,40 @@
           "docs/reference/upstream-model-ports.md"
         ],
         "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22330",
+      "source_merge_commit": "fb933f9b189bffbeb26ae831e8bf70d6f7c0bc08",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete source stream/nonstream/batch diffs and regressions reviewed. Native Responses/Codex stream now emits configured hosted search call plus completed or error result; failed/incomplete status stays error with/without action. Source-derived matrices pass for both search variants; standalone completed item fences retry. Native dedicated Responses JSON and batch APIs remain implementation work, so whole-item coverage remains partial; no live provider/consumer or immutable-release claim.",
+        "evidence": [
+          "crates/adam-model/src/providers/openai_web_search.rs",
+          "crates/adam-model/tests/upstream_openai_web_search.rs",
+          "crates/adam-model/src/providers/openai_budget.rs::hosted_search_and_replayed_context_remain_outside_strict_budget_qualification",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "7d9c0b5aaa5e9ff2df8cc9208b809017e522ac41",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22346",
+      "source_merge_commit": "6aedb07c54c2af2ce6b7b50825f3d1be0e98c12c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Complete prompt-converter/API/tests diff reviewed. Native input conversion preserves original history ordering, reconstructs validated search/preview sources and page actions in stateless mode, retains item_reference in stored mode, and warns/omits unreplayable or error results. Native model two-POST serialized-history fixture passes; source schemas strip unknown fields and preserve existing native option aliases. Full removed custom-tool mapping, source events, database/runtime consumer and release qualification remain pending.",
+        "evidence": [
+          "crates/adam-model/src/providers/openai_web_search.rs",
+          "crates/adam-model/tests/upstream_openai_web_search.rs",
+          "crates/adam-model/src/providers/openai_budget.rs::hosted_search_and_replayed_context_remain_outside_strict_budget_qualification",
+          "docs/reference/upstream-model-ports.md"
+        ],
+        "adam_commit": "7d9c0b5aaa5e9ff2df8cc9208b809017e522ac41",
         "release": null
       }
     },
