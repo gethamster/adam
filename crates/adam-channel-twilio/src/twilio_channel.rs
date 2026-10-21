@@ -1,14 +1,10 @@
 //! `twilioChannel.ts`: the Twilio channel factory, `TwilioHandle`, config and context types, and
 //! the inbound message/voice/transcription route handlers.
 //!
-//! **Non-finding, checked exhaustively against eve's twilio source**: eve's twilio channel
-//! implements *no* HITL / approval reply-keyword parsing over inbound SMS. It declares no
-//! `deliver()` hook on `defineChannel({...})` (so inbound SMS always flows through the
-//! framework's default deliver projection as a plain user message, never a synthesized
-//! `InputResponse`), and `defaultEvents` has no `input.requested` handler — that event is merely
-//! exposed on `TwilioChannelEvents` so an agent author can wire their own approval-prompt-over-SMS
-//! flow. This port mirrors that exactly: `input_requested` is a plain optional hook slot with no
-//! default handler, and no "yes"/"no"/"approve" keyword matching exists anywhere in this crate.
+//! The original port exposed `input_requested` as an optional hook without default SMS
+//! question/approval reply matching. The current pinned Eve source adds that behavior in
+//! #4169/#4265/#4411; its earlier absence is no longer evidence of parity. These portable
+//! paths remain pending in the upstream channel receipts.
 
 use std::sync::Arc;
 

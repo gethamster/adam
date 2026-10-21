@@ -97,6 +97,7 @@ pub struct TwilioSendTemplateInput<'a> {
 }
 
 /// Sends an already approved Content API template without a plain-text Body field.
+/// A provider HTTP rejection returns an error without reflecting the provider's body.
 pub async fn send_twilio_template(
     input: TwilioSendTemplateInput<'_>,
 ) -> Result<TwilioApiResponse, BoxError> {
@@ -142,7 +143,7 @@ pub async fn send_twilio_template(
                 .map(|s| TwilioFormValue::Text(s.into())),
         ),
     ]);
-    call_twilio_api(
+    let response = call_twilio_api(
         input.credentials,
         input.api,
         &format!(
@@ -151,7 +152,11 @@ pub async fn send_twilio_template(
         ),
         &body,
     )
-    .await
+    .await?;
+    if let Some(status) = response.status() {
+        return Err(format!("Twilio template send failed: HTTP {status}").into());
+    }
+    Ok(response)
 }
 
 #[cfg(test)]

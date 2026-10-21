@@ -2,12 +2,12 @@
 //!
 //! eve delegates the actual field-shape parsing to the un-vendored `@chat-adapter/twilio`
 //! package (`parseTwilioWebhookBody`, `parseTwilioVoiceCall`, `parseTwilioVoiceTranscription`).
-//! That package's source is not available in this shallow checkout, so the field mapping below
-//! is reconstructed directly from Twilio's publicly documented webhook parameters
+//! The original port reconstructed the field mapping from Twilio's webhook parameters
 //! (`From`, `To`, `Body`, `MessageSid`, `AccountSid`, `NumMedia`/`MediaUrl{n}`/
 //! `MediaContentType{n}`, `CallSid`, `SpeechResult`, `Confidence`, `TranscriptionText`,
 //! `TranscriptionSid`, `TranscriptionData`/`Final`) and from the exact call sites and test
-//! fixtures in `twilioChannel.ts` / `twilioChannel.test.ts`.
+//! fixtures in `twilioChannel.ts` / `twilioChannel.test.ts`. Current pinned-source review and
+//! remaining adapter behavior are tracked in `docs/upstream-channels.md`.
 
 use adam_channel::http::ChannelRequest;
 use url::Url;

@@ -3,12 +3,11 @@
 //! HMAC-SHA1 request signature verification, SMS / voice routes, TwiML response building, the
 //! Twilio REST client for outbound messages, and audience / turn policy.
 //!
-//! Mirrors eve's `public/channels/twilio/index.ts` export list. See each module's doc comment for
-//! its eve source file and, where eve delegates to the un-vendored `@chat-adapter/twilio`
-//! package, what evidence the reconstruction here is built from.
+//! The original port mirrored eve's `public/channels/twilio/index.ts` export list. Current
+//! pinned-source changes and remaining gaps are recorded in `docs/upstream-channels.md`.
 //!
-//! **No HITL / approval reply-keyword parsing**: checked exhaustively against eve's twilio
-//! source — see [`mod@twilio_channel`]'s module doc for the full non-finding.
+//! Native SMS HITL/approval reply handling remains a porting gap; the original source audit
+//! predates Eve #4169, #4265 and #4411 and must not be treated as current parity evidence.
 
 // `TWILIO_AUTH_TOKEN`/`TWILIO_ACCOUNT_SID` fallback reads happen in this channel's own
 // config-resolution code (verify::resolve_twilio_credential), never inside a durable workflow
@@ -24,6 +23,8 @@ pub mod defaults;
 mod error_hint;
 pub mod inbound;
 pub mod messaging;
+#[cfg(test)]
+mod messaging_upstream_tests;
 pub mod routing;
 pub mod twilio_channel;
 pub mod twiml;
