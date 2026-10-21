@@ -16,7 +16,6 @@ use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
 use crate::providers::convert::{
     file_data_url, openai_finish_reason, openai_reasoning_effort, openai_tool_result_text,
-    parse_tool_input,
 };
 use crate::sse::{SseEvent, sse_events};
 use crate::types::{
@@ -368,7 +367,7 @@ impl LanguageModel for OpenAiChatModel {
 struct ChatState {
     text_open: bool,
     reasoning_open: bool,
-    tool_calls: BTreeMap<u64, PendingCall>,
+    tool_calls: super::chat_tool_tracker::ChatToolTracker,
     finish_reason: Option<FinishReason>,
     usage: Option<ModelUsage>,
     usage_verified: bool,
@@ -377,16 +376,6 @@ struct ChatState {
     metadata_sent: bool,
     finished: bool,
     provider: String,
-}
-
-#[derive(Default)]
-struct PendingCall {
-    id: String,
-    name: String,
-    arguments: String,
-    // Opaque provider wire extension; never interpreted or mixed with tool input.
-    extra_content: Option<JsonValue>,
-    started: bool,
 }
 
 /// Turns Chat Completions SSE chunks into stream parts.
@@ -400,6 +389,7 @@ where
 {
     let state = ChatState {
         provider: provider.to_string(),
+        tool_calls: super::chat_tool_tracker::ChatToolTracker::new(provider),
         ..Default::default()
     };
     let started =
@@ -434,7 +424,10 @@ where
                         }
                         None => {
                             state.finished = true;
-                            queue.extend(finish_parts(&mut state).into_iter().map(Ok));
+                            match finish_parts(&mut state) {
+                                Ok(parts) => queue.extend(parts.into_iter().map(Ok)),
+                                Err(error) => queue.push_back(Err(error)),
+                            }
                         }
                     }
                 }
@@ -444,7 +437,7 @@ where
     Box::pin(started.chain(parts))
 }
 
-fn finish_parts(state: &mut ChatState) -> Vec<ModelStreamPart> {
+fn finish_parts(state: &mut ChatState) -> ModelResult<Vec<ModelStreamPart>> {
     let mut parts = Vec::new();
     if state.text_open {
         state.text_open = false;
@@ -460,23 +453,7 @@ fn finish_parts(state: &mut ChatState) -> Vec<ModelStreamPart> {
             provider_metadata: None,
         });
     }
-    for (_, call) in std::mem::take(&mut state.tool_calls) {
-        parts.push(ModelStreamPart::ToolInputEnd {
-            id: call.id.clone(),
-        });
-        let (input, invalid) = parse_tool_input(&call.arguments);
-        parts.push(ModelStreamPart::ToolCall {
-            tool_call_id: call.id,
-            tool_name: call.name,
-            input,
-            raw_input: call.arguments,
-            provider_executed: false,
-            invalid,
-            provider_metadata: call.extra_content.map(|extra| {
-                JsonObject::from_iter([("openaiChat".into(), json!({"extraContent": extra}))])
-            }),
-        });
-    }
+    parts.extend(state.tool_calls.finish()?);
     let finish_reason = state.finish_reason.unwrap_or(FinishReason::Unknown);
     parts.push(ModelStreamPart::Finish {
         finish_reason,
@@ -487,7 +464,7 @@ fn finish_parts(state: &mut ChatState) -> Vec<ModelStreamPart> {
             && !state.usage_invalid)
             .then(crate::model::terminal_usage_metadata),
     });
-    parts
+    Ok(parts)
 }
 
 fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<ModelStreamPart>> {
@@ -498,7 +475,7 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
     if data == "[DONE]" {
         state.terminal_received = true;
         state.finished = true;
-        return Ok(finish_parts(state));
+        return finish_parts(state);
     }
     let chunk: JsonValue = serde_json::from_str(data).map_err(|e| ModelError::Parse {
         provider: state.provider.clone(),
@@ -576,34 +553,7 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
     }
     if let Some(tool_calls) = delta["tool_calls"].as_array() {
         for call in tool_calls {
-            let index = call["index"].as_u64().unwrap_or(0);
-            let entry = state.tool_calls.entry(index).or_default();
-            if let Some(extra) = call.get("extra_content") {
-                entry.extra_content = Some(extra.clone());
-            }
-            if let Some(id) = call["id"].as_str() {
-                entry.id = id.to_string();
-            }
-            if let Some(name) = call["function"]["name"].as_str() {
-                entry.name.push_str(name);
-            }
-            if !entry.started && !entry.id.is_empty() && !entry.name.is_empty() {
-                entry.started = true;
-                parts.push(ModelStreamPart::ToolInputStart {
-                    id: entry.id.clone(),
-                    tool_name: entry.name.clone(),
-                    provider_executed: false,
-                });
-            }
-            if let Some(arguments) = call["function"]["arguments"].as_str() {
-                entry.arguments.push_str(arguments);
-                if entry.started && !arguments.is_empty() {
-                    parts.push(ModelStreamPart::ToolInputDelta {
-                        id: entry.id.clone(),
-                        delta: arguments.to_string(),
-                    });
-                }
-            }
+            parts.extend(state.tool_calls.process(call)?);
         }
     }
     if let Some(reason) = choice["finish_reason"].as_str() {

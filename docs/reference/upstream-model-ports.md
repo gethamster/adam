@@ -345,3 +345,45 @@ the additive protocol variant; rollback to an older binary cannot deserialize
 them. The local model, normalizer, serde, and compaction fixtures do not qualify
 file upload/lifecycle, live Anthropic Files API, databases, or assembled consumers;
 those remain explicit whole-PR/consumer qualification work.
+
+
+## Chat streaming tool identity
+
+The native Chat transport now correlates streamed tool calls using the frozen
+shared-tracker behavior from AI #18445
+(`e3605f637ac1725466adaebeacd88844747630c1`), its V6 branch port #21574
+(`29dc427b16bbf1339d92ef5817fe8c9260f384ef`), and follow-up #22149
+(`5094ebda22dfc4f82b2eb5e53ab4cd869e71c0ae`). Complete source diffs and tracker,
+argument-state, OpenAI, and compatible-provider regression changes were read.
+The frozen helper was compared with the V6 patch so later empty-opening and
+unlabeled-continuation behavior is included once rather than duplicated.
+
+`chat_tool_tracker.rs` combines wire ID aliases, index sets, exact nonblank
+names, structural argument completeness, and fresh-start evidence. Reused
+labels cannot overwrite an already issued call ID. Missing/repeated IDs receive
+usable unique native IDs; a bounded suffix search also handles generator
+collisions. Fully indexed calls sort by their initial index; mixed streams keep
+insertion order. Ambiguous deltas are omitted as upstream specifies, while a
+sole incomplete candidate receives an unlabeled continuation. Compatible routes
+buffer indexed argument/signature fragments until a name arrives; missing names
+at stream completion fail explicitly. Native direct Chat validates new call
+types when supplied, while compatible routes retain their extension behavior.
+
+Incremental structural tracking handles nested arrays/objects, quotes and
+escapes across fragments; scalars and parsable prefixes never trigger early
+execution. Complete calls finalize only at stream end. Existing opaque
+`extra_content` preservation also survives initial buffered fragments and later
+argument chunks without weakening the private credential transport.
+
+All eight source-derived scenario functions first failed against native index-
+only aggregation (merged inputs, duplicated names, lost IDs, and arbitrary
+continuation attribution), then passed. Their matrices cover absent/blank/
+changed/repeated IDs and names, complete and partial starts, empty openings,
+reused/missing indices, ambiguity, ordering and buffered names. Five helper
+regressions cover structural boundaries, deterministic ID collisions, type
+validation, no early/double completion, and buffered progress/metadata. The two
+existing opaque-signature tests also pass; model all-target Clippy is clean.
+These are local stream/codec regressions, not live gateway or durable database
+qualification. Dedicated Groq, DeepSeek, Alibaba, Mistral, and Moonshot provider
+surfaces affected through upstream's shared utility still need whole-provider
+review and implementation; their absence is not an inapplicable disposition.
