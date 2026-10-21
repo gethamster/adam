@@ -78,6 +78,81 @@
       }
     },
     {
+      "id": "vercel/ai#21186",
+      "source_merge_commit": "c0fd23be76fa8af8240a67b6da2cdf20f80541e3",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned diff inspected: empty nonstreaming choices must produce a typed response error. Shared native JSON Chat already rejects them with ModelError::Parse and has an OpenAI-identity HTTP regression (future source prerequisite 935983eb404b5f3332f18b8ebcf5f3a0056fb0d6). Remaining: exact Groq identity fixture and dedicated constructor/resolver foundation; no source-complete or release claim.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/chat_completion.rs",
+          "crates/adam-model/tests/upstream_chat_audio.rs",
+          "crates/adam-model/src/resolve.rs",
+          "https://github.com/vercel/ai/commit/c0fd23be76fa8af8240a67b6da2cdf20f80541e3"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21234",
+      "source_merge_commit": "7cf7ceeb7a11d10b122fd57075b51a5ee557a1f1",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v5/v6 Grok4.7 identifier/docs/examples diffs inspected. Main has a Responses-default contract; release branches retain Chat defaults. Native strings accept IDs, but generic Chat fallback does not establish dedicated xAI default factory/resolver/server-tool behavior. Remaining: xAI foundation and exact branch-identity/default-API fixtures. Missing adapter is unfinished portable work, not an exclusion.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/resolve.rs",
+          "crates/adam-model/src/types.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "https://github.com/vercel/ai/commit/7cf7ceeb7a11d10b122fd57075b51a5ee557a1f1"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21235",
+      "source_merge_commit": "1096a2742d41548bfef8295cdbd41669b06a7486",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v5/v6 Grok4.7 identifier/docs/examples diffs inspected. Main has a Responses-default contract; release branches retain Chat defaults. Native strings accept IDs, but generic Chat fallback does not establish dedicated xAI default factory/resolver/server-tool behavior. Remaining: xAI foundation and exact branch-identity/default-API fixtures. Missing adapter is unfinished portable work, not an exclusion.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/resolve.rs",
+          "crates/adam-model/src/types.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "https://github.com/vercel/ai/commit/1096a2742d41548bfef8295cdbd41669b06a7486"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21236",
+      "source_merge_commit": "d3e1726872b73980bb7430b2da133e5c74c812fc",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v5/v6 Grok4.7 identifier/docs/examples diffs inspected. Main has a Responses-default contract; release branches retain Chat defaults. Native strings accept IDs, but generic Chat fallback does not establish dedicated xAI default factory/resolver/server-tool behavior. Remaining: xAI foundation and exact branch-identity/default-API fixtures. Missing adapter is unfinished portable work, not an exclusion.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/resolve.rs",
+          "crates/adam-model/src/types.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "https://github.com/vercel/ai/commit/d3e1726872b73980bb7430b2da133e5c74c812fc"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#21247",
       "source_merge_commit": "f7b7b2a6654091088893933cb791f5d93408ab17",
       "coverage": "partial",
@@ -166,6 +241,60 @@
       }
     },
     {
+      "id": "vercel/ai#21305",
+      "source_merge_commit": "618dc1148169a41644c1a82d8726c51ad9792a29",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v5/v6 Sol/Luna diffs inspected, including actual Chat/Responses raw reasoningEffort:none request tests. String IDs and native Responses exceptions cover a subset. Native Chat raw namespace options retain reasoningEffort instead of normalizing reasoning_effort (typed reasoning follows a separate path). Remaining: raw-option conversion and exact API/identity regression matrix; identifier acceptance alone is not behavioral parity.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "https://github.com/vercel/ai/commit/618dc1148169a41644c1a82d8726c51ad9792a29"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21306",
+      "source_merge_commit": "391ad4a4143c35d52a60c913f806f32832000950",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v5/v6 Sol/Luna diffs inspected, including actual Chat/Responses raw reasoningEffort:none request tests. String IDs and native Responses exceptions cover a subset. Native Chat raw namespace options retain reasoningEffort instead of normalizing reasoning_effort (typed reasoning follows a separate path). Remaining: raw-option conversion and exact API/identity regression matrix; identifier acceptance alone is not behavioral parity.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "https://github.com/vercel/ai/commit/391ad4a4143c35d52a60c913f806f32832000950"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21307",
+      "source_merge_commit": "0b9d00b9d40edff5ea99140f3308a5b756dbf5e3",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v5/v6 Sol/Luna diffs inspected, including actual Chat/Responses raw reasoningEffort:none request tests. String IDs and native Responses exceptions cover a subset. Native Chat raw namespace options retain reasoningEffort instead of normalizing reasoning_effort (typed reasoning follows a separate path). Remaining: raw-option conversion and exact API/identity regression matrix; identifier acceptance alone is not behavioral parity.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "https://github.com/vercel/ai/commit/0b9d00b9d40edff5ea99140f3308a5b756dbf5e3"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#21338",
       "source_merge_commit": "6d1f88113f9d5805aaa46343cfa7df5499e8a9ea",
       "coverage": "complete",
@@ -182,6 +311,24 @@
           "https://github.com/vercel/ai/commit/6d1f88113f9d5805aaa46343cfa7df5499e8a9ea"
         ],
         "adam_commit": "8a706508dbae80cb24ab2cbc089b18202ad66632",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21344",
+      "source_merge_commit": "c2511c1d65c1756ef70887de0c8baae4bcc77bf8",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full primary 3141-line/148-file diff audited: 138 exact SDK identifier replacements plus all ten runtime/test/changeset blocks. Native established eve/<version> is already a valid single-slash product across shared/credential/Google/auth JSON clients; append helper preserves products idempotently. No native AI-SDK multi-slash/unknown-runtime emission found. Remaining: exact native HTTP/independent peer evidence and missing provider/client-app adapter audit. Preserve existing eve wire identity; candidate adaptation is not yet a complete disposition.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/http.rs",
+          "crates/adam-model/src/providers/google.rs",
+          "crates/adam-model/src/model_auth/http_json.rs",
+          "https://github.com/vercel/ai/commit/c2511c1d65c1756ef70887de0c8baae4bcc77bf8"
+        ],
+        "adam_commit": null,
         "release": null
       }
     },
@@ -437,6 +584,63 @@
       }
     },
     {
+      "id": "vercel/ai#21747",
+      "source_merge_commit": "040033b608900c065c9f7ce02e3fc42eb2a71480",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v5/v6 GPT-6.1 Sol diffs inspected: developer mode, flex/priority, configuration updates, async tools, low/medium/high/xhigh/max reasoning and no nonreasoning sampling. Native free-form ID/version gates cover a subset. Remaining: request-level unsupported None/Minimal effort handling (update validation is insufficient), developer-role adaptation, service-option aliases/async fields and source-derived request fixtures. No implementation or complete disposition in this follow-on.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/types.rs",
+          "https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21748",
+      "source_merge_commit": "07e394b34d09bd1edff61531b9a19c1d5d7e16e9",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v5/v6 GPT-6.1 Sol diffs inspected: developer mode, flex/priority, configuration updates, async tools, low/medium/high/xhigh/max reasoning and no nonreasoning sampling. Native free-form ID/version gates cover a subset. Remaining: request-level unsupported None/Minimal effort handling (update validation is insufficient), developer-role adaptation, service-option aliases/async fields and source-derived request fixtures. No implementation or complete disposition in this follow-on.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/types.rs",
+          "https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21749",
+      "source_merge_commit": "4972874a2c416f08a92440beedd8e57e92dda062",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v5/v6 GPT-6.1 Sol diffs inspected: developer mode, flex/priority, configuration updates, async tools, low/medium/high/xhigh/max reasoning and no nonreasoning sampling. Native free-form ID/version gates cover a subset. Remaining: request-level unsupported None/Minimal effort handling (update validation is insufficient), developer-role adaptation, service-option aliases/async fields and source-derived request fixtures. No implementation or complete disposition in this follow-on.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_reasoning.rs",
+          "crates/adam-model/src/providers/openai_responses.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/types.rs",
+          "https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#21811",
       "source_merge_commit": "ea54a1078605ca3fb180e670dc8b97726d08d407",
       "coverage": "complete",
@@ -559,11 +763,15 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Forced tools plus JSON output use a collision-free synthetic JSON response tool. Ordinary JSON output sanitizes schema-position `const`, including nested definitions/tuple schemas, while preserving instance data. `structuredOutputs:false` omits the schema. Remaining: Full hosted-tool/strict-tool combinations and all model families.",
+        "reason": "Full pinned 1277-line diff inspected. Existing native Google foundation implements collision-safe internal JSON tool injection for forced configurations and argument-to-text conversion; retains its original implementation attribution. Remaining: Groq fallback, full Gemini pre-3/modern Auto/forced/None matrix, shared explanation-text suppression, empty-delta complete-input fallback, signature/metadata and local-vs-provider-executed call handling, finish-reason preservation, and actual two-step HTTP/harness journey. Separate Anthropic conversion is not whole-PR parity.",
         "evidence": [
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_google_messages.rs",
-          "crates/adam-model/tests/upstream_google_stream.rs"
+          "crates/adam-model/tests/upstream_google_stream.rs",
+          "crates/adam-model/src/providers/google_options.rs",
+          "crates/adam-model/src/providers/google_stream.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417"
         ],
         "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
         "release": null
@@ -840,6 +1048,24 @@
       }
     },
     {
+      "id": "vercel/ai#22496",
+      "source_merge_commit": "3569885e0f158126efb23bd5a79fd6d9339f9fc3",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v6/v5 browser-search diffs inspected: unknown future IDs retain browser plus application tools/required choice; known-model exceptions replace an allowlist. Backports differ in Qwen ID and warning vocabulary. Native generic Chat omits groq.browser_search. Remaining: dedicated Groq identity/default API/key, hosted-tool projection/results, reconciled known exceptions and exact unknown/known-ID fixtures. No implementation in this read-only follow-on.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/types.rs",
+          "crates/adam-model/src/resolve.rs",
+          "https://github.com/vercel/ai/commit/3569885e0f158126efb23bd5a79fd6d9339f9fc3"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#22497",
       "source_merge_commit": "c3b03a229919649bdbca4940dcb02f876046cf26",
       "coverage": "partial",
@@ -891,6 +1117,24 @@
       }
     },
     {
+      "id": "vercel/ai#22522",
+      "source_merge_commit": "976a7d747ae06993d2a5beea496572570e4c0cf1",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v6/v5 browser-search diffs inspected: unknown future IDs retain browser plus application tools/required choice; known-model exceptions replace an allowlist. Backports differ in Qwen ID and warning vocabulary. Native generic Chat omits groq.browser_search. Remaining: dedicated Groq identity/default API/key, hosted-tool projection/results, reconciled known exceptions and exact unknown/known-ID fixtures. No implementation in this read-only follow-on.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/types.rs",
+          "crates/adam-model/src/resolve.rs",
+          "https://github.com/vercel/ai/commit/976a7d747ae06993d2a5beea496572570e4c0cf1"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
       "id": "vercel/ai#22523",
       "source_merge_commit": "a8b07a4a37a6d7db1ec21adea8080adb7b759b83",
       "coverage": "partial",
@@ -904,6 +1148,24 @@
           "docs/reference/upstream-model-ports.md"
         ],
         "adam_commit": "c248900730504050198dc877b44ea1df5c2989cd",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22524",
+      "source_merge_commit": "a55a6d3e54516c448aa0b700d2c51830cbcee275",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full pinned main/v6/v5 browser-search diffs inspected: unknown future IDs retain browser plus application tools/required choice; known-model exceptions replace an allowlist. Backports differ in Qwen ID and warning vocabulary. Native generic Chat omits groq.browser_search. Remaining: dedicated Groq identity/default API/key, hosted-tool projection/results, reconciled known exceptions and exact unknown/known-ID fixtures. No implementation in this read-only follow-on.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/types.rs",
+          "crates/adam-model/src/resolve.rs",
+          "https://github.com/vercel/ai/commit/a55a6d3e54516c448aa0b700d2c51830cbcee275"
+        ],
+        "adam_commit": null,
         "release": null
       }
     },

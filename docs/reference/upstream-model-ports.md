@@ -829,3 +829,119 @@ This source handoff is not next-candidate CI, publication or consumer qualificat
 All release receipts stay null until the integration owner qualifies the assembled
 head and records its immutable artifact identity. No further production mutations
 are made in this lane while the integration owner assembles the candidate.
+
+### Final read-only provider audit before next-candidate assembly
+
+The following full pinned diffs were inspected, including changesets, runtime
+code, tests, examples and documentation. This follow-on changes documentation
+only. These receipts remain partial/pending, with no release qualification. New
+read-only receipts have no implementation commit; the existing #21989 receipt
+retains its earlier Google foundation attribution. The integration owner owns
+next-candidate testing and the mapping from worker commits to merge commits.
+
+#### Groq empty choices and browser search
+
+[#21186](https://github.com/vercel/ai/commit/c0fd23be76fa8af8240a67b6da2cdf20f80541e3)
+replaces an accidental exception for empty nonstreaming choices with a typed
+invalid-response error. The native shared JSON Chat parser already rejects empty
+choices with `ModelError::Parse`, and its actual HTTP malformed-choice regression
+exists in `upstream_chat_audio.rs`. That fixture exercises OpenAI identity; an
+exact Groq identity fixture and the dedicated Groq constructor/resolver remain
+pending. The JSON transport prerequisite is worker commit
+`935983eb404b5f3332f18b8ebcf5f3a0056fb0d6`, awaiting assembled-candidate
+qualification. Shared parser behavior alone does not complete the Groq PR.
+
+The complete diffs for [#22496](https://github.com/vercel/ai/commit/3569885e0f158126efb23bd5a79fd6d9339f9fc3),
+[#22522](https://github.com/vercel/ai/commit/976a7d747ae06993d2a5beea496572570e4c0cf1)
+and [#22524](https://github.com/vercel/ai/commit/a55a6d3e54516c448aa0b700d2c51830cbcee275)
+replace the two-model browser allowlist with known unsupported-model exceptions.
+Unknown IDs, including `openai/gpt-oss-240b`, `future/browser-model` and `new-model`,
+must retain browser search alongside application tools and required choice. The
+backports differ in their known Qwen identifier (`qwen/qwen3.6-27b` versus
+`qwen/qwen3-32b`) and warning vocabulary. Native reconciliation must preserve both
+known exceptions and the applicable warning behavior. Native generic Chat only
+recognizes `openai.*` provider tools, so `groq.browser_search` is currently omitted.
+Dedicated identity/key/API defaults, hosted-tool projection/results and exact
+unknown/known-ID request matrices remain implementation dependencies. Missing
+provider support is unfinished portable work.
+
+#### Google and Groq structured output with tools
+
+The entire 1,277-line [#21989 diff](https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417)
+was inspected. Native Google already injects a collision-safe internal response
+tool for forced-choice configurations and converts its arguments to text. Existing
+foundation tests cover a user tool named `json`, generated `json_1` and removal of
+native response formatting. These earlier implemented portions retain their code
+receipt; the broader PR remains partial.
+
+The exact source adds fallback for Groq JSON-with-schema plus function tools, and
+for pre-Gemini-3 or forced-choice Gemini configurations. Gemini 3+ auto choice,
+including future model IDs, keeps native structured output. Named choice is
+retained, None permits only the internal tool, and Groq disables parallel calls.
+Its shared converter suppresses explanation text, handles empty argument deltas
+using complete input, preserves thought signatures/metadata and application tools,
+and maps ToolCalls to Stop only when an internal response was emitted without a
+local application call. Provider-executed calls do not count as local application
+calls; truncation remains Length. Native Google currently emits ordinary text
+parts alongside converted JSON arguments; the full suppression, finish-reason,
+application-tool ordering, empty-input and metadata matrix remains unqualified.
+Groq fallback is absent. A reusable request-scoped converter and native two-step
+HTTP/harness regression are dependencies; the separate Anthropic conversion does
+not establish this cross-provider parity.
+
+#### GPT-6 Sol/Luna and GPT-6.1 Sol capability changes
+
+The complete main/v5/v6 [#21305](https://github.com/vercel/ai/commit/618dc1148169a41644c1a82d8726c51ad9792a29),
+[#21306](https://github.com/vercel/ai/commit/391ad4a4143c35d52a60c913f806f32832000950)
+and [#21307](https://github.com/vercel/ai/commit/0b9d00b9d40edff5ea99140f3308a5b756dbf5e3)
+diffs add Sol/Luna IDs and gateway variants, plus capability exceptions and actual
+Chat/Responses request tests for raw `openai.reasoningEffort:"none"`. Native model
+IDs are strings, and Responses has Sol/Luna normalization. Native Chat converts
+typed reasoning but copies raw namespace options without normalizing this alias;
+`reasoningEffort` can remain camelCase instead of `reasoning_effort`. Exact raw
+option/request matrices for both APIs and branch identities remain pending.
+Identifier acceptance alone does not implement the behavioral changes.
+
+The complete [#21747](https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480),
+[#21748](https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9)
+and [#21749](https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062)
+diffs add GPT-6.1 Sol with developer-system mode, flex/priority processing,
+configuration updates, async tool calling and low/medium/high/xhigh/max reasoning.
+It does not support nonreasoning sampling parameters. Native free-form IDs and
+major-version configuration-update gates cover only part of this contract.
+Request-level unsupported None/Minimal effort is not dropped or warned merely
+because update validation rejects it. Developer-role adaptation, flex/priority
+option aliases and async function fields require source-derived request evidence
+and any missing implementation. These model IDs remain pending as whole PRs.
+
+#### xAI Grok 4.7 foundation dependencies
+
+The complete [#21234](https://github.com/vercel/ai/commit/7cf7ceeb7a11d10b122fd57075b51a5ee557a1f1),
+[#21235](https://github.com/vercel/ai/commit/1096a2742d41548bfef8295cdbd41669b06a7486)
+and [#21236](https://github.com/vercel/ai/commit/d3e1726872b73980bb7430b2da133e5c74c812fc)
+diffs add model/gateway identifiers and documentation/examples. Main documents a
+Responses default; the release branches retain Chat defaults while adding the
+relevant IDs. Native string IDs can represent `grok-4.7`, but there is no dedicated
+xAI Responses-default factory or complete xAI resolver/server-tool foundation.
+Generic Chat fallback does not establish these branch-specific contracts. The
+provider foundation, identity/default-API fixtures and relevant examples' native
+behavior remain pending; no missing adapter is classified inapplicable.
+
+#### Standards-compliant User-Agent audit
+
+The complete 3,141-line, 148-file [#21344 diff](https://github.com/vercel/ai/commit/c2511c1d65c1756ef70887de0c8baae4bcc77bf8)
+was audited: 138 file blocks are exact SDK product-identifier replacements from
+`ai-sdk/<package>` to `ai-sdk-<package>`; the remaining ten changeset/runtime/test
+blocks were read in full. Runtime products use lowercased browser user-agent data,
+remove the `runtime/` prefix, use a single slash for Node, retain `vercel-edge` and
+omit an unknown runtime product. Source tests also preserve header/auth forwarding.
+
+Adam's established native identifier is `eve/<version>` and remains unchanged.
+The shared public and redirect-disabled credential clients, Google client and auth
+JSON client use that single-slash product. `append_user_agent_product` preserves
+existing products and appends idempotently. No native multi-slash AI SDK product or
+unknown-runtime product was found in these constructors. This is a candidate
+native adaptation, held partial pending an exact native HTTP/independent peer
+fixture and audit of the separately missing provider/client-app adapters. Existing
+helper unit tests are evidence of its contract, not a new run in this read-only
+follow-on. No source, build, cache or live-provider action accompanies this audit.
