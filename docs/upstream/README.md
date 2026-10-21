@@ -55,7 +55,8 @@ ledger structure and declared evidence consistency; it does not run behavioral
 tests, inspect live artifacts, or independently verify release claims.
 
 Component publication records live in `releases/`. The
-[`v0.1.15` record](releases/v0.1.15.json) binds the immutable release, source
+[`v0.1.15` record](releases/v0.1.15.json) and
+[`v0.1.16` record](releases/v0.1.16.json) bind the immutable release, source
 commit, asset IDs, sizes, digests and verified attestations. Its installed
 consumer qualification remains false. A source receipt can reference that
 component release without advancing the overall shipped watermark or claiming

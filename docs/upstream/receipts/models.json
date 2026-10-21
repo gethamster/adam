@@ -308,10 +308,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_chat_audio.rs::actual_audio_transcript_falls_back_for_null_or_empty_content_and_keeps_tools",
           "crates/adam-model/tests/upstream_chat_audio.rs::malformed_json_completion_choices_and_audio_transcripts_fail_explicitly",
-          "https://github.com/vercel/ai/commit/6d1f88113f9d5805aaa46343cfa7df5499e8a9ea"
+          "https://github.com/vercel/ai/commit/6d1f88113f9d5805aaa46343cfa7df5499e8a9ea",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "824749f0a9ccaa3cd695a6852b6a406b7a0fd09f",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -393,10 +394,11 @@
           "crates/adam-model/src/providers/chat_completion.rs",
           "crates/adam-model/tests/upstream_chat_audio.rs",
           "docs/reference/upstream-model-ports.md",
-          "https://github.com/vercel/ai/commit/a3e970be92754423e4386e0319bc2c8a90591015"
+          "https://github.com/vercel/ai/commit/a3e970be92754423e4386e0319bc2c8a90591015",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "824749f0a9ccaa3cd695a6852b6a406b7a0fd09f",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -653,10 +655,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/src/providers/deepseek_usage.rs",
           "crates/adam-model/tests/upstream_deepseek_usage.rs",
-          "https://github.com/vercel/ai/commit/ea54a1078605ca3fb180e670dc8b97726d08d407"
+          "https://github.com/vercel/ai/commit/ea54a1078605ca3fb180e670dc8b97726d08d407",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "65652d468d9ff9a90cc9834227cb3a49152521eb",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -670,10 +673,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/src/providers/deepseek_usage.rs",
           "crates/adam-model/tests/upstream_deepseek_usage.rs",
-          "https://github.com/vercel/ai/commit/f6a20b42b71f721c3337cb03cb67fef75b7eb054"
+          "https://github.com/vercel/ai/commit/f6a20b42b71f721c3337cb03cb67fef75b7eb054",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "65652d468d9ff9a90cc9834227cb3a49152521eb",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -704,10 +708,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/src/providers/deepseek_usage.rs",
           "crates/adam-model/tests/upstream_deepseek_usage.rs",
-          "https://github.com/vercel/ai/commit/8bcc957e63c94c68812f3c0830786c826f2786f9"
+          "https://github.com/vercel/ai/commit/8bcc957e63c94c68812f3c0830786c826f2786f9",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "65652d468d9ff9a90cc9834227cb3a49152521eb",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -831,10 +836,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_chat_tool_identity.rs::completed_and_incomplete_same_name_calls_with_empty_openings_and_aliases_stay_distinct",
           "crates/adam-model/tests/upstream_chat_tool_identity.rs::unlabeled_deltas_only_reach_the_sole_incomplete_call_and_ambiguity_is_ignored",
-          "https://github.com/vercel/ai/commit/5094ebda22dfc4f82b2eb5e53ab4cd869e71c0ae"
+          "https://github.com/vercel/ai/commit/5094ebda22dfc4f82b2eb5e53ab4cd869e71c0ae",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "f833a55c66e3cc9b9113bddd4db1f7edc2e7c2c3",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -1047,10 +1053,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/src/providers/deepseek.rs",
           "crates/adam-model/tests/upstream_deepseek_reasoning.rs",
-          "https://github.com/vercel/ai/commit/7b33cb0987a225b8996cdd562781da73a2fcb478"
+          "https://github.com/vercel/ai/commit/7b33cb0987a225b8996cdd562781da73a2fcb478",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "ac27a412f4d77d0df349e8575b659ef965849643",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -1099,10 +1106,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/src/providers/deepseek.rs",
           "crates/adam-model/tests/upstream_deepseek_reasoning.rs",
-          "https://github.com/vercel/ai/commit/fd1b82b5fa547dab03525458a4657c0572e155d4"
+          "https://github.com/vercel/ai/commit/fd1b82b5fa547dab03525458a4657c0572e155d4",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "ac27a412f4d77d0df349e8575b659ef965849643",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -1116,10 +1124,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/src/providers/deepseek.rs",
           "crates/adam-model/tests/upstream_deepseek_reasoning.rs",
-          "https://github.com/vercel/ai/commit/e2e6cc67dc7ce38f620825c9b0aa77745726e2c1"
+          "https://github.com/vercel/ai/commit/e2e6cc67dc7ce38f620825c9b0aa77745726e2c1",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "ac27a412f4d77d0df349e8575b659ef965849643",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -1288,10 +1297,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_anthropic_json_tool.rs",
           "crates/adam-model/tests/upstream_anthropic_reasoning.rs",
-          "https://github.com/vercel/ai/commit/40a4ce1c661c82db41e4d27abb7fd13e587a3e24"
+          "https://github.com/vercel/ai/commit/40a4ce1c661c82db41e4d27abb7fd13e587a3e24",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "deaf835159bf6c6ea8b80e41d618e35477f2cedf",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {

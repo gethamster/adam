@@ -14,10 +14,11 @@
           "crates/adam-model/src/providers/groq_json.rs",
           "crates/adam-model/src/resolve.rs",
           "crates/adam-model/tests/upstream_groq.rs",
-          "https://github.com/vercel/ai/commit/c0fd23be76fa8af8240a67b6da2cdf20f80541e3"
+          "https://github.com/vercel/ai/commit/c0fd23be76fa8af8240a67b6da2cdf20f80541e3",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "4fd07bb2018b6811b4147d3ff7654dc4bffb658b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {

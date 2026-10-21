@@ -63,10 +63,11 @@
           "crates/adam-channel-twilio/src/messaging.rs",
           "crates/adam-channel-twilio/src/messaging_upstream_tests.rs::template_routes_and_callbacks_preserve_object_serialized_and_omitted_variables",
           "crates/adam-channel-twilio/src/messaging_upstream_tests.rs::template_delivery_errors_are_not_reported_as_success_or_reflected_in_errors",
-          "crates/adam-channel-twilio/src/messaging_upstream_tests.rs::external_template_taps_remain_raw_for_native_host_hooks_without_implicit_authority"
+          "crates/adam-channel-twilio/src/messaging_upstream_tests.rs::external_template_taps_remain_raw_for_native_host_hooks_without_implicit_authority",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "eee6872c32f9008660ad7cb96de9686687b4ad5e",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -82,10 +83,11 @@
           "crates/adam-channel-slack/src/chat_adapter_slack/format.rs",
           "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::literal_emphasis_contacts_and_masked_delimiters_follow_the_source_formatter",
           "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::standalone_fence_normalization_preserves_literals_and_defuses_moved_block_markers",
-          "crates/adam-channel-slack/src/mrkdwn.rs"
+          "crates/adam-channel-slack/src/mrkdwn.rs",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "e73aab640a47e80c0d7d2ebe5f22aaf604b6a0d4",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -117,10 +119,11 @@
           "https://github.com/vercel/chat/commit/44423bdc9ca71f5447154c3494497baa5f939502",
           "crates/adam-channel-slack/src/chat_adapter_slack/format.rs",
           "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::special_mentions_respect_code_angle_boundaries_and_escaped_literals",
-          "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::standalone_fence_normalization_preserves_literals_and_defuses_moved_block_markers"
+          "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::standalone_fence_normalization_preserves_literals_and_defuses_moved_block_markers",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "e73aab640a47e80c0d7d2ebe5f22aaf604b6a0d4",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -556,10 +559,11 @@
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/7b7d73c4f6a6582f5fedf5c4b8ab128c821e5ea9",
           "crates/adam-channel-slack/src/blocks.rs::button_visibility_is_optional_display_metadata_and_omits_empty_lists",
-          "crates/adam-channel-slack/src/card.rs"
+          "crates/adam-channel-slack/src/card.rs",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "026ba98307ab8693cc9f8a7ed7432736c95a6b07",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -767,10 +771,11 @@
           "crates/adam-chat-adapter/src/chat.rs",
           "crates/adam-chat-adapter/src/upstream_tests.rs::pattern_callbacks_await_in_order_even_with_concurrent_handler_configuration",
           "crates/adam-chat-adapter/src/upstream_tests.rs::failed_pattern_handlers_fence_later_callback_construction_and_effects",
-          "crates/adam-chat-adapter/src/upstream_tests.rs::catch_all_skips_unhandled_mentions_and_dms_without_falling_through"
+          "crates/adam-chat-adapter/src/upstream_tests.rs::catch_all_skips_unhandled_mentions_and_dms_without_falling_through",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "026ba98307ab8693cc9f8a7ed7432736c95a6b07",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -887,10 +892,11 @@
           "crates/adam-channel-github/src/installation_scope_tests.rs::fixed_scope_preserves_absent_ids_and_accepts_only_the_matching_numeric_id",
           "crates/adam-channel-github/src/installation_scope_tests.rs::unscoped_webhooks_never_persist_invalid_installation_identity",
           "crates/adam-channel-github/src/installation_scope_tests.rs::scope_is_checked_after_verification_and_on_the_verified_replacement_body",
-          "crates/adam-channel-github/src/installation_scope_tests.rs::installation_scope_preserves_existing_signed_form_encoded_webhooks"
+          "crates/adam-channel-github/src/installation_scope_tests.rs::installation_scope_preserves_existing_signed_form_encoded_webhooks",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "9452e429cd6ba51bb09583a2eef342a0d5aeb24d",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
@@ -1048,10 +1054,11 @@
           "crates/adam-channel-slack/src/inbound_mentions.rs",
           "crates/adam-channel-slack/src/inbound_attachment_mentions.rs",
           "crates/adam-channel-slack/src/inbound_mentions_upstream_tests.rs::complete_source_mention_matrix_and_attachment_precedence",
-          "crates/adam-channel-slack/src/slack_mention_upstream_route_tests.rs::signed_source_matrix_routes_only_rendered_bot_invocations"
+          "crates/adam-channel-slack/src/slack_mention_upstream_route_tests.rs::signed_source_matrix_routes_only_rendered_bot_invocations",
+          "docs/upstream/releases/v0.1.16.json"
         ],
         "adam_commit": "e7095112bb830d9d35cc752c3427916e29bd69d4",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.16"
       }
     },
     {
