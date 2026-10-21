@@ -11,6 +11,7 @@
 //! runs inside a durable workflow body.
 #![allow(clippy::disallowed_methods)]
 
+pub mod connection_input;
 pub mod connection_rank;
 pub mod connection_result;
 pub mod connection_signature;

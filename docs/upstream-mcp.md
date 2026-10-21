@@ -272,3 +272,24 @@ cases cover fragmented delimiters/Unicode, exact-limit completion, and rejection
 before retaining another byte. All 396 connection library tests and all-target
 connection clippy with denied warnings pass in the isolated MCP target.
 
+## Fixed connection-tool input validation prerequisite
+
+Eve #4023's fixed execute path uses native JSON Schema validation before a
+remote effect. The utility follows `packages/eve/src/tools/schema.ts`: validate
+original values first, then fill omitted properties through local references,
+objects, and array items without mutating input or schema. Missing required
+properties still fail when a default exists; explicit null remains explicit;
+ambiguous branch defaults are skipped. Format remains an annotation. Draft-04
+boolean exclusive bounds, legacy property/schema dependencies, and tuple items
+are normalized while retaining simultaneous modern constraints. Unsupported or
+unresolvable schemas leave validation to the remote authority without filling
+local defaults.
+
+The six `connection_input_tests.rs` regressions include observed failures before
+implementation for invalid input, defaults, and mixed legacy schema constraints.
+All 66 `adam-tools` library tests and all-target clippy with denied warnings pass
+using this worktree's isolated target directory. Runtime's independent source
+review found no blocker. Validation error collection stops after 16 errors and
+reference/default traversal has depth/cycle guards; validator construction and
+schema cloning are not claimed globally allocation-bounded or cached. The fixed
+tool call sites, approval pins, and runtime integration remain separate work.

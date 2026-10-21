@@ -1695,6 +1695,7 @@ dependencies = [
  "indexmap 2.14.2",
  "insta",
  "ipnet",
+ "jsonschema",
  "parking_lot",
  "pretty_assertions",
  "regex",
