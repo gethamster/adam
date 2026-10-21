@@ -15,7 +15,7 @@
           "crates/adam-channel-twilio/src/twilio_channel.rs",
           "crates/adam-chat-adapter/src/thread.rs"
         ],
-        "adam_commit": "e420465e0a17bbb09250e61cc9bea1a5e183d50c",
+        "adam_commit": "aa1ac4726a2eb76c278260ee594848eeb82b7d1c",
         "release": null
       }
     },
@@ -25,13 +25,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `feafdb6ea5f2569e8885052762f324808c4b375e`: Next 16.2.11→16.3.3 in the Next.js example manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `feafdb6ea5f2569e8885052762f324808c4b375e`: Next 16.2.11\u219216.3.3 in the Next.js example manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/feafdb6ea5f2569e8885052762f324808c4b375e",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -65,7 +65,7 @@
           "crates/adam-channel-twilio/src/messaging_upstream_tests.rs::template_delivery_errors_are_not_reported_as_success_or_reflected_in_errors",
           "crates/adam-channel-twilio/src/messaging_upstream_tests.rs::external_template_taps_remain_raw_for_native_host_hooks_without_implicit_authority"
         ],
-        "adam_commit": "43d1f951ff7b9280ece6d071dbaca1fd3f1b70c1",
+        "adam_commit": "eee6872c32f9008660ad7cb96de9686687b4ad5e",
         "release": null
       }
     },
@@ -84,7 +84,7 @@
           "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::standalone_fence_normalization_preserves_literals_and_defuses_moved_block_markers",
           "crates/adam-channel-slack/src/mrkdwn.rs"
         ],
-        "adam_commit": "580e6a7c09a86108e276ccb9bb534cfe9f9f8a15",
+        "adam_commit": "e73aab640a47e80c0d7d2ebe5f22aaf604b6a0d4",
         "release": null
       }
     },
@@ -119,7 +119,7 @@
           "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::special_mentions_respect_code_angle_boundaries_and_escaped_literals",
           "crates/adam-channel-slack/src/chat_adapter_slack/format/upstream_tests.rs::standalone_fence_normalization_preserves_literals_and_defuses_moved_block_markers"
         ],
-        "adam_commit": "580e6a7c09a86108e276ccb9bb534cfe9f9f8a15",
+        "adam_commit": "e73aab640a47e80c0d7d2ebe5f22aaf604b6a0d4",
         "release": null
       }
     },
@@ -217,7 +217,7 @@
           "https://github.com/vercel/chat/commit/f690af3c26a3bd7649387cccad12d215463ed22c",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -326,7 +326,7 @@
           "https://github.com/vercel/chat/commit/ecc16b457275b2819b694f39491bbd020a395b40",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -352,13 +352,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `8f4a30d7ae75b70355856ca4845a9b584684ca90`: Next 16.3.3→16.3.6 in documentation/example manifests and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `8f4a30d7ae75b70355856ca4845a9b584684ca90`: Next 16.3.3\u219216.3.6 in documentation/example manifests and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/8f4a30d7ae75b70355856ca4845a9b584684ca90",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -384,13 +384,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `018466eccd69eb67e3eae5428e7416e8917f225a`: Geistdocs 1.25.2→1.28.1 and TanStack router/start patch versions in documentation/example manifests. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `018466eccd69eb67e3eae5428e7416e8917f225a`: Geistdocs 1.25.2\u21921.28.1 and TanStack router/start patch versions in documentation/example manifests. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/018466eccd69eb67e3eae5428e7416e8917f225a",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -400,13 +400,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `9234b3f23daf1a7d978ad3702e511fddd0fdcbd3`: Geistdocs 1.28.1→2.9.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `9234b3f23daf1a7d978ad3702e511fddd0fdcbd3`: Geistdocs 1.28.1\u21922.9.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/9234b3f23daf1a7d978ad3702e511fddd0fdcbd3",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -451,16 +451,17 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Full source, two upstream regressions, docs and changeset reviewed (`f923b1ca10979f3ad50e2ceeb78208e493748a8e`). Optional native upload `blocks` reach `files.completeUploadExternal`; any simultaneous `initial_comment` fails before HTTP, including explicit empty values/file lists. RED missing field and accepted conflict → GREEN two HTTP regressions; 485 Slack tests plus all-target Clippy pass.",
+        "reason": "Full source, two upstream regressions, docs and changeset reviewed (`f923b1ca10979f3ad50e2ceeb78208e493748a8e`). Optional native upload `blocks` reach `files.completeUploadExternal`; any simultaneous `initial_comment` fails before HTTP, including explicit empty values/file lists. RED missing field and accepted conflict \u2192 GREEN two HTTP regressions; 485 Slack tests plus all-target Clippy pass.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/f923b1ca10979f3ad50e2ceeb78208e493748a8e",
           "crates/adam-channel-slack/src/api_tests.rs::slack_upload_blocks_caption_reaches_the_file_completion_body",
           "crates/adam-channel-slack/src/api_tests.rs::slack_upload_blocks_and_comments_fail_before_any_upload_even_for_empty_files",
-          "crates/adam-channel-slack/src/chat_adapter_slack/api.rs"
+          "crates/adam-channel-slack/src/chat_adapter_slack/api.rs",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "e9b7091572996bec5572a2c73a1d5e61b7d80f92",
-        "release": null
+        "adam_commit": "518d1038f4d772c82f70ab3d96aac00ec08ab29b",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -490,7 +491,7 @@
           "https://github.com/vercel/chat/commit/f635dbeed499112be4a7433028b1436e7d5c088c",
           "crates/adam-chat-adapter-twitch/src/lib.rs"
         ],
-        "adam_commit": "8bfe715b29ae8957b62d41ca74b0b71ccafe4d19",
+        "adam_commit": "550e927f0d1ab5ccb1d0af37719e5cf06556083e",
         "release": null
       }
     },
@@ -506,7 +507,7 @@
           "https://github.com/vercel/chat/commit/115cd399b649a0f0af28514910aab126e97c77e7",
           "crates/adam-chat-adapter-gitlab/src/lib.rs"
         ],
-        "adam_commit": "3bb24d8d59a11418e55b551bf3269fcac1c48fd7",
+        "adam_commit": "b78f1bf1fa04d052fe0bd86ab81bcb0dcca405c7",
         "release": null
       }
     },
@@ -537,10 +538,11 @@
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/2f1cfa2e766f700d4dcac321e904f6b0509378db",
           "crates/adam-chat-adapter/src/adapter.rs::bot_user_id",
-          "crates/adam-chat-adapter/src/test_adapter.rs::bot_user_id"
+          "crates/adam-chat-adapter/src/test_adapter.rs::bot_user_id",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "cd10189fa71a42e294c66640f6911512f010286d",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -556,7 +558,7 @@
           "crates/adam-channel-slack/src/blocks.rs::button_visibility_is_optional_display_metadata_and_omits_empty_lists",
           "crates/adam-channel-slack/src/card.rs"
         ],
-        "adam_commit": "335786254047e021b38fc793d7d859f34440381a",
+        "adam_commit": "026ba98307ab8693cc9f8a7ed7432736c95a6b07",
         "release": null
       }
     },
@@ -588,10 +590,11 @@
           "crates/adam-channel-teams/src/teams_channel/receipts.rs",
           "crates/adam-channel-teams/src/teams_receipt_tests.rs::channel_root_receipts_reply_to_the_created_text_or_card_root",
           "crates/adam-channel-teams/src/teams_receipt_tests.rs::receipts_respect_explicit_types_and_preserve_missing_ids",
-          "crates/adam-channel-teams/src/teams_receipt_tests.rs::proactive_group_messages_keep_the_conversation_address_after_an_initial_post"
+          "crates/adam-channel-teams/src/teams_receipt_tests.rs::proactive_group_messages_keep_the_conversation_address_after_an_initial_post",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "5a4a3c317266c6e906a4f91ee3b4ff9f09bd29e0",
-        "release": null
+        "adam_commit": "8f7f5c5083b5c0fc2c1921a6acf7ee1dacef3d59",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -622,10 +625,11 @@
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/03e7b5fd104d6c85478a47eab1b802a732b57a44",
           "crates/adam-channel-teams/src/teams_route_tests.rs::bot_account_ids_and_case_insensitive_bot_roles_do_not_start_turns",
-          "crates/adam-channel-teams/src/inbound.rs"
+          "crates/adam-channel-teams/src/inbound.rs",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "81e888842eb18f522e57cece7c3a7629295354cd",
-        "release": null
+        "adam_commit": "62ca73dceb713b62ff4190a3276c602a764d6454",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -634,13 +638,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `14c812e4498316f253136b572ac16a823b9eb990`: Geistdocs 2.9.2→2.9.3 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `14c812e4498316f253136b572ac16a823b9eb990`: Geistdocs 2.9.2\u21922.9.3 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/14c812e4498316f253136b572ac16a823b9eb990",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -657,10 +661,11 @@
           "crates/adam-channel-slack/src/history_tests.rs::thread_refresh_reads_the_actual_newest_replies_across_native_api_pages",
           "crates/adam-channel-slack/src/history_tests.rs::backward_timestamp_pages_have_no_gaps_duplicates_or_false_terminal_cursor",
           "crates/adam-channel-slack/src/history_tests.rs::empty_pages_with_continuation_are_followed_but_later_failures_discard_partial_history",
-          "crates/adam-channel-slack/src/history_tests.rs::bound_thread_history_keeps_its_owner_and_recent_cache_while_reading_older_pages"
+          "crates/adam-channel-slack/src/history_tests.rs::bound_thread_history_keeps_its_owner_and_recent_cache_while_reading_older_pages",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "018a985baae342ed756ffa70b9f5cd47a78f499d",
-        "release": null
+        "adam_commit": "305bb54cea575695786f22919ca6791256aed65e",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -725,10 +730,11 @@
           "https://github.com/vercel/chat/commit/eef0bd4b49d0f01ddd8461c6b13670d518f14b47",
           "Cargo.toml",
           ".github/workflows/ci.yml",
-          "examples/weather-agent/tests/compile.rs"
+          "examples/weather-agent/tests/compile.rs",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "cd10189fa71a42e294c66640f6911512f010286d",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -763,7 +769,7 @@
           "crates/adam-chat-adapter/src/upstream_tests.rs::failed_pattern_handlers_fence_later_callback_construction_and_effects",
           "crates/adam-chat-adapter/src/upstream_tests.rs::catch_all_skips_unhandled_mentions_and_dms_without_falling_through"
         ],
-        "adam_commit": "335786254047e021b38fc793d7d859f34440381a",
+        "adam_commit": "026ba98307ab8693cc9f8a7ed7432736c95a6b07",
         "release": null
       }
     },
@@ -773,13 +779,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `9dcc3c716ab60e105534a77c38f4018929af68ba`: Geistdocs 2.9.3→2.9.5 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `9dcc3c716ab60e105534a77c38f4018929af68ba`: Geistdocs 2.9.3\u21922.9.5 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/9dcc3c716ab60e105534a77c38f4018929af68ba",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -829,7 +835,7 @@
           "crates/adam-channel-slack/src/activity_plan.rs",
           "crates/adam-channel-slack/src/card.rs"
         ],
-        "adam_commit": "3d5e26761cbf23c309e45e1b9f2cd3b975d6fa3d",
+        "adam_commit": "3386204eac49bd0be12bb725ea2d91f5b579e924",
         "release": null
       }
     },
@@ -883,7 +889,7 @@
           "crates/adam-channel-github/src/installation_scope_tests.rs::scope_is_checked_after_verification_and_on_the_verified_replacement_body",
           "crates/adam-channel-github/src/installation_scope_tests.rs::installation_scope_preserves_existing_signed_form_encoded_webhooks"
         ],
-        "adam_commit": "1d802ead24dc1db531cc52a0c66f2a89a66fad4d",
+        "adam_commit": "9452e429cd6ba51bb09583a2eef342a0d5aeb24d",
         "release": null
       }
     },
@@ -956,13 +962,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `c59b305a219733a2405142f3e21fde592a9242d8`: Geistdocs 2.9.5→2.9.6 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `c59b305a219733a2405142f3e21fde592a9242d8`: Geistdocs 2.9.5\u21922.9.6 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/c59b305a219733a2405142f3e21fde592a9242d8",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -977,7 +983,7 @@
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/9a83b22f97fabd5fa9fd5fc4929acdff58f71c95"
         ],
-        "adam_commit": "499744189ff80589bdf6718375655e5f0e8a1076",
+        "adam_commit": "9578c1156643c37e6ff04bc4e413a0e5c48db3a7",
         "release": null
       }
     },
@@ -987,13 +993,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `b690d8b0a66ebb73cbe6a03d8a9cc8a916810f1b`: Geistdocs 2.9.6→2.9.7 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `b690d8b0a66ebb73cbe6a03d8a9cc8a916810f1b`: Geistdocs 2.9.6\u21922.9.7 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/b690d8b0a66ebb73cbe6a03d8a9cc8a916810f1b",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -1003,13 +1009,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `a11a17faa77f484d42b7677dcdecfca78f5b829f`: Geistdocs 2.9.7→2.9.8 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `a11a17faa77f484d42b7677dcdecfca78f5b829f`: Geistdocs 2.9.7\u21922.9.8 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/a11a17faa77f484d42b7677dcdecfca78f5b829f",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -1019,13 +1025,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `ea449a642c087c7a03a4d82751e02a26b2cc0207`: Geistdocs 2.9.8→2.10.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `ea449a642c087c7a03a4d82751e02a26b2cc0207`: Geistdocs 2.9.8\u21922.10.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/ea449a642c087c7a03a4d82751e02a26b2cc0207",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -1044,7 +1050,7 @@
           "crates/adam-channel-slack/src/inbound_mentions_upstream_tests.rs::complete_source_mention_matrix_and_attachment_precedence",
           "crates/adam-channel-slack/src/slack_mention_upstream_route_tests.rs::signed_source_matrix_routes_only_rendered_bot_invocations"
         ],
-        "adam_commit": "a04fef4d16611e07f18e881615cedff5a9795048",
+        "adam_commit": "e7095112bb830d9d35cc752c3427916e29bd69d4",
         "release": null
       }
     },
@@ -1059,7 +1065,7 @@
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/36325f30c9a3c2e25b68ab58bd5d879723d376e0"
         ],
-        "adam_commit": "3bb24d8d59a11418e55b551bf3269fcac1c48fd7",
+        "adam_commit": "b78f1bf1fa04d052fe0bd86ab81bcb0dcca405c7",
         "release": null
       }
     },
@@ -1075,7 +1081,7 @@
           "https://github.com/vercel/chat/commit/7c351d2f87377dd9e638c3cbdf71d31519775e84",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -1095,7 +1101,7 @@
           "crates/adam-channel-slack/src/slack_layout_history_tests.rs::refresh_and_both_history_directions_share_typed_layout_markdown",
           "crates/adam-channel-slack/src/slack_mention_upstream_route_tests.rs::signed_layout_body_reaches_the_model_with_literal_text_and_stable_user_tokens"
         ],
-        "adam_commit": "8b48bb8bff2840a765c7be0c3d1fac6ebd46c2df",
+        "adam_commit": "8ccb74a2a95f35d97841085f90efa7f57631b11a",
         "release": null
       }
     },
@@ -1105,13 +1111,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `c5b5816d353c51729e069e78ca3b46b52ab0ca68`: Geistdocs 2.10.0→2.11.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `c5b5816d353c51729e069e78ca3b46b52ab0ca68`: Geistdocs 2.10.0\u21922.11.0 in the documentation-site manifest and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/c5b5816d353c51729e069e78ca3b46b52ab0ca68",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -1121,13 +1127,13 @@
       "coverage": "complete",
       "review": {
         "status": "inapplicable",
-        "reason": "Packaging-only source `d5e930ceda569f567e865a2ddc44b43c35c65d27`: Next 16.3.6→16.3.8 in documentation/example manifests and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
+        "reason": "Packaging-only source `d5e930ceda569f567e865a2ddc44b43c35c65d27`: Next 16.3.6\u219216.3.8 in documentation/example manifests and pnpm resolution. Adam product dependencies use Cargo; its sole package.json is a Playwright browser-test harness and has no Next/Geistdocs/TanStack dependency. No provider or portable messaging behavior is excluded.",
         "evidence": [
           "docs/upstream-channels.md",
           "https://github.com/vercel/chat/commit/d5e930ceda569f567e865a2ddc44b43c35c65d27",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     },
@@ -1143,7 +1149,7 @@
           "https://github.com/vercel/chat/commit/81d4e1e17c6355e2a0781d98f9dad437275c3331",
           "Cargo.toml"
         ],
-        "adam_commit": "b1a0f760726f9405110e599c517bc8e4e569ae72",
+        "adam_commit": "f95d62e18528cd891b3612353443c52e23654fc4",
         "release": null
       }
     }

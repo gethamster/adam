@@ -1,0 +1,78 @@
+{
+  "releaseId": 419061066,
+  "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15",
+  "immutable": true,
+  "sourceCommit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
+  "assets": {
+    "adam-v0.1.15-aarch64-apple-darwin.tar.gz": {
+      "id": 661062089,
+      "sha256": "4c6a82e1b0d85fba12dbe470364521465000992ee9773af66a1683e0ca8a78fa",
+      "bytes": 16817463
+    },
+    "adam-v0.1.15-aarch64-apple-darwin.tar.gz.sha256": {
+      "id": 661062090,
+      "sha256": "c5feeda7373a043566df37165239d5082e783e563cb6da167ae59e5630e97e11",
+      "bytes": 107
+    },
+    "adam-v0.1.15-aarch64-unknown-linux-gnu.tar.gz": {
+      "id": 661062092,
+      "sha256": "39d8c9a07cede10d9151c56ed2d2799da4a7b20b48ac2460ac3598a390356cc5",
+      "bytes": 19729687
+    },
+    "adam-v0.1.15-aarch64-unknown-linux-gnu.tar.gz.sha256": {
+      "id": 661062108,
+      "sha256": "6222ba04efcc92f2fdf0822dbdfb4c6c28931fe6cd69308092e5a54f75e17040",
+      "bytes": 112
+    },
+    "adam-v0.1.15-x86_64-apple-darwin.tar.gz": {
+      "id": 661062094,
+      "sha256": "42e3a66d3d522511507d61bd761a02b99fa9602470933a122e0767b16e7c0f8f",
+      "bytes": 17853977
+    },
+    "adam-v0.1.15-x86_64-apple-darwin.tar.gz.sha256": {
+      "id": 661062122,
+      "sha256": "4dca45bb0b8dfcdcb62885e2876947ea7ffa7a00c506649a66b9e307167c5460",
+      "bytes": 106
+    },
+    "adam-v0.1.15-x86_64-unknown-linux-gnu.tar.gz": {
+      "id": 661062093,
+      "sha256": "d11e1cce48e786a94f0a026f956b06913f0fd7326dfbb57428b9133eec6dd633",
+      "bytes": 19688963
+    },
+    "adam-v0.1.15-x86_64-unknown-linux-gnu.tar.gz.sha256": {
+      "id": 661062137,
+      "sha256": "272bc10294546619fdedbbb4cca65b50fb49746ff1da96cb3eafbf3afc6963cc",
+      "bytes": 111
+    },
+    "SHA256SUMS": {
+      "id": 661062139,
+      "sha256": "51adff40f998956f804033d381aad3280fd61f56a3d3b4032517757a70a6f66f",
+      "bytes": 436
+    }
+  },
+  "releaseAttestationVerified": true,
+  "assetAttestationsVerified": 9,
+  "assembledConsumerQualified": false,
+  "sourceTree": "3a5d0fd5275887d58ee5537bb310a8dff78486b4",
+  "scope": "Verified Adam component publication. System assembled consumer, installed MCP-to-Horde journey, historical catch-up, and nightly occurrence remain unqualified.",
+  "platforms": {
+    "aarch64-apple-darwin": {
+      "binarySha256": "33d60795322a5c04acb639cf3bad4ffb8342a9ebc4fbb56e5fbf092d1128f504",
+      "architectureVerified": true,
+      "nativeVersion": "0.1.15"
+    },
+    "aarch64-unknown-linux-gnu": {
+      "binarySha256": "2d24d2ce4f53b83bc609cf6ec1410c7b88fdaee6fecfb252781db1fc5ea3ee90",
+      "architectureVerified": true,
+      "nativeVersion": "0.1.15"
+    },
+    "x86_64-apple-darwin": {
+      "binarySha256": "fd764cf2e77d61e384c2e89328561b71348b366268a472b58be8996882da29bf",
+      "architectureVerified": true
+    },
+    "x86_64-unknown-linux-gnu": {
+      "binarySha256": "8c614d8cfe683fabbf329f81807403f2471b159ffa20f52407b4d341ec446757",
+      "architectureVerified": true
+    }
+  }
+}

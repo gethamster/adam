@@ -11,10 +11,11 @@
         "evidence": [
           "docs/upstream-mcp.md",
           "crates/adam-channel-mcp/src/streamable_http_modern_tests.rs",
-          "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize"
+          "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3",
-        "release": null
+        "adam_commit": "e3e3b74d4bfafbbf3b9641531f2dc8ae5952452e",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -27,10 +28,11 @@
         "evidence": [
           "docs/upstream-mcp.md",
           "crates/adam-channel-mcp/src/streamable_http_modern_tests.rs",
-          "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize"
+          "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3",
-        "release": null
+        "adam_commit": "e3e3b74d4bfafbbf3b9641531f2dc8ae5952452e",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -43,10 +45,11 @@
         "evidence": [
           "docs/upstream-mcp.md",
           "crates/adam-channel-mcp/src/streamable_http_modern_tests.rs",
-          "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize"
+          "crates/adam-connections/src/mcp_client_live_tests.rs::waits_for_slow_http_discovery_without_sending_initialize",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "85ff5d803386e78dd7909ad3b72f971435184be3",
-        "release": null
+        "adam_commit": "e3e3b74d4bfafbbf3b9641531f2dc8ae5952452e",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -58,10 +61,11 @@
         "reason": "Rejected OAuth callback codes preserve existing sealed tokens and dynamic client registration. Native callback scope/principal binding and atomic pending consumption additionally prevent cross-caller callback interference.",
         "evidence": [
           "crates/adam-oauth/src/broker_security_tests.rs::failed_callback_code_preserves_existing_tokens_and_client_registration",
-          "docs/upstream-mcp.md"
+          "docs/upstream-mcp.md",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "854e0e3f023339e9d7c73b44147f4481c2d984a7",
-        "release": null
+        "adam_commit": "f5855cd000a4dd50545a34803b4f64475711e93a",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -75,10 +79,11 @@
           "crates/adam-oauth/src/error.rs::OAuthError",
           "crates/adam-oauth/src/broker_security_tests.rs::persisted_grant_cannot_refresh_at_a_newly_selected_authorization_server",
           "crates/adam-oauth/src/broker_security_tests.rs::refuses_static_client_credentials_at_another_authorization_server",
-          "docs/upstream-mcp.md"
+          "docs/upstream-mcp.md",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "a68dadcd1a96980a031c0fcdc8a9b3ba266151bd",
-        "release": null
+        "adam_commit": "2955ce51a7a087218f0c7f9bd62ec961ea1d334a",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -93,10 +98,11 @@
           "crates/adam-oauth/src/broker_security_tests.rs::rejects_unbound_confidential_clients_before_starting_a_flow",
           "crates/adam-oauth/src/broker_security_tests.rs::a_bound_dynamic_grant_refreshes_after_broker_restart",
           "crates/adam-oauth/src/broker_security_tests.rs::persisted_grant_rejects_a_changed_token_endpoint_even_with_the_same_issuer",
-          "docs/upstream-mcp.md"
+          "docs/upstream-mcp.md",
+          "docs/upstream/releases/v0.1.15.json"
         ],
-        "adam_commit": "a68dadcd1a96980a031c0fcdc8a9b3ba266151bd",
-        "release": null
+        "adam_commit": "2955ce51a7a087218f0c7f9bd62ec961ea1d334a",
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -112,7 +118,7 @@
           "docs/upstream-mcp.md",
           "crates/adam-oauth/src/broker.rs::OAuthBroker::refresh_token"
         ],
-        "adam_commit": "31d4adb57d4c1885c44925ee2eefd958f4548a59",
+        "adam_commit": "069f51c386b0f1f5811ea42012e00cec1114c75c",
         "release": null
       }
     },
@@ -131,7 +137,7 @@
           "crates/adam-connections/src/mcp_auth_challenge_tests.rs::metadata_challenge_after_401_refresh_invalidates_the_refreshed_bearer",
           "crates/adam-connections/src/mcp_auth_challenge_tests.rs::completing_sign_in_discards_a_cached_anonymous_tool_catalog"
         ],
-        "adam_commit": "b7f60d6d41fbf1564b90a871de0db01a13c8b6f0",
+        "adam_commit": "9e08398a1e1bd5608527431e7372c310f7148d45",
         "release": null
       }
     },
@@ -148,7 +154,7 @@
           "crates/adam-connections/src/mcp_client_live_tests.rs::reused_client_never_sends_a_previous_steps_user_bearer",
           "docs/upstream-mcp.md"
         ],
-        "adam_commit": "31d4adb57d4c1885c44925ee2eefd958f4548a59",
+        "adam_commit": "069f51c386b0f1f5811ea42012e00cec1114c75c",
         "release": null
       }
     },
@@ -167,7 +173,7 @@
           "crates/adam-connections/src/mcp_tool_response_tests.rs",
           "docs/upstream-mcp.md"
         ],
-        "adam_commit": "c588f3c2120923761591b68b62495d2b94439bf3",
+        "adam_commit": "002d25ad60808c5ead7c41ae5de173e00583ed3d",
         "release": null
       }
     },
@@ -185,7 +191,7 @@
           "crates/adam-connections/src/registry_access.rs::tests::rejects_a_changed_pending_instance_even_without_an_interactive_strategy",
           "crates/adam-tools/tests/framework_registry.rs::new_fixed_connection_slot_coexists_with_the_legacy_discovery_slot"
         ],
-        "adam_commit": "73c9f6567d1fada9d9c86ef7dfdc0d412ce88656",
+        "adam_commit": "e31dfd5fb6c6910b225beb771a44cea53aa5749a",
         "release": null
       }
     },
@@ -202,7 +208,7 @@
           "crates/adam-oauth/src/discovery_path_tests.rs::repeated_slash_suffix_is_fetched_from_the_original_authorization_server",
           "crates/adam-oauth/src/broker_discovery_path_tests.rs::public_and_confidential_code_exchanges_keep_the_repeated_slash_issuer_binding"
         ],
-        "adam_commit": "21fd7d8b604482feb9ad1e90143ee5bbcc186a61",
+        "adam_commit": "e6bfd5faca161bec4de6857f457054ce664929b5",
         "release": null
       }
     },
@@ -219,7 +225,7 @@
           "crates/adam-oauth/src/discovery_path_tests.rs::repeated_slash_suffix_is_fetched_from_the_original_authorization_server",
           "crates/adam-oauth/src/broker_discovery_path_tests.rs::public_and_confidential_code_exchanges_keep_the_repeated_slash_issuer_binding"
         ],
-        "adam_commit": "21fd7d8b604482feb9ad1e90143ee5bbcc186a61",
+        "adam_commit": "e6bfd5faca161bec4de6857f457054ce664929b5",
         "release": null
       }
     },
@@ -236,7 +242,7 @@
           "crates/adam-connections/src/mcp_sse_lifecycle_tests.rs::cancelled_startup_closes_the_reader_before_an_endpoint_arrives",
           "crates/adam-connections/src/mcp_sse_lifecycle_tests.rs::dropping_a_connected_transport_closes_its_reader"
         ],
-        "adam_commit": "ee6f34c3d7c304892739e48fbf32509dc5abbddb",
+        "adam_commit": "c524f798628a1924ade30a35df8247ace3d3dd2b",
         "release": null
       }
     },
@@ -252,7 +258,7 @@
           "crates/adam-connections/src/mcp_events/signature_tests.rs",
           "crates/adam-connections/examples/mcp_event_signature_reference.mjs"
         ],
-        "adam_commit": "1b61d0e5fc524dd968d87278d240d6f312dd6c20",
+        "adam_commit": "daef4168b422fbe802ca5fc90e26697aa4bc3368",
         "release": null
       }
     },
@@ -274,7 +280,7 @@
           "crates/adam-connections/src/mcp_session_lifecycle_tests.rs::authored_modern_protocol_disables_retries_and_reserved_resume_header_stays_rejected",
           "crates/adam-connections/examples/mcp_stateful_reference_server.mjs"
         ],
-        "adam_commit": "18e6a91a145d2580c5c6ce35dc594ab12d24a964",
+        "adam_commit": "7972c3aba49bfb7f871e1a3235d4caf844306694",
         "release": null
       }
     },
@@ -296,7 +302,7 @@
           "crates/adam-connections/src/mcp_session_lifecycle_tests.rs::authored_modern_protocol_disables_retries_and_reserved_resume_header_stays_rejected",
           "crates/adam-connections/examples/mcp_stateful_reference_server.mjs"
         ],
-        "adam_commit": "18e6a91a145d2580c5c6ce35dc594ab12d24a964",
+        "adam_commit": "7972c3aba49bfb7f871e1a3235d4caf844306694",
         "release": null
       }
     },

@@ -11,7 +11,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -28,7 +28,7 @@
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "5c0fa4e31e18e9f13b90226b4791f88a0151caec",
+        "adam_commit": "f833a55c66e3cc9b9113bddd4db1f7edc2e7c2c3",
         "release": null
       }
     },
@@ -42,7 +42,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -73,7 +73,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -162,7 +162,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -176,7 +176,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -190,7 +190,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -206,7 +206,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -222,7 +222,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -236,7 +236,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -310,7 +310,7 @@
           "crates/adam-model/tests/upstream_chat_audio.rs::malformed_json_completion_choices_and_audio_transcripts_fail_explicitly",
           "https://github.com/vercel/ai/commit/6d1f88113f9d5805aaa46343cfa7df5499e8a9ea"
         ],
-        "adam_commit": "8a706508dbae80cb24ab2cbc089b18202ad66632",
+        "adam_commit": "824749f0a9ccaa3cd695a6852b6a406b7a0fd09f",
         "release": null
       }
     },
@@ -342,7 +342,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -356,10 +356,11 @@
         "evidence": [
           "crates/adam-model/tests/upstream_openai_history.rs::incomplete_function_calls_keep_partial_arguments_and_finish_with_length",
           "docs/reference/upstream-model-ports.md",
-          "https://github.com/vercel/ai/commit/0f8e4fed74b5274aaa81b87a7f056ef98baf4075"
+          "https://github.com/vercel/ai/commit/0f8e4fed74b5274aaa81b87a7f056ef98baf4075",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -374,10 +375,11 @@
           "crates/adam-model/src/providers/openai_stream_error.rs",
           "crates/adam-model/tests/upstream_provider_errors.rs::responses_nested_null_error_codes_before_output_are_retryable",
           "crates/adam-model/tests/upstream_provider_errors.rs::responses_do_not_retry_errors_after_output_or_exhausted_quota",
-          "https://github.com/vercel/ai/commit/4cf5a99287d33cdf3c3e0d5f55102f460236f7ad"
+          "https://github.com/vercel/ai/commit/4cf5a99287d33cdf3c3e0d5f55102f460236f7ad",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -393,7 +395,7 @@
           "docs/reference/upstream-model-ports.md",
           "https://github.com/vercel/ai/commit/a3e970be92754423e4386e0319bc2c8a90591015"
         ],
-        "adam_commit": "8a706508dbae80cb24ab2cbc089b18202ad66632",
+        "adam_commit": "824749f0a9ccaa3cd695a6852b6a406b7a0fd09f",
         "release": null
       }
     },
@@ -409,7 +411,7 @@
           "crates/adam-model/tests/upstream_chat_audio.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "935983eb404b5f3332f18b8ebcf5f3a0056fb0d6",
+        "adam_commit": "9a8a8b3b18573735aa26ec8ce363f76c5a13cf59",
         "release": null
       }
     },
@@ -425,7 +427,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -439,7 +441,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -455,7 +457,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -469,7 +471,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -483,7 +485,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -500,7 +502,7 @@
           "crates/adam-model/tests/openai_chat_opaque_tool_metadata.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "5c0fa4e31e18e9f13b90226b4791f88a0151caec",
+        "adam_commit": "f833a55c66e3cc9b9113bddd4db1f7edc2e7c2c3",
         "release": null
       }
     },
@@ -517,7 +519,7 @@
           "crates/adam-model/tests/upstream_chat_tool_identity.rs::moonshot_parallel_calls_use_position_for_missing_or_null_indices_only_in_its_profile",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "9a46b59e66acae4420a4e544ca0f8602eeca848a",
+        "adam_commit": "78306565756ad818b4abed54e5fe38628268f97b",
         "release": null
       }
     },
@@ -533,7 +535,7 @@
           "crates/adam-model/src/providers/anthropic_history.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "bcc8c61b390d82a19622e41ccbd82c86413cd780",
+        "adam_commit": "61f765a40a03ebda7237ad2a90d1fb0c9349c93f",
         "release": null
       }
     },
@@ -547,7 +549,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -561,7 +563,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -579,7 +581,7 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs::native_anthropic_signed_fallback_survives_harness_serialization_and_http_replay"
         ],
-        "adam_commit": "788f8cc9d941779d6a18c6e0c888c3050a7738b2",
+        "adam_commit": "44a6aab0f012a1473f47d33b0574b17b16e08317",
         "release": null
       }
     },
@@ -653,7 +655,7 @@
           "crates/adam-model/tests/upstream_deepseek_usage.rs",
           "https://github.com/vercel/ai/commit/ea54a1078605ca3fb180e670dc8b97726d08d407"
         ],
-        "adam_commit": "fa8920cb73065afdee2239533b2648091d0c3a50",
+        "adam_commit": "65652d468d9ff9a90cc9834227cb3a49152521eb",
         "release": null
       }
     },
@@ -670,7 +672,7 @@
           "crates/adam-model/tests/upstream_deepseek_usage.rs",
           "https://github.com/vercel/ai/commit/f6a20b42b71f721c3337cb03cb67fef75b7eb054"
         ],
-        "adam_commit": "fa8920cb73065afdee2239533b2648091d0c3a50",
+        "adam_commit": "65652d468d9ff9a90cc9834227cb3a49152521eb",
         "release": null
       }
     },
@@ -687,7 +689,7 @@
           "crates/adam-model/tests/upstream_deepseek_usage.rs",
           "https://github.com/vercel/ai/commit/e2831de4afdb0faafa06625b4469f007abf3cadb"
         ],
-        "adam_commit": "fa8920cb73065afdee2239533b2648091d0c3a50",
+        "adam_commit": "65652d468d9ff9a90cc9834227cb3a49152521eb",
         "release": null
       }
     },
@@ -704,7 +706,7 @@
           "crates/adam-model/tests/upstream_deepseek_usage.rs",
           "https://github.com/vercel/ai/commit/8bcc957e63c94c68812f3c0830786c826f2786f9"
         ],
-        "adam_commit": "fa8920cb73065afdee2239533b2648091d0c3a50",
+        "adam_commit": "65652d468d9ff9a90cc9834227cb3a49152521eb",
         "release": null
       }
     },
@@ -720,7 +722,7 @@
           "crates/adam-model/src/providers/anthropic_history.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "bcc8c61b390d82a19622e41ccbd82c86413cd780",
+        "adam_commit": "61f765a40a03ebda7237ad2a90d1fb0c9349c93f",
         "release": null
       }
     },
@@ -736,7 +738,7 @@
           "crates/adam-model/tests/upstream_openai_schemas.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -751,10 +753,11 @@
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_anthropic_custom.rs",
           "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs",
-          "https://github.com/vercel/ai/commit/b5dfea15a5f63079ed86f05591fd9be6e6f30004"
+          "https://github.com/vercel/ai/commit/b5dfea15a5f63079ed86f05591fd9be6e6f30004",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -773,7 +776,7 @@
           "crates/adam-model/src/providers/openai_chat.rs",
           "https://github.com/vercel/ai/commit/59116e6952784647bcf50f493319b52fc9463417"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -793,10 +796,11 @@
           "crates/adam-model/tests/upstream_anthropic_custom.rs::signed_fallback_and_initial_usage_survive_collection_serialization_and_next_http_request",
           "crates/adam-harness/src/tool_loop/tests/ported/anthropic_http_recovery.rs",
           "crates/adam-model/src/providers/anthropic_compaction.rs",
-          "https://github.com/vercel/ai/commit/686cca923dcb037eb2d7ef6a6ba03e3172bdd3d0"
+          "https://github.com/vercel/ai/commit/686cca923dcb037eb2d7ef6a6ba03e3172bdd3d0",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -809,7 +813,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -829,7 +833,7 @@
           "crates/adam-model/tests/upstream_chat_tool_identity.rs::unlabeled_deltas_only_reach_the_sole_incomplete_call_and_ambiguity_is_ignored",
           "https://github.com/vercel/ai/commit/5094ebda22dfc4f82b2eb5e53ab4cd869e71c0ae"
         ],
-        "adam_commit": "5c0fa4e31e18e9f13b90226b4791f88a0151caec",
+        "adam_commit": "f833a55c66e3cc9b9113bddd4db1f7edc2e7c2c3",
         "release": null
       }
     },
@@ -845,7 +849,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -859,7 +863,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -873,10 +877,11 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_openai_history.rs::multipart_stored_text_is_replayed_inline_without_duplicate_or_orphan_references",
-          "https://github.com/vercel/ai/commit/bccc1b7b77ff9d97b05746f8ce532245dd8a21e6"
+          "https://github.com/vercel/ai/commit/bccc1b7b77ff9d97b05746f8ce532245dd8a21e6",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -889,7 +894,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -903,7 +908,7 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c31e8dd1e46ce454194c98fa7b9fe1d596f2b1ad",
+        "adam_commit": "7040cc77fc789a7d76dc9332ca26783385538704",
         "release": null
       }
     },
@@ -923,7 +928,7 @@
           "crates/adam-model/src/providers/json_completion.rs",
           "crates/adam-model/tests/upstream_responses_json.rs"
         ],
-        "adam_commit": "8a706508dbae80cb24ab2cbc089b18202ad66632",
+        "adam_commit": "824749f0a9ccaa3cd695a6852b6a406b7a0fd09f",
         "release": null
       }
     },
@@ -940,7 +945,7 @@
           "crates/adam-model/src/providers/openai_budget.rs::hosted_search_and_replayed_context_remain_outside_strict_budget_qualification",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "7d9c0b5aaa5e9ff2df8cc9208b809017e522ac41",
+        "adam_commit": "2b0edbb3aaf942bf0f7939aa5c662f4e8fb6fd0d",
         "release": null
       }
     },
@@ -956,7 +961,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -972,7 +977,7 @@
           "crates/adam-model/src/providers/anthropic_history.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "bcc8c61b390d82a19622e41ccbd82c86413cd780",
+        "adam_commit": "61f765a40a03ebda7237ad2a90d1fb0c9349c93f",
         "release": null
       }
     },
@@ -988,10 +993,11 @@
           "crates/adam-model/src/providers/anthropic_history.rs",
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_anthropic_history.rs::none_keeps_client_and_server_tool_definitions_for_replayed_history",
-          "https://github.com/vercel/ai/commit/1ccc7fb8c38ccd76fc7c0a24a3a2e98d6db8a352"
+          "https://github.com/vercel/ai/commit/1ccc7fb8c38ccd76fc7c0a24a3a2e98d6db8a352",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -1008,7 +1014,7 @@
           "crates/adam-model/tests/upstream_openai_web_search.rs::json_custom_search_results_replay_after_serialization_for_both_variants",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "51e7ce0d84d8b54eb8e2141c16a4e20d57d7f002",
+        "adam_commit": "b62f54cada9fd2edfcca5a921e007184d269eaf3",
         "release": null
       }
     },
@@ -1026,7 +1032,7 @@
           "crates/adam-model/tests/upstream_openai_web_search.rs::json_custom_search_results_replay_after_serialization_for_both_variants",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "51e7ce0d84d8b54eb8e2141c16a4e20d57d7f002",
+        "adam_commit": "b62f54cada9fd2edfcca5a921e007184d269eaf3",
         "release": null
       }
     },
@@ -1043,7 +1049,7 @@
           "crates/adam-model/tests/upstream_deepseek_reasoning.rs",
           "https://github.com/vercel/ai/commit/7b33cb0987a225b8996cdd562781da73a2fcb478"
         ],
-        "adam_commit": "7e94d17ce7539287c19af67fda2c1b93f5c2efb9",
+        "adam_commit": "ac27a412f4d77d0df349e8575b659ef965849643",
         "release": null
       }
     },
@@ -1078,7 +1084,7 @@
           "crates/adam-model/tests/upstream_moonshot_json.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c248900730504050198dc877b44ea1df5c2989cd",
+        "adam_commit": "01e753a748d465106af56ce57b232db4eac6ec9c",
         "release": null
       }
     },
@@ -1095,7 +1101,7 @@
           "crates/adam-model/tests/upstream_deepseek_reasoning.rs",
           "https://github.com/vercel/ai/commit/fd1b82b5fa547dab03525458a4657c0572e155d4"
         ],
-        "adam_commit": "7e94d17ce7539287c19af67fda2c1b93f5c2efb9",
+        "adam_commit": "ac27a412f4d77d0df349e8575b659ef965849643",
         "release": null
       }
     },
@@ -1112,7 +1118,7 @@
           "crates/adam-model/tests/upstream_deepseek_reasoning.rs",
           "https://github.com/vercel/ai/commit/e2e6cc67dc7ce38f620825c9b0aa77745726e2c1"
         ],
-        "adam_commit": "7e94d17ce7539287c19af67fda2c1b93f5c2efb9",
+        "adam_commit": "ac27a412f4d77d0df349e8575b659ef965849643",
         "release": null
       }
     },
@@ -1147,7 +1153,7 @@
           "crates/adam-model/tests/upstream_moonshot_json.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c248900730504050198dc877b44ea1df5c2989cd",
+        "adam_commit": "01e753a748d465106af56ce57b232db4eac6ec9c",
         "release": null
       }
     },
@@ -1182,7 +1188,7 @@
           "crates/adam-model/tests/upstream_moonshot_json.rs",
           "docs/reference/upstream-model-ports.md"
         ],
-        "adam_commit": "c248900730504050198dc877b44ea1df5c2989cd",
+        "adam_commit": "01e753a748d465106af56ce57b232db4eac6ec9c",
         "release": null
       }
     },
@@ -1196,10 +1202,11 @@
         "evidence": [
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_openai_history.rs::multipart_stored_text_is_replayed_inline_without_duplicate_or_orphan_references",
-          "https://github.com/vercel/ai/commit/216e2c90b1fa4955c11cbb18709052a2d50a0451"
+          "https://github.com/vercel/ai/commit/216e2c90b1fa4955c11cbb18709052a2d50a0451",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -1213,10 +1220,11 @@
           "crates/adam-model/tests/upstream_openai_history.rs::pruned_reasoning_keeps_text_and_client_calls_inline_without_orphan_item_ids",
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_openai_history.rs::multipart_stored_text_is_replayed_inline_without_duplicate_or_orphan_references",
-          "https://github.com/vercel/ai/commit/347b939171ad656150416dcecbf488d6f3f51c30"
+          "https://github.com/vercel/ai/commit/347b939171ad656150416dcecbf488d6f3f51c30",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -1230,10 +1238,11 @@
           "crates/adam-model/tests/upstream_openai_history.rs::pruned_reasoning_keeps_text_and_client_calls_inline_without_orphan_item_ids",
           "docs/reference/upstream-model-ports.md",
           "crates/adam-model/tests/upstream_openai_history.rs::multipart_stored_text_is_replayed_inline_without_duplicate_or_orphan_references",
-          "https://github.com/vercel/ai/commit/c883c476963d56218ee177ffe52c31bd1c2311d4"
+          "https://github.com/vercel/ai/commit/c883c476963d56218ee177ffe52c31bd1c2311d4",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -1248,7 +1257,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -1264,7 +1273,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -1281,7 +1290,7 @@
           "crates/adam-model/tests/upstream_anthropic_reasoning.rs",
           "https://github.com/vercel/ai/commit/40a4ce1c661c82db41e4d27abb7fd13e587a3e24"
         ],
-        "adam_commit": "dea8e12b7577fa5777b2f8f7becceed370f28f86",
+        "adam_commit": "deaf835159bf6c6ea8b80e41d618e35477f2cedf",
         "release": null
       }
     },
@@ -1301,10 +1310,11 @@
           "crates/adam-model/tests/upstream_anthropic_files.rs::referenced_documents_and_images_are_sent_with_files_beta",
           "crates/adam-model/tests/upstream_anthropic_files.rs::missing_provider_reference_is_rejected_without_echoing_private_values",
           "crates/adam-model/src/providers/anthropic_files.rs",
-          "https://github.com/vercel/ai/commit/e254e96c12faffcaa9348e59fb5b8d208ad74960"
+          "https://github.com/vercel/ai/commit/e254e96c12faffcaa9348e59fb5b8d208ad74960",
+          "docs/upstream/releases/v0.1.15.json"
         ],
         "adam_commit": "4744cae8e1a94b7d096ab18d97a45d84fe68db6b",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.15"
       }
     },
     {
@@ -1319,7 +1329,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     },
@@ -1335,7 +1345,7 @@
           "crates/adam-model/tests/upstream_google_messages.rs",
           "crates/adam-model/tests/upstream_google_stream.rs"
         ],
-        "adam_commit": "d6912f2363f542720266869087cadee8146ac2a2",
+        "adam_commit": "e32e75a43dbc5d1f2b5d5e0573d5367e75bf1593",
         "release": null
       }
     }

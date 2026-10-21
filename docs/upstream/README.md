@@ -54,6 +54,17 @@ blocked items or implementations without release evidence. `check` verifies
 ledger structure and declared evidence consistency; it does not run behavioral
 tests, inspect live artifacts, or independently verify release claims.
 
+Component publication records live in `releases/`. The
+[`v0.1.15` record](releases/v0.1.15.json) binds the immutable release, source
+commit, asset IDs, sizes, digests and verified attestations. Its installed
+consumer qualification remains false. A source receipt can reference that
+component release without advancing the overall shipped watermark or claiming
+the System application and external MCP-to-Horde journey have qualified.
+
+`integration/` maps reviewed worker commits to the actual integrated commits.
+It records deliberately omitted duplicate prerequisites and coherent native
+adaptations; it provides no completion or release authority by itself.
+
 Independent implementation lanes append `receipts/<lane>.json` without changing
 collected source metadata:
 
