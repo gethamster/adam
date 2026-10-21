@@ -16,6 +16,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 futures.workspace = true
 async-trait.workspace = true
 regex.workspace = true
@@ -27,4 +28,5 @@ http = "1"
 url = "2"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 pretty_assertions.workspace = true

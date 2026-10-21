@@ -65,8 +65,9 @@ struct ChatHandlers {
     on_reaction: Vec<(Option<Vec<String>>, ReactionHandler)>,
 }
 
-struct ChatInner {
-    config: ChatConfig,
+pub(crate) struct ChatInner {
+    pub(crate) config: ChatConfig,
+    pub(crate) streaming_options: crate::TextStreamOptions,
     handlers: Mutex<ChatHandlers>,
     initialized: Mutex<std::collections::HashSet<String>>,
 }
@@ -76,7 +77,7 @@ struct ChatInner {
 /// registered handlers.
 #[derive(Clone)]
 pub struct Chat {
-    inner: Arc<ChatInner>,
+    pub(crate) inner: Arc<ChatInner>,
 }
 
 /// The handle passed to [`ChatAdapter::initialize`] (`chat`'s `ChatInstance`). Functionally the
@@ -86,9 +87,18 @@ pub type ChatInstance = Chat;
 
 impl Chat {
     pub fn new(config: ChatConfig) -> Self {
+        Self::new_with_streaming_options(config, crate::TextStreamOptions::default())
+    }
+
+    /// Creates an immutable owner configuration. These defaults are never serialized into threads.
+    pub fn new_with_streaming_options(
+        config: ChatConfig,
+        streaming_options: crate::TextStreamOptions,
+    ) -> Self {
         Self {
             inner: Arc::new(ChatInner {
                 config,
+                streaming_options,
                 handlers: Mutex::new(ChatHandlers::default()),
                 initialized: Mutex::new(std::collections::HashSet::new()),
             }),
@@ -207,14 +217,17 @@ impl Chat {
         thread_id: &str,
         message: &Message,
     ) -> Thread {
-        Thread {
-            adapter: adapter.clone(),
-            id: thread_id.to_string(),
+        let serialized = crate::SerializedThread {
+            type_marker: crate::SERIALIZED_THREAD_TYPE.into(),
+            adapter_name: adapter.name().into(),
+            id: thread_id.into(),
             channel_id: adapter.channel_id_from_thread_id(thread_id),
             channel_visibility: adapter.get_channel_visibility(Some(thread_id)),
             is_dm: adapter.is_dm(Some(thread_id)),
             current_message: Some(message.clone()),
-        }
+        };
+        self.restore_thread_with_adapter(adapter.clone(), &serialized)
+            .unwrap_or_else(|_| Thread::from_serialized(adapter.clone(), &serialized))
     }
 
     /// `chat.processMessage(adapter, threadId, message, options)` →

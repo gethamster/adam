@@ -116,6 +116,12 @@ pub trait ChatAdapter: Send + Sync {
         None
     }
 
+    /// Optional native text-stream capability, selected before attempting remote effects.
+    /// Once selected, failures propagate; callers never retry them through post/edit fallback.
+    fn text_streamer(&self) -> Option<&dyn crate::ChatTextStreamer> {
+        None
+    }
+
     /// Whether a channel should publish model deltas by editing an anchor message. Adapters
     /// with buffered-only streams return false, so the canonical completed answer posts once.
     fn streams_with_edits(&self) -> bool {

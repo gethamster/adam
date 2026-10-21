@@ -22,7 +22,9 @@ pub mod memory_state;
 pub mod message;
 pub mod postable;
 pub mod reaction;
+mod restoration;
 pub mod state;
+pub mod streaming;
 pub mod test_adapter;
 pub mod thread;
 pub mod user;
@@ -34,6 +36,7 @@ pub use message::*;
 pub use postable::*;
 pub use reaction::*;
 pub use state::*;
+pub use streaming::*;
 pub use test_adapter::*;
 pub use thread::*;
 pub use user::*;
@@ -43,3 +46,9 @@ mod upstream_tests;
 
 /// Error type used across the chat adapter surface.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+#[cfg(test)]
+mod restoration_tests;
+
+#[cfg(test)]
+mod streaming_tests;
