@@ -600,7 +600,7 @@ HTTP regression was RED with lost arguments, then passed for both missing and nu
 indices after positional correlation. Direct OpenAI and generic compatible negative
 controls retain their existing ambiguity handling. All nine identity, two opaque-tool
 metadata, three Chat audio tests and model all-target Clippy pass. The narrow Moonshot
-implementation awaits independent source review. It does not advertise a full native
+implementation is independently MCP-peer source-reviewed. It does not advertise a full native
 Moonshot provider: the broader API/options/media/hosted-tool vocabulary and live
 consumer qualification remain unfinished. The v5 generic positional policy also
 remains separately unqualified; it is not silently applied to modern generic streams.
@@ -649,8 +649,8 @@ All three source-derived scenario functions were observed RED (wrong strict
 default, unnormalized tuples and accepted invalid roots). They pass, including
 nine actual HTTP future-ID/strict combinations. Nine identity, two opaque-tool
 metadata, three Chat audio functions and model all-target Clippy also pass.
-The bounded batch and its integration SHA await independent source review and
-integration; full Moonshot reasoning/options/media/provider foundations, live
+The bounded batch is independently MCP-peer source-reviewed; its integration SHA
+awaits integration; full Moonshot reasoning/options/media/provider foundations, live
 execution and consumer/publication qualification remain separately unfinished.
 
 ### Anthropic internal JSON response tool
@@ -819,9 +819,11 @@ MCP peer source review covers Anthropic JSON/forced-choice and initial-usage
 snapshots; MCP and security peers independently clear DeepSeek reasoning
 foundation, and security peer clears cache normalization. Peer reviewers performed
 read-only source review; all reported test runs belong to this model worktree.
-The two Moonshot follow-ons (`9a46b59e66acae4420a4e544ca0f8602eeca848a` and
-`c248900730504050198dc877b44ea1df5c2989cd`) still await independent exact source
-clearance at freeze. Their receipts remain partial.
+MCP peer exact source review also clears both Moonshot follow-ons
+(`9a46b59e66acae4420a4e544ca0f8602eeca848a` and
+`c248900730504050198dc877b44ea1df5c2989cd`), including the positional loop and
+main/v6/v5 schema diffs/MFJS dependency. Their receipts remain partial for the
+separately unfinished provider foundations, rather than peer review.
 
 This source handoff is not next-candidate CI, publication or consumer qualification.
 All release receipts stay null until the integration owner qualifies the assembled
