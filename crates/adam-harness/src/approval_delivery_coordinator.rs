@@ -3,7 +3,7 @@
 //! | State | Input | Transition |
 //! | --- | --- | --- |
 //! | pending request | Approve or Cancel | create responder-bound candidate |
-//! | pending candidate | coordinator pass | run current authorizer |
+//! | pending candidate | coordinator pass or repeated answer | run current authorizer |
 //! | pending candidate | allowed | settle its decision and stale competitors |
 //! | pending candidate | rejected/error/expiry | append terminal history |
 //! | pending candidate | authorization required | persist private challenge |
@@ -83,18 +83,8 @@ fn all_responses(step_input: Option<&StepInput>) -> Vec<InputResponse> {
 pub fn should_prepare_approval_policy_tools(
     now: u64,
     session: &HarnessSession,
-    step_input: Option<&StepInput>,
+    _step_input: Option<&StepInput>,
 ) -> bool {
-    let batches = get_pending_input_batches(session.state.as_ref());
-    let responses = all_responses(step_input);
-    if batches.iter().any(|batch| {
-        batch.requests.iter().any(|request| {
-            is_approval_request(request)
-                && responses.iter().any(|r| r.request_id == request.request_id)
-        })
-    }) {
-        return false;
-    }
     get_approval_audit_state(session.state.as_ref())
         .active_candidates
         .iter()
@@ -200,7 +190,7 @@ pub async fn coordinate_approval_delivery(
         .iter()
         .flat_map(|batch| batch.requests.iter().map(|r| r.request_id.clone()))
         .collect();
-    let mut pending_settlements: Vec<ApprovalSettlementAuditRecord> = audit
+    let pending_settlements: Vec<ApprovalSettlementAuditRecord> = audit
         .settlements
         .iter()
         .filter(|settlement| pending_request_ids.contains(&settlement.request_id))
@@ -312,7 +302,7 @@ pub async fn coordinate_approval_delivery(
                     session.state.as_ref(),
                 );
                 session = session.with_state(settled.state);
-                did_commit |= settled.changed;
+                consumed.insert(response.request_id.clone());
             }
             continue;
         }
@@ -347,25 +337,13 @@ pub async fn coordinate_approval_delivery(
     }
 
     let remaining_step_input = remove_consumed_responses(step_input.as_ref(), &consumed);
-    if !consumed.is_empty() {
-        let kind = if did_commit {
-            ApprovalDeliveryKind::ContinueCoordination
-        } else {
-            ApprovalDeliveryKind::Continue
-        };
-        return Ok(delivery_result(
-            session,
-            remaining_step_input,
-            kind,
-            vec![],
-            feedback,
-        ));
-    }
+    // New candidates commit before any authorizer runs. Repeated answers and direct
+    // settlements need no new pass, so they must not skip already-persisted candidates.
     if did_commit {
         return Ok(delivery_result(
             session,
             remaining_step_input,
-            ApprovalDeliveryKind::Continue,
+            ApprovalDeliveryKind::ContinueCoordination,
             vec![],
             feedback,
         ));
@@ -416,15 +394,14 @@ pub async fn coordinate_approval_delivery(
         session = processed.session;
         did_commit |= processed.did_commit;
         challenges.extend(processed.challenges);
-        if let Some(settlement) = get_approval_audit_state(session.state.as_ref())
-            .settlements
-            .into_iter()
-            .find(|entry| entry.request_id == candidate.request_id)
-        {
-            pending_settlements.push(settlement);
-        }
     }
 
+    let pending_settlements: Vec<ApprovalSettlementAuditRecord> =
+        get_approval_audit_state(session.state.as_ref())
+            .settlements
+            .into_iter()
+            .filter(|settlement| pending_request_ids.contains(&settlement.request_id))
+            .collect();
     let resumed_step_input = append_settled_responses(remaining_step_input, &pending_settlements);
     if !pending_settlements.is_empty() {
         return Ok(delivery_result(
@@ -432,7 +409,7 @@ pub async fn coordinate_approval_delivery(
             resumed_step_input,
             ApprovalDeliveryKind::Continue,
             vec![],
-            vec![],
+            feedback,
         ));
     }
     if did_commit {
@@ -441,7 +418,7 @@ pub async fn coordinate_approval_delivery(
             resumed_step_input,
             ApprovalDeliveryKind::ContinueCoordination,
             vec![],
-            vec![],
+            feedback,
         ));
     }
     let kind = if challenges.is_empty() {
@@ -454,7 +431,7 @@ pub async fn coordinate_approval_delivery(
         resumed_step_input,
         kind,
         challenges,
-        vec![],
+        feedback,
     ))
 }
 
