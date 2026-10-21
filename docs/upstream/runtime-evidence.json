@@ -375,13 +375,15 @@
       "compiler": "6a24524",
       "composite_wire_and_consumers": "66d039a",
       "nested_observation_producer": "002cb0c9c6bb6768468c15fccefc4d52671938c0",
-      "context_collector_prerequisite": "ce5f5313ad8ddaa85e405392f86d88df1fe46b4e"
+      "context_collector_prerequisite": "ce5f5313ad8ddaa85e405392f86d88df1fe46b4e",
+      "durable_connection_announcements": "76aadc29"
     },
     "behavior": [
       "New compilation reserves connection_tools/search/execute against authored replacement or disable; defaultTools:false retains the new StepStarted framework slot. Existing compiled connection_search callback ownership remains supported.",
       "Optional request/result parentCallId fields default absent and omit None, retaining legacy serialized fields and identifiers. Native reducer identity compares typed (parentCallId, callId); streaming partials and terminal results retain that identity.",
       "Nested effect observations publish parent:N child requests/results before the parent settles. They never enter actual model call/result deduplication, action input state, model-visible history, or execution dispatch. A real model call named parent:1 remains independent of the child (parent,parent:1).",
-      "TUI, ACP, instrumentation and model-call evaluation projections currently exclude only child observations; they preserve actual None-parent call state. Full child rendering/telemetry remains portable pending work, not an inapplicable disposition."
+      "TUI, ACP, instrumentation and model-call evaluation projections currently exclude only child observations; they preserve actual None-parent call state. Full child rendering/telemetry remains portable pending work, not an inapplicable disposition.",
+      "Configured static and dynamic connection catalogs are announced through ordered keyed durable context rather than changing the modern system prefix. Silent initial-empty baselines, approval-tail deferral, additions/removals/description deltas and fresh compaction baselines follow the pinned source. Legacy compiled connection_search resolvers retain old system instructions and suppress modern catalog announcements."
     ],
     "regressions": [
       {
@@ -440,11 +442,12 @@
       "otel_span_tree": "3 passed",
       "consumer_check_and_lint": "all-target check and Clippy -D warnings passed for14 affected packages; final client-only partial fix rechecked by full client tests and all-target Clippy",
       "target": "/Users/andrew/.codex/worktrees/adam-upstream-runtime/target",
-      "qualification_limit": "Local combined working-tree checks include queued announcement work and compatibility prerequisites; integration owner must qualify the assembled immutable head. No release or consumer-package qualification claimed."
+      "qualification_limit": "Local combined working-tree checks include queued announcement work and compatibility prerequisites; integration owner must qualify the assembled immutable head. No release or consumer-package qualification claimed.",
+      "announcements": "13 current-message tests;19 connection/runtime tests;6 compaction and6 prompt tests; all-target harness/runtime Clippy passed. Three current-message and two connection-announcement regressions were observed RED before implementation."
     },
-    "peer_review": "MCP worker reviewed optional request/result fields, typed producer bypass, native terminal/partial client identity, collision/replay regressions and unsupported-consumer fences; final source review clear.",
+    "peer_review": "MCP worker reviewed optional request/result fields, typed producer bypass, native terminal/partial client identity, collision/replay regressions and unsupported-consumer fences; final source review clear. Security reviewer separately compared pinned announcement source and traced history reset/registry lifecycle; no source blocker.",
     "remaining": [
-      "Independent announcement slice review and combined compiled runtime/fixed-framework prompt-prefix journey",
+      "Combined compiled runtime/fixed-framework prompt-prefix journey",
       "Real fixed-tool parked approval/auth recovery journey across serialization and changed/evicted instances",
       "Complete child rendering and composite instrumentation/ACP/evaluation projections",
       "Full repository CI, immutable release and System native consumer qualification"
