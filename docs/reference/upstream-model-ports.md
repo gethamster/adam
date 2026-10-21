@@ -1166,3 +1166,93 @@ commit `46c018865af09bb0de25e726d77fff1561d9bda7` and the new
 Sol/Luna rows and three partial GPT-6.1 Sol rows. All retain `release:null`;
 assembled CI, System consumer and immutable release qualification belong to the
 integration owner.
+
+### Explicit Vercel Gateway capability-filter wire contract
+
+This batch starts at `12b7d7c1`. Full earlier source deltas `20dd00abba618d5a516e0fee40ccd3e18a2bd1fb`,
+`5f2d0789d231c0415cab8ffbd400d4f6467e427c` and
+`d22c28b788a277b7ee478eaae78aba220ebfe06f` add reasoning/tool-use filters;
+the main branch delta is a TypeScript type/doc/example change, while the two
+backports also change runtime schema validation. Their version-consuming ledger
+rows remain umbrella reviews; this source-specific work does not complete all
+other changes consumed by those releases. The new
+`docs/upstream/gateway-prebaseline-review.md` records exact source hashes and
+native evidence without fabricating pre-cutoff PR rows.
+
+Full frozen #18960/#21409/#21415 quantization and #21467/#21473/#21477
+structured-output diffs were also reviewed, including every example, schema/type,
+changeset and type-level regression. This dependency review prevents a four-tag
+validator from rejecting later frozen capabilities. The native validator accepts
+all five frozen tags and positive/negative weight-format conditions with the
+source's documented ASCII format bound, preserving the original spelling. A
+service, rather than Adam, interprets intersections, case-insensitive weight
+comparison, missing recorded formats and credential eligibility. Native validation
+is bounded to these frozen capabilities; it does not predict every newer
+service-owned extension.
+
+Upstream's SDK transport sends call options to `/language-model` with model headers.
+That is not Adam's Chat-compatible wire. Vercel's official
+[REST examples](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/rest-api),
+[model filtering reference](https://vercel.com/docs/ai-gateway/models-and-providers/model-filtering)
+and [BYOK examples](https://vercel.com/docs/ai-gateway/authentication-and-byok/byok)
+independently establish the Chat endpoint's `providerOptions.gateway` envelope.
+The Vercel-native adapter now moves authored `has` and `byok` into that envelope,
+validates both canonical and pre-existing raw-envelope locations before I/O, and
+rejects conflicting duplicates. It retains existing native Chat body controls and
+an explicitly authored raw `providerOptions` object. This is a narrow projection,
+not a migration of all Gateway or provider-specific options.
+
+Wire selection is explicit. `GatewayModel::new` remains generic even at the Vercel
+hostname; `::vercel` and the additive `with_vercel_options` builder select Vercel.
+Bare-model resolution using AI Gateway credentials/local Vercel authentication,
+and a Gateway instance without its own `base_url`, use that selection. Their
+`ADAM_GATEWAY_URL`/global endpoint override remains a Vercel proxy/test override.
+An explicit instance `base_url` retains generic behavior; custom constructor users
+can opt in with the builder. No hostname/model-ID heuristic, new credential lookup,
+provider wire identifier or strict-budget capability is introduced.
+
+Filters and explicit BYOK records travel together, retaining the existing outer
+Gateway bearer credential. Invalid native capabilities, malformed credential-record
+shapes and ambiguous duplicates fail with static errors before effects. Credential
+values remain opaque. The adapter never determines eligible providers locally,
+chooses alternate credentials, or retries with the filter removed. Representative
+HTTP denials remain failures with the original status; synthetic fixture error
+shapes are not advertised as a live Vercel response contract.
+
+Vercel BYOK errors can reflect secrets. On that path, the adapter withholds all
+untrusted diagnostic bodies/messages/parameters/IDs/provider attempts and retains
+only fixed public error/quota discriminators through a bounded projection. This
+preserves HTTP error variant, status and existing retry classification, including
+409 and insufficient-quota controls. SSE Chat provider errors remain terminal
+`Other` errors; this batch adds no SSE transient classification. Cancellation keeps
+`Aborted`. Without request-scoped credentials, existing diagnostic behavior stays
+unchanged. No shared parser, authentication or HTTP implementation is modified.
+
+Six model HTTP scenarios failed before projection, validation or privacy handling;
+an additional RED caught a first privacy draft changing HTTP retry classification.
+Eleven HTTP scenario functions now pass, covering exact valid/invalid filters,
+canonical/raw options, credential modes, conflict/error privacy, explicit resolver
+selection, foreign-origin 307, cancellation, strict-budget refusal and unchanged
+Tuara signed history. Three Gateway units pass. Twenty-nine existing direct OpenAI,
+opaque-history, Groq and Google JSON scenarios pass, and model all-target Clippy
+passes with warnings denied.
+
+Two new public-harness journeys initially rejected the old generic request envelope,
+then passed with explicit Vercel construction. Actual local HTTP supplies a weather
+call; the real native executor runs once, response messages serialize and restore,
+and a second POST retains the filter, optional BYOK, signed call and tool-result
+identity. Credential options never enter that serialized history. The fixture
+checks wire shape, not actual provider eligibility. Both journeys and their test
+target Clippy pass. This qualifies serde-history recovery, not database/process
+restart recovery. No production harness, manifests, versions, live provider calls
+or credentials are changed.
+
+Independent OAuth-lane source/security review clears the stable production,
+model tests and both final harness journeys against all nine source deltas. The
+three quantization rows are source-complete native adaptations; the three
+structured-output rows remain partial because the added typed incremental object
+output example is not qualified by wire-only support. Modern service selection,
+assembled consumer validation, required integrated CI and immutable release remain
+separate qualification stages. Code commit
+`688965c9254cb8503924813e31c75d838c155c58` and `release:null` are recorded in
+the new `models-gateway-filtering.json` receipt.
