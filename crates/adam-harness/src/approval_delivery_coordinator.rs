@@ -24,13 +24,14 @@ use adam_definitions::approval::{
 use adam_definitions::context::SessionContext;
 use adam_protocol::{InputRequest, InputResponse, SessionAuthContext, UserContent};
 
+#[cfg(test)]
+use crate::approval_candidates::settle_direct_approval_response;
 use crate::approval_candidates::{
     ActiveApprovalCandidate, ApprovalCandidateStatus, ApprovalSettlementAuditRecord,
-    ApprovalSettlementOutcome, CreateApprovalCandidateInput,
-    create_approval_candidate_for_decision, expire_approval_candidates, finish_approval_candidate,
-    get_active_approval_candidate, get_approval_audit_state,
-    mark_approval_candidate_authorization_required, settle_allowed_candidate,
-    settle_direct_approval_response,
+    ApprovalSettlementOutcome, CreateApprovalCandidateInput, create_approval_candidate_with_note,
+    expire_approval_candidates, finish_approval_candidate, get_active_approval_candidate,
+    get_approval_audit_state, mark_approval_candidate_authorization_required,
+    settle_allowed_candidate, settle_direct_approval_response_with_note,
 };
 use crate::authorization::{
     AuthorizationChallenge, clear_pending_authorization, get_authorization_result,
@@ -295,12 +296,13 @@ pub async fn coordinate_approval_delivery(
                 } else {
                     ApprovalSettlementOutcome::Cancelled
                 };
-                let settled = settle_direct_approval_response(
+                let settled = settle_direct_approval_response_with_note(
                     &responder,
                     outcome,
                     &response.request_id,
                     now,
                     session.state.as_ref(),
+                    response.text.clone(),
                 );
                 session = session.with_state(settled.state);
                 consumed.insert(response.request_id.clone());
@@ -322,7 +324,7 @@ pub async fn coordinate_approval_delivery(
             feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
             continue;
         };
-        let created = create_approval_candidate_for_decision(
+        let created = create_approval_candidate_with_note(
             CreateApprovalCandidateInput {
                 candidate_id_prefix: approval_candidate_id_prefix(&request.request_id, &responder),
                 created_at: now,
@@ -332,6 +334,7 @@ pub async fn coordinate_approval_delivery(
                 state: session.state.as_ref(),
             },
             decision,
+            response.text.clone(),
         )?;
         session = session.with_state(created.state);
         did_commit |= created.changed;
@@ -635,7 +638,7 @@ fn append_settled_responses(
                 .into(),
             ),
             request_id: settlement.request_id.clone(),
-            text: None,
+            text: settlement.text.clone(),
         }
     }));
     input.input_responses = Some(responses);
