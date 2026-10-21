@@ -103,3 +103,70 @@ declared release evidence. The delivery owner must separately verify the actual
 release artifacts, consumers, and named-client canaries before treating that
 report as completion. Raw transcripts, credentials, runtime grants, task
 databases, and local execution state do not belong in this directory.
+
+## Earlier capability audit: bounded grep
+
+The full immutable [AI commit `a0f770051b00d73eb000a0bf9b05d5574e590e09`](https://github.com/vercel/ai/commit/a0f770051b00d73eb000a0bf9b05d5574e590e09)
+predates the frozen collection window. Its complete three-file delta adds
+just-bash/GNU-compatible search behavior, global producer bounds, independent
+diagnostic retention, option-like filename handling and regression scenarios.
+This is an earlier-capability implementation; it does not create a fictitious
+frozen-ledger row or advance any collection/review/release watermark.
+Native implementation commit: `644cb52ace9986179b9e49b4c90e7bb85bbf1033`.
+
+The native adaptation has two execution paths. Remote/process backends receive
+literal `rg` or GNU/BSD-compatible `grep` argv. The owned streaming capture in
+`crates/adam-tools/src/tools/grep/capture.rs` retains at most the global result
+line budget or 50 KiB of stdout, then kills and waits for its search process.
+Stderr retains at most 8192 bytes but continues draining to prevent backpressure
+or an early SIGPIPE from hiding later matches. Reader errors and dropped capture
+futures schedule kill and reap; waiting starts after capture rather than holding
+a backend child mutex while trying to kill it. Unexpected SIGPIPE remains an
+error unless this capture actually reached its producer fence.
+
+The managed shell backend completes and buffers commands before `spawn` returns.
+Its private `__adam_bounded_grep` builtin therefore stops traversal at the same
+global result/byte budgets before writing into that buffer. It uses cap-std file
+operations within the existing jail, skips links and binary files, and preserves
+literal, case, glob and context controls. Its explicit fence status is private
+to this builtin. Ordinary shell `grep` is unchanged. This does not add process
+isolation or preemption to the in-process shell, nor promise a bound on input
+scan time or a single input line's allocation.
+
+Upstream's JavaScript temporary files, capability probes and shell pipelines are
+adapted to native process streams and the managed builtin; upstream code is not
+executed. Source-specific GNU-compatible flags are not a claim that every POSIX
+or BusyBox implementation supports the fallback. Binary skipping is qualified
+for that fallback and the managed builtin. Ripgrep's inherited explicit-binary-file
+diagnostic response remains outside this source-completion claim; this batch
+does not add a JSON response parser or normalize that diagnostic. Ripgrep and
+grep both retain filename labels for an explicit single-file target. Existing
+public tool, result and sandbox identifiers remain unchanged.
+
+Behavioral evidence lives in `crates/adam-tools/src/tools/grep/capture_tests.rs`,
+`crates/adam-tools/tests/grep_tool.rs` and
+`crates/adam-runtime/tests/bounded_grep.rs`. Actual OS-child fixtures exercise
+unbounded output, diagnostic floods before useful matches, byte fences, literal
+argv, reader failure and dropped-future reaping. Real managed-shell fixtures
+exercise cross-file bounds, binary skipping, option-like names, invalid patterns,
+context/glob/case controls, diagnostic bounds and the jail boundary. Restoring
+the baseline tool reproduces rejected useful traversal matches and incompatible
+managed-shell invocation; the restored implementation passes these regressions.
+Removing the managed producer's global row fence returns 250 rows instead of 3.
+An actual permission-denied entry followed by three context/result rows also
+proved that a traversal error must not hide the producer's fence status or the
+tool's truncation flag. The fixture chooses the filesystem's first existing entry
+before changing its mode, rather than assuming directory ordering. This particular
+permission-error journey is unavailable on privileged runners that bypass Unix
+mode checks; it executed and failed before the fix on the development host.
+These local journeys do not qualify arbitrary remote services, installed System
+consumers, or immutable publication. Those delivery gates remain with the
+integration owner.
+
+The final coherent source passes 320 tests across `adam-tools` and
+`adam-sandbox-shell`, all seven managed runtime grep journeys, and all-target
+Clippy with warnings denied for those crates and `adam-runtime`. Package formatting
+and diff checks pass. An independent integration-owner source/security review
+cleared the exact capture, builtin, argv, jail and regression boundaries; the
+reviewer did not rerun the tests. Publication and consumer qualification remain
+unset.
