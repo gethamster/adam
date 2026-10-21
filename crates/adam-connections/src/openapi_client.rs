@@ -77,7 +77,12 @@ impl OpenApiConnectionClient {
     pub fn new(connection: ResolvedConnection) -> Self {
         Self {
             connection,
-            client: reqwest::Client::new(),
+            // Every operation may carry credentials and hidden application arguments. Never
+            // replay those to another URL, including a same-origin redirect destination.
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("OpenAPI HTTP client configuration is valid"),
             tools: tokio::sync::Mutex::new(None),
         }
     }
