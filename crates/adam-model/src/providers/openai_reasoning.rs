@@ -99,6 +99,8 @@ pub(super) fn input(
         } else {
             input.extend(super::openai_responses::convert_input(
                 std::slice::from_ref(message),
+                request,
+                &mut warnings,
             )?);
         }
     }

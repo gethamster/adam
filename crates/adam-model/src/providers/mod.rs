@@ -23,6 +23,7 @@ mod openai_reasoning;
 pub mod openai_responses;
 mod openai_schema;
 mod openai_stream_error;
+mod openai_web_search;
 
 pub use anthropic::AnthropicModel;
 pub use gateway::GatewayModel;

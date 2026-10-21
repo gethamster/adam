@@ -16,7 +16,7 @@ use crate::error::{ModelError, ModelResult};
 use crate::http;
 use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ChatGptSource, ModelAuth, send_authenticated};
-use crate::providers::openai_responses::{OpenAiResponsesModel, parse_responses_stream};
+use crate::providers::openai_responses::{OpenAiResponsesModel, parse_responses_stream_with_tools};
 use crate::sse::sse_events;
 use crate::types::ModelRequest;
 
@@ -164,7 +164,11 @@ impl LanguageModel for CodexModel {
                 .await?;
             let events = sse_events(http::body_stream(PROVIDER, response));
             Ok(crate::providers::convert::stream_warnings(
-                parse_responses_stream(events, request.abort.clone()),
+                parse_responses_stream_with_tools(
+                    events,
+                    request.abort.clone(),
+                    request.tools.clone(),
+                ),
                 warnings,
             ))
         })

@@ -104,7 +104,15 @@ impl OpenAiResponsesModel {
                         if let Some(description) = description {
                             function["description"] = json!(description);
                         }
-                        Some(function)
+                        Some(Ok(function))
+                    }
+                    ToolSpec::Provider { id, args, .. }
+                        if matches!(
+                            id.as_str(),
+                            "openai.web_search" | "openai.web_search_preview"
+                        ) =>
+                    {
+                        Some(super::openai_web_search::prepare_tool(id, args))
                     }
                     ToolSpec::Provider { id, args, .. } => {
                         id.strip_prefix("openai.").map(|tool_type| {
@@ -112,11 +120,11 @@ impl OpenAiResponsesModel {
                             for (key, value) in args {
                                 tool[key] = value.clone();
                             }
-                            tool
+                            Ok(tool)
                         })
                     }
                 })
-                .collect();
+                .collect::<ModelResult<Vec<_>>>()?;
             if !tools.is_empty() {
                 body.insert("tools".into(), JsonValue::Array(tools));
             }
@@ -175,7 +183,11 @@ impl OpenAiResponsesModel {
     }
 }
 
-pub(super) fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonValue>> {
+pub(super) fn convert_input(
+    messages: &[ModelMessage],
+    request: &ModelRequest,
+    warnings: &mut Vec<String>,
+) -> ModelResult<Vec<JsonValue>> {
     let mut out = Vec::new();
     for message in messages {
         match message {
@@ -246,6 +258,35 @@ pub(super) fn convert_input(messages: &[ModelMessage]) -> ModelResult<Vec<JsonVa
                                 .and_then(JsonValue::as_str)
                                 {
                                     group.encrypted_content = Some(encrypted.to_string());
+                                }
+                            }
+                            AssistantContentPart::ToolResult {
+                                tool_call_id,
+                                tool_name,
+                                output,
+                                provider_options,
+                                ..
+                            } if super::openai_web_search::wire_name(tool_name, &request.tools)
+                                .is_some() =>
+                            {
+                                flush_reasoning_group(&mut reasoning_group, &mut out);
+                                let id =
+                                    provider_option(provider_options.as_ref(), "openai", "itemId")
+                                        .and_then(JsonValue::as_str)
+                                        .unwrap_or(tool_call_id);
+                                if request
+                                    .provider_namespace("openai")
+                                    .and_then(|options| options.get("store"))
+                                    .and_then(JsonValue::as_bool)
+                                    == Some(true)
+                                {
+                                    out.push(json!({"type":"item_reference","id":id}));
+                                } else if let Some(replayed) =
+                                    super::openai_web_search::replay(id, output)
+                                {
+                                    out.push(replayed);
+                                } else {
+                                    warnings.push(format!("Results for OpenAI tool {tool_name} are not sent to the API when store is false"));
                                 }
                             }
                             AssistantContentPart::ToolCall {
@@ -422,7 +463,7 @@ impl OpenAiResponsesModel {
             .await?;
         let events = sse_events(http::body_stream(PROVIDER, response));
         Ok(super::convert::stream_warnings(
-            parse_responses_stream(events, request.abort.clone()),
+            parse_responses_stream_with_tools(events, request.abort.clone(), request.tools.clone()),
             warnings,
         ))
     }
@@ -430,6 +471,7 @@ impl OpenAiResponsesModel {
 
 #[derive(Default)]
 struct ResponsesState {
+    tools: Vec<ToolSpec>,
     items: BTreeMap<String, Item>,
     output_started: bool,
     finished: bool,
@@ -439,6 +481,9 @@ struct ResponsesState {
 }
 
 enum Item {
+    WebSearch {
+        name: String,
+    },
     Message {
         text_id: String,
         open: bool,
@@ -469,12 +514,26 @@ pub fn parse_responses_stream<S>(
 where
     S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
 {
+    parse_responses_stream_with_tools(events, abort, Vec::new())
+}
+
+pub(crate) fn parse_responses_stream_with_tools<S>(
+    events: S,
+    abort: Option<adam_definitions::context::CancelToken>,
+    tools: Vec<ToolSpec>,
+) -> ModelStream
+where
+    S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
+{
     let started =
         futures::stream::once(async { Ok(ModelStreamPart::StreamStart { warnings: vec![] }) });
     let parts = futures::stream::unfold(
         (
             Box::pin(events),
-            ResponsesState::default(),
+            ResponsesState {
+                tools,
+                ..Default::default()
+            },
             std::collections::VecDeque::new(),
         ),
         move |(mut events, mut state, mut queue)| {
@@ -584,6 +643,11 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                         provider_metadata: None,
                     });
                 }
+                "web_search_call" => {
+                    let name = super::openai_web_search::custom_name(&state.tools);
+                    parts.extend(super::openai_web_search::call(&id, &name));
+                    state.items.insert(id, Item::WebSearch { name });
+                }
                 "function_call" => {
                     let call_id = item["call_id"].as_str().unwrap_or("").to_string();
                     let name = item["name"].as_str().unwrap_or("").to_string();
@@ -669,6 +733,8 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             }
         }
         "response.output_item.done" => {
+            // A terminal item is irreversible output even if a gateway omitted its added frame.
+            state.output_started = true;
             let item = &value["item"];
             let id = item["id"].as_str().unwrap_or("");
             match state.items.remove(id) {
@@ -691,6 +757,9 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                             provider_metadata: metadata.as_object().cloned(),
                         });
                     }
+                }
+                Some(Item::WebSearch { name }) => {
+                    parts.push(super::openai_web_search::result(id, &name, item)?);
                 }
                 Some(Item::FunctionCall {
                     call_id,
@@ -716,15 +785,9 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                 }
                 None => {
                     if item["type"] == "web_search_call" {
-                        parts.push(ModelStreamPart::ToolCall {
-                            tool_call_id: id.to_string(),
-                            tool_name: "web_search".into(),
-                            input: item["action"].clone(),
-                            raw_input: item["action"].to_string(),
-                            provider_executed: true,
-                            invalid: None,
-                            provider_metadata: None,
-                        });
+                        let name = super::openai_web_search::custom_name(&state.tools);
+                        parts.extend(super::openai_web_search::call(id, &name));
+                        parts.push(super::openai_web_search::result(id, &name, item)?);
                     }
                 }
             }

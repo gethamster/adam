@@ -421,3 +421,48 @@ sharing the transport helper; the identity, opaque-metadata, and redirect suites
 also passed. Model all-target Clippy is clean. No real audio provider call or
 strict input/output budget capability was added or qualified. The provider's
 broader speech, generated-media, realtime and consumer journeys remain open.
+
+
+## Responses hosted web-search status and stateless context
+
+AI #22330 (`fb933f9b189bffbeb26ae831e8bf70d6f7c0bc08`) and #22346
+(`6aedb07c54c2af2ce6b7b50825f3d1be0e98c12c`) were reviewed in full, including
+stream/nonstream/batch status regressions and search/preview/page-action prompt
+replay cases. The pinned web-search output/argument schemas, mapping helper,
+and provider tool preparation were also read to establish native dependencies.
+
+Responses now emits a provider-executed empty-input search call and its actual
+result. Failed and incomplete statuses become error results containing their
+status, regardless of action presence; completed results retain mapped search,
+openPage, or findInPage actions and validated URL/API sources. Configured custom
+names survive both Responses and Codex parsing. A completed item without its
+added frame still fences retry classification, preventing later failure from
+being treated as a retryable before-output error after a search result was emitted.
+
+Stateless prompt conversion reconstructs validated completed web_search_call
+items from native JSON search results at their original history positions,
+including sources and page-action wire spellings. Stored mode uses the provider
+item ID (or call ID) as an item_reference. Invalid/missing actions and error
+outputs are warned and omitted instead of being replayed as a successful search.
+Unknown output fields cannot inject protocol items. A two-POST native model
+fixture collects a real search result, serializes/reloads the message history,
+and inspects the next actual request's restored context. It does not claim a
+database or full session-runtime recovery journey.
+
+The native provider definitions validate/map search options and strip unknown
+fields; the previously accepted native snake_case spellings remain compatible
+alongside source camelCase spellings, with conflicting values rejected. The
+provider's tool type cannot be overwritten through arbitrary arguments. The
+existing strict-budget validator continues to reject hosted search definitions,
+reconstructed search calls, and opaque stored references, verified by a dedicated
+regression. No budget capability or provider-execution authorization is expanded.
+
+All seven focused regressions pass. The initial three source regressions,
+option-mapping/compatibility cases and standalone-done retry fence were each
+observed RED before implementation. Existing history/reasoning/error suites
+(3/6/4 tests), the strict-budget guard, eleven Codex model transport cases, and
+model all-target Clippy pass. Whole-PR #22330 coverage remains partial until
+native dedicated nonstream Responses and batch result conversion are implemented
+and qualified; absent APIs are not excluded. Full source events, every hosted
+tool/control, removed custom-tool mappings, live provider searches, assembled
+consumers and immutable publication remain separate pending work.
