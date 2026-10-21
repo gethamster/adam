@@ -283,7 +283,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Native typed Custom fallback boundary survives stream collection and serialized reasoning history; explicit Anthropic projection preserves exact signed reasoning positions and rejects malformed recognized metadata without arbitrary wire injection. Native dedicated nonstream/batch fallback paths, live fallback, Store recovery, and integration-owned harness consumer qualification remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Custom independent source review and integration qualification remain pending.",
+        "reason": "Native typed Custom fallback boundary survives stream collection and serialized reasoning history; explicit Anthropic projection preserves exact signed reasoning positions and rejects malformed recognized metadata without arbitrary wire injection. Native dedicated nonstream/batch fallback paths, live fallback, Store recovery, and integration-owned harness consumer qualification remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Independent coherent Custom source review is clear; integration-owner whole-item disposition, consumer qualification and immutable release evidence remain pending.",
         "evidence": [
           "crates/adam-model/tests/upstream_anthropic_custom.rs",
           "crates/adam-model/tests/upstream_custom_content.rs",
@@ -317,7 +317,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Actual merged and frozen source, unlike the PR body, unconditionally emits typed anthropic.message_start. Native event preserves raw initial usage as observation, cannot certify terminal usage, and is omitted on replay. Model regression verifies final output accounting and two-request serialized history; message_start.content and assembled consumer remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Custom independent source review and integration qualification remain pending.",
+        "reason": "Actual merged and frozen source, unlike the PR body, unconditionally emits typed anthropic.message_start. Native event preserves raw initial usage as observation, cannot certify terminal usage, and is omitted on replay. Model regression verifies final output accounting and two-request serialized history; message_start.content and assembled consumer remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Independent coherent Custom source review is clear; integration-owner whole-item disposition, consumer qualification and immutable release evidence remain pending.",
         "evidence": [
           "crates/adam-model/tests/upstream_anthropic_custom.rs",
           "crates/adam-model/tests/upstream_custom_content.rs",
@@ -351,7 +351,7 @@
       "coverage": "partial",
       "review": {
         "status": "pending",
-        "reason": "Replayed fallback blocks automatically select server-side-fallback-2026-06-01 even without a newly configured fallback chain; synthetic second HTTP request verifies exact header and payload and no fallback cache_control. Full provider consumer and immutable-release qualification remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Custom independent source review and integration qualification remain pending.",
+        "reason": "Replayed fallback blocks automatically select server-side-fallback-2026-06-01 even without a newly configured fallback chain; synthetic second HTTP request verifies exact header and payload and no fallback cache_control. Full provider consumer and immutable-release qualification remain unfinished. Runtime consumer1853021512fb9cf661dfd92437e817186628a2e3 and actual native HTTP/harness serialized recovery fixture505170b now pass; the earlier queued harness projection is implemented. Independent coherent Custom source review is clear; integration-owner whole-item disposition, consumer qualification and immutable release evidence remain pending.",
         "evidence": [
           "crates/adam-model/tests/upstream_anthropic_custom.rs",
           "crates/adam-model/tests/upstream_custom_content.rs",
