@@ -81,6 +81,16 @@ impl TwitchAdapter {
         user: bool,
         rejected: Option<&str>,
     ) -> Result<String, TwitchError> {
+        if user && let Some(provider) = &self.user_access_token_provider {
+            let token = provider().await?;
+            if token.is_empty()
+                || token.len() > 16_384
+                || !token.bytes().all(|byte| byte.is_ascii_graphic())
+            {
+                return Err(TwitchError::Authentication);
+            }
+            return Ok(token);
+        }
         let mut cached = if user {
             self.user_token.lock().await
         } else {

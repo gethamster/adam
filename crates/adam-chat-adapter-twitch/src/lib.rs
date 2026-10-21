@@ -7,3 +7,5 @@ pub use adapter::{TwitchAdapter, TwitchAdapterConfig, TwitchError};
 pub use verify::verify_eventsub_at;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod token_provider_tests;

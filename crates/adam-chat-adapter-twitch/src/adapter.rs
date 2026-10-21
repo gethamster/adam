@@ -8,6 +8,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
+use std::sync::Arc;
+
+pub(crate) type TwitchUserTokenProvider =
+    Arc<dyn Fn() -> futures::future::BoxFuture<'static, Result<String, TwitchError>> + Send + Sync>;
 
 /// Credentials are deliberately not Debug/Serialize: callers supply them from their secret store.
 pub struct TwitchAdapterConfig {
@@ -61,6 +65,7 @@ pub struct TwitchAdapter {
     pub(crate) chat: parking_lot::Mutex<Option<ChatInstance>>,
     pub(crate) app_token: tokio::sync::Mutex<Option<crate::auth::Token>>,
     pub(crate) user_token: tokio::sync::Mutex<Option<crate::auth::Token>>,
+    pub(crate) user_access_token_provider: Option<TwitchUserTokenProvider>,
 }
 
 fn error(e: TwitchError) -> ChatAdapterError {
@@ -185,7 +190,22 @@ impl TwitchAdapter {
             chat: parking_lot::Mutex::new(None),
             app_token: tokio::sync::Mutex::new(None),
             user_token: tokio::sync::Mutex::new(None),
+            user_access_token_provider: None,
         })
+    }
+
+    /// Supplies a host-owned fresh token for each user-authenticated request. A 401 re-reads
+    /// it once. Provider tokens override static/managed user tokens and are never persisted.
+    pub fn with_user_access_token_provider<F, Fut>(self, provider: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String, TwitchError>> + Send + 'static,
+    {
+        let provider: TwitchUserTokenProvider = Arc::new(move || Box::pin(provider()));
+        Self {
+            user_access_token_provider: Some(provider),
+            ..self
+        }
     }
 
     async fn api(
