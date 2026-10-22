@@ -218,3 +218,12 @@ The open list is now:
 | 7 | Registry breadth (27 npm-only items) | Registry items |
 | 8 | Test-parity backlog | [TEST-PARITY.md](TEST-PARITY.md) |
 | 9 | Small items (a stale doc comment, orphaned worker after a macOS SIGKILL, adapted `link --team`/`integration connect`) | Setup; `link`; `integration connect` |
+
+
+### Upstream terminal editing follow-up (unreleased)
+
+Eve [#3430](https://github.com/vercel/eve/pull/3430) is partially adapted in `e3e25d64014ac59032c98b7d58b751e76c29470b`: Option/Alt+Backspace follows Alt+Left's Unicode/grapheme word span through the shared editor and searchable filters. The source-derived regressions cover multiline deletion, attached and standalone combining marks, unchanged Ctrl+W/plain Backspace, preserved selection marks, fixed model pages and actual prompt input. Fresh Darwin PTYs qualify ESC+DEL, ESC+BS and the two kitty forms through the existing crossterm decoder. Its two xterm modifyOtherKeys forms still produce no event, so the whole PR remains pending. No complete terminal-protocol or Windows qualification is claimed.
+
+Eve [#3627](https://github.com/vercel/eve/pull/3627) is adapted by removing only the implicit Enter badge from searchable picker rows. The cursor remains; explicit provider action badges still render. Actual narrow/wide row assertions and both existing model-picker integration snapshots verify the change.
+
+All 1,342 affected TUI package tests pass, including seven new behavior regressions; the ordinary PTY probe entrypoint is inactive unless explicitly selected by the isolated fixture. Strict all-target Clippy, formatting and diff checks pass. Measured production coverage is 29/30 added lines (96.67%), 282/333 complete changed-function lines (84.68%) and 2,784/3,021 whole-file lines (92.15%) across all five changed production files. The unhit added line is the empty-search no-op return; unchanged unhit branches stay in the denominator. No test-only code is included in those percentages. Source/security review is independent of owner-run execution and coverage measurement. The [focused receipt](upstream/receipts/terminal-editing.json) binds the code; both release fields remain null.

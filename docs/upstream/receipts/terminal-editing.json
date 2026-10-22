@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/eve#3430",
+      "source_merge_commit": "7cfaa6f176543bd409a639a96072abf35227d71e",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable twelve-file delta reviewed. Native Option/Alt+Backspace now deletes the same grapheme-safe span as Alt+Left across separators and logical lines, distinct from line-bound Ctrl+W. The existing shared word classifier now matches upstream Unicode Letter/Mark/Number/underscore categories, including a genuine Mark-leading grapheme after LF while retaining the space-plus-Mark grapheme control. The key reaches ordinary prompt/startup/stream/question/setup text through existing shared editor routing; searchable setup/multi-select filters rehome focus and preserve marked values, and model search ignores edits on fixed-model, reasoning and speed rows. Actual semantic RED preceded implementation. Seven behavior regressions plus an explicitly inactive ordinary PTY-probe entrypoint are included in the full package tests; real fresh-PTY probes independently qualify ESC+DEL, ESC+BS and kitty CSI127;3u/CSI8;3u through pinned crossterm0.28.1 into Adam word deletion. The two xterm modifyOtherKeys forms CSI27;3;127~ and CSI27;3;8~ do not produce an event in that decoder; bounded isolated children time out and are killed. Those cases remain missing portable behavior, not inapplicable packaging. Keep the whole PR pending and release null; a future owning-decoder extension requires its own design and regression qualification. No new terminal byte parser or dependency upgrade is included.",
+        "evidence": [
+          "https://github.com/vercel/eve/commit/7cfaa6f176543bd409a639a96072abf35227d71e",
+          "crates/adam-tui/src/stream_format.rs",
+          "crates/adam-tui/src/line_editor.rs",
+          "crates/adam-tui/src/setup_selection_input.rs",
+          "crates/adam-tui/src/setup_flow_pump.rs",
+          "crates/adam-tui/src/setup_panel.rs",
+          "crates/adam-tui/src/setup_panel/eve_tests.rs::upstream_terminal_editing_search_picker_has_no_implicit_enter_badge",
+          "crates/adam-tui/src/terminal_renderer/eve_tests.rs::upstream_terminal_editing_prompt_deletes_previous_word",
+          "crates/adam-tui/tests/scenarios.rs",
+          "docs/PARITY.md"
+        ],
+        "adam_commit": "e3e25d64014ac59032c98b7d58b751e76c29470b",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3627",
+      "source_merge_commit": "b174a62f6435411fa59bcfa66953b218cea75c0b",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full immutable setup-panel production and changeset delta reviewed. Searchable railed pickers retain the active-row cursor and stop appending an implicit Enter badge. Explicit cursor badges such as the provider change action remain on the selected row only. Actual rendered-row regressions at narrow and wide widths first failed on the redundant badge, then pass; two existing real model-picker integration snapshots change only that removed badge. The existing rendering component is reused without extra UI copy. Final affected package validation passes 1270 library tests, 13 runner tests and 59 integration scenarios, strict all-target Clippy, formatting and diff checks. Independent source/security review clears the exact code and snapshot changes. This is source qualification only; no component release or installed consumer claim is made.",
+        "evidence": [
+          "https://github.com/vercel/eve/commit/b174a62f6435411fa59bcfa66953b218cea75c0b",
+          "crates/adam-tui/src/stream_format.rs",
+          "crates/adam-tui/src/line_editor.rs",
+          "crates/adam-tui/src/setup_selection_input.rs",
+          "crates/adam-tui/src/setup_flow_pump.rs",
+          "crates/adam-tui/src/setup_panel.rs",
+          "crates/adam-tui/src/setup_panel/eve_tests.rs::upstream_terminal_editing_search_picker_has_no_implicit_enter_badge",
+          "crates/adam-tui/src/terminal_renderer/eve_tests.rs::upstream_terminal_editing_prompt_deletes_previous_word",
+          "crates/adam-tui/tests/scenarios.rs",
+          "docs/PARITY.md"
+        ],
+        "adam_commit": "e3e25d64014ac59032c98b7d58b751e76c29470b",
+        "release": null
+      }
+    }
+  ]
+}
