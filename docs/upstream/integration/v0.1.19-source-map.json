@@ -5,7 +5,7 @@
     {
       "reviewedWorkerCommit": "a3b93110df5b636619f05539ee3db687553c5333",
       "integratedCommit": "1b8e548879ceda2ed803734c1ac0011f8b2e7a05",
-      "exactPatchSha256": "906aea7fecb136eb8bc045a43307a475d113456b67bda6b5c5961ac733677ad8",
+      "exactPatchSha256": "5d66ae5b7a52de7a66e564d9f966102005966df0ebdd8bed4f6c374c6be2c021",
       "exactPatchBytesMatch": true,
       "paths": [
         "crates/adam-chat-adapter-gitlab/src/adapter.rs",
@@ -19,7 +19,7 @@
     {
       "reviewedWorkerCommit": "fb0a99fc2ecb81b328a66c54c06ce9f8c84b7baa",
       "integratedCommit": "246c54850c119c63769944c1808a354d915e7861",
-      "exactPatchSha256": "995bfcfbf417eee7362c76aa8e1d5261de8c83f859f815a696e9def4611f9341",
+      "exactPatchSha256": "84c09e539970679cc94b22bb71cd535e297bc7cd8fe23479f4adadfa7b718ef9",
       "exactPatchBytesMatch": true,
       "paths": [
         "docs/upstream-channels.md",
@@ -29,7 +29,7 @@
     {
       "reviewedWorkerCommit": "e3e25d64014ac59032c98b7d58b751e76c29470b",
       "integratedCommit": "359f26390033f37dcbc95c37fabb47b5026f0fc3",
-      "exactPatchSha256": "521b46db36c9781d0f673ab3710a79173fb21b7a13b07d1f8d2e5bf76f22edf8",
+      "exactPatchSha256": "09440f04d9f5aac39b801727d5db9693b76c8679cefab528c013a17a0b058c5c",
       "exactPatchBytesMatch": true,
       "paths": [
         "crates/adam-tui/src/line_editor.rs",
@@ -46,7 +46,7 @@
     {
       "reviewedWorkerCommit": "809197f258018004ea0dddc2e21971dc4b6b4565",
       "integratedCommit": "1b219134cb223782a41bba74853f6fb624139707",
-      "exactPatchSha256": "e5c6a21970555d4852232c001895e090dff6767b76955fb63648fc89b6cd569b",
+      "exactPatchSha256": "d774d2065f9c6675cbae9cacc015b00d86240ea94dbe410e05fc5815670ae9f6",
       "exactPatchBytesMatch": true,
       "paths": [
         "docs/PARITY.md",
@@ -56,7 +56,7 @@
     {
       "reviewedWorkerCommit": "36c62a9f3ca1cfee1938e9fa07f8b7351b299893",
       "integratedCommit": "9e401f6abe2ead4d5b9ce7fc856bf3fc1e63bcfa",
-      "exactPatchSha256": "3f185734fd6130531b7976ebc825e8e62d71a325784e955970b1ac1851e4a6d2",
+      "exactPatchSha256": "8676388787bc6fa2243f0fd9af6f21e7040b2e6d43e69c1814abe4b761fe3274",
       "exactPatchBytesMatch": true,
       "paths": [
         "crates/adam-model/src/model_auth/transport.rs",
@@ -74,7 +74,7 @@
     {
       "reviewedWorkerCommit": "6ca028e604f5ca2677b142b430455c3982a56793",
       "integratedCommit": "78c31f4495016b1967c53b657d89dbf68df16b0e",
-      "exactPatchSha256": "9293ff4bc5256bcec7fe8f1aadb483cf280a25358b4726f134ddafdd3ae8c857",
+      "exactPatchSha256": "2f3ae88cfd2d9e1d37663b5f1710180c0bb09fa9890b6022895e983dac05f3fd",
       "exactPatchBytesMatch": true,
       "paths": [
         "crates/adam-model/src/model_auth/transport.rs",
@@ -84,7 +84,7 @@
     {
       "reviewedWorkerCommit": "bba74fe91c72717716f337f91be3908620cd706d",
       "integratedCommit": "34559198a472869559ebb1aa1259498a9744a147",
-      "exactPatchSha256": "20bd241d7cb3f07efff1cf0933af376ed006b0792bf6dd1fa67e4f59cc6bda96",
+      "exactPatchSha256": "9719e458475d5de1171a7ea5034c190266e8bae1f274371003f3de28b8863e42",
       "exactPatchBytesMatch": true,
       "paths": [
         "docs/reference/upstream-model-ports.md",
@@ -94,7 +94,7 @@
     {
       "reviewedWorkerCommit": "1954100c2f665bf817737918249450c1e2be50a2",
       "integratedCommit": "1cc192506b70b8ec151f678ad474270489d0fbf2",
-      "exactPatchSha256": "07717e19baad97feeefafcf9845cb1ee0b692177f2172f041e18f46e9182490a",
+      "exactPatchSha256": "5b93e866fa4e78b9ed694412fb2ac67ea9928cf94abbc942da884c9e78f9c7fb",
       "exactPatchBytesMatch": true,
       "paths": [
         "Cargo.lock",
@@ -182,7 +182,7 @@
     {
       "reviewedWorkerCommit": "e06c3a6ebdef34014586dbd9c5166aa8e637a32f",
       "integratedCommit": "73ba398ae1feec9014f9116211ab2883534aaa12",
-      "exactPatchSha256": "b8365261851cd119f1b1b6cb7cd2dfc565a6395f01473e38fca511d4696938f7",
+      "exactPatchSha256": "0b7f85e78d151429694ec07cf1359fdcf5c52c5d77c83c5046512f561999cf6b",
       "exactPatchBytesMatch": true,
       "paths": [
         "docs/PARITY.md",
@@ -192,7 +192,7 @@
     {
       "reviewedWorkerCommit": "48401fdb681f5bf241f50a074b9b0b89d490a18f",
       "integratedCommit": "e65f5aa499492baacbd022d157a8f0567963a48c",
-      "exactPatchSha256": "89c963003d00c06d2253b699c47b9803e60506778429c68f5aa0f11b57a57e8f",
+      "exactPatchSha256": "23b9f7b5771db71baa9f64814fc92ba1c0518e4bd83a205435ec4aa6e12a283a",
       "exactPatchBytesMatch": true,
       "paths": [
         "docs/upstream/receipts/ledger-completion-20261022.json",
@@ -204,7 +204,7 @@
     {
       "reviewedWorkerCommit": "dbf5dce5362244a2be076380211f8208aff32d81",
       "integratedCommit": "ede1da1c8d8e3dc34bd66dc1385f8237227e5031",
-      "exactPatchSha256": "ad577653c5427eb636d0f1f760b31136c0d982b4fe0992080df3d5e7de3ffb25",
+      "exactPatchSha256": "a90dfee23f3179b18385d0ef62864a60c755938bb2e74848eee08e79a4577e0e",
       "exactPatchBytesMatch": true,
       "paths": [
         "docs/upstream/harness-foundation-review-20261022.json",
@@ -216,7 +216,7 @@
     {
       "reviewedWorkerCommit": "18c5426ea266a1a2fa53ef5ae34518f5daf8799d",
       "integratedCommit": "03cf5b1f8b3131f8418b60d5d615aa61a632974b",
-      "exactPatchSha256": "7da9e572c2b4482a5c6fef3ca2ee61ab47c004e2be7b7b960bdc60472b1a42c3",
+      "exactPatchSha256": "c2608b90d5485bcca5223ba2ec6ceaccb18925d34c535cb9eadf368c1cf2b7f7",
       "exactPatchBytesMatch": true,
       "paths": [
         "crates/adam-model/src/mock_authored_eve_tests.rs",
@@ -236,7 +236,7 @@
     {
       "reviewedWorkerCommit": "3e1ed8e5bdfd14218a54261202b710729005ea94",
       "integratedCommit": "1ccbf16f9e32a062aa140ac876a8994f14d531ed",
-      "exactPatchSha256": "ccb8072a391e971410f4d1eddd90f3ef5e520c3d3ea6a9bce42d66ef1210442f",
+      "exactPatchSha256": "eccac4d6f540351c5f85ae72676f90891724a57bc729f01f43fbbfc04abc49a1",
       "exactPatchBytesMatch": true,
       "paths": [
         "docs/reference/upstream-model-ports.md",
@@ -246,7 +246,7 @@
     {
       "reviewedWorkerCommit": "8a4b313729e82540004cf27e141920ed443c23d6",
       "integratedCommit": "6a126be875dbfacf93d36b90d57913996045cf6a",
-      "exactPatchSha256": "61d407fd2328f3c902ab05fd669c886882bc4b6367aff8406cefed7a0f698ba7",
+      "exactPatchSha256": "6df3e67e1a33e9b8920b5871f9dc6ee1ca95185eb3be4981cc032aa73d65d1cd",
       "exactPatchBytesMatch": true,
       "paths": [
         "crates/adam-tui/src/stream_format.rs",
@@ -263,9 +263,292 @@
       "paths": [
         "docs/PARITY.md",
         "docs/upstream/receipts/terminal-decoder-completion.json"
+      ],
+      "exactPatchSha256": "b6cf0e6430c369423dfd696a95949b5d598e28c551920afa4315f6d42509e889"
+    },
+    {
+      "reviewedWorkerCommit": "74b9f64cddaa083dcf0f62342a2aa36ee6d99db7",
+      "integratedCommit": "fdbb644130eabf835d059e9f0a15da9f4d2101a4",
+      "exactPatchSha256": "b24529e73b571ea46ab972ffa678c41983ad815c3b9915d4f083db40fe0c32f7",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-evals/src/runner/run_evals.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "e9d32d9fb308d3be2fa80d2e2c92ce23da4ded5f",
+      "integratedCommit": "ecc31d1bdfbad28ceb1624729f48e321016d284f",
+      "exactPatchSha256": "68eec7e0450791304ee4121b95e6a58208da6386a49934d33ce75d0087bc3273",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-error-review-20261022.json",
+        "docs/upstream/openai-error-review-20261022.md",
+        "docs/upstream/receipts/openai-error-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "49426eaf6c092774031b2d0ec36b18699498a7bd",
+      "integratedCommit": "d2e62b78e8f227c7742147539f8a9c08cf7453b7",
+      "exactPatchSha256": "75dfa3dcff5fd3b4c4647fc0defcc85f97c8606edfa3d6f1176e8b5fa4d84871",
+      "exactPatchBytesMatch": false,
+      "paths": [
+        "crates/adam-model/src/error.rs",
+        "crates/adam-model/src/providers/mod.rs",
+        "crates/adam-model/src/providers/openai_stream_error.rs",
+        "crates/adam-model/tests/upstream_provider_errors.rs"
+      ],
+      "resolution": "Retained the pre-existing private openai_chat_stream module from the reviewed structural extraction while applying only the openai_stream_error pub(crate) visibility change. All other changed final file blobs exactly match the worker commit."
+    },
+    {
+      "reviewedWorkerCommit": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88",
+      "integratedCommit": "9fa96749f7f645dc820fd42f4217bd51d7faf006",
+      "exactPatchSha256": "ea5a7c8a3c9f2c4314bc9e12f357b074df6e1adb63fd983b38698366da8b0441",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-model/src/providers/openai_stream_error.rs",
+        "crates/adam-model/tests/upstream_provider_errors.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "2a85626c2b344b78472631478da16d04ee868a9a",
+      "integratedCommit": "ca56a4fa6605bb6d6352b572d637801f33182760",
+      "exactPatchSha256": "88c3b41af09406212bcedf3257048ae55e96dd7f494508fffe371f049284693a",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-error-review-20261022.json",
+        "docs/upstream/openai-error-review-20261022.md",
+        "docs/upstream/receipts/openai-error-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "d07d55ecedded9da141e2c9de139c9ea55ebbfd2",
+      "integratedCommit": "779df64b0db92f5cb7b1588aa01bb694281333ef",
+      "exactPatchSha256": "f3224c9614c3db73ece08763e256eed52bedb0190406c4df3f3dadb60e7c1a9e",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-error-review-20261022.json",
+        "docs/upstream/openai-error-review-20261022.md",
+        "docs/upstream/receipts/openai-error-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "0574715cbfea1400770eef43c90fa8a4fbbceee2",
+      "integratedCommit": "542a97d9f2a9bd981a702bfc17ba129719a92c20",
+      "exactPatchSha256": "91bb4c3300532704b4912c35cb864993108b80c51cd218d5ee22bb0cea078cc1",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-catalog/catalog.toml",
+        "crates/adam-catalog/src/lib.rs",
+        "crates/adam-channel-chat/src/channel.rs",
+        "crates/adam-chat-adapter-gitlab/Cargo.toml",
+        "crates/adam-chat-adapter-gitlab/src/adapter.rs",
+        "crates/adam-chat-adapter-gitlab/src/adapter/channels.rs",
+        "crates/adam-chat-adapter-gitlab/src/adapter/history.rs",
+        "crates/adam-chat-adapter-gitlab/src/adapter/operations.rs",
+        "crates/adam-chat-adapter-gitlab/src/adapter/reactions.rs",
+        "crates/adam-chat-adapter-gitlab/src/async_verifier_tests.rs",
+        "crates/adam-chat-adapter-gitlab/src/cards.rs",
+        "crates/adam-chat-adapter-gitlab/src/channel.rs",
+        "crates/adam-chat-adapter-gitlab/src/charts.rs",
+        "crates/adam-chat-adapter-gitlab/src/completion_api_tests.rs",
+        "crates/adam-chat-adapter-gitlab/src/completion_tests.rs",
+        "crates/adam-chat-adapter-gitlab/src/config.rs",
+        "crates/adam-chat-adapter-gitlab/src/emoji.rs",
+        "crates/adam-chat-adapter-gitlab/src/lib.rs",
+        "crates/adam-chat-adapter-gitlab/src/receiving_identity_tests.rs",
+        "crates/adam-chat-adapter-gitlab/src/verify.rs",
+        "crates/adam-chat-adapter/src/chat.rs",
+        "crates/adam-registry/registry/channels/gitlab.rs",
+        "crates/adam-registry/registry/registry.json",
+        "crates/adam-setup/src/integrations/gitlab/mod.rs",
+        "crates/adam-setup/src/integrations/gitlab/setup.rs",
+        "crates/adam-setup/src/integrations/mod.rs",
+        "crates/adam-setup/src/integrations/registry.rs",
+        "crates/adam-setup/src/integrations/scaffolded_channels.rs",
+        "crates/adam-setup/src/scaffold/channels_catalog.rs",
+        "crates/adam-setup/src/state.rs",
+        "crates/adam-setup/tests/upstream_gitlab_catalog.rs",
+        "crates/adam/Cargo.toml",
+        "crates/adam/src/channels.rs",
+        "crates/adam/tests/upstream_gitlab_completion.rs",
+        "docs/channels/gitlab.md"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "a303275843da5637b7396da2008ee283ff88eaef",
+      "integratedCommit": "2785aab0f559491d225810827e9603754a9f9271",
+      "exactPatchSha256": "a75ae6b7c1afffa3c52422fa67af11ee4ed8944169522b38b03be1ad600398e6",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream-channels.md",
+        "docs/upstream/integration/gitlab-completion-evidence.json",
+        "docs/upstream/receipts/channels-gitlab-completion.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "3a02e791dd100714861028d325fef8e0ebcef3eb",
+      "integratedCommit": "f3b4693e70977459dc5beff9a8cc3af19a607b99",
+      "exactPatchSha256": "78aac1b86da0d798d0a579452c11b370535ca4d09459b46d3da6883464bdac9c",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-lazy-schema-review-20261022.json",
+        "docs/upstream/openai-lazy-schema-review-20261022.md",
+        "docs/upstream/receipts/openai-lazy-schema-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "2eb24bfdfb04452e06079ac63b7bbe202fcb1317",
+      "integratedCommit": "06d0cc29ba0349503ff603e8b32a2eea3934db25",
+      "exactPatchSha256": "c319cd1db1666f96483fd1fd7ffc5638b750db7a6b8281b14ed3ebe8af8b0f8e",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-regex-replay-review-20261022.json",
+        "docs/upstream/openai-regex-replay-review-20261022.md",
+        "docs/upstream/receipts/openai-regex-replay-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "a7830f17a27187441af9c93f37277b5e23fda4cf",
+      "integratedCommit": "dfb5c7f7b7ab40e29bb14399bf0637ab49046a8f",
+      "exactPatchSha256": "c01b74997c41ad2fd5e4e1a9034d8d655be0a56d1b1ef02f748ffed6121901ce",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-cli/src/init.rs",
+        "crates/adam-cli/src/init/handoff.rs",
+        "crates/adam-cli/src/init/handoff/tests.rs",
+        "crates/adam-cli/src/main.rs",
+        "crates/adam-cli/tests/init_integration.rs",
+        "crates/adam-cli/tests/run.rs",
+        "crates/adam-cli/tests/snapshots/help_snapshots__help_init.snap"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "fc174b2faabf052fa71b8351df93afc469e53554",
+      "integratedCommit": "d75abad3762d326ef0c1246d061a0da466e74047",
+      "exactPatchSha256": "c5672a8d8d5c8b46e0d615d4af1a0fad056d1c486dce2e8df442863bd412b243",
+      "exactPatchBytesMatch": false,
+      "paths": [
+        "docs/PARITY.md",
+        "docs/reference/cli.md",
+        "docs/upstream/receipts/init-noninteractive.json"
+      ],
+      "integratedPatchSha256": "514b4cba37a9466cc7d5d3ffce31a6c9d1f3c9917219706adf0dba2f884e4108",
+      "resolution": "Only PARITY.md before/after blob-index records differ because previously integrated terminal sections are preserved; all patch hunk bytes and the other two file blobs are exact. The final init receipt subsequently binds the reachable dfb5c7f7 code commit."
+    },
+    {
+      "reviewedWorkerCommit": "4fb7b9c0219aa174a9960dfd34c8bcb5efa957bb",
+      "integratedCommit": "6633f973c22a77dc2aec6350284c86f57998e96f",
+      "exactPatchSha256": "05a1169806ae052ab0f867c60f9f10c4a3f59d413808d28b3f6b493c91bdb294",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-harness/src/model_call_error.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/audit.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/recovery.rs",
+        "crates/adam-model/src/error.rs",
+        "crates/adam-model/src/http.rs",
+        "crates/adam-model/src/providers/gateway_options.rs",
+        "crates/adam-model/src/providers/mistral_transport.rs",
+        "crates/adam-model/src/providers/openai_chat.rs",
+        "crates/adam-model/src/providers/openai_chat_stream.rs",
+        "crates/adam-model/src/providers/openai_stream_error.rs",
+        "crates/adam-model/tests/upstream_openai_chat_errors.rs",
+        "crates/adam-model/tests/upstream_provider_errors.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "e23c790d778ec981ee9099759265a905d4531a6e",
+      "integratedCommit": "0c1b04cbe2928bfcff962886d0166c0cd99ed8b0",
+      "exactPatchSha256": "d3c00861e9d1108f44af1c8670a918258ee4c7074b152c25e9c8252b229aba09",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-portable-prerequisites-20261022.json",
+        "docs/upstream/openai-portable-prerequisites-20261022.md",
+        "docs/upstream/receipts/openai-portable-prerequisites-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "9fdc2f565b0ec94c822ead2b28bd3e51a7cb80a9",
+      "integratedCommit": "446a9854feedbc4116b2bc0d2b4ff3bd68c0f542",
+      "exactPatchSha256": "649093bba363ec047908eeaee6ed1e9f1d4b1c412fc3764d5ec8e2de95ef70d8",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-model-family-review-20261022.json",
+        "docs/upstream/openai-model-family-review-20261022.md",
+        "docs/upstream/receipts/openai-model-family-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "cd8eaf91f3a173846316f9c119e7ec84c716a2db",
+      "integratedCommit": "cc4934fc998e10f71f187b35c783e3a2309eaf2c",
+      "exactPatchSha256": "dfa72757b7eb4bce8821a1da05c28638ae752aab3bae19520ec17ed1395e3fd1",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-compatible-review-20261022.json",
+        "docs/upstream/openai-compatible-review-20261022.md",
+        "docs/upstream/receipts/openai-compatible-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "e803f2a175d0d4ec3c5cfbb411c72922d28783b3",
+      "integratedCommit": "e2725f5fdc177562ce43dc22e31b0e55e33fcb8e",
+      "exactPatchSha256": "78fece79ab0e41474562c660932bc7ea27bbe03bd8068032d6a50e898977e84f",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-reasoning-review-20261022.json",
+        "docs/upstream/openai-reasoning-review-20261022.md",
+        "docs/upstream/receipts/openai-reasoning-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "6a346844f3e840808ae80693c379152aa482a534",
+      "integratedCommit": "2f2f725466e7c5ca558d72bb978ecde6a096869c",
+      "exactPatchSha256": "4d9c6f82619bd07bbd4af95411bba6770aee9419c2c24b74e6f0d399ca8919f8",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-custom-input-review-20261022.json",
+        "docs/upstream/openai-custom-input-review-20261022.md",
+        "docs/upstream/receipts/openai-custom-input-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "c1db8f6cc4f0557014eb7caeb02189ed13687171",
+      "integratedCommit": "8cab6431db4953ca455c85d953766221eb16843c",
+      "exactPatchSha256": "5cef052e33675a9b98e58cf2f702bb6651dec7321fa8eb4a740ac145b086907b",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-api-foundation-review-20261022.json",
+        "docs/upstream/openai-api-foundation-review-20261022.md",
+        "docs/upstream/openai-cohort-source-index-20261022.json",
+        "docs/upstream/openai-cohort-source-index-20261022.md",
+        "docs/upstream/openai-error-chat-scope-correction-20261022.json",
+        "docs/upstream/receipts/openai-api-foundation-review-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "b4f4b90c13d663d0499fdad6750d68319644f9cd",
+      "integratedCommit": "f75d425cb2872078f25643db9d4c7f4c44094a24",
+      "exactPatchSha256": "91f4ea77b5e2634930ae6395877ade478b4d614974ad2a0b35c3b6bbd7824116",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-error-integration-20261022.md"
       ]
     }
   ],
   "structuralExtractionCommit": "6ed612e9876b3a0fad6e3fa269a234c06677bc20",
-  "qualification": "Final assembled-head required checks and immutable release remain pending."
+  "qualification": "The exact integrated model/CLI/native channel source has independent source/security clearance and scoped execution evidence. Final-head required CI, immutable publication and assembled System qualification remain separate gates.",
+  "combinedLockAdaptation": "Cargo resolved all69 inherited local workspace versions to0.1.19 (67 published crates plus docs-snippets and xtask), retained the reviewed crossterm path patch, and added only the two already-resolved adam dependency edges adam-chat-adapter-gitlab and wiremock from the validated GitLab candidate lock.",
+  "patchHashCommand": "git diff --no-ext-diff --no-textconv --full-index --binary <reviewedWorkerCommit>^ <reviewedWorkerCommit>; SHA256 of exact output bytes. Exact mappings also compare the same command on the integrated commit.",
+  "publicRustApiChanges": [
+    "ModelRequest adds optional top_p, top_k, frequency_penalty, presence_penalty, stop_sequences and seed fields, defaulting to None.",
+    "ToolSpec::Function adds optional strict metadata; absent strict is omitted from serialized tool definitions.",
+    "The final OpenAI integration repair adds ModelError::ApiCall.retryable: Option<bool>; external Rust constructor literals must specify it or use compatible constructors. The error is runtime metadata, not a serialized wire schema."
+  ],
+  "supersededPartialApproaches": [
+    {
+      "workerCommit": "28d5224eb01961a8fd706a1c07fdb6961c27ff20",
+      "integrated": false,
+      "reason": "A Mistral synthetic privacy message workaround is unnecessary after origin-specific retryability metadata restores the exact legacy inference and preserves native OpenAI decisions. Actual failed combined evidence was retained; no duplicate privacy-shape change is shipped."
+    }
+  ]
 }

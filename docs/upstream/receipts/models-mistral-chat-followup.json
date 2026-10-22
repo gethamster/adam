@@ -21,7 +21,7 @@
           "crates/adam-model/tests/upstream_mistral_transport.rs",
           "https://github.com/vercel/ai/commit/5fa97cd0afb7091eb5883b31c35d02b038162cc2"
         ],
-        "adam_commit": "6ca028e604f5ca2677b142b430455c3982a56793",
+        "adam_commit": "78c31f4495016b1967c53b657d89dbf68df16b0e",
         "release": null
       }
     },
@@ -45,7 +45,7 @@
           "crates/adam-model/tests/upstream_mistral_transport.rs",
           "https://github.com/vercel/ai/commit/c636bb4453ef315e008907a8b01e9845b163412c"
         ],
-        "adam_commit": "6ca028e604f5ca2677b142b430455c3982a56793",
+        "adam_commit": "78c31f4495016b1967c53b657d89dbf68df16b0e",
         "release": null
       }
     }

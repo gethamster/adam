@@ -19,7 +19,7 @@
           "crates/adam-setup/tests/upstream_gitlab_catalog.rs",
           "crates/adam/tests/upstream_gitlab_completion.rs"
         ],
-        "adam_commit": "0574715cbfea1400770eef43c90fa8a4fbbceee2",
+        "adam_commit": "542a97d9f2a9bd981a702bfc17ba129719a92c20",
         "release": null
       }
     }

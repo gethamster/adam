@@ -1,5 +1,11 @@
 # Frozen OpenAI cohort source-review handoff
 
+Integration follow-up: the preserved source-review snapshot below predates the
+qualified [native Chat and shared-error repair](openai-error-integration-20261022.md).
+The reconciled receipts now complete #21348 and #22427 at `6633f973`; use
+`cargo xtask upstream report` for effective progress. Publication and assembled
+consumer qualification remain separate.
+
 All 46 assigned immutable PR deltas have been read in full. The
 [source index](openai-cohort-source-index-20261022.json) binds every original
 PR head, merge SHA, full diff hash, changed-path count and exact additions and

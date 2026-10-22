@@ -20,6 +20,7 @@ dependencies = [
  "adam-channel-teams",
  "adam-channel-telegram",
  "adam-channel-twilio",
+ "adam-chat-adapter-gitlab",
  "adam-compiler",
  "adam-connections",
  "adam-context",
@@ -69,6 +70,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "wiremock",
 ]
 
 [[package]]
@@ -4735,7 +4737,7 @@ dependencies = [
 
 [[package]]
 name = "docs-snippets"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "adam",
  "adam-catalog",
@@ -12447,7 +12449,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "adam-extension",
  "adam-workflow",

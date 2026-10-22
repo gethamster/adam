@@ -17,7 +17,7 @@
           "crates/adam-chat-adapter-gitlab/src/adapter/reactions.rs",
           "crates/adam-chat-adapter-gitlab/src/adapter/operations.rs"
         ],
-        "adam_commit": "a3b93110df5b636619f05539ee3db687553c5333",
+        "adam_commit": "1b8e548879ceda2ed803734c1ac0011f8b2e7a05",
         "release": null
       }
     }

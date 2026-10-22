@@ -652,5 +652,15 @@
       "path": "docs/upstream/openai-api-foundation-review-20261022.json",
       "sha256": "fcdc866d6b190008a4284def756328cb6c0f5936a7488cb2c7ce60359ca06f2d"
     }
-  ]
+  ],
+  "integration_follow_up": {
+    "scope": "The12complete/34pending table is the preserved source-review snapshot, not effective integrated progress.",
+    "resolved_rows": [
+      "vercel/ai#21348",
+      "vercel/ai#22427"
+    ],
+    "implementation_commit": "6633f973c22a77dc2aec6350284c86f57998e96f",
+    "qualification": "docs/upstream/openai-error-integration-20261022.md",
+    "effective_status": "Read reconciled receipts through cargo xtask upstream report. Release and consumer qualification remain separate."
+  }
 }

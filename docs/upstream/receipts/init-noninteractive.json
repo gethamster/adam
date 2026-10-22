@@ -20,7 +20,7 @@
           "crates/adam-cli/tests/snapshots/help_snapshots__help_init.snap",
           "https://github.com/vercel/eve/commit/d98edb250f9179499e441e5670a188f9fc4d70c9"
         ],
-        "adam_commit": null,
+        "adam_commit": "dfb5c7f7b7ab40e29bb14399bf0637ab49046a8f",
         "release": null
       }
     }

@@ -7,17 +7,23 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The complete frozen three-file delta adds explicit early-stream retryability and makes exhausted quota terminal. Review of its full immutable helper found prerequisite native mismatches for integer-valued numeric codes, non-three-digit strings, response.failed discriminator normalization and malformed frames. The bound native source repairs the shared parser/status/quota classifier. Actual tests first failed on numeric400.0 (500 instead of400) and nested error-array shadowing (401 instead of500), then all six provider-error regressions passed. The new matrix exercises every400-599 status as integer, integer-valued float and exact-three-digit string, malformed representations, ordered discriminator families, case-sensitive exact quota equality, normalized response.failed, invalid-message fallback, complete raw data/bounded body, and ordinary HTTP409 isolation. The unchanged production Responses adapter and actual controls retain terminal errors after output; native Result errors adapt the source early doStream rejection. A third real RED catches malformed stream-like HTTP400 becoming retryable; the final fallback preserves supplied HTTP status decisions while early-path invalid frames still become500/retryable. Final six-test target and all-target strict Clippy pass. Fresh exact-final-source instrumented execution also passes6/6; the retained current object and only its own final profiles show classifier85/88 lines and12/12 functions. Final workspace/release qualification remains with integration. Full-source proof and exact code/test bindings accompany the receipt. Focused offline qualification closes this bounded delta; broader provider/API, assembled consumer and release gates remain separate.",
+        "reason": "Full immutable three-file delta and pinned helper/Chat caller reviewed. Native early OpenAI Responses and Chat errors carry an explicit origin retry decision from the same normalized parse as status. Quota is nonretryable at the model API; malformed helper input retains 500/retryable behavior. Native Chat qualifies metadata-only prefixes and nonempty content/tool_calls/annotations boundaries across all choices through actual loopback HTTP; errors after output and generic compatible-provider parsing retain Other. All six existing provider-error tests include every 400-599 numeric/three-digit status, exact quota equality, normalization, malformed/raw-frame and HTTP409 controls. Actual existing Gateway/Mistral privacy REDs are repaired by restoring exact v0.1.18 inference for retryable=None, while Gateway preserves explicit Some metadata without diagnostic echo. All 509 model tests, seven focused integration binaries (66 tests),15 harness policy controls and strict all-target lint pass. Fresh full-model instrumentation measures 67/67 added mapped lines and 315/338 complete changed-envelope lines across all seven changed production files. Rust ModelError runtime metadata and fallible stream items adapt APICallError properties/promise rejection. Frozen Eve harness policy is unchanged and can infer runtime retry despite a model-level false flag; this receipt does not claim runtime quota termination, live provider/consumer qualification or publication.",
         "evidence": [
           "docs/upstream/openai-error-review-20261022.md",
           "docs/upstream/openai-error-review-20261022.json",
+          "docs/upstream/openai-error-integration-20261022.md",
           "crates/adam-model/src/error.rs",
           "crates/adam-model/src/providers/openai_stream_error.rs",
+          "crates/adam-model/src/providers/openai_chat_stream.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
           "crates/adam-model/src/providers/openai_responses.rs",
           "crates/adam-model/tests/upstream_provider_errors.rs",
+          "crates/adam-model/tests/upstream_openai_chat_errors.rs",
+          "crates/adam-model/tests/upstream_gateway_filtering.rs",
+          "crates/adam-model/tests/upstream_mistral_transport.rs",
           "https://github.com/vercel/ai/commit/57256a0e136d37905ab44b5c8a4a57cdc58dbf43.diff"
         ],
-        "adam_commit": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88",
+        "adam_commit": "6633f973c22a77dc2aec6350284c86f57998e96f",
         "release": null
       }
     },
@@ -27,17 +33,23 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The complete frozen three-file delta permits omitted/null nested error codes and adds the exact server_error/code:null/sequence_number2 regression. The native production parser consumes that frame, emits initial metadata then ApiCall500/retryable with the exact source message; actual exhausted-quota and post-output controls remain terminal. The same six-test focused target passes against the newly repaired shared classifier at the bound native source, with raw structured data retained and all-targets Clippy passing. Native owned JSON and Result items adapt the source Zod/promise representation. Previous qualified18 results corroborate the unchanged nullable-code assertion; the repaired classifier is bound to fresh focused execution, not claimed unchanged from18. Full-source paths/patch hashes and current native blobs are recorded. This closes the nullable-code delta without certifying unrelated schemas, media/API foundations, live providers, consumers or release.",
+        "reason": "Full immutable three-file nullable-code delta reviewed, including the exact nested server_error/code:null/sequence_number2 fixture. Owned JSON permits both absent andnull codes; the normalized early Responses helper preserves the exact message and produces500 with explicit Some(true). The original named nullable-code regression, exhaustive classifier/raw-data matrix, exhausted-quota and post-output controls pass together with nativeChat and Gateway/Mistral integration regressions against the repaired origin-aware classifier. Native owned JSON and fallible Result stream items adapt the source Zod/promise representation. Ordinary HTTP/privacy inference is independently preserved when metadata is None, and frozen runtime retry policy is unchanged. All 509 model tests and strict affected all-target lint pass; this closes the bounded nullish-code delta without claiming full unrelated schemas/media/provider APIs, live providers, assembled consumers or release.",
         "evidence": [
           "docs/upstream/openai-error-review-20261022.md",
           "docs/upstream/openai-error-review-20261022.json",
+          "docs/upstream/openai-error-integration-20261022.md",
           "crates/adam-model/src/error.rs",
           "crates/adam-model/src/providers/openai_stream_error.rs",
+          "crates/adam-model/src/providers/openai_chat_stream.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
           "crates/adam-model/src/providers/openai_responses.rs",
           "crates/adam-model/tests/upstream_provider_errors.rs",
+          "crates/adam-model/tests/upstream_openai_chat_errors.rs",
+          "crates/adam-model/tests/upstream_gateway_filtering.rs",
+          "crates/adam-model/tests/upstream_mistral_transport.rs",
           "https://github.com/vercel/ai/commit/fde0b6c476b64be4031fe2d7b77c5abb298a4bb6.diff"
         ],
-        "adam_commit": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88",
+        "adam_commit": "6633f973c22a77dc2aec6350284c86f57998e96f",
         "release": null
       }
     }
