@@ -564,6 +564,27 @@
         "docs/upstream/openai-choice-schema-completion-20261022.md",
         "docs/upstream/receipts/openai-choice-schema-completion-20261022.json"
       ]
+    },
+    {
+      "reviewedWorkerCommit": "64f0a4b02a94db735871bd381b296a5ce8c60aea",
+      "integratedCommit": "195912f4cbfbbbb534d18b25cadc93c198c60009",
+      "exactPatchSha256": "74c6cca2683cc1058e25038a1e85dac52c4549336677919b0d0a9ccac1c6a317",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-chat-adapter-gitlab/src/adapter.rs",
+        "crates/adam-chat-adapter-gitlab/src/adapter/message_text.rs",
+        "crates/adam-setup/tests/integrations_setup_flows.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "4201ef0d395152520da67e29041ff0dbf362f4a4",
+      "integratedCommit": "8d67f5f13f66477b49753e09a2ff51028ddea126",
+      "exactPatchSha256": "1684f6de59138f7b6fefe50760cc16529a7a4994f21641b2380a0a276ee3c07b",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-channel-teams/src/teams_receipt_tests.rs",
+        "crates/adam-channel-teams/src/teams_route_tests.rs"
+      ]
     }
   ],
   "structuralExtractionCommit": "6ed612e9876b3a0fad6e3fa269a234c06677bc20",
@@ -581,5 +602,38 @@
       "integrated": false,
       "reason": "A Mistral synthetic privacy message workaround is unnecessary after origin-specific retryability metadata restores the exact legacy inference and preserves native OpenAI decisions. Actual failed combined evidence was retained; no duplicate privacy-shape change is shipped."
     }
-  ]
+  ],
+  "ciCorrections": {
+    "failedCandidate": "f02b1e487270a24c8126173c040be01d58f8f15f",
+    "failedRun": "https://github.com/gethamster/adam/actions/runs/39869222538",
+    "completedGroups": {
+      "passed": 8,
+      "failed": 1,
+      "failedGroup": "cargo test --workspace --no-fail-fast"
+    },
+    "gitlab": {
+      "canonicalCommit": "195912f4cbfbbbb534d18b25cadc93c198c60009",
+      "behavior": "Move unchanged plaintext/mention helpers into private child module; add GitLab to canonical setup registry expectation. No source cap or allowlist changed.",
+      "localGates": [
+        "61 GitLab tests",
+        "5 integrations_setup_flows tests",
+        "actual current-worktree 700-line structural test",
+        "strict affected two-package all-target Clippy",
+        "format and diff checks"
+      ],
+      "priorCoverage": "Original qualified helper bodies remain byte-identical; no new coverage percentage claimed."
+    },
+    "teams": {
+      "canonicalCommit": "8d67f5f13f66477b49753e09a2ff51028ddea126",
+      "behavior": "Isolate test-server origins and close fixture connections. A controlled two-runtime POST reproduces DispatchGone; explicit runtime-drop acknowledgment removes timing assumptions. Failure teardown is independent and both exact requests are asserted. Production pooling and retry behavior are unchanged.",
+      "causalLimit": "The same controlled failure mechanism is proven; the original CI preceding-runtime interleaving was not traced.",
+      "localGates": [
+        "actual controlled DispatchGone RED when first-response close protection removed",
+        "102 Teams tests on final restored source",
+        "strict all-target Teams Clippy",
+        "format and diff checks"
+      ]
+    },
+    "correctedRequiredCI": "All nine required groups must pass on the final corrected PR head; local gates do not certify workspace CI, a release, or consumer qualification."
+  }
 }
