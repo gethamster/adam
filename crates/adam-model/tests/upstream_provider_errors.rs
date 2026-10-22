@@ -150,3 +150,138 @@ async fn responses_do_not_retry_errors_after_output_or_exhausted_quota() {
         assert!(!error.is_retryable());
     }
 }
+
+/// The immutable #21348 helper accepts integer-valued JSON numbers and exactly
+/// three ASCII digits, then applies ordered discriminator and quota rules.
+#[tokio::test]
+async fn early_stream_status_and_retryability_match_frozen_openai_classifier() {
+    use adam_model::providers::openai_responses::parse_responses_stream;
+    use adam_model::sse::SseEvent;
+    let mut cases = Vec::new();
+    for status in 400_u16..=599 {
+        let retryable = matches!(status, 408 | 409 | 429) || status >= 500;
+        for code in [
+            json!(status),
+            json!(f64::from(status)),
+            json!(status.to_string()),
+        ] {
+            cases.push((
+                json!({"type":"error","error":{"message":"fixture","code":code}}),
+                status,
+                retryable,
+            ));
+        }
+    }
+    for code in [
+        json!(399),
+        json!(600),
+        json!(400.5),
+        json!("0400"),
+        json!("+400"),
+        json!(" 400"),
+        json!("400 "),
+        json!("400.0"),
+        json!("4e2"),
+        json!("４００"),
+        json!(null),
+        json!(true),
+        json!({}),
+        json!([]),
+    ] {
+        cases.push((
+            json!({"type":"error","error":{"message":"fixture","code":code}}),
+            500,
+            true,
+        ));
+    }
+    for (discriminator, status) in [
+        ("insufficient_quota", 429),
+        ("rate_limit", 429),
+        ("AUTHENTICATION", 401),
+        ("permission", 403),
+        ("not_found", 404),
+        ("invalid", 400),
+        ("bad_request", 400),
+        ("context_length", 400),
+        ("overload", 503),
+        ("timeout", 504),
+        ("rate_limit authentication", 429),
+        ("permission timeout", 403),
+        ("other", 500),
+    ] {
+        for key in ["code", "type"] {
+            let mut error = json!({"message":"fixture"});
+            error[key] = json!(discriminator);
+            cases.push((
+                json!({"type":"error","error":error}),
+                status,
+                discriminator != "insufficient_quota"
+                    && (matches!(status, 408 | 409 | 429) || status >= 500),
+            ));
+        }
+    }
+    // Exact quota equality is case-sensitive; status discriminator matching is not.
+    cases.extend([
+        (json!({"type":"error","error":{"message":"fixture","code":"INSUFFICIENT_QUOTA"}}),429,true),
+        (json!({"type":"error","error":{"message":"fixture","code":"prefix_insufficient_quota_suffix"}}),429,true),
+        (json!({"type":"error","error":{"message":"fixture","code":503,"type":"insufficient_quota"}}),503,false),
+        (json!({"type":"error","message":"fixture","code":409}),409,true),
+        (json!({"type":"error","error":null,"message":"fixture","code":401}),401,false),
+        // response.failed intentionally replaces the nested type discriminator.
+        (json!({"type":"response.failed","response":{"error":{"message":"fixture","type":"authentication"}}}),500,true),
+        (json!({"type":"response.failed","response":{"error":{"message":"fixture","type":"insufficient_quota"}}}),500,true),
+        (json!({"type":"response.failed","response":{"error":{"message":"fixture","code":"insufficient_quota"}}}),429,false),
+        (json!({"type":"response.failed","response":{"error":{"message":"fixture","code":400.0}}}),400,false),
+        (json!({"type":"response.failed","response":{"error":{"message":"fixture","code":"0400"}}}),500,true),
+        // An unparseable error has the helper's fallback 500 / retryable=true.
+        (json!({"type":"error","error":{"code":"insufficient_quota"}}),500,true),
+        (json!({"type":"error","error":{"message":42,"code":401}}),500,true),
+        (json!({"type":"response.failed","response":{"error":{"code":"insufficient_quota"}}}),500,true),
+    ]);
+    cases.extend([
+        (
+            json!({"type":"error","message":"fixture","code":401,"error":[]}),
+            500,
+            true,
+        ),
+        (
+            json!({"type":"error","error":{"message":"x".repeat(1100),"code":503}}),
+            503,
+            true,
+        ),
+    ]);
+    for (frame, status, retryable) in cases {
+        let parts = parse_responses_stream(
+            futures::stream::iter([Ok(SseEvent {
+                data: frame.to_string(),
+                ..Default::default()
+            })]),
+            None,
+        )
+        .collect::<Vec<_>>()
+        .await;
+        let error = parts
+            .into_iter()
+            .find_map(Result::err)
+            .expect("early stream must fail");
+        assert_eq!(error.status_code(), Some(status), "{frame}");
+        assert_eq!(error.is_retryable(), retryable, "{frame}");
+        let adam_model::ModelError::ApiCall { data, body, .. } = error else {
+            unreachable!()
+        };
+        assert_eq!(data.as_ref(), Some(&frame));
+        assert_eq!(
+            body,
+            frame.to_string().chars().take(1000).collect::<String>()
+        );
+    }
+    // The stream-only 409 rule must not change ordinary HTTP retry decisions.
+    let error = adam_model::ModelError::ApiCall {
+        provider: "fixture".into(),
+        status: 409,
+        message: "fixture".into(),
+        body: String::new(),
+        data: Some(json!({"error":{"code":409}})),
+    };
+    assert!(!error.is_retryable());
+}

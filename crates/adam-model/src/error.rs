@@ -48,16 +48,12 @@ impl ModelError {
                 let stream = data.as_ref().filter(|value| {
                     matches!(value["type"].as_str(), Some("error" | "response.failed"))
                 });
-                let quota_exhausted = stream.is_some_and(|value| {
-                    let error = if value["type"] == "response.failed" {
-                        &value["response"]["error"]
-                    } else {
-                        value.get("error").unwrap_or(value)
-                    };
-                    error["code"] == "insufficient_quota" || error["type"] == "insufficient_quota"
-                });
-                !quota_exhausted
-                    && (is_transient_http_status(*status) || *status == 409 && stream.is_some())
+                match stream {
+                    Some(frame) => {
+                        crate::providers::openai_stream_error::is_retryable(frame, *status)
+                    }
+                    None => is_transient_http_status(*status),
+                }
             }
             ModelError::Network { .. } => true,
             _ => false,
