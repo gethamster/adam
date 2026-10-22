@@ -40,6 +40,7 @@ fn the_registry_lists_every_built_in_integration_in_canonical_order() {
             "slack",
             "discord",
             "github",
+            "gitlab",
             "linear",
             "linq",
             "photon",
