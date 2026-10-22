@@ -31,6 +31,7 @@ mod mistral_transport;
 mod moonshot_schema;
 mod openai_capabilities;
 pub mod openai_chat;
+mod openai_chat_stream;
 mod openai_reasoning;
 pub mod openai_responses;
 mod openai_schema;
