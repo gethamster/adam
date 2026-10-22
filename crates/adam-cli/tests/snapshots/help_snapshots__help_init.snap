@@ -20,7 +20,7 @@ Options:
                                is required)
       --channel-web            Add the Web Chat client (eve: --channel-web-nextjs)
       --agents <names>         Create an agents/ workspace with comma-separated agent names
-      --non-interactive        Run without interactive prompts; answer them with --answer
+  -n, --non-interactive        Run without interactive prompts; answer them with --answer
       --answer <key=value>     Answer a setup question with JSON (init-target, init-target-name);
                                requires --non-interactive; repeatable
   -h, --help                   Print help
