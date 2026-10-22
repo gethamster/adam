@@ -13,7 +13,7 @@
           "docs/upstream/openai-choice-schema-completion-20261022.json",
           "https://github.com/vercel/ai/commit/2be133ec9d2857a8aa147ec6d6d597b5d35ac105.diff"
         ],
-        "adam_commit": "ee42d9f679f9a790968aadb6c4d2055538820d8d",
+        "adam_commit": "7574ebc4c4be3b8c43fcf45fcd359296e0aff76e",
         "release": null
       }
     },
@@ -29,7 +29,7 @@
           "docs/upstream/openai-choice-schema-completion-20261022.json",
           "https://github.com/vercel/ai/commit/4e94782655bfd581ae1e27103cc9d42fa4de0d0d.diff"
         ],
-        "adam_commit": "ee42d9f679f9a790968aadb6c4d2055538820d8d",
+        "adam_commit": "7574ebc4c4be3b8c43fcf45fcd359296e0aff76e",
         "release": null
       }
     },
@@ -45,7 +45,7 @@
           "docs/upstream/openai-choice-schema-completion-20261022.json",
           "https://github.com/vercel/ai/commit/d131a3bb06cf44c33c6826e57c59e71a9a33d12a.diff"
         ],
-        "adam_commit": "ee42d9f679f9a790968aadb6c4d2055538820d8d",
+        "adam_commit": "7574ebc4c4be3b8c43fcf45fcd359296e0aff76e",
         "release": null
       }
     }

@@ -64,6 +64,7 @@ The report retains both results and attributes the metadata correction to Root.
 Qualification reused existing normal and LLVM targets with the owning coverage
 wrapper, fresh owned profiles and retained exact test objects. Root's final
 lockfile was a test-only overlay and was restored without a lane lockfile
-commit. This batch is separate from the frozen 19 candidate. Root retains
-canonical integration, consumer and release qualification; no frozen collection
+commit. This qualified batch is now included in the corrected 19 candidate; its worker
+source identities remain recorded in the report and canonical integration is
+bound by the source map and receipts. Root retains consumer and release qualification; no frozen collection
 field, review/shipping watermark, version or release claim changes.

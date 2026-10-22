@@ -533,6 +533,37 @@
       "paths": [
         "docs/upstream/openai-error-integration-20261022.md"
       ]
+    },
+    {
+      "reviewedWorkerCommit": "bcc815c324a45b7123a44b57e5286aac96626454",
+      "integratedCommit": "8d9e7af77dc94db955843f1e0936177847027315",
+      "exactPatchSha256": "9de5e4c264eff4a489b79b91be5e598007961356e7a47ac2b832f27a5ff383dd",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-model/src/providers/openai_responses.rs",
+        "crates/adam-model/src/providers/openai_schema.rs",
+        "crates/adam-model/tests/upstream_openai_choice_schema.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "ee42d9f679f9a790968aadb6c4d2055538820d8d",
+      "integratedCommit": "7574ebc4c4be3b8c43fcf45fcd359296e0aff76e",
+      "exactPatchSha256": "8e0f93959052404f20b32031e59391647cf3f2fb4b284aff8fae65118e983544",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-model/tests/upstream_openai_choice_schema.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "7a61acd5b4aa52da83178d9a1af5594ed8a79426",
+      "integratedCommit": "30ea78c95a6864b2426dddb619b5da2ba1c295bf",
+      "exactPatchSha256": "87de218d0affc5a7c819eae0361a12e0f7a468cbbf3b7ea634725e78c9e1322a",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-choice-schema-completion-20261022.json",
+        "docs/upstream/openai-choice-schema-completion-20261022.md",
+        "docs/upstream/receipts/openai-choice-schema-completion-20261022.json"
+      ]
     }
   ],
   "structuralExtractionCommit": "6ed612e9876b3a0fad6e3fa269a234c06677bc20",

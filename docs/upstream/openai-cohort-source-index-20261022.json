@@ -661,6 +661,16 @@
     ],
     "implementation_commit": "6633f973c22a77dc2aec6350284c86f57998e96f",
     "qualification": "docs/upstream/openai-error-integration-20261022.md",
-    "effective_status": "Read reconciled receipts through cargo xtask upstream report. Release and consumer qualification remain separate."
+    "effective_status": "Read reconciled receipts through cargo xtask upstream report. Release and consumer qualification remain separate.",
+    "hosted_choice_and_schema": {
+      "resolved_rows": [
+        "vercel/ai#23452",
+        "vercel/ai#21678",
+        "vercel/ai#21913"
+      ],
+      "implementation_commit": "7574ebc4c4be3b8c43fcf45fcd359296e0aff76e",
+      "qualification": "docs/upstream/openai-choice-schema-completion-20261022.json",
+      "release": null
+    }
   }
 }
