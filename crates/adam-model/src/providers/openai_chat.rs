@@ -19,7 +19,6 @@ use crate::types::{
     ModelRequest, ModelStreamPart, ModelUsage, ResponseFormat, ToolChoice, ToolSpec,
 };
 
-pub(super) use super::openai_chat_stream::parse_mistral_chat_stream;
 pub use super::openai_chat_stream::{parse_chat_stream, read_usage};
 
 pub const OPENAI_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";

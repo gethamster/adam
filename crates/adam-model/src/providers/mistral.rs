@@ -1,11 +1,8 @@
-//! Native Mistral Chat text boundary. Conversations and richer content remain separate work.
+//! Native Mistral Chat. Conversations uses a separate API and is deliberately not selected here.
 use std::collections::BTreeMap;
 
-use adam_definitions::{BoxFuture, agent::Reasoning};
-use adam_protocol::{
-    AssistantContentPart, AssistantMessageContent, JsonObject, JsonValue, ModelMessage,
-    UserContentPart, UserMessageContent,
-};
+use adam_definitions::BoxFuture;
+use adam_protocol::{JsonObject, JsonValue};
 use serde_json::json;
 
 use super::OpenAiChatModel;
@@ -17,8 +14,14 @@ use crate::{
 
 pub const MISTRAL_DEFAULT_BASE_URL: &str = "https://api.mistral.ai/v1";
 
-/// Additive native Chat text client. Explicit-base compatible descriptors retain their old adapter.
-/// Native array output, tools, media and reasoning configuration are not yet implemented.
+#[path = "mistral_media.rs"]
+mod media;
+#[path = "mistral_request.rs"]
+mod request;
+#[path = "mistral_response.rs"]
+mod response;
+
+/// Native Chat client. Existing explicit-base compatible descriptors retain their adapter.
 #[derive(Clone)]
 pub struct MistralChatModel {
     inner: OpenAiChatModel,
@@ -60,29 +63,36 @@ impl MistralChatModel {
         self.inner.base_url()
     }
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
-        validate_text_request(request)?;
+        self.prepare_body(request).map(|(body, _)| body)
+    }
+    fn prepare_body(&self, request: &ModelRequest) -> ModelResult<(JsonObject, Vec<String>)> {
         let (structured, strict) = schema_options(request)?;
-        let mut prepared = request.clone();
-        // Match the provider schema's stripping of unknown keys; options never replace authority.
-        prepared.provider_options = None;
-        prepared.reasoning = None;
-        let mut body = self.inner.build_body(&prepared)?;
-        body.remove("stream_options");
-        body.remove("max_completion_tokens");
-        body.remove("tool_choice");
+        let mut body = JsonObject::from_iter([("model".into(), json!(self.model_id()))]);
         if let Some(max) = request.max_output_tokens {
             body.insert("max_tokens".into(), json!(max));
         }
-        if let Some(ResponseFormat::Json { schema, .. }) = &request.response_format {
-            if structured && schema.is_some() {
-                body["response_format"]["json_schema"]["strict"] = json!(strict);
+        let warnings = request::prepare(request, &mut body, self.model_id())?;
+        if let Some(ResponseFormat::Json {
+            schema,
+            name,
+            description,
+        }) = &request.response_format
+        {
+            if structured && let Some(schema) = schema {
+                let mut format = json!({"schema":schema,"strict":strict,"name":name.as_deref().unwrap_or("response")});
+                if let Some(description) = description {
+                    format["description"] = json!(description);
+                }
+                body.insert(
+                    "response_format".into(),
+                    json!({"type":"json_schema","json_schema":format}),
+                );
             } else {
                 body.insert("response_format".into(), json!({"type":"json_object"}));
                 inject_guidance(&mut body, schema.as_ref());
             }
         }
-        normalize_text_messages(&mut body);
-        Ok(body)
+        Ok((body, warnings))
     }
     async fn send(
         &self,
@@ -121,13 +131,13 @@ impl MistralChatModel {
             if request.is_aborted() {
                 return Err(ModelError::Aborted);
             }
-            let mut body = self.build_body(&request)?;
+            let (mut body, warnings) = self.prepare_body(&request)?;
             body.insert("stream".into(), json!(false));
             let response = self.send(&request, &body, "application/json").await?;
             let value =
                 super::json_completion::read(self.provider(), response, request.abort.as_ref())
                     .await?;
-            let chunk = super::chat_completion::completion_chunk(self.provider(), value)?;
+            let chunk = response::completion(value)?;
             let events = futures::stream::iter([
                 Ok(crate::sse::SseEvent {
                     data: chunk.to_string(),
@@ -138,11 +148,7 @@ impl MistralChatModel {
                     ..Default::default()
                 }),
             ]);
-            crate::model::collect_stream(super::openai_chat::parse_mistral_chat_stream(
-                events,
-                request.abort,
-            ))
-            .await
+            crate::model::collect_stream(response::parse(events, request.abort, warnings)).await
         })
     }
 }
@@ -172,63 +178,16 @@ impl LanguageModel for MistralChatModel {
             if request.is_aborted() {
                 return Err(ModelError::Aborted);
             }
-            let mut body = self.build_body(&request)?;
+            let (mut body, warnings) = self.prepare_body(&request)?;
             body.insert("stream".into(), json!(true));
             let response = self.send(&request, &body, "text/event-stream").await?;
             let events = super::mistral_sse::events(
                 crate::http::body_stream(self.provider(), response),
                 request.abort.clone(),
             );
-            Ok(super::openai_chat::parse_mistral_chat_stream(
-                events,
-                request.abort,
-            ))
+            Ok(response::parse(events, request.abort, warnings))
         })
     }
-}
-fn validate_text_request(request: &ModelRequest) -> ModelResult<()> {
-    let unsupported = || {
-        ModelError::config(
-            "Native Mistral currently supports text history without tools, media or reasoning configuration.",
-        )
-    };
-    if !request.tools.is_empty()
-        || request
-            .reasoning
-            .is_some_and(|r| r != Reasoning::ProviderDefault)
-    {
-        return Err(unsupported());
-    }
-    for message in &request.messages {
-        let supported = match message {
-            ModelMessage::System { .. } => true,
-            ModelMessage::User {
-                content: UserMessageContent::Text(_),
-                ..
-            } => true,
-            ModelMessage::User {
-                content: UserMessageContent::Parts(parts),
-                ..
-            } => parts
-                .iter()
-                .all(|p| matches!(p, UserContentPart::Text { .. })),
-            ModelMessage::Assistant {
-                content: AssistantMessageContent::Text(_),
-                ..
-            } => true,
-            ModelMessage::Assistant {
-                content: AssistantMessageContent::Parts(parts),
-                ..
-            } => parts
-                .iter()
-                .all(|p| matches!(p, AssistantContentPart::Text { .. })),
-            ModelMessage::Tool { .. } => false,
-        };
-        if !supported {
-            return Err(unsupported());
-        }
-    }
-    Ok(())
 }
 fn inject_guidance(body: &mut JsonObject, schema: Option<&JsonObject>) {
     let guidance = match schema {
@@ -263,57 +222,6 @@ pub(super) fn finish_reason(raw: &str) -> FinishReason {
     }
 }
 
-/// Validate consumed native shapes before usage/finish state changes. This is a limited native
-/// text contract, not the full upstream schema or a validation change for compatible adapters.
-pub(super) fn validate_chunk(chunk: &JsonValue) -> ModelResult<()> {
-    let invalid = || ModelError::Parse {
-        provider: "mistral.chat".into(),
-        message: "Invalid or unsupported native Mistral stream response.".into(),
-    };
-    if !chunk.is_object() || chunk.get("error").is_some() {
-        return Err(invalid());
-    }
-    for key in ["id", "model"] {
-        if chunk
-            .get(key)
-            .is_some_and(|v| !v.is_null() && !v.is_string())
-        {
-            return Err(invalid());
-        }
-    }
-    if chunk
-        .get("created")
-        .is_some_and(|v| !v.is_null() && !v.is_number())
-        || chunk
-            .get("usage")
-            .is_some_and(|v| !v.is_null() && !v.is_object())
-    {
-        return Err(invalid());
-    }
-    for choice in chunk["choices"].as_array().ok_or_else(invalid)? {
-        let delta = choice
-            .get("delta")
-            .filter(|v| v.is_object())
-            .ok_or_else(invalid)?;
-        if !choice.is_object()
-            || choice
-                .get("finish_reason")
-                .is_some_and(|v| !v.is_null() && !v.is_string())
-            || choice.get("index").is_some_and(|v| !v.is_number())
-            || delta.get("role").is_some_and(|v| v != "assistant")
-            || delta
-                .get("content")
-                .is_some_and(|v| !v.is_null() && !v.is_string())
-            || delta
-                .get("tool_calls")
-                .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|v| !v.is_empty()))
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(())
-}
-
 fn schema_options(request: &ModelRequest) -> ModelResult<(bool, bool)> {
     let options = match request
         .provider_options
@@ -334,42 +242,5 @@ fn schema_options(request: &ModelRequest) -> ModelResult<(bool, bool)> {
     let structured = boolean("structuredOutputs", true)?;
     let strict = boolean("strictJsonSchema", false)?;
     boolean("stream", true)?;
-    for key in [
-        "safePrompt",
-        "documentImageLimit",
-        "documentPageLimit",
-        "parallelToolCalls",
-        "promptCacheKey",
-        "reasoningEffort",
-    ] {
-        if options.is_some_and(|o| o.contains_key(key)) {
-            return Err(ModelError::config(format!(
-                "Native Mistral {key} is not implemented."
-            )));
-        }
-    }
     Ok((structured, strict))
-}
-
-fn normalize_text_messages(body: &mut JsonObject) {
-    let messages = body
-        .get_mut("messages")
-        .and_then(JsonValue::as_array_mut)
-        .expect("common builder supplies messages");
-    let last = messages.len().checked_sub(1);
-    for (index, message) in messages.iter_mut().enumerate() {
-        if message["role"] == "user"
-            && let Some(text) = message["content"].as_str()
-        {
-            message["content"] = json!([{"type":"text","text":text}]);
-        }
-        if message["role"] == "assistant" {
-            if message["content"].is_null() {
-                message["content"] = json!("");
-            }
-            if Some(index) == last {
-                message["prefix"] = json!(true);
-            }
-        }
-    }
 }

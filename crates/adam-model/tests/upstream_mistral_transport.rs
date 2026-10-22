@@ -267,7 +267,7 @@ async fn only_401_refreshes_once_with_rejected_generation_and_no_anonymous_retry
         .mount(&server)
         .await;
     Mock::given(method("POST")).and(header("authorization", "Bearer fresh-generation"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2}}))).mount(&server).await;
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}))).mount(&server).await;
     let source = Arc::new(RotatingSource::default());
     let model = MistralChatModel::new("model", ModelAuth::Source(source.clone()))
         .with_base_url(server.uri());
@@ -493,7 +493,7 @@ async fn malformed_and_interrupted_sse_never_mint_verified_terminal_usage() {
     for suffix in ["data: {broken}\n\n", "data: {\"unfinished\":", ""] {
         let body = format!(
             "data: {}\n\n{suffix}",
-            json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2}})
+            json!({"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}})
         );
         let fixture = chunked(200, body.into_bytes(), false).await;
         let model = MistralChatModel::new("model", "fixture").with_base_url(&fixture.url);
@@ -524,14 +524,14 @@ async fn malformed_native_shapes_after_a_valid_receipt_cannot_certify_prior_usag
         json!([]),
         json!({"choices":"malformed"}),
         json!({"choices":[null]}),
-        json!({"choices":[{"delta":"malformed"}]}),
-        json!({"choices":[{"delta":{},"finish_reason":42}]}),
+        json!({"choices":[{"index":0,"delta":"malformed"}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":42}]}),
         json!({"choices":[],"model":42}),
-        json!({"choices":[{"delta":{"role":"tool"}}]}),
-        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"unexpected","function":{"name":"lookup","arguments":"{}"}}]}}]}),
+        json!({"choices":[{"index":0,"delta":{"role":"tool"}}]}),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"unexpected","function":{"name":42,"arguments":"{}"}}]}}]}),
     ] {
         server.reset().await;
-        let valid = json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2}});
+        let valid = json!({"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}});
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 format!("data: {valid}\n\ndata: {malformed}\n\ndata: [DONE]\n\n"),
@@ -560,8 +560,8 @@ async fn malformed_native_json_finish_is_an_error_before_terminal_projection() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":42}],
-            "usage":{"prompt_tokens":4,"completion_tokens":2}
+            "object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"partial"},"finish_reason":42}],
+            "usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}
         })))
         .mount(&server)
         .await;
@@ -576,21 +576,25 @@ async fn malformed_native_json_finish_is_an_error_before_terminal_projection() {
 async fn only_valid_terminal_native_receipts_authorize_observed_usage() {
     let server = MockServer::start().await;
     for (usage, done, verified) in [
-        (json!({"prompt_tokens":4,"completion_tokens":2}), true, true),
         (
-            json!({"prompt_tokens":4,"completion_tokens":-1}),
+            json!({"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}),
+            true,
+            true,
+        ),
+        (
+            json!({"prompt_tokens":4,"completion_tokens":-1,"total_tokens":3}),
             true,
             false,
         ),
         (
-            json!({"prompt_tokens":4,"completion_tokens":2}),
+            json!({"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}),
             false,
             false,
         ),
         (Value::Null, true, false),
     ] {
         server.reset().await;
-        let receipt = json!({"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}],"usage":usage,"adam.verifiedTerminalUsage":true});
+        let receipt = json!({"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}],"usage":usage,"adam.verifiedTerminalUsage":true});
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 format!(

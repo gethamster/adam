@@ -15,16 +15,16 @@ fn model(server: &MockServer) -> MistralChatModel {
 }
 
 async fn fixture(server: &MockServer, stream: bool, finish: Value, content: Value) {
-    let usage = json!({"prompt_tokens":4,"completion_tokens":2});
+    let usage = json!({"prompt_tokens":4,"completion_tokens":2,"total_tokens":6});
     let response = if stream {
         ResponseTemplate::new(200).set_body_raw(format!(
             "data: {}\n\ndata: [DONE]\n\n",
-            json!({"id":"native-mistral","model":"mistral-large-latest","choices":[{"delta":{"content":content},"finish_reason":finish}],"usage":usage})
+            json!({"id":"native-mistral","model":"mistral-large-latest","choices":[{"index":0,"delta":{"content":content},"finish_reason":finish}],"usage":usage})
         ), "text/event-stream")
     } else {
         ResponseTemplate::new(200).set_body_json(json!({
             "id":"native-mistral","model":"mistral-large-latest",
-            "choices":[{"message":{"role":"assistant","content":content},"finish_reason":finish}],
+            "object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":finish}],
             "usage":usage
         }))
     };
@@ -266,7 +266,7 @@ async fn generic_openai_mistral_and_tuara_profiles_keep_their_existing_finish_se
 }
 
 #[tokio::test]
-async fn unsupported_native_content_arrays_fail_explicitly_on_json_and_sse() {
+async fn native_content_arrays_preserve_text_on_json_and_sse() {
     let server = MockServer::start().await;
     for stream in [false, true] {
         server.reset().await;
@@ -283,9 +283,7 @@ async fn unsupported_native_content_arrays_fail_explicitly_on_json_and_sse() {
         } else {
             model(&server).generate_nonstream(request).await
         };
-        assert!(
-            matches!(result, Err(adam_model::ModelError::Parse{provider,..}) if provider == "mistral.chat")
-        );
+        assert_eq!(result.unwrap().text(), "must not disappear");
     }
 }
 
@@ -324,13 +322,12 @@ fn native_text_history_keeps_parts_empty_system_and_final_assistant_prefix() {
 }
 
 #[tokio::test]
-async fn unimplemented_native_content_and_options_fail_before_any_send() {
+async fn unsupported_native_content_and_invalid_options_fail_before_any_send() {
     let server = MockServer::start().await;
     for message in [
-        json!({"role":"user","content":[{"type":"image","image":"https://example.invalid/image"}]}),
-        json!({"role":"assistant","content":[{"type":"reasoning","text":"private history"}]}),
-        json!({"role":"assistant","content":[{"type":"tool-call","toolCallId":"call","toolName":"lookup","input":{}}]}),
-        json!({"role":"tool","content":[{"type":"tool-result","toolCallId":"call","toolName":"lookup","output":{"type":"text","value":"private history"}}]}),
+        json!({"role":"user","content":[{"type":"file","data":{"type":"reference","reference":"private"},"mediaType":"application/pdf"}]}),
+        json!({"role":"user","content":[{"type":"file","data":{"type":"text","text":"private"},"mediaType":"text/plain"}]}),
+        json!({"role":"assistant","content":[{"type":"file","data":"YWJj","mediaType":"image/png"}]}),
     ] {
         let request = ModelRequest::new(vec![serde_json::from_value(message).unwrap()]);
         assert_eq!(
@@ -338,26 +335,11 @@ async fn unimplemented_native_content_and_options_fail_before_any_send() {
             "config"
         );
     }
-    let mut tools = ModelRequest::new(vec![]);
-    tools.tools.push(adam_model::ToolSpec::function(
-        "lookup",
-        None,
-        Default::default(),
-    ));
-    assert_eq!(
-        model(&server).generate(tools).await.unwrap_err().tag(),
-        "config"
-    );
-    let mut reasoning = ModelRequest::new(vec![]);
-    reasoning.reasoning = Some(adam_definitions::agent::Reasoning::High);
-    assert_eq!(
-        model(&server).generate(reasoning).await.unwrap_err().tag(),
-        "config"
-    );
     for options in [
         json!(false),
-        json!({"safePrompt":true}),
-        json!({"reasoningEffort":"high"}),
+        json!({"safePrompt":0}),
+        json!({"reasoningEffort":"low"}),
+        json!({"documentPageLimit":"2"}),
     ] {
         let mut request = ModelRequest::new(vec![]);
         request.provider_options = json!({"mistral":options}).as_object().cloned();

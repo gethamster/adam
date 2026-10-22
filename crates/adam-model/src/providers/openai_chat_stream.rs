@@ -27,7 +27,6 @@ struct ChatState {
     metadata_sent: bool,
     finished: bool,
     provider: String,
-    native_mistral: bool,
 }
 
 /// Turns Chat Completions SSE chunks into stream parts.
@@ -39,33 +38,9 @@ pub fn parse_chat_stream<S>(
 where
     S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
 {
-    parse_chat_stream_profile(provider, events, abort, false)
-}
-
-/// Explicit native boundary; a compatible model with the same provider ID stays unchanged.
-pub(super) fn parse_mistral_chat_stream<S>(
-    events: S,
-    abort: Option<adam_definitions::context::CancelToken>,
-) -> ModelStream
-where
-    S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
-{
-    parse_chat_stream_profile("mistral.chat", events, abort, true)
-}
-
-fn parse_chat_stream_profile<S>(
-    provider: &str,
-    events: S,
-    abort: Option<adam_definitions::context::CancelToken>,
-    native_mistral: bool,
-) -> ModelStream
-where
-    S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
-{
     let state = ChatState {
         provider: provider.to_string(),
         tool_calls: super::chat_tool_tracker::ChatToolTracker::new(provider),
-        native_mistral,
         ..Default::default()
     };
     let started =
@@ -130,11 +105,7 @@ fn finish_parts(state: &mut ChatState) -> ModelResult<Vec<ModelStreamPart>> {
         });
     }
     parts.extend(state.tool_calls.finish()?);
-    let finish_reason = state.finish_reason.unwrap_or(if state.native_mistral {
-        FinishReason::Other
-    } else {
-        FinishReason::Unknown
-    });
+    let finish_reason = state.finish_reason.unwrap_or(FinishReason::Unknown);
     let mut metadata = state.usage_metadata.take().unwrap_or_default();
     if state.terminal_received
         && state.finish_reason.is_some()
@@ -165,9 +136,6 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         provider: state.provider.clone(),
         message: e.to_string(),
     })?;
-    if state.native_mistral {
-        super::mistral::validate_chunk(&chunk)?;
-    }
     if let Some(error) = chunk.get("error") {
         let message = http::extract_error_message(&chunk).unwrap_or_else(|| error.to_string());
         return Err(ModelError::Other(message));
@@ -210,13 +178,9 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         return Ok(parts);
     };
     let delta = &choice["delta"];
-    let reasoning = (!state.native_mistral)
-        .then(|| {
-            delta["reasoning_content"]
-                .as_str()
-                .or_else(|| delta["reasoning"].as_str())
-        })
-        .flatten();
+    let reasoning = delta["reasoning_content"]
+        .as_str()
+        .or_else(|| delta["reasoning"].as_str());
     if let Some(reasoning) = reasoning.filter(|text| !text.is_empty()) {
         if !state.reasoning_open {
             state.reasoning_open = true;
@@ -267,11 +231,7 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         }
     }
     if let Some(reason) = choice["finish_reason"].as_str() {
-        state.finish_reason = Some(if state.native_mistral {
-            super::mistral::finish_reason(reason)
-        } else {
-            openai_finish_reason(Some(reason))
-        });
+        state.finish_reason = Some(openai_finish_reason(Some(reason)));
     }
     Ok(parts)
 }

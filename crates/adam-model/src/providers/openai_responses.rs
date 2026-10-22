@@ -112,6 +112,7 @@ impl OpenAiResponsesModel {
                         description,
                         input_schema,
                         provider_options,
+                        ..
                     } => {
                         let mut function = json!({
                             "type": "function",

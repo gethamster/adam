@@ -63,6 +63,7 @@ fn tool(name: &str, schema: JsonValue) -> ToolSpec {
         name: name.into(),
         description: None,
         input_schema: schema.as_object().cloned().unwrap_or_default(),
+        strict: None,
         provider_options: None,
     }
 }
@@ -536,12 +537,14 @@ async fn chains_the_smoke_test_lookup_tool_pair_under_the_authored_model_mock() 
                 name: "lookup-step-a".into(),
                 description: Some("Returns a deterministic stepKey.".into()),
                 input_schema: Default::default(),
+                strict: None,
                 provider_options: None,
             },
             ToolSpec::Function {
                 name: "lookup-step-b".into(),
                 description: Some("Returns the final value for a stepKey.".into()),
                 input_schema: Default::default(),
+                strict: None,
                 provider_options: None,
             },
         ]
@@ -672,6 +675,7 @@ async fn calls_final_output_with_a_schema_shaped_sample_when_the_tool_is_offered
                 .as_object()
                 .cloned()
                 .unwrap(),
+            strict: None,
             provider_options: None,
         }],
     )

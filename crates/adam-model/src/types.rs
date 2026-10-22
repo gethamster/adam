@@ -36,6 +36,9 @@ pub enum ToolSpec {
         description: Option<String>,
         /// JSON Schema of the input.
         input_schema: JsonObject,
+        /// Provider-side strict schema validation, when supported.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_options: Option<JsonObject>,
     },
@@ -61,6 +64,7 @@ impl ToolSpec {
             name: name.into(),
             description,
             input_schema,
+            strict: None,
             provider_options: None,
         }
     }
@@ -135,6 +139,12 @@ pub struct ModelRequest {
     pub tool_choice: Option<ToolChoice>,
     pub max_output_tokens: Option<u64>,
     pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u64>,
+    pub frequency_penalty: Option<f64>,
+    pub presence_penalty: Option<f64>,
+    pub stop_sequences: Option<Vec<String>>,
+    pub seed: Option<i64>,
     pub reasoning: Option<Reasoning>,
     /// Provider options keyed by provider namespace (`anthropic`, `openai`, `gateway`, ...).
     pub provider_options: Option<JsonObject>,
