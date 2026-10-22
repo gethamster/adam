@@ -172,7 +172,9 @@ pub async fn run_evals(options: RunEvalsOptions) -> Result<EvalRunSummary, Strin
             let timeout_ms = options.timeout_ms;
             let on_eval_log = options.on_eval_log.clone();
             let tx = reporter_tx.clone();
-            let session_tx = reporter_tx.clone();
+            // A live observer may outlast its eval body. It can report while the run
+            // owns the queue, but must not keep the queue's final drain open itself.
+            let session_tx = reporter_tx.downgrade();
             let session_target = target.clone();
             let session_evaluation = evaluation.clone();
             let log_id = evaluation.id.clone();
@@ -189,6 +191,9 @@ pub async fn run_evals(options: RunEvalsOptions) -> Result<EvalRunSummary, Strin
                     }),
                     shared_context: eval_shared_context,
                     on_session_start: Some(Arc::new(move |event| {
+                        let Some(session_tx) = session_tx.upgrade() else {
+                            return;
+                        };
                         let _ = session_tx.send(ReporterCallback {
                             eval_id: session_evaluation.id.clone(),
                             kind: ReporterCallbackKind::SessionStart(EvalSessionStartEvent {
@@ -465,6 +470,13 @@ mod tests {
                 .push(format!("eval-start:{}", event.evaluation.id));
             Ok(())
         }
+        async fn on_session_start(&self, event: &EvalSessionStartEvent) -> Result<(), String> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("session-start:{}", event.session_id));
+            Ok(())
+        }
         async fn on_eval_complete(
             &self,
             result: &EvalResult,
@@ -653,5 +665,150 @@ mod tests {
         let summary = run_evals(options(Vec::new())).await.unwrap();
         assert_eq!(summary.results.len(), 0);
         assert_eq!(summary.passed, 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_eval_still_delivers_its_completion_before_the_run_report() {
+        let reporter = Arc::new(RecordingReporter::default());
+        let failed = eval_with("failed", |_t| {
+            Box::pin(async { Err(EvalAbort::failed("expected fixture failure")) })
+        });
+        let mut options = options(vec![failed]);
+        options.reporters = vec![Arc::clone(&reporter) as Arc<dyn EvalReporter>];
+        let summary = run_evals(options).await.unwrap();
+        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.passed, 0);
+        assert_eq!(
+            summary.results[0].error.as_deref(),
+            Some("expected fixture failure")
+        );
+        assert_eq!(
+            *reporter.events.lock().unwrap(),
+            [
+                "start:1",
+                "eval-start:failed",
+                "eval-complete:failed",
+                "complete:1",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reporter_error_is_returned_after_all_completion_callbacks_drain() {
+        #[derive(Default)]
+        struct FailingReporter(Mutex<Vec<String>>);
+
+        #[async_trait]
+        impl EvalReporter for FailingReporter {
+            async fn on_run_start(&self, _evals: &[Eval], _target: &Target) -> Result<(), String> {
+                Ok(())
+            }
+            async fn on_eval_complete(
+                &self,
+                result: &EvalResult,
+                _context: Option<&EvalCompleteContext>,
+            ) -> Result<(), String> {
+                self.0.lock().unwrap().push(result.id.clone());
+                Err(format!("reporter failed for {}", result.id))
+            }
+            async fn on_run_complete(&self, _summary: &EvalRunSummary) -> Result<(), String> {
+                panic!("a failed reporter queue must return its error before the final report")
+            }
+        }
+
+        let reporter = Arc::new(FailingReporter::default());
+        let mut options = options(vec![passing("first"), passing("second")]);
+        options.max_concurrency = Some(1);
+        options.reporters = vec![Arc::clone(&reporter) as Arc<dyn EvalReporter>];
+        let error = run_evals(options).await.unwrap_err();
+        assert_eq!(error, "reporter failed for first");
+        assert_eq!(*reporter.0.lock().unwrap(), ["first", "second"]);
+    }
+
+    /// A live observer is allowed to outlast its eval body (for example an OAuth turn
+    /// superseded by a later message). It must not keep the reporter's drain open.
+    #[tokio::test]
+    async fn an_unfinished_observer_does_not_hold_the_completed_run_report_open() {
+        use adam_client::transport::{
+            HttpTransport, TransportError, TransportRequest, TransportResponse,
+        };
+        use futures::StreamExt;
+
+        struct OpenTurnTransport {
+            scripted: ScriptedTransport,
+            release: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait]
+        impl HttpTransport for OpenTurnTransport {
+            async fn send(
+                &self,
+                request: TransportRequest,
+            ) -> Result<TransportResponse, TransportError> {
+                let is_stream = request.url.contains("/stream");
+                let mut response = self.scripted.send(request).await?;
+                if is_stream {
+                    let release = Arc::clone(&self.release);
+                    response.body =
+                        Box::pin(response.body.chain(futures::stream::once(async move {
+                            release.notified().await;
+                            Err(TransportError::Other("test observer released".into()))
+                        })));
+                }
+                Ok(response)
+            }
+        }
+
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut started = turn_started(0);
+        if let adam_protocol::message::StreamEventBody::TurnStarted(data) = &mut started.body {
+            data.trace = Some(adam_protocol::message::RuntimeTraceContext {
+                is_remote: None,
+                trace_id: "00000000000000000000000000000001".into(),
+                span_id: "0000000000000001".into(),
+                trace_flags: 1,
+            });
+        }
+        let transport = Arc::new(OpenTurnTransport {
+            scripted: ScriptedTransport::new(vec![crate::testing::stream_response(&[started])]),
+            release: Arc::clone(&release),
+        });
+        let client = Arc::new(scripted_client(transport));
+        let target = crate::target::create_eval_target_handle(
+            Arc::clone(&client),
+            TargetKind::Local,
+            "http://eval.test",
+            TargetCapabilities::default(),
+        );
+        let observer = eval_with("open-observer", |t| {
+            Box::pin(async move {
+                let live = t.target().watch_turn("session-1", Some(0))?;
+                live.wait_for_event("turn.started", None).await?;
+                Ok(())
+            })
+        });
+        let reporter = Arc::new(RecordingReporter::default());
+        let mut options = options(vec![observer]);
+        options.client = client;
+        options.target = target;
+        options.reporters = vec![Arc::clone(&reporter) as Arc<dyn EvalReporter>];
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(1), run_evals(options)).await;
+        release.notify_one();
+        let summary = result
+            .expect("a completed eval must drain its report without closing its live observer")
+            .unwrap();
+        assert_eq!(summary.passed, 1);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(
+            *reporter.events.lock().unwrap(),
+            [
+                "start:1",
+                "eval-start:open-observer",
+                "session-start:session-1",
+                "eval-complete:open-observer",
+                "complete:1",
+            ]
+        );
     }
 }
