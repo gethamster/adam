@@ -23,7 +23,7 @@
           "https://github.com/vercel/ai/commit/5fa97cd0afb7091eb5883b31c35d02b038162cc2",
           "https://github.com/vercel/ai/tree/4022ccf683bbfd7795f79fc7e4aa0716d83f80dc/packages/mistral/src"
         ],
-        "adam_commit": "18c5426ea266a1a2fa53ef5ae34518f5daf8799d",
+        "adam_commit": "03cf5b1f8b3131f8418b60d5d615aa61a632974b",
         "release": null
       }
     },
@@ -49,7 +49,7 @@
           "https://github.com/vercel/ai/commit/c636bb4453ef315e008907a8b01e9845b163412c",
           "https://github.com/vercel/ai/tree/4022ccf683bbfd7795f79fc7e4aa0716d83f80dc/packages/mistral/src"
         ],
-        "adam_commit": "18c5426ea266a1a2fa53ef5ae34518f5daf8799d",
+        "adam_commit": "03cf5b1f8b3131f8418b60d5d615aa61a632974b",
         "release": null
       }
     }

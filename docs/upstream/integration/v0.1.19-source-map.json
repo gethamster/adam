@@ -1,0 +1,271 @@
+{
+  "baseline": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
+  "purpose": "Map reviewed worker commits to reachable integrated source. Original worker objects are provenance; canonical implementation references use integrated commits. This record does not certify publication, consumer qualification, a nightly occurrence, or completion of historical catch-up.",
+  "mapping": [
+    {
+      "reviewedWorkerCommit": "a3b93110df5b636619f05539ee3db687553c5333",
+      "integratedCommit": "1b8e548879ceda2ed803734c1ac0011f8b2e7a05",
+      "exactPatchSha256": "906aea7fecb136eb8bc045a43307a475d113456b67bda6b5c5961ac733677ad8",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-chat-adapter-gitlab/src/adapter.rs",
+        "crates/adam-chat-adapter-gitlab/src/adapter/identity.rs",
+        "crates/adam-chat-adapter-gitlab/src/adapter/operations.rs",
+        "crates/adam-chat-adapter-gitlab/src/adapter/reactions.rs",
+        "crates/adam-chat-adapter-gitlab/src/identity_tests.rs",
+        "crates/adam-chat-adapter-gitlab/src/lib.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "fb0a99fc2ecb81b328a66c54c06ce9f8c84b7baa",
+      "integratedCommit": "246c54850c119c63769944c1808a354d915e7861",
+      "exactPatchSha256": "995bfcfbf417eee7362c76aa8e1d5261de8c83f859f815a696e9def4611f9341",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream-channels.md",
+        "docs/upstream/receipts/channels-gitlab-identity.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "e3e25d64014ac59032c98b7d58b751e76c29470b",
+      "integratedCommit": "359f26390033f37dcbc95c37fabb47b5026f0fc3",
+      "exactPatchSha256": "521b46db36c9781d0f673ab3710a79173fb21b7a13b07d1f8d2e5bf76f22edf8",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-tui/src/line_editor.rs",
+        "crates/adam-tui/src/setup_flow_pump.rs",
+        "crates/adam-tui/src/setup_panel.rs",
+        "crates/adam-tui/src/setup_panel/eve_tests.rs",
+        "crates/adam-tui/src/setup_selection_input.rs",
+        "crates/adam-tui/src/stream_format.rs",
+        "crates/adam-tui/src/terminal_renderer/eve_tests.rs",
+        "crates/adam-tui/tests/snapshots/scenarios__a_live_terminal_drives_model_selection_through_the_setup_pump.snap",
+        "crates/adam-tui/tests/snapshots/scenarios__bare_model_lists_the_gateway_catalog_and_switches_to_a_listed_model.snap"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "809197f258018004ea0dddc2e21971dc4b6b4565",
+      "integratedCommit": "1b219134cb223782a41bba74853f6fb624139707",
+      "exactPatchSha256": "e5c6a21970555d4852232c001895e090dff6767b76955fb63648fc89b6cd569b",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/PARITY.md",
+        "docs/upstream/receipts/terminal-editing.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "36c62a9f3ca1cfee1938e9fa07f8b7351b299893",
+      "integratedCommit": "9e401f6abe2ead4d5b9ce7fc856bf3fc1e63bcfa",
+      "exactPatchSha256": "3f185734fd6130531b7976ebc825e8e62d71a325784e955970b1ac1851e4a6d2",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-model/src/model_auth/transport.rs",
+        "crates/adam-model/src/providers/mistral.rs",
+        "crates/adam-model/src/providers/mistral_sse.rs",
+        "crates/adam-model/src/providers/mistral_transport.rs",
+        "crates/adam-model/src/providers/mod.rs",
+        "crates/adam-model/src/providers/openai_chat.rs",
+        "crates/adam-model/src/resolve.rs",
+        "crates/adam-model/tests/upstream_mistral.rs",
+        "crates/adam-model/tests/upstream_mistral_resolution.rs",
+        "crates/adam-model/tests/upstream_mistral_transport.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "6ca028e604f5ca2677b142b430455c3982a56793",
+      "integratedCommit": "78c31f4495016b1967c53b657d89dbf68df16b0e",
+      "exactPatchSha256": "9293ff4bc5256bcec7fe8f1aadb483cf280a25358b4726f134ddafdd3ae8c857",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-model/src/model_auth/transport.rs",
+        "crates/adam-model/tests/upstream_mistral_transport.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "bba74fe91c72717716f337f91be3908620cd706d",
+      "integratedCommit": "34559198a472869559ebb1aa1259498a9744a147",
+      "exactPatchSha256": "20bd241d7cb3f07efff1cf0933af376ed006b0792bf6dd1fa67e4f59cc6bda96",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/reference/upstream-model-ports.md",
+        "docs/upstream/receipts/models-mistral-chat-followup.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "1954100c2f665bf817737918249450c1e2be50a2",
+      "integratedCommit": "1cc192506b70b8ec151f678ad474270489d0fbf2",
+      "exactPatchSha256": "07717e19baad97feeefafcf9845cb1ee0b692177f2172f041e18f46e9182490a",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/adam-tui/src/stream_format.rs",
+        "crates/adam-tui/tests/terminal_protocol_pty.py",
+        "vendor/crossterm/.cargo_vcs_info.json",
+        "vendor/crossterm/.gitattributes",
+        "vendor/crossterm/.github/CODEOWNERS",
+        "vendor/crossterm/.github/ISSUE_TEMPLATE/bug_report.md",
+        "vendor/crossterm/.github/ISSUE_TEMPLATE/feature_request.md",
+        "vendor/crossterm/.github/workflows/crossterm_test.yml",
+        "vendor/crossterm/.gitignore",
+        "vendor/crossterm/.travis.yml",
+        "vendor/crossterm/ADAM-PATCH.json",
+        "vendor/crossterm/CHANGELOG.md",
+        "vendor/crossterm/Cargo.toml",
+        "vendor/crossterm/Cargo.toml.orig",
+        "vendor/crossterm/LICENSE",
+        "vendor/crossterm/README.md",
+        "vendor/crossterm/docs/.gitignore",
+        "vendor/crossterm/docs/CONTRIBUTING.md",
+        "vendor/crossterm/docs/crossterm_c.png",
+        "vendor/crossterm/docs/crossterm_full.png",
+        "vendor/crossterm/docs/crossterm_full.svg",
+        "vendor/crossterm/docs/know-problems.md",
+        "vendor/crossterm/examples/README.md",
+        "vendor/crossterm/examples/event-match-modifiers.rs",
+        "vendor/crossterm/examples/event-poll-read.rs",
+        "vendor/crossterm/examples/event-read-char-line.rs",
+        "vendor/crossterm/examples/event-read.rs",
+        "vendor/crossterm/examples/event-stream-async-std.rs",
+        "vendor/crossterm/examples/event-stream-tokio.rs",
+        "vendor/crossterm/examples/is_tty.rs",
+        "vendor/crossterm/examples/key-display.rs",
+        "vendor/crossterm/examples/stderr.rs",
+        "vendor/crossterm/src/ansi_support.rs",
+        "vendor/crossterm/src/command.rs",
+        "vendor/crossterm/src/cursor.rs",
+        "vendor/crossterm/src/cursor/sys.rs",
+        "vendor/crossterm/src/cursor/sys/unix.rs",
+        "vendor/crossterm/src/cursor/sys/windows.rs",
+        "vendor/crossterm/src/event.rs",
+        "vendor/crossterm/src/event/filter.rs",
+        "vendor/crossterm/src/event/read.rs",
+        "vendor/crossterm/src/event/source.rs",
+        "vendor/crossterm/src/event/source/unix.rs",
+        "vendor/crossterm/src/event/source/unix/mio.rs",
+        "vendor/crossterm/src/event/source/unix/tty.rs",
+        "vendor/crossterm/src/event/source/windows.rs",
+        "vendor/crossterm/src/event/stream.rs",
+        "vendor/crossterm/src/event/sys.rs",
+        "vendor/crossterm/src/event/sys/unix.rs",
+        "vendor/crossterm/src/event/sys/unix/parse.rs",
+        "vendor/crossterm/src/event/sys/unix/waker.rs",
+        "vendor/crossterm/src/event/sys/unix/waker/mio.rs",
+        "vendor/crossterm/src/event/sys/unix/waker/tty.rs",
+        "vendor/crossterm/src/event/sys/windows.rs",
+        "vendor/crossterm/src/event/sys/windows/parse.rs",
+        "vendor/crossterm/src/event/sys/windows/poll.rs",
+        "vendor/crossterm/src/event/sys/windows/waker.rs",
+        "vendor/crossterm/src/event/timeout.rs",
+        "vendor/crossterm/src/lib.rs",
+        "vendor/crossterm/src/macros.rs",
+        "vendor/crossterm/src/style.rs",
+        "vendor/crossterm/src/style/attributes.rs",
+        "vendor/crossterm/src/style/content_style.rs",
+        "vendor/crossterm/src/style/styled_content.rs",
+        "vendor/crossterm/src/style/stylize.rs",
+        "vendor/crossterm/src/style/sys.rs",
+        "vendor/crossterm/src/style/sys/windows.rs",
+        "vendor/crossterm/src/style/types.rs",
+        "vendor/crossterm/src/style/types/attribute.rs",
+        "vendor/crossterm/src/style/types/color.rs",
+        "vendor/crossterm/src/style/types/colored.rs",
+        "vendor/crossterm/src/style/types/colors.rs",
+        "vendor/crossterm/src/terminal.rs",
+        "vendor/crossterm/src/terminal/sys.rs",
+        "vendor/crossterm/src/terminal/sys/file_descriptor.rs",
+        "vendor/crossterm/src/terminal/sys/unix.rs",
+        "vendor/crossterm/src/terminal/sys/windows.rs",
+        "vendor/crossterm/src/tty.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "e06c3a6ebdef34014586dbd9c5166aa8e637a32f",
+      "integratedCommit": "73ba398ae1feec9014f9116211ab2883534aaa12",
+      "exactPatchSha256": "b8365261851cd119f1b1b6cb7cd2dfc565a6395f01473e38fca511d4696938f7",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/PARITY.md",
+        "docs/upstream/receipts/terminal-decoder-completion.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "48401fdb681f5bf241f50a074b9b0b89d490a18f",
+      "integratedCommit": "e65f5aa499492baacbd022d157a8f0567963a48c",
+      "exactPatchSha256": "89c963003d00c06d2253b699c47b9803e60506778429c68f5aa0f11b57a57e8f",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/receipts/ledger-completion-20261022.json",
+        "docs/upstream/remaining-review-batches-20261022.json",
+        "docs/upstream/review-completion-20261022.json",
+        "docs/upstream/review-completion-20261022.md"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "dbf5dce5362244a2be076380211f8208aff32d81",
+      "integratedCommit": "ede1da1c8d8e3dc34bd66dc1385f8237227e5031",
+      "exactPatchSha256": "ad577653c5427eb636d0f1f760b31136c0d982b4fe0992080df3d5e7de3ffb25",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/harness-foundation-review-20261022.json",
+        "docs/upstream/harness-foundation-review-20261022.md",
+        "docs/upstream/receipts/harness-foundation-review-20261022.json",
+        "docs/upstream/remaining-review-batches-20261022.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "18c5426ea266a1a2fa53ef5ae34518f5daf8799d",
+      "integratedCommit": "03cf5b1f8b3131f8418b60d5d615aa61a632974b",
+      "exactPatchSha256": "7da9e572c2b4482a5c6fef3ca2ee61ab47c004e2be7b7b960bdc60472b1a42c3",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-model/src/mock_authored_eve_tests.rs",
+        "crates/adam-model/src/providers/mistral.rs",
+        "crates/adam-model/src/providers/mistral_media.rs",
+        "crates/adam-model/src/providers/mistral_request.rs",
+        "crates/adam-model/src/providers/mistral_response.rs",
+        "crates/adam-model/src/providers/openai_chat.rs",
+        "crates/adam-model/src/providers/openai_chat_stream.rs",
+        "crates/adam-model/src/providers/openai_responses.rs",
+        "crates/adam-model/src/types.rs",
+        "crates/adam-model/tests/upstream_mistral.rs",
+        "crates/adam-model/tests/upstream_mistral_complete.rs",
+        "crates/adam-model/tests/upstream_mistral_transport.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "3e1ed8e5bdfd14218a54261202b710729005ea94",
+      "integratedCommit": "1ccbf16f9e32a062aa140ac876a8994f14d531ed",
+      "exactPatchSha256": "ccb8072a391e971410f4d1eddd90f3ef5e520c3d3ea6a9bce42d66ef1210442f",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/reference/upstream-model-ports.md",
+        "docs/upstream/receipts/models-mistral-chat-completion.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "8a4b313729e82540004cf27e141920ed443c23d6",
+      "integratedCommit": "6a126be875dbfacf93d36b90d57913996045cf6a",
+      "exactPatchSha256": "61d407fd2328f3c902ab05fd669c886882bc4b6367aff8406cefed7a0f698ba7",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-tui/src/stream_format.rs",
+        "crates/adam-tui/tests/terminal_protocol_pty.py"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "6b58694f5a6c408055ab0eecec0c3851507bffc7",
+      "integratedCommit": "f87747ce4d1689cc41ba1dfd91a98dc0e45f6dd0",
+      "exactPatchBytesMatch": false,
+      "resolution": "Only the terminal receipt adam_commit conflict was resolved to reachable canonical6a126be8 (the exact integrated8a4b3137 test change). All other final JSON fields and PARITY.md bytes match the reviewed worker commit.",
+      "workerReceiptCodeCommit": "8a4b313729e82540004cf27e141920ed443c23d6",
+      "canonicalReceiptCodeCommit": "6a126be875dbfacf93d36b90d57913996045cf6a",
+      "paths": [
+        "docs/PARITY.md",
+        "docs/upstream/receipts/terminal-decoder-completion.json"
+      ]
+    }
+  ],
+  "structuralExtractionCommit": "6ed612e9876b3a0fad6e3fa269a234c06677bc20",
+  "qualification": "Final assembled-head required checks and immutable release remain pending."
+}
