@@ -1257,84 +1257,114 @@ separate qualification stages. Code commit
 `688965c9254cb8503924813e31c75d838c155c58` and `release:null` are recorded in
 the new `models-gateway-filtering.json` receipt.
 
-### Mistral Chat schema fallback and error finishes — partial native foundation
+### Mistral Chat completion, schema fallback and error finishes
 
 The full three-file diffs for AI [#21744](https://github.com/vercel/ai/commit/5fa97cd0afb7091eb5883b31c35d02b038162cc2)
 and [#21745](https://github.com/vercel/ai/commit/c636bb4453ef315e008907a8b01e9845b163412c)
-were reviewed, including their regression tests and changesets. The frozen Mistral
-Chat implementation, message converter, JSON-instruction helper, provider options
-and finish mapper supply their dependencies. This batch implements their text
-behavior through an additive `MistralChatModel`; both whole-PR receipts remain
-**partial/pending**, with `release:null`.
+were reviewed, including their source regressions and changesets, against frozen
+Mistral Chat source `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`. The native
+`MistralChatModel` now projects the complete portable Chat request, history and
+result behavior needed by these ports. The earlier text foundation remains
+recorded in `models-mistral-chat-followup.json`; the completion receipt records
+the additional work and qualification separately. Release qualification remains
+owned by the combined upstream integration.
 
-For native Chat, JSON schema mode defaults to enabled, with strict validation
-false. Disabling structured outputs retains the authored schema in an instruction
-on the first system message, or inserts a system message when necessary, and
-sends `response_format: {type: "json_object"}`. Existing system content precedes
-the instruction with one blank line. Schema-less JSON gets the generic JSON
-instruction. Ordinary native schema mode retains schema, name and description.
-Preparation clones the request; repeated calls with the original input neither
-mutate durable messages nor accumulate injected instructions. User text uses
-Mistral's array-of-text wire, with `max_tokens` and no OpenAI `stream_options`.
-These paths are exercised through actual local JSON and SSE HTTP requests.
+Native JSON schema mode defaults to enabled and non-strict. Disabling structured
+outputs retains the authored schema in a JSON instruction on the first system
+message, or inserts a system message when needed, and selects `json_object`.
+Existing system text precedes the instruction with one blank line. Schema-less
+JSON receives the generic JSON instruction; schema mode retains the name,
+description, schema and requested strictness. Reusing a request never mutates its
+durable history or accumulates instructions. JSON and SSE finishes preserve
+`error` as the existing `FinishReason::Error`; unknown and null finishes use
+`Other`, while stop, length, model_length and tool_calls retain their mappings.
 
-The native finish mapper preserves `error` as the existing `FinishReason::Error`,
-without converting it into an HTTP exception or `Stop`. `stop`, `length`,
-`model_length` and `tool_calls` retain their respective mappings; unknown and
-null finishes map to `Other`. JSON generation and SSE collection use that mapper.
-The serialized result retains the existing finish identifier. No protocol enum,
-model identity or persisted descriptor field changes.
+Every portable request setting has a native projection: `max_tokens`, temperature,
+`top_p`, frequency/presence penalties, stop sequences and `random_seed`. Floating
+settings must be finite. Mistral does not support topK, so the result reports a
+warning and omits that field. Function tools preserve descriptions, schemas and
+optional strictness. Required choice maps to `any`; named choice filters the
+advertised functions and uses `any`. Provider tools produce unsupported warnings.
+The typed namespace accepts safePrompt, documentImageLimit, documentPageLimit,
+structuredOutputs, strictJsonSchema, parallelToolCalls, promptCacheKey and
+reasoningEffort; unknown keys cannot replace model, messages or other authority.
+Parallel configuration is sent only with function tools. Provider reasoning effort
+wins over the portable level; supported models map none to none and other custom
+levels to high. Frozen non-reasoning model IDs omit effort and warn for a custom
+portable level, while unknown model IDs retain reasoning support.
 
-Selection preserves old configurations. Existing Mistral descriptors with an
-explicit `base_url`, including suffixes already routed through generic Chat,
-keep that adapter, selected environment key behavior, opaque tool metadata and
-wire projection. Missing explicitly selected compatibility keys do not acquire an
-ambient Mistral key. Native no-base instances accept only `mistral` or
-`mistral.chat` and the default/ChatCompletions API, using `MISTRAL_API_KEY` or the
-explicitly selected environment variable. Bare IDs gain a direct fallback only
-after the existing explicit-key and local-gateway routes; those gateway routes
-keep precedence even when a Mistral key is present. An explicit native constructor
-can override its endpoint. A compatible adapter with the same provider identity
-does not acquire the native mapper or validation.
+User text uses an array of text parts. Wildcard and top-level inline media types
+resolve through the frozen image/PDF signature tables. Materialized image/PDF bytes and HTTP(S)
+URLs become `image_url` or `document_url`; provider references, explicitly tagged
+text files and unsupported media fail before network I/O. Assistant history
+preserves ordered thinking/text, closed thinking blocks, tool IDs and JSON inputs.
+Only a final original assistant message receives the prefix flag. Tool results
+retain text/error text, execution-denied reasons and JSON/content output; approval
+records are omitted from provider requests. JSON and SSE results support legacy
+text and validated text/thinking/image/reference arrays, preserve tool calls and
+reasoning, and retain text/reasoning sequence when modes change. The native SSE
+projection deliberately retains original within-frame order; frozen upstream
+streaming instead groups thinking before concatenated text in a frame. Ignored
+image/reference output still receives full structural validation.
 
-The new native boundary rejects empty credentials, refreshes only an eligible
-401 once with the rejected generation, and uses the existing no-redirect pooled
-client. Its additive raw-auth helper leaves existing authenticated providers
-unchanged. Initial credential resolution and 401 refresh also observe a biased
-cancellation select, even when a source ignores its token; cancellation sends
-neither an initial model request nor a refresh retry. Non-success bodies are read with cancellation and a 64 KiB limit;
-diagnostics retain a static HTTP message, empty raw body and only the existing
-retry/quota classifier markers. Arbitrary reflected prompt, credential and escape
-bytes are withheld. Incomplete or oversized error bodies keep their HTTP status;
-only complete bounded JSON can supply classifier markers. Native SSE frames are
-bounded to 1 MiB during accumulation, retain fragmented UTF-8 and mixed LF/CRLF
-event boundaries, and observe cancellation while a peer stalls. Consumed native
-response shapes are validated before usage or finish state changes. Malformed,
-interrupted, missing-usage and missing-terminal responses cannot manufacture a
-verified usage receipt. Strict input counting and output ceilings remain unsupported.
+Native JSON responses require the upstream object tag, assistant message, choice
+index and complete usage shape. SSE validates each delta, index, optional metadata,
+content, tool-call fields and optional usage before updating state. Cache accounting
+uses num_cached_tokens before plural and singular prompt-token detail aliases.
+Invalid token counts and excessive cache/reasoning counts cannot certify usage. Missing usage,
+missing finish, malformed/interrupted streams and EOF without the terminal marker
+cannot manufacture a verified receipt. Strict token counting and output ceilings
+remain unsupported. No arbitrary worker, task or tool-call cap is introduced.
 
-Twenty-seven new model integration scenario functions and three framer units pass.
-Actual RED runs cover the previously missing resolver route, schema/finish
-semantics, unbounded/stalled transport behavior, adjacent mixed-newline event loss
-and malformed native shapes inheriting a prior receipt. The final complete model
-package passes 484 tests with zero failures or ignored tests; all-target Clippy
-with warnings denied and formatting checks pass. Independent source/security
-review cleared the native adapter, additive auth seam and compatibility controls.
-Exact successful test objects and profiles give 506/515 added mapped production
-lines (98.25%) and 65/67 added function groups (97.01%). Complete touched-function
-scopes cover 769/834 lines (92.21%) and 66/68 groups (97.06%). Across all seven
-affected files, whole production coverage is 1336/1530 lines (87.32%) and 156/183
-function groups (85.25%); legacy per-file deficits remain visible. Only actual
-`cfg(test)` ranges are omitted; no production entrypoints or source paths are
-excluded or remapped. LLVM JSON physical-line results agree with LCOV.
+Selection retains the existing compatibility contract: explicit-base Mistral
+descriptors keep their generic adapter, selected credentials, opaque tool history
+and wire projection. Native no-base instances accept mistral or mistral.chat and
+the default/ChatCompletions API. Explicit-key and local-gateway routes keep
+precedence over the native direct fallback. Model identity, wire enums, durable
+message fields and old serialized tool specs remain unchanged. Newly optional
+request settings default to None, and absent ToolSpec strictness stays absent on
+serialization; other provider projections retain their existing behavior.
 
-Remaining portable work includes native array output, reasoning, media, tool
-request/result/history conversion, remaining provider options, full response
-schema parity and Conversations. The native adapter explicitly rejects the declared unsupported request/history
-and option paths, plus native array and tool-call output. Unknown option fields
-are stripped; foreign reasoning output is not projected. The existing compatibility adapter does not qualify those
-native surfaces. Database/process recovery, real-provider journeys, integrated
-required CI, assembled consumers and immutable publication are separate gates.
-Foundation commit `36c62a9f3ca1cfee1938e9fa07f8b7351b299893` and final
-auth-cancellation commit `6ca028e604f5ca2677b142b430455c3982a56793` are recorded in the new
-`models-mistral-chat-followup.json` receipts; other Mistral rows remain pending.
+The existing credential boundary still rejects empty credentials, refreshes an
+eligible 401 once, observes cancellation during credential resolution and uses
+the no-redirect client. Error bodies remain bounded to 64 KiB, static and private;
+only existing retry/quota markers survive. Native SSE retains fragmented UTF-8,
+mixed newlines, the 1 MiB frame bound and cancellation while peers stall. A
+cancelled stream emits one abort error and then ends.
+
+The completion regressions exercise native wire bodies, malformed required and
+ignored fields, serialized history replay, fragmented parallel tools, cache
+aliases, cancellation, compatibility routes, schema guidance and Error finishes.
+The two-call loopback journey receives a tool call over SSE, saves and reopens the
+result, replays the exact call ID and reasoning with its tool result, and receives
+a native JSON answer. Local qualification and coverage totals are recorded in
+`models-mistral-chat-completion.json`; no paid provider was called. The exact final
+model package passes 499 tests across 39 all-target executables with no failures
+or ignored tests, and strict all-target Clippy and formatting pass. The initial
+baseline ran 12 scenarios: ten failures exposed missing behavior, one failure
+came from a test-only error-classification mistake, and one scenario passed.
+Separate portable-setting and MIME regressions also failed before their
+corresponding implementation changes. Compile-only failures and test assertion
+corrections are retained separately.
+
+All 39 successful final objects and profiles are archived with exact source
+hashes. Added production coverage is 680/700 mapped lines (97.14%) and 78/80
+function groups (97.50%). Complete touched function envelopes, including nested
+groups and unmapped changed syntax, cover 1011/1066 lines (94.84%) and 96/102
+groups (94.12%). Whole production coverage across all eight affected files is
+2048/2209 lines (92.71%) and 196/218 groups (89.91%). Whole types.rs coverage is
+75.27%, a disclosed legacy deficit; its touched constructor is fully covered.
+Only actual cfg(test) ranges are omitted; production entrypoints, generated
+functions and source paths are retained. LLVM JSON segments and LCOV agree.
+These metrics measure mapped lines and function groups; they make no branch,
+performance or live-provider claim. Code commit
+`18c5426ea266a1a2fa53ef5ae34518f5daf8799d` contains the exact tested source, followed by this
+documentation and release-null receipt.
+
+Conversations remains a separate API under [#22237](https://github.com/vercel/ai/pull/22237).
+It requires `/conversations`, store:false, inputs/instructions/completion_args,
+entry replay filtering, hosted standard/premium search, citations, stateless
+per-call stream state and executed-tool metadata. Chat completion does not certify
+those requirements or the package-wide lazy-schema change #23665. Full product
+harness, database/process recovery, real-provider journeys, required integration
+CI, assembled consumers and immutable publication remain separate gates.
