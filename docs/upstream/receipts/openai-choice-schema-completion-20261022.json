@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#23452",
+      "source_merge_commit": "2be133ec9d2857a8aa147ec6d6d597b5d35ac105",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Both existing hosted web-search variants now force their provider tool type by exact declared native name/provider ID, including custom names. Actual JSON/SSE HTTP bodies preserve high search context and full approximate location; empty options and no warnings qualify both variants. Native adaptation preserves an ordinary function named web_search, unknown forced names and auto/none/required behavior, rather than adopting the upstream helper reserved-string behavior outside declared hosted tools. Prefer openai.web_search; retain openai.web_search_preview as the deprecated compatibility variant. Full four-file source including deprecation documentation/factory annotation and tests was read; native string-ID provider authoring has no equivalent JavaScript factory annotation to apply.",
+        "evidence": [
+          "docs/upstream/openai-choice-schema-completion-20261022.md",
+          "docs/upstream/openai-choice-schema-completion-20261022.json",
+          "https://github.com/vercel/ai/commit/2be133ec9d2857a8aa147ec6d6d597b5d35ac105.diff"
+        ],
+        "adam_commit": "ee42d9f679f9a790968aadb6c4d2055538820d8d",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21678",
+      "source_merge_commit": "4e94782655bfd581ae1e27103cc9d42fa4de0d0d",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Native recursive singleton allOf normalization now preserves root references with empty encoded definition names or names containing ECMAScript line terminators, matching the full source reference syntax. Complete four-file main delta and full helper were read. Qualified public request and actual HTTP assertions cover Chat/Responses function-tool and structured-output consumers, ordinary nested refs, root definition expansion and overlay/default precedence, escaped/quoted/backslash/Unicode names, all schema-bearing child positions, unsupported multi/intersection/dangling/external/boolean root cases and authored required/minLength/pattern/default constraints remaining unchanged. Only provider schema copies normalize; no output-validator enforcement or live provider claim is inferred.",
+        "evidence": [
+          "docs/upstream/openai-choice-schema-completion-20261022.md",
+          "docs/upstream/openai-choice-schema-completion-20261022.json",
+          "https://github.com/vercel/ai/commit/4e94782655bfd581ae1e27103cc9d42fa4de0d0d.diff"
+        ],
+        "adam_commit": "ee42d9f679f9a790968aadb6c4d2055538820d8d",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21913",
+      "source_merge_commit": "d131a3bb06cf44c33c6826e57c59e71a9a33d12a",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Read the complete six-file v5 backport independently, including both Chat and Responses structured-schema consumers, its standalone normalizer, recursive example, tests and changeset. Native shared normalizer plus current empty/line-terminator root-reference fix implements the portable allOf behavior through both existing native APIs. Actual JSON/SSE HTTP fixtures inspect both function and structured provider schema copies while retaining authored validation constraints and default data. No Azure-specific consumer or missing provider foundation occurs in this full source delta; modern shared traversal retains existing compatibility warnings and strict flags. This disposition qualifies the whole changed portable contract, not merely a helper name or a backport title.",
+        "evidence": [
+          "docs/upstream/openai-choice-schema-completion-20261022.md",
+          "docs/upstream/openai-choice-schema-completion-20261022.json",
+          "https://github.com/vercel/ai/commit/d131a3bb06cf44c33c6826e57c59e71a9a33d12a.diff"
+        ],
+        "adam_commit": "ee42d9f679f9a790968aadb6c4d2055538820d8d",
+        "release": null
+      }
+    }
+  ]
+}
