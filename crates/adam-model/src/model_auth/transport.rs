@@ -119,6 +119,42 @@ pub async fn send_authenticated(
     http::project_response(provider, response).await
 }
 
+/// Additive raw response boundary for adapters which bound and sanitize their own error bodies.
+/// Existing adapters retain `send_authenticated` and its error projection unchanged.
+pub(crate) async fn send_authenticated_raw(
+    provider: &str,
+    auth: &ModelAuth,
+    abort: Option<&CancelToken>,
+    build: impl Fn(&DevelopmentModelCredential) -> reqwest::RequestBuilder,
+) -> ModelResult<reqwest::Response> {
+    let mut rejected = None;
+    for attempt in 0..2 {
+        if abort.is_some_and(CancelToken::is_cancelled) {
+            return Err(ModelError::Aborted);
+        }
+        let credential = auth.resolve(rejected.as_deref(), abort).await?;
+        if credential.token.trim().is_empty() {
+            return Err(ModelError::config("Model credential must not be empty."));
+        }
+        if abort.is_some_and(CancelToken::is_cancelled) {
+            return Err(ModelError::Aborted);
+        }
+        let response = http::send_raw(provider, build(&credential), abort).await?;
+        if abort.is_some_and(CancelToken::is_cancelled) {
+            return Err(ModelError::Aborted);
+        }
+        if attempt == 1
+            || response.status().as_u16() != 401
+            || !auth.retry_unauthorized(&credential)
+        {
+            return Ok(response);
+        }
+        rejected = Some(credential.token);
+        drop(response);
+    }
+    unreachable!("the second authenticated response returns without further replay")
+}
+
 fn context(ctx: &Option<ModelAuthContext>) -> ModelAuthContext {
     ctx.clone().unwrap_or_else(ModelAuthContext::process)
 }
