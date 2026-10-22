@@ -44,9 +44,13 @@ the initial metadata part, then asserts status 500, retryability and the exact
 source message. Quota and post-output controls remain terminal. Owned JSON
 parsing and native `Result` items adapt the source Zod/promise representation.
 
-The source report distinguishes fresh focused qualification of the repaired
-classifier from previous qualified Adam 18 evidence for the unchanged nullable
-assertion. It does not claim the repaired classifier was already correct or
+The final six-test target passes in ordinary and instrumented profiles, and
+all-target Clippy passes with warnings denied. The exact final classifier has
+85/88 executable lines and 12/12 functions covered using its retained current
+test object and only its own final profiles. No branch or whole-workspace
+coverage claim is made. The source report distinguishes this fresh focused
+qualification from previous qualified Adam 18 evidence for the unchanged
+nullable assertion. It does not claim the repaired classifier was already correct or
 unchanged in 18. Actual command exits, test output, source hashes and the
 retained instrumented test object/profile establish the focused result; no
 live provider call, credential action or new target directory is used.

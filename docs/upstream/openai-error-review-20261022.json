@@ -110,7 +110,11 @@
     "classifier-full-final.json": "527b4b294421c219efd15606d586719222bf75043cfdc5e0e6c4efb72fb9728a",
     "classifier-full-final.log": "649620df3aa6024ed9353247219b4d3be473b7a2334aadbcdba8180b7da60a83",
     "classifier-clippy-final.json": "903b031088677020966842accdc823456045c74a0f463feb9d01a3a604fcb922",
-    "classifier-clippy-final.log": "cf00957ee357ab8dbb44217ac38ef0451d7e7e6c09f50459968ef7a862b67db1"
+    "classifier-clippy-final.log": "cf00957ee357ab8dbb44217ac38ef0451d7e7e6c09f50459968ef7a862b67db1",
+    "classifier-full-cov-final.json": "6f6d0072193717bda4bb3465b10c55b9428473ead19defe74d70c0eed79e90c6",
+    "classifier-full-cov-final.log": "1564223f00d31d2f07cd273d1b7be0a29b659f164ef981b3381499969b4d0973",
+    "classifier-final-qualified-object.json": "f96309ac09ecd2880276aca6ac1ee32a90b59ab042c8bf329b9a4c3e6e85aef3",
+    "classifier-exact-final-coverage-summary.json": "a1688d4699831bb1d1d2399c60a41d12b2a32bdedc77ea2c2dbe05c33e6c3b08"
   },
   "source_helper": {
     "commit": "57256a0e136d37905ab44b5c8a4a57cdc58dbf43",
@@ -151,9 +155,11 @@
       "functions_covered": 12,
       "functions_count": 12,
       "branch_coverage_available": false,
-      "source_commit": "49426eaf6c092774031b2d0ec36b18699498a7bd",
-      "status": "Prior instrumented classifier only. Final fallback-line correction and extra HTTP controls have fresh ordinary execution; final LLVM refresh belongs to integrating owner after exclusive lease."
+      "source_commit": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88",
+      "status": "Exact final source, final six-test instrumented target, retained current object and only full-cov-final profiles.",
+      "regions_covered": 151,
+      "regions_count": 158
     },
-    "limits": "Fresh final offline six-test target and all-target Clippy qualification; prior instrumented85/88lines and12/12functions are explicitly bound to49426eaf and are not claimed as final-source LLVM coverage. Complete workspace/coverage/release qualification belongs to integrating owner. Previous qualified18 evidence corroborates unchanged nullable-code assertions, not the repaired classifier."
+    "limits": "Fresh final offline six-test ordinary and instrumented execution, exact-source classifier85/88lines and12/12functions, and strict all-target Clippy. Whole unchanged legacy error.rs file is21/35lines in this focused target; no branch or whole-workspace coverage claim. Final workspace/release qualification belongs to integrating owner. Previous qualified18 evidence corroborates unchanged nullable-code assertions, not the repaired classifier."
   }
 }
