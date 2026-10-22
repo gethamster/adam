@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#22192",
+      "source_merge_commit": "99bdcd29998a3cd42592e552766e897f0f2f3f5c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Implement a native OpenAI Decisions API rather than treating the existing structured-language-model evaluate helper as equivalent. The source replaces the old Responses wrapper with POST /decisions, serializes structured state/instructions/criteria to JSON text, maps boolean predicates with non-null true/false rubrics, preserves choice labels and zero-based score levels, validates exactly one answer per question and duplicate probability values before map conversion, rejects named/unnamed refusal atomically with raw response, carries native distributions/confidence/rounded probability and score semantics, usage including optional/zero/cache/reasoning fields, resolved model/headers/raw body, safetyIdentifier length<=128 (empty valid; null/type/129 invalid before HTTP), unsupported option warnings, configured URL/fetch/auth/header precedence/abort and serialization restoration. Read the complete13-file delta, including core semantic validation and captured/illustrative fixture distinction. Native evaluate.rs has Choice/Boolean/Score/Text and structured-output fallback plus Gateway evaluation; Boolean stores bool, Score clamps min/max, Choice tolerates case/whitespace, and no probability/distribution/native Decisions endpoint exists. Reuse the evaluation integration where compatible but add the applicable distinct native Decisions vocabulary, factory/resolver and exact source validation controls; do not silently redefine legacy evaluation semantics or claim missing API is inapplicable. #22287 imageDetail depends on this foundation.",
+        "evidence": [
+          "docs/upstream/openai-api-foundation-review-20261022.md",
+          "docs/upstream/openai-api-foundation-review-20261022.json",
+          "https://github.com/vercel/ai/commit/99bdcd29998a3cd42592e552766e897f0f2f3f5c.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23291",
+      "source_merge_commit": "fa98094401a7318eec5d4005d427579150f970aa",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Implement ordered history-loaded function definitions: parse per-tool-result providerOptions additionalTools in the selected OpenAI/Azure namespace; preserve the ordinary result then insert additional_tools role:developer immediately after it, preserve multiple insertion points under repeated replay, and emit no item for []. Validate strict definition objects (nonempty name, object parameters, optional description/boolean strict; reject extra keys and malformed/null inputs). omitFromRequestTools:true suppresses only a function's top-level wire definition while retaining local validation/execution and active-tool eligibility; automatic choice may have an empty eager list, forced omitted tool is rejected, allowed-tools filtering warns and fails if empty by existing shared rules. Source13-file tests cover actual generate/stream automatic steps and manual replay in store:false/true, exact prefix/order/no duplicates and invalid arguments never executing. Native ToolSpec already carries provider_options and protocol tool results retain provider_options; Responses converter currently discards result options and emits only function_call_output; function preparation advertises every function and has no allowed-tools/omission enforcement. Harness already retains full ModelToolSet for lookup/schema validation: adapt provider serialization only, do not remove the local executable tool or introduce a second registry. Existing ordinary hosted-search replay proves reusable storage transport, not additional_tools. Azure namespace projection depends on the Azure foundation from #23463.",
+        "evidence": [
+          "docs/upstream/openai-api-foundation-review-20261022.md",
+          "docs/upstream/openai-api-foundation-review-20261022.json",
+          "https://github.com/vercel/ai/commit/fa98094401a7318eec5d4005d427579150f970aa.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23441",
+      "source_merge_commit": "3cb1dae6af24966f23a0de1447db9f81220b0530",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Add native hosted Responses shell call/output projection and replay, then execution-control passthrough. Complete8-file source preserves optional timeoutMs/maxOutputLength in call input via action.timeout_ms/max_output_length for JSON and SSE done-only output items, omits null input controls, preserves optional output maxOutputLength via max_output_length, stdout/stderr and outcome exitCode mapping; retains custom tool name, call/item identity and providerExecuted containerAuto. Both assistant-result and tool-role replay paths preserve output maximum under store:false/true; output schema/types expose the field. Native generic provider-tool preparation can advertise openai.shell but stream item mapper ignores shell_call/shell_call_output, JSON projection explicitly rejects unsupported items, assistant replay only handles hosted web search and tool-role replay always emits function_call_output. Therefore missing shell transport/projection/output/replay is applicable prerequisite work; existing native terminal/jailed-path decoder work belongs to other owners and does not implement hosted provider execution. Add source-derived null/omitted/present controls and actual JSON/SSE roundtrips, including provider execution metadata and existing search/function isolation.",
+        "evidence": [
+          "docs/upstream/openai-api-foundation-review-20261022.md",
+          "docs/upstream/openai-api-foundation-review-20261022.json",
+          "https://github.com/vercel/ai/commit/3cb1dae6af24966f23a0de1447db9f81220b0530.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23463",
+      "source_merge_commit": "acbc819380788fc71137fb9117a8a00084743205",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Implement explicit Azure language-model deployment/model identity separation and API routing. Complete11-file source adds optional {modelId} settings to default/languageModel/responses/chat/completion factories. Reported modelId and capability detection use override while request body model and deployment-based or v1 URL routing retain original deployment identity; response metadata still uses actual returned model. Omitted/undefined/empty settings preserve deployment fallback. Tests inspect JSON/SSE across Chat, Responses and legacy Completion in both URL modes, reasoning-model developer role/sampling behavior, completion temperature, unchanged body/URL and returned metadata. Native ModelInstance and OpenAI clients carry one model_id; resolver provides no Azure OpenAI-specific factory (generic custom-baseURL Chat fallback does not provide Azure Responses/legacy Completion, namespace/routing/auth contract). Native JSON/SSE response metadata already reads wire model and should be reused. Add typed deployment/capability/request identities plus Azure-specific endpoint/API/auth/header/namespace foundation; raw model body options are not equivalent. Preserve existing generic endpoints, no guessed provider credentials. Coordinate #21178/#21421/#22475 and #23291 namespace precedence and Responses replay; legacy Completion remains applicable missing API work.",
+        "evidence": [
+          "docs/upstream/openai-api-foundation-review-20261022.md",
+          "docs/upstream/openai-api-foundation-review-20261022.json",
+          "https://github.com/vercel/ai/commit/acbc819380788fc71137fb9117a8a00084743205.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    }
+  ]
+}

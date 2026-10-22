@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "corrects": "docs/upstream/openai-error-review-20261022.json",
+  "row": "vercel/ai#21348",
+  "source_merge_commit": "57256a0e136d37905ab44b5c8a4a57cdc58dbf43",
+  "whole_pr_status": "pending",
+  "existing_responses_classifier_qualification_retained": true,
+  "source_chat_caller": {
+    "path": "packages/openai/src/chat/openai-chat-language-model.ts",
+    "git_blob": "cff077dac29bc1f6d08941da5f0b9133140240f5",
+    "sha256": "22b85786a410323245769a54eff16da8468e197607cad80bffaa784a2d11d2a3",
+    "url": "https://github.com/vercel/ai/blob/57256a0e136d37905ab44b5c8a4a57cdc58dbf43/packages/openai/src/chat/openai-chat-language-model.ts",
+    "source_inspected": "Immutable Chat doStream calls throwIfOpenAIStreamErrorBeforeOutput before projection. isOpenAIChatOutputChunk recognizes nonempty delta content, nonempty tool_calls and nonempty annotations. Thus shared helper retryability changes apply to Chat as well as Responses; unchanged caller path being absent from PR changed-files does not remove its applicable behavior."
+  },
+  "qualification_gap": "The six-test classifier/Responses matrix and exact final helper coverage do not execute native Chat integration or prove the shared error constructor metadata contract in all consumers. Earlier whole-PR complete claim was too broad. Root assigned model_ports exclusive shared-error and Chat repair/qualification; ledger reviewer makes no source edits or replacement execution claim.",
+  "receipt_integration": "Root has placed BOTH #21348 and #22427 integrated original receipt rows on a partial/pending hold with null implementation/release fields. No additional correction receipt is necessary; final model_ports full-contract evidence must reconcile that hold. Partial receipts cannot downgrade complete coverage.",
+  "unchanged_row": "#22427 bounded Responses nullable-code assertion remains qualified, but Root has also held its whole-PR disposition pending final cross-consumer reconciliation. This audit does not restore either complete receipt.",
+  "release": null,
+  "watermarks_advanced": false
+}

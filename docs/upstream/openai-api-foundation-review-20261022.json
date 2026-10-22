@@ -1,0 +1,530 @@
+{
+  "schema_version": 1,
+  "scope": "Four complete immutable source deltas read; all remain pending applicable native API/tool foundations.",
+  "source_records": [
+    {
+      "id": "vercel/ai#22192",
+      "source_merge_commit": "99bdcd29998a3cd42592e552766e897f0f2f3f5c",
+      "original_pr_head": "21fee72a3ea5abd16139efe3203e93e94111c1d3",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "92b0768ed8d548023608817d7ea7f9ef272bcaf446da4f0e8b7dae2435e691d7",
+      "portable_requirement": "Implement a native OpenAI Decisions API rather than treating the existing structured-language-model evaluate helper as equivalent. The source replaces the old Responses wrapper with POST /decisions, serializes structured state/instructions/criteria to JSON text, maps boolean predicates with non-null true/false rubrics, preserves choice labels and zero-based score levels, validates exactly one answer per question and duplicate probability values before map conversion, rejects named/unnamed refusal atomically with raw response, carries native distributions/confidence/rounded probability and score semantics, usage including optional/zero/cache/reasoning fields, resolved model/headers/raw body, safetyIdentifier length<=128 (empty valid; null/type/129 invalid before HTTP), unsupported option warnings, configured URL/fetch/auth/header precedence/abort and serialization restoration. Read the complete13-file delta, including core semantic validation and captured/illustrative fixture distinction. Native evaluate.rs has Choice/Boolean/Score/Text and structured-output fallback plus Gateway evaluation; Boolean stores bool, Score clamps min/max, Choice tolerates case/whitespace, and no probability/distribution/native Decisions endpoint exists. Reuse the evaluation integration where compatible but add the applicable distinct native Decisions vocabulary, factory/resolver and exact source validation controls; do not silently redefine legacy evaluation semantics or claim missing API is inapplicable. #22287 imageDetail depends on this foundation.",
+      "paths": [
+        {
+          "path": ".changeset/openai-decisions.md",
+          "additions": 7,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "e86f35f772b7fe8376690cbf133f37b4276d5b3bf3ca095e7f0c54ef700e1c6d"
+        },
+        {
+          "path": "content/docs/03-ai-sdk-core/32-decisions.mdx",
+          "additions": 17,
+          "deletions": 20,
+          "change_type": "MODIFIED",
+          "patch_sha256": "feed88984f60b2fd78b9bce057a13d1f8b1f91f4d314c91bc341a778990dbd09"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/03-openai.mdx",
+          "additions": 30,
+          "deletions": 10,
+          "change_type": "MODIFIED",
+          "patch_sha256": "a757c8b1dc51b977a84fc364cbbcf45eec7dd506bdfe4f75d9e5cd214a4a7962"
+        },
+        {
+          "path": "examples/ai-functions/src/decide/README.md",
+          "additions": 3,
+          "deletions": 3,
+          "change_type": "MODIFIED",
+          "patch_sha256": "e254e25661919d47045eb49142bb1b305b33ef2e7cb398da98a4faae94404bd5"
+        },
+        {
+          "path": "examples/ai-functions/src/decide/openai/basic.ts",
+          "additions": 9,
+          "deletions": 2,
+          "change_type": "MODIFIED",
+          "patch_sha256": "3ae0c394e509befae2f6ab3e94c04143bb82764f0a4da34fb4d62e0b453a85fa"
+        },
+        {
+          "path": "packages/ai/src/decide/openai-decisions.test.ts",
+          "additions": 180,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "99140da2f04283cb6a84482ccebb53195f210df235b03598021158d20ac48613"
+        },
+        {
+          "path": "packages/openai/src/__fixtures__/decision-live.json",
+          "additions": 65,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "b59c23d8852aa7316e5e5fb436900dbc2cc5f1d4482d1fe377969a692cb8e859"
+        },
+        {
+          "path": "packages/openai/src/__fixtures__/decision.json",
+          "additions": 21,
+          "deletions": 113,
+          "change_type": "MODIFIED",
+          "patch_sha256": "0c9117dcc6bdd4aa45a84e4aaaf9558534b8db9590c5b08a9948180f96eb231e"
+        },
+        {
+          "path": "packages/openai/src/index.ts",
+          "additions": 2,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "d80c1d4a249707b65e87c2339dc23a61b579bd2c24d1011a03fe0355a43edcf8"
+        },
+        {
+          "path": "packages/openai/src/openai-decision-model-options.ts",
+          "additions": 19,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "964b6db0ad7b53372d4511644a0ded66d5026599393a0dd8148c407369d83f9c"
+        },
+        {
+          "path": "packages/openai/src/openai-decision-model.ts",
+          "additions": 285,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "ae71ab3b43108348e6aa6cd56cf8cb25cad63bac71c5df9382ae057a988eb643"
+        },
+        {
+          "path": "packages/openai/src/openai-decision.test.ts",
+          "additions": 421,
+          "deletions": 100,
+          "change_type": "MODIFIED",
+          "patch_sha256": "461d6fb70d27f5f5328924723f65049b7e8eb6acea783150f61a2fc12c3dab36"
+        },
+        {
+          "path": "packages/openai/src/openai-provider.ts",
+          "additions": 13,
+          "deletions": 7,
+          "change_type": "MODIFIED",
+          "patch_sha256": "2c74806009692b1a0b103f7a81d83b5620f54870f06b709bc97432469c88ce66"
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#23291",
+      "source_merge_commit": "fa98094401a7318eec5d4005d427579150f970aa",
+      "original_pr_head": "f4be3f5e21642146f10a4f3d1dfdcd2807ce6ed9",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "222f5cc5afcc808f7a5800113c4d2e890f473224afc6e24f87e7aa3c7f1947f2",
+      "portable_requirement": "Implement ordered history-loaded function definitions: parse per-tool-result providerOptions additionalTools in the selected OpenAI/Azure namespace; preserve the ordinary result then insert additional_tools role:developer immediately after it, preserve multiple insertion points under repeated replay, and emit no item for []. Validate strict definition objects (nonempty name, object parameters, optional description/boolean strict; reject extra keys and malformed/null inputs). omitFromRequestTools:true suppresses only a function's top-level wire definition while retaining local validation/execution and active-tool eligibility; automatic choice may have an empty eager list, forced omitted tool is rejected, allowed-tools filtering warns and fails if empty by existing shared rules. Source13-file tests cover actual generate/stream automatic steps and manual replay in store:false/true, exact prefix/order/no duplicates and invalid arguments never executing. Native ToolSpec already carries provider_options and protocol tool results retain provider_options; Responses converter currently discards result options and emits only function_call_output; function preparation advertises every function and has no allowed-tools/omission enforcement. Harness already retains full ModelToolSet for lookup/schema validation: adapt provider serialization only, do not remove the local executable tool or introduce a second registry. Existing ordinary hosted-search replay proves reusable storage transport, not additional_tools. Azure namespace projection depends on the Azure foundation from #23463.",
+      "paths": [
+        {
+          "path": ".changeset/tidy-tools-replay.md",
+          "additions": 5,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "ac71db755dc5bd1181d7e037c5c988c9e348b9100631d5adc15c1b1505f3444e"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/03-openai.mdx",
+          "additions": 111,
+          "deletions": 6,
+          "change_type": "MODIFIED",
+          "patch_sha256": "0a05bb44dfb9de432d3add1655eceb7e2073ce68a49c2e7ffd33845e7357aece"
+        },
+        {
+          "path": "examples/ai-e2e-next/agent/openai/additional-tools-agent.ts",
+          "additions": 97,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "c7abc731e2cb22ed39e8c232293592ff1adf07aef87bc731bf25c8a121f90924"
+        },
+        {
+          "path": "examples/ai-e2e-next/app/api/chat/openai-additional-tools/route.ts",
+          "additions": 11,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "54899eb530cff449f20325da919f36b7bbfb4cac66b96f70e83160595565f66d"
+        },
+        {
+          "path": "examples/ai-e2e-next/app/chat/openai-additional-tools/page.tsx",
+          "additions": 97,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "ef507a3b0651b0b3eb04394b4f18511b5a0861e2093524d1b5dfeaa384079006"
+        },
+        {
+          "path": "packages/ai/src/generate-text/openai-additional-tools.test.ts",
+          "additions": 222,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "8f9570a72a2613f249992c2a060f497f297f34928a51c25759c346d70b724f94"
+        },
+        {
+          "path": "packages/openai/src/index.ts",
+          "additions": 1,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "894152317c4ee22b3e14085efeca09040eda32eec98ccc8003d9cdcf987adc3b"
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.test.ts",
+          "additions": 131,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "c08a69f397d459a055dbcde64c7cf5231f2211012ca17f3657718766f851aed3"
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "additions": 17,
+          "deletions": 1,
+          "change_type": "MODIFIED",
+          "patch_sha256": "7eb7e4701fd8f994dc2d2492e96edb2e0f1cfb1d7792a3ed5b54e1911b638a7e"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-api.ts",
+          "additions": 6,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "6e913f6196381c7e6488babc8d8aa77ef19ff77e895dc4ff8135d1aac323bbb3"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model-options.ts",
+          "additions": 23,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "26193366a446c798cfd227648c55e39ef29a6d7e5f2f4debc7617e47c63df75f"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-prepare-tools.test.ts",
+          "additions": 64,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "a2459f1015210ae6344ba4229f4dd0eaa8d2c15de7468f18f2f8f3325e5f792c"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-prepare-tools.ts",
+          "additions": 27,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "c1118f4eaade4c565a1fe20cbbf51a495b5aed198cb348bd0184529a5d773d94"
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#23441",
+      "source_merge_commit": "3cb1dae6af24966f23a0de1447db9f81220b0530",
+      "original_pr_head": "6a84e9df93072bd47223dd43f8cdf2a455c5a3fc",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "2fee83062197f63dfb121e78e6fd9a433f23d8ebcbcd3f94e0695b653ca4736e",
+      "portable_requirement": "Add native hosted Responses shell call/output projection and replay, then execution-control passthrough. Complete8-file source preserves optional timeoutMs/maxOutputLength in call input via action.timeout_ms/max_output_length for JSON and SSE done-only output items, omits null input controls, preserves optional output maxOutputLength via max_output_length, stdout/stderr and outcome exitCode mapping; retains custom tool name, call/item identity and providerExecuted containerAuto. Both assistant-result and tool-role replay paths preserve output maximum under store:false/true; output schema/types expose the field. Native generic provider-tool preparation can advertise openai.shell but stream item mapper ignores shell_call/shell_call_output, JSON projection explicitly rejects unsupported items, assistant replay only handles hosted web search and tool-role replay always emits function_call_output. Therefore missing shell transport/projection/output/replay is applicable prerequisite work; existing native terminal/jailed-path decoder work belongs to other owners and does not implement hosted provider execution. Add source-derived null/omitted/present controls and actual JSON/SSE roundtrips, including provider execution metadata and existing search/function isolation.",
+      "paths": [
+        {
+          "path": ".changeset/openai-shell-call-execution-controls.md",
+          "additions": 5,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "52e25ba902af78363ac6c14022c685401ffdbf5ddc3f1f26b46609166e1a184b"
+        },
+        {
+          "path": "packages/openai/src/responses/__snapshots__/openai-responses-language-model.test.ts.snap",
+          "additions": 2,
+          "deletions": 2,
+          "change_type": "MODIFIED",
+          "patch_sha256": "f9207d0e4ead3565d91c07ad148353390bbe3d8263ff2db522ee40b73129f2fb"
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.test.ts",
+          "additions": 186,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "203828728f27eaf7325dbc656cb96c0dbd8e49cd7351bcf6b6a0d0e149ed6a40"
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "additions": 6,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "004e33783833dd458703a45713b8db13105bd4655d57afa9d2ad39ef45cf89c7"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-api.ts",
+          "additions": 9,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "18211efb42a605fd3ca811a4defeb66c76702dba88c6c07239f91abd38a836ef"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "additions": 408,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "b465973a82cd5e8c58b79b794db964298503a07fbb81b6072ffcf790674fd222"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "additions": 11,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "da7e666e315ac99aca30bfba8eb017f7a4da6d3ee960e7c16becaa2df0124609"
+        },
+        {
+          "path": "packages/openai/src/tool/shell.ts",
+          "additions": 6,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "b50668eb04d7405c613669c090d77eafcb8e3bdbaed8cc3701c128498e447b86"
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#23463",
+      "source_merge_commit": "acbc819380788fc71137fb9117a8a00084743205",
+      "original_pr_head": "602e60aac6dde5b164bc3ee0d2cbd73580c452fc",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "2433fb0a97ef97f4c870ed68c41f0153801b167ed46b762187c66b42f9825402",
+      "portable_requirement": "Implement explicit Azure language-model deployment/model identity separation and API routing. Complete11-file source adds optional {modelId} settings to default/languageModel/responses/chat/completion factories. Reported modelId and capability detection use override while request body model and deployment-based or v1 URL routing retain original deployment identity; response metadata still uses actual returned model. Omitted/undefined/empty settings preserve deployment fallback. Tests inspect JSON/SSE across Chat, Responses and legacy Completion in both URL modes, reasoning-model developer role/sampling behavior, completion temperature, unchanged body/URL and returned metadata. Native ModelInstance and OpenAI clients carry one model_id; resolver provides no Azure OpenAI-specific factory (generic custom-baseURL Chat fallback does not provide Azure Responses/legacy Completion, namespace/routing/auth contract). Native JSON/SSE response metadata already reads wire model and should be reused. Add typed deployment/capability/request identities plus Azure-specific endpoint/API/auth/header/namespace foundation; raw model body options are not equivalent. Preserve existing generic endpoints, no guessed provider credentials. Coordinate #21178/#21421/#22475 and #23291 namespace precedence and Responses replay; legacy Completion remains applicable missing API work.",
+      "paths": [
+        {
+          "path": ".changeset/azure-deployment-model-identity.md",
+          "additions": 9,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "bd8684549310b66feebb9c1c8e4cb035291707d6dab921508e7b4fe2a72e00d2"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/04-azure.mdx",
+          "additions": 20,
+          "deletions": 7,
+          "change_type": "MODIFIED",
+          "patch_sha256": "46a592089d323694e10ce16746fbbfcf3e5f71b38d05b588c806c87119c3c55e"
+        },
+        {
+          "path": "examples/ai-functions/src/generate-text/azure/model-id.ts",
+          "additions": 19,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "f3ce19c17b17fa96e45132f6617f13df985f5745e9bb50056f4e09dfd737936a"
+        },
+        {
+          "path": "examples/ai-functions/src/stream-text/azure/model-id.ts",
+          "additions": 19,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "8053511140a70067a9842fc04250a4151b199cc1170c92d9bb85a3b9dc0e7030"
+        },
+        {
+          "path": "packages/azure/src/azure-model-id.test.ts",
+          "additions": 164,
+          "deletions": 0,
+          "change_type": "ADDED",
+          "patch_sha256": "8930e29c00e0b4e8da85c923ec4b877b7e8c8bb52ee57e195cb0e9a4e5f62e5c"
+        },
+        {
+          "path": "packages/azure/src/azure-openai-provider.ts",
+          "additions": 59,
+          "deletions": 13,
+          "change_type": "MODIFIED",
+          "patch_sha256": "bcf15e93b94513caec5f23a4851b9fed7c3bc890cd5aeb1d6f7b6a83e349e475"
+        },
+        {
+          "path": "packages/azure/src/index.ts",
+          "additions": 1,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "26bb95004bdf09c2c9a168287a616fd2384607a807dba6e2c356634b44e89e69"
+        },
+        {
+          "path": "packages/openai/src/chat/openai-chat-language-model.ts",
+          "additions": 5,
+          "deletions": 3,
+          "change_type": "MODIFIED",
+          "patch_sha256": "c241650bad898be8ad4befadf51db9f48b7cb6cdbffbae8241930d6039e27000"
+        },
+        {
+          "path": "packages/openai/src/completion/openai-completion-language-model.ts",
+          "additions": 5,
+          "deletions": 3,
+          "change_type": "MODIFIED",
+          "patch_sha256": "ad01b1175678614e6f8349dde9e3a58d68d5162b015b26c5175e473ca90aaf83"
+        },
+        {
+          "path": "packages/openai/src/openai-config.ts",
+          "additions": 2,
+          "deletions": 0,
+          "change_type": "MODIFIED",
+          "patch_sha256": "bdca232e9a04daa9d9d6345ef21ef7daec1c456a002ecbe8681a7f5132f1ebc5"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "additions": 3,
+          "deletions": 3,
+          "change_type": "MODIFIED",
+          "patch_sha256": "a246a00add2e9eb7f797411a44dbfe50d7214478ab9d7f990e1c33ae789742c4"
+        }
+      ]
+    }
+  ],
+  "native_source": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
+  "native_bindings": [
+    {
+      "path": "crates/adam-model/src/evaluate.rs",
+      "qualified_sha256": "d733a5317ab78c16a835f82f9883c89630de96ac5351637623972d798fd7f750",
+      "current_bytes_identical": true
+    },
+    {
+      "path": "crates/adam-model/src/types.rs",
+      "qualified_sha256": "8c53b5390b55639e99fa0395abec83d95b10c3c3366a44024c8476d8ba3c7198",
+      "current_bytes_identical": true
+    },
+    {
+      "path": "crates/adam-model/src/providers/openai_responses.rs",
+      "qualified_sha256": "8a7515a2539dbc00ec98bc6a8972d614c38f5b02a4febd58881cf0e9dd370f9c",
+      "current_bytes_identical": true
+    },
+    {
+      "path": "crates/adam-model/src/providers/responses_completion.rs",
+      "qualified_sha256": "ad727524e2e00b188ebe665795acef295870ebc269132e57bdb8df462e4222c3",
+      "current_bytes_identical": true
+    },
+    {
+      "path": "crates/adam-model/src/resolve.rs",
+      "qualified_sha256": "aa7665dddd04f821c2818dcd20ba4b4a5cef9228520174b3fe41c98de5bff710",
+      "current_bytes_identical": false
+    },
+    {
+      "path": "crates/adam-definitions/src/agent.rs",
+      "qualified_sha256": "2e34641070588d1b138ca75e9bca9163f25f08bbc969f982e084bc25156737bc",
+      "current_bytes_identical": true
+    },
+    {
+      "path": "crates/adam-harness/src/model_call.rs",
+      "qualified_sha256": "f1f50bc32a81cd9e20976aa4c0cd77246143c5e9a2b6a1cad12b44cfbd31feb3",
+      "current_bytes_identical": true
+    },
+    {
+      "path": "crates/adam-model/tests/upstream_responses_json.rs",
+      "qualified_sha256": "cbe7be7a5aa8e27d1ca0256746fec3a135a1db79cc03644bd55b339ae9b70f77",
+      "current_bytes_identical": true
+    },
+    {
+      "path": "crates/adam-model/tests/upstream_openai_web_search.rs",
+      "qualified_sha256": "eced18baed1cad79a9425ad7d0606d386aefb715ec67bcd585877cdc567e4ebd",
+      "current_bytes_identical": true
+    }
+  ],
+  "implementation_scopes": [
+    {
+      "rows": [
+        "vercel/ai#22192",
+        "vercel/ai#22287"
+      ],
+      "owner": "Unassigned native Decisions/model API owner; coordinate with Root",
+      "paths": [
+        "crates/adam-model/src/evaluate.rs",
+        "crates/adam-model/src/model.rs",
+        "crates/adam-model/src/types.rs",
+        "crates/adam-model/src/providers/mod.rs",
+        "crates/adam-model/src/resolve.rs",
+        "crates/adam-definitions/src/agent.rs"
+      ],
+      "prerequisites": [
+        "Choose additive Decision vocabulary preserving legacy evaluate contracts and Gateway behavior.",
+        "Implement factory/endpoint/serialization/metadata and native core validation before imageDetail follow-up.",
+        "Source-derived exact request/semantic/refusal/usage/abort fixtures must qualify whole contract."
+      ]
+    },
+    {
+      "rows": [
+        "vercel/ai#23291"
+      ],
+      "owner": "Unassigned Responses tools/replay owner; coordinate shared paths with Root",
+      "paths": [
+        "crates/adam-model/src/providers/openai_responses.rs",
+        "crates/adam-model/src/types.rs",
+        "crates/adam-protocol/src/model_message.rs",
+        "crates/adam-harness/src/model_call.rs"
+      ],
+      "prerequisites": [
+        "Reuse existing per-part options and full local tool registry; omission is only provider serialization.",
+        "Add strict additional definitions, forced/allowed choice enforcement and source insertion-order controls.",
+        "Actual generate/stream, store true/false, automatic steps/manual serialized replay and invalid input no-execution qualify the portable behavior.",
+        "Coordinate Azure namespace/factory prerequisites; no Gateway parity claim from direct provider option."
+      ]
+    },
+    {
+      "rows": [
+        "vercel/ai#23441"
+      ],
+      "owner": "Unassigned hosted Responses shell projection owner; coordinate with Root, distinct from native terminal/path owners",
+      "paths": [
+        "crates/adam-model/src/providers/openai_responses.rs",
+        "crates/adam-model/src/providers/responses_completion.rs",
+        "crates/adam-model/src/types.rs",
+        "crates/adam-protocol/src/model_message.rs"
+      ],
+      "prerequisites": [
+        "Hosted shell item/tool/output vocabulary and JSON/SSE projection plus store-mode replay first.",
+        "Map optional controls and output maximum without changing null omission, item/call/name identity or providerExecuted.",
+        "Actual source-derived JSON/SSE done-only fixtures and next-request roundtrip; retain native terminal isolation."
+      ]
+    },
+    {
+      "rows": [
+        "vercel/ai#23463",
+        "vercel/ai#21178",
+        "vercel/ai#21421",
+        "vercel/ai#22475",
+        "vercel/ai#23291"
+      ],
+      "owner": "Unassigned Azure native provider/model API owner; coordinate shared model files with Root",
+      "paths": [
+        "crates/adam-definitions/src/agent.rs",
+        "crates/adam-model/src/resolve.rs",
+        "crates/adam-model/src/providers/mod.rs",
+        "crates/adam-model/src/providers/openai_chat.rs",
+        "crates/adam-model/src/providers/openai_responses.rs",
+        "crates/adam-model/src/providers/openai_capabilities.rs",
+        "crates/adam-model/src/providers/responses_completion.rs"
+      ],
+      "prerequisites": [
+        "Azure-specific factory/auth/routing/namespace foundation plus applicable legacy Completion API.",
+        "Typed deployment versus capability identity; preserve request deployment model and actual response model.",
+        "Source JSON/SSE three-API by two-URL-mode wire/capability/metadata matrix, omitted/empty settings fallback and namespace precedence."
+      ]
+    }
+  ],
+  "native_behavior_evidence": [
+    {
+      "path": "crates/adam-model/src/evaluate.rs",
+      "assertions": "Mock request contains QUESTIONS; returned route equals researcher; unknown choice errors. Existing boolean is bool and score clamps bounds. These assertions do not test Decisions probabilities, distributions, exact named-answer validation or native endpoint.",
+      "qualified_log_lines": [
+        6975,
+        6976
+      ]
+    },
+    {
+      "path": "crates/adam-harness/src/model_call.rs",
+      "assertions": "Recorded advertised tool names equal first,second in insertion order; execution lookup retains full tool registry and validates schema before execute. No additionalTools or omitFromRequestTools fixture exists.",
+      "qualified_log_lines": [
+        5629
+      ]
+    },
+    {
+      "path": "crates/adam-model/tests/upstream_responses_json.rs",
+      "assertions": "Actual HTTP result ordered Think/Again/function/text, retains function namespace/caller and message metadata; unsupported hosted JSON projection errors instead of disappearing. No shell mapper fixture.",
+      "qualified_log_lines": [
+        7602
+      ]
+    },
+    {
+      "path": "crates/adam-model/tests/upstream_openai_web_search.rs",
+      "assertions": "Actual hosted-search generation serializes protocol output and second actual HTTP request reconstructs web_search_call action; JSON origin loops both variants. This is reusable transport evidence, not additional_tools/shell qualification.",
+      "qualified_log_lines": [
+        7582
+      ]
+    }
+  ],
+  "qualification_evidence": {
+    "qualified-workspace-test-result.json": "00b354fed27be0ab1e8a5119e059fbad5ad5110761420e56a1766a7265f6153e",
+    "qualified-workspace-test.log": "7db0c7f9812af03d263af99067f70e3b2a816711072c8a0bfcfc1609cd3c7feb",
+    "qualification-immutable-final.json": "48ddaa7ab1860c567a0922c498fa7b91c838bc5db83cd331a925ea89949e71d5"
+  },
+  "limits": "Qualified18 evidence applies only to bound unchanged native behavior. Current resolve.rs differs by subsequent Mistral dispatch; no new qualification of Azure or Decisions is inferred. No missing behavior is claimed to have executed or failed. No tests-name-only complete disposition.",
+  "new_tests_executed": false,
+  "frozen_identifiers_unchanged": true,
+  "watermarks_advanced": false
+}
