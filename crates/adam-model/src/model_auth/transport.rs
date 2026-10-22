@@ -132,7 +132,14 @@ pub(crate) async fn send_authenticated_raw(
         if abort.is_some_and(CancelToken::is_cancelled) {
             return Err(ModelError::Aborted);
         }
-        let credential = auth.resolve(rejected.as_deref(), abort).await?;
+        let credential = match abort {
+            Some(token) => tokio::select! {
+                biased;
+                _ = token.cancelled() => return Err(ModelError::Aborted),
+                credential = auth.resolve(rejected.as_deref(), abort) => credential?,
+            },
+            None => auth.resolve(rejected.as_deref(), abort).await?,
+        };
         if credential.token.trim().is_empty() {
             return Err(ModelError::config("Model credential must not be empty."));
         }

@@ -101,6 +101,89 @@ impl ModelCredentialSource for MissingSource {
     }
 }
 
+struct StalledSource {
+    refresh: bool,
+    ready: tokio::sync::Notify,
+    calls: Mutex<Vec<Option<String>>>,
+}
+impl ModelCredentialSource for StalledSource {
+    fn resolve<'a>(
+        &'a self,
+        rejected: Option<&'a str>,
+        _: Option<&'a CancelToken>,
+    ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
+        self.calls.lock().unwrap().push(rejected.map(str::to_owned));
+        Box::pin(async move {
+            if !self.refresh || rejected.is_some() {
+                self.ready.notify_one();
+                // Deliberately ignores the supplied token: caller cancellation must still fence I/O.
+                futures::future::pending().await
+            } else {
+                Ok(DevelopmentModelCredential::new(
+                    CredentialKind::ApiKey,
+                    "old-generation",
+                ))
+            }
+        })
+    }
+    fn retry_unauthorized(&self, _: &DevelopmentModelCredential) -> bool {
+        true
+    }
+}
+
+#[allow(clippy::disallowed_methods)] // Local fixture deadline, outside any durable workflow body.
+async fn assert_stalled_source_cancels(refresh: bool) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    let source = Arc::new(StalledSource {
+        refresh,
+        ready: tokio::sync::Notify::new(),
+        calls: Mutex::new(Vec::new()),
+    });
+    let token = CancelToken::new();
+    let mut request = request();
+    request.abort = Some(token.clone());
+    let model = MistralChatModel::new("model", ModelAuth::Source(source.clone()))
+        .with_base_url(server.uri());
+    let mut task = tokio::spawn(async move { model.generate_nonstream(request).await });
+    source.ready.notified().await;
+    token.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(5), &mut task).await;
+    if result.is_err() {
+        task.abort();
+        let _ = task.await;
+    }
+    assert!(
+        matches!(result, Ok(Ok(Err(ModelError::Aborted)))),
+        "ignoring-token credential source must not hold native cancellation"
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        usize::from(refresh)
+    );
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        if refresh {
+            vec![None, Some("old-generation".into())]
+        } else {
+            vec![None]
+        }
+    );
+}
+
+#[tokio::test]
+async fn initial_credential_source_ignoring_abort_cancels_without_sending() {
+    assert_stalled_source_cancels(false).await;
+}
+
+#[tokio::test]
+async fn refresh_credential_source_ignoring_abort_cancels_without_a_second_send() {
+    assert_stalled_source_cancels(true).await;
+}
+
 #[tokio::test]
 async fn missing_native_credentials_never_send_an_anonymous_request() {
     let server = MockServer::start().await;
