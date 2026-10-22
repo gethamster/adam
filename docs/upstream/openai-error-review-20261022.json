@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "qualified_native_source": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
+  "source_records": [
+    {
+      "id": "vercel/ai#21348",
+      "source_commit": "57256a0e136d37905ab44b5c8a4a57cdc58dbf43",
+      "full_patch_sha256": "e99e8b70dc39a86e9d2b454f03270e5b840740fd481263d49719c2c80ee822a4",
+      "paths": [
+        {
+          "path": ".changeset/quiet-quota-errors.md",
+          "patch_sha256": "16a236db6bfea7f095c56b95153c3dfb03f69bad4ee8f4b2f487b0f8ee5a853c",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/openai-stream-error.ts",
+          "patch_sha256": "e51788bc19375ba2544cb681e287a044113db0a17830701704da8e2b00fa4b7a",
+          "additions": 4,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "patch_sha256": "0d3f0cd4038634a141f986f78233eea5b84f1ab5a099145bdd646be515bab3a3",
+          "additions": 2,
+          "deletions": 2
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#22427",
+      "source_commit": "fde0b6c476b64be4031fe2d7b77c5abb298a4bb6",
+      "full_patch_sha256": "006cb73ec624ef1af1383eb45c8e09488cbea600c484ce489cb81b5b5aebbd40",
+      "paths": [
+        {
+          "path": ".changeset/tidy-errors-retry.md",
+          "patch_sha256": "5f015a605d3dd58cb331760b5cf7d4ef7c0632c72e9cd55156087e20dc905cb1",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-api.ts",
+          "patch_sha256": "a2e2958b18fb114b94b3a01293a81e1fe13b0bd64a3a3312a6c86318a73cf2b4",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "patch_sha256": "b03a7e50be2675a7cae7264b766814d2f333399efc657c561c313795d4100af9",
+          "additions": 20,
+          "deletions": 0
+        }
+      ]
+    }
+  ],
+  "native_bindings": [
+    {
+      "path": "crates/adam-model/src/error.rs",
+      "sha256": "5a6476e069be3401a9a581db9d8319171478607d5321811b0b1a8d75b1795d32",
+      "qualified_source_unchanged": true
+    },
+    {
+      "path": "crates/adam-model/src/providers/openai_stream_error.rs",
+      "sha256": "bb331911b3da754735eba278c0a9c7fc88eb67df06701946d30c0ecb79415b99",
+      "qualified_source_unchanged": true
+    },
+    {
+      "path": "crates/adam-model/src/providers/openai_responses.rs",
+      "sha256": "8a7515a2539dbc00ec98bc6a8972d614c38f5b02a4febd58881cf0e9dd370f9c",
+      "qualified_source_unchanged": true
+    },
+    {
+      "path": "crates/adam-model/tests/upstream_provider_errors.rs",
+      "sha256": "2e11300c6034b118a87f3bebca653f5b17f2708d6b7bbbfc21ea402c594fade1",
+      "qualified_source_unchanged": true
+    }
+  ],
+  "qualified_tests": [
+    "responses_nested_null_error_codes_before_output_are_retryable",
+    "responses_do_not_retry_errors_after_output_or_exhausted_quota"
+  ],
+  "qualification_evidence": {
+    "qualified-workspace-test-result.json": "00b354fed27be0ab1e8a5119e059fbad5ad5110761420e56a1766a7265f6153e",
+    "qualified-workspace-test.log": "7db0c7f9812af03d263af99067f70e3b2a816711072c8a0bfcfc1609cd3c7feb",
+    "qualification-immutable-final.json": "48ddaa7ab1860c567a0922c498fa7b91c838bc5db83cd331a925ea89949e71d5"
+  },
+  "source_format": "SHA256 of exact connector UTF8 patches and concatenated diff, not Git full-index framing.",
+  "new_tests_executed": false,
+  "release_fields_added": false
+}
