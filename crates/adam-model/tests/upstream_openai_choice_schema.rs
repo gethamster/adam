@@ -372,6 +372,15 @@ async fn recursive_schemas_reach_both_actual_api_consumers_without_mutating_vali
             let calls = server.received_requests().await.unwrap();
             assert_eq!(calls.len(), 1);
             let body: Value = serde_json::from_slice(&calls[0].body).unwrap();
+            let format = if responses {
+                &body["text"]["format"]
+            } else {
+                &body["response_format"]["json_schema"]
+            };
+            assert_eq!(format["strict"], false);
+            if responses {
+                assert_eq!(body["tools"][0]["strict"], false);
+            }
             let (tool, output) = if responses {
                 (
                     &body["tools"][0]["parameters"],
