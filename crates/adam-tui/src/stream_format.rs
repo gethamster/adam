@@ -492,8 +492,52 @@ mod tests {
         );
     }
 
-    /// Explicit PTY probe for the real pinned crossterm decoder. Ordinary runs are inactive;
-    /// the private qualification harness supplies only synthetic key bytes on a fresh PTY.
+    /// The ordinary Unix suite drives all source terminal forms through fresh fixture PTYs.
+    /// Python's standard library is part of the Adam ARC runner baseline (runner-canary.yml).
+    #[cfg(unix)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Wall-clock naming for isolated test fixtures, never a durable workflow body"
+    )]
+    #[test]
+    fn upstream_terminal_editing_pty_protocols() {
+        struct FixtureDirectory(std::path::PathBuf);
+        impl Drop for FixtureDirectory {
+            fn drop(&mut self) {
+                if let Err(error) = std::fs::remove_dir_all(&self.0) {
+                    eprintln!("could not remove owned PTY fixture directory: {error}");
+                }
+            }
+        }
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "adam-terminal-protocol-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).expect("reserve owned PTY fixture directory");
+        let directory = FixtureDirectory(directory);
+        let output = std::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/terminal_protocol_pty.py"
+            ))
+            .arg(std::env::current_exe().expect("current library test executable"))
+            .arg(directory.0.join("cases"))
+            .output()
+            .expect("Python3 standard library is required for the Unix PTY regression");
+        assert!(
+            output.status.success(),
+            "bounded six-form PTY regression failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    /// Explicit PTY child probe for the real pinned crossterm decoder. The parent regression
+    /// supplies only synthetic key bytes on a fresh PTY; an ordinary direct entry is inactive.
     #[cfg(unix)]
     #[expect(
         clippy::disallowed_methods,

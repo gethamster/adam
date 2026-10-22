@@ -45,8 +45,14 @@ def run_case(binary, output, name, raw):
     finally:
         timed_out = status is None
         if timed_out:
-            os.kill(pid, signal.SIGKILL)
-            _, status = os.waitpid(pid, 0)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                _, status = os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
         while select.select([fd], [], [], 0.05)[0]:
             try:
                 chunk = os.read(fd, 65536)
@@ -64,6 +70,14 @@ def run_case(binary, output, name, raw):
 
 
 if __name__ == "__main__":
+    def abort(signum, _frame):
+        raise TimeoutError(f"PTY fixture interrupted by signal {signum}")
+
+    # Interruptions unwind run_case's finally block, which kills and reaps its child.
+    # Bound the complete parent as well as each six-second child fixture.
+    signal.signal(signal.SIGALRM, abort)
+    signal.signal(signal.SIGTERM, abort)
+    signal.alarm(40)
     binary = Path(sys.argv[1]).resolve(strict=True)
     output = Path(sys.argv[2]).resolve()
     output.mkdir(mode=0o700)
