@@ -7,7 +7,7 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The complete immutable v6 three-file delta adds explicit early-stream retryability and changes the exhausted-quota assertion from true to false. Native before_output preserves the structured frame, maps insufficient_quota to429 and ModelError::is_retryable rejects its exact code/type before transient-status classification. The actual native parser regression feeds an insufficient_quota frame before output and asserts status429 plus nonretryability; its same-loop positive/negative controls assert post-output failures have no retryable API status. Successful qualified18 execution and all owning source/test blobs are unchanged. Native Result stream errors adapt the upstream early doStream promise rejection; metadata StreamStart does not count as provider output. This closes the bounded retryability delta, not the complete OpenAI/Azure provider contract, real-provider availability or consumer qualification.",
+        "reason": "The complete frozen three-file delta adds explicit early-stream retryability and makes exhausted quota terminal. Review of its full immutable helper found prerequisite native mismatches for integer-valued numeric codes, non-three-digit strings, response.failed discriminator normalization and malformed frames. The bound native source repairs the shared parser/status/quota classifier. Actual tests first failed on numeric400.0 (500 instead of400) and nested error-array shadowing (401 instead of500), then all six provider-error regressions passed. The new matrix exercises every400-599 status as integer, integer-valued float and exact-three-digit string, malformed representations, ordered discriminator families, case-sensitive exact quota equality, normalized response.failed, invalid-message fallback, complete raw data/bounded body, and ordinary HTTP409 isolation. The unchanged production Responses adapter and actual controls retain terminal errors after output; native Result errors adapt the source early doStream rejection. A third real RED catches malformed stream-like HTTP400 becoming retryable; the final fallback preserves supplied HTTP status decisions while early-path invalid frames still become500/retryable. Final six-test target and all-target strict Clippy pass. Prior49426eaf instrumented coverage is85/88 lines and12/12 functions; it is explicitly prior-source evidence, with final workspace/coverage qualification retained by integration. Full-source proof and exact code/test bindings accompany the receipt. Focused offline qualification closes this bounded delta; broader provider/API, assembled consumer and release gates remain separate.",
         "evidence": [
           "docs/upstream/openai-error-review-20261022.md",
           "docs/upstream/openai-error-review-20261022.json",
@@ -17,7 +17,7 @@
           "crates/adam-model/tests/upstream_provider_errors.rs",
           "https://github.com/vercel/ai/commit/57256a0e136d37905ab44b5c8a4a57cdc58dbf43.diff"
         ],
-        "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
+        "adam_commit": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88",
         "release": null
       }
     },
@@ -27,7 +27,7 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The complete immutable v6 three-file delta permits omitted/null nested error codes and adds the exact server_error/code:null/sequence_number2 regression. Native parse_responses_stream consumes that valid frame through before_output, retains its message/frame, returns ApiCall status500 and is_retryable=true. The actual native regression uses the same nested frame, verifies the initial metadata part, selects the resulting error and asserts status500, retryability and exact source message; separate post-output and exhausted-quota controls remain terminal. Successful qualified18 execution and all owning source/test blobs are unchanged. Native owned JSON parsing and Result items adapt the source Zod/promise syntax. Complete nullable-code source behavior is covered; this does not certify unrelated schema validation, Azure options/media foundations, live providers, consumers or release.",
+        "reason": "The complete frozen three-file delta permits omitted/null nested error codes and adds the exact server_error/code:null/sequence_number2 regression. The native production parser consumes that frame, emits initial metadata then ApiCall500/retryable with the exact source message; actual exhausted-quota and post-output controls remain terminal. The same six-test focused target passes against the newly repaired shared classifier at the bound native source, with raw structured data retained and all-targets Clippy passing. Native owned JSON and Result items adapt the source Zod/promise representation. Previous qualified18 results corroborate the unchanged nullable-code assertion; the repaired classifier is bound to fresh focused execution, not claimed unchanged from18. Full-source paths/patch hashes and current native blobs are recorded. This closes the nullable-code delta without certifying unrelated schemas, media/API foundations, live providers, consumers or release.",
         "evidence": [
           "docs/upstream/openai-error-review-20261022.md",
           "docs/upstream/openai-error-review-20261022.json",
@@ -37,7 +37,7 @@
           "crates/adam-model/tests/upstream_provider_errors.rs",
           "https://github.com/vercel/ai/commit/fde0b6c476b64be4031fe2d7b77c5abb298a4bb6.diff"
         ],
-        "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
+        "adam_commit": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88",
         "release": null
       }
     }
