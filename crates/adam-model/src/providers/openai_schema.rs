@@ -143,7 +143,15 @@ fn rewrite_reference(mut object: JsonObject, root: bool) -> ModelResult<JsonValu
     let definition = reference
         .strip_prefix("#/")
         .and_then(|r| r.split_once('/'))
-        .filter(|(key, _)| matches!(*key, "definitions" | "$defs"))
+        // Match the source's /^#\/(definitions|\$defs)\/(.+)$/ reference syntax:
+        // the encoded name must be nonempty and contain no ECMAScript line terminator.
+        .filter(|(key, name)| {
+            matches!(*key, "definitions" | "$defs")
+                && !name.is_empty()
+                && !name
+                    .chars()
+                    .any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+        })
         .and_then(|(key, name)| {
             object
                 .get(key)?
