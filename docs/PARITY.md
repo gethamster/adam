@@ -190,6 +190,40 @@ available proof.
 | `tracing` | `adam-tracing` | `cargo test -p adam-tracing`; `commit 7bc0d84`. |
 | `vue` | `adam-web` (Leptos/WASM) | **adapted**, same as `react`/`svelte`. |
 
+## Init noninteractive follow-up (Eve #3596)
+
+The complete [Eve #3596 merge](https://github.com/vercel/eve/commit/d98edb250f9179499e441e5670a188f9fc4d70c9)
+adds `-n, --non-interactive` and returns after initialization when that option is explicit,
+including when a terminal is interactive. Adam already had the long option and the handoff
+guard; this follow-up adds the missing short alias. It preserves the native `-y` compatibility
+behavior, project generation, dependency installation, new-project Git initialization, and the
+default interactive `adam dev` handoff (`--onboard` only for a fresh scaffold). The merged source
+does not add a `--scaffold-only` option.
+
+The missing alias failed both a real parser regression and an actual init process before the
+one-line registration change. The existing long option passed the actual scaffold/install/Git
+fixture before that change. Six tests at the owning handoff seam independently prove that
+explicit noninteractive mode with `interactive=true` never spawns, that the default interactive
+path does spawn with the original target and onboarding choice, and that coding-agent,
+non-terminal, unsuccessful-exit, and spawn-error behavior is preserved. The process fixture's
+null stdin establishes its parser/pipeline contract; the injectable terminal and spawn controls
+establish the interactive handoff behavior.
+
+Qualification passed 298 CLI library tests, 3 binary tests, 39 init integration tests, 35 help
+snapshots, 59 command tests, strict all-target CLI Clippy, formatting, and diff checks. These
+executions used Darwin; the new shell fixture is restricted to Unix. Windows execution and
+publication are separate qualifications.
+
+The final LLVM export has a **49/49 mapped source-line union** for added production lines and
+the complete handoff functions: `hand_off` 11/11 and `hand_off_with` 38/38. The alias attribute
+has no executable mapping and is qualified by the parser, process, and help regressions. This
+union combines the exact same source across the unit-test and CLI objects. LLVM's raw file
+summary separately reports 36/49 (73.47%) and 8/9 function instantiations; it is not a 100% LLVM
+summary or a branch-coverage claim. The inherited production-file unions are 188/479 (39.25%)
+for `main.rs` and 701/806 (86.97%) for `init.rs`. No whole-workspace coverage claim follows.
+The run used rustc 1.98.1 and the existing LLVM 22.1.8 exporter. See the
+[source receipt](upstream/receipts/init-noninteractive.json) for the scoped qualification.
+
 ## Open items summary (HANDOFF.md "Known gaps", 2026-09-22)
 
 All ten first-pass items are closed:

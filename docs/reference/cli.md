@@ -46,7 +46,7 @@ is a global flag that overrides directory inference. Running `adam` with no comm
 ## `adam init`
 
 ```bash
-adam init [target] [--model <provider/model-id>] [--reasoning <effort>] [--name <name>] [--adam-path <dir>] [--channel-web] [-y]
+adam init [target] [--model <provider/model-id>] [--reasoning <effort>] [--name <name>] [--adam-path <dir>] [--channel-web] [-n] [-y]
 adam init --non-interactive --answer 'init-target="subdirectory"' --answer 'init-target-name="my-agent"'
 ```
 
@@ -66,7 +66,9 @@ Creates a new agent crate or adds an agent to an existing crate. Always installs
 `web/`; it is refused when adding an agent to an existing crate (run `adam integration setup web`
 afterwards instead).
 
-Without a terminal, answer init's questions with `--non-interactive` and repeatable
+Use `-n` or `--non-interactive` to finish initialization without opening the terminal UI,
+even in an interactive terminal. Dependency installation and new-project Git initialization still run.
+Answer init's questions with `--non-interactive` and repeatable
 `--answer key=<JSON value>`. Values are JSON, so quote strings. The keys are `init-target`
 (`"subdirectory"` or `"current-directory"`) and `init-target-name` (the subdirectory name);
 any other key is refused. An answer that fails validation, or a required question left
@@ -90,8 +92,9 @@ shows the tail of cargo's output and the command to retry. A Git failure is repo
 if only the initial commit failed, the repository and staged files are kept.
 
 After scaffolding in an interactive terminal, adam opens the terminal UI directly (`adam dev`,
-with `--onboard` for a fresh project). Non-interactive runs (`--yes`, or no terminal) print next
-steps and return. Coding-agent invocations (detected from environment markers such as
+with `--onboard` for a fresh project). Non-interactive runs (`-n`, `--non-interactive`,
+`--yes`, or no terminal) print next steps and return. Coding-agent invocations (detected from
+environment markers such as
 `CLAUDECODE`, `CODEX_SANDBOX`, or `CURSOR_AGENT`) print a ready summary and the dev handoff
 instructions instead.
 
@@ -101,6 +104,7 @@ instructions instead.
 | `--reasoning <effort>` | enum | provider default | `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `provider-default` leaves the field unauthored. |
 | `--name <name>` | string | target directory name | Package name. |
 | `--adam-path <dir>` | string (env `ADAM_LOCAL_PATH`) | none | Use path dependencies on a local adam checkout instead of the git dependencies pinned to this CLI's release tag, for fresh and existing crates. |
+| `-n`, `--non-interactive` | flag | off | Initialize and install dependencies without starting development. |
 | `-y`, `--yes` | flag | off | Skip interactive prompts; refuse instead of guessing where a prompt is required. |
 
 eve's `--channel-web-nextjs` has no adam counterpart; add a web channel with `adam add` instead.
