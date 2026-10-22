@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["vendor/crossterm"]
 members = [
     "crates/*",
     "xtask",
@@ -220,3 +221,7 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# Keep one terminal reader while filling the two source-required CSI-27 decoder gaps.
+[patch.crates-io]
+crossterm = { path = "vendor/crossterm" }

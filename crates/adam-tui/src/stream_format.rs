@@ -520,11 +520,11 @@ mod tests {
         let _raw = RawMode;
         println!("ADAM_PTY_READY");
         std::io::stdout().flush().unwrap();
-        assert!(
-            crossterm::event::poll(std::time::Duration::from_secs(2)).expect("decoder poll"),
-            "no decoded key"
-        );
-        let event = crossterm::event::read().expect("decoder read");
+        use futures::StreamExt;
+        let mut events = crate::terminal_input::host_event_stream();
+        let event = futures::executor::block_on(events.next())
+            .expect("host event stream remains open")
+            .expect("decoder read");
         println!("ADAM_PTY_DECODED {event:?}");
         let crossterm::event::Event::Key(event) = event else {
             panic!("expected key")
