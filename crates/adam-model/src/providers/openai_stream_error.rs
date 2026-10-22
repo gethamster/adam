@@ -26,7 +26,7 @@ pub(super) fn before_output(provider: &str, frame: &JsonValue) -> ModelError {
 /// Shared with ModelError so raw frames and status projection use the same parser.
 pub(crate) fn is_retryable(frame: &JsonValue, status: u16) -> bool {
     let Some(error) = parse(frame) else {
-        return true;
+        return matches!(status, 408 | 409 | 429) || status >= 500;
     };
     error.code.and_then(JsonValue::as_str) != Some("insufficient_quota")
         && error.kind != Some("insufficient_quota")

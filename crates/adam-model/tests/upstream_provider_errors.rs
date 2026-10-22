@@ -285,3 +285,28 @@ async fn early_stream_status_and_retryability_match_frozen_openai_classifier() {
     };
     assert!(!error.is_retryable());
 }
+
+#[test]
+fn malformed_stream_like_http_errors_keep_status_retryability() {
+    for status in [400, 401, 403, 409, 429, 500] {
+        for frame in [
+            json!({"type":"error","error":{"message":null}}),
+            json!({"type":"error","error":{"message":42}}),
+            json!({"type":"response.failed","response":{"error":{"message":null}}}),
+        ] {
+            let error = adam_model::ModelError::ApiCall {
+                provider: "fixture".into(),
+                status,
+                message: "HTTP failure".into(),
+                body: frame.to_string(),
+                data: Some(frame.clone()),
+            };
+            assert_eq!(error.status_code(), Some(status));
+            assert_eq!(
+                error.is_retryable(),
+                matches!(status, 409 | 429 | 500),
+                "HTTP{status}: {frame}"
+            );
+        }
+    }
+}
