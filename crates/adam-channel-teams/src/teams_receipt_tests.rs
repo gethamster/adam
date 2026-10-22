@@ -3,6 +3,96 @@
 
 use super::*;
 
+#[test]
+#[allow(clippy::disallowed_methods)] // Bounded synthetic HTTP/runtime-lifetime fixture.
+fn connector_requests_survive_a_previous_test_runtime_exiting() {
+    let first_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = first_runtime.block_on(connector("ROOT"));
+    let harness = defaults_harness(
+        &server,
+        json!({"conversationId":"CONV","conversationType":"groupChat"}),
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let stop = std::sync::Mutex::new(Some(stop));
+    let (exited, dropped) = std::sync::mpsc::sync_channel(1);
+    let dropped = std::sync::Mutex::new(dropped);
+    first_runtime.block_on(async {
+        Mock::given(wiremock::matchers::body_partial_json(
+            json!({"text":"Second"}),
+        ))
+        .respond_with(move |_: &wiremock::Request| {
+            // Once the second POST has reached the server, end the runtime
+            // that owns the first connection's HTTP dispatch task.
+            if let Some(stop) = stop.lock().unwrap().take() {
+                stop.send(()).unwrap();
+            }
+            dropped
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("previous runtime did not acknowledge exit");
+            ResponseTemplate::new(200)
+                .insert_header("connection", "close")
+                .set_body_json(json!({"id":"ROOT"}))
+        })
+        .with_priority(1)
+        .mount(&server)
+        .await;
+        harness
+            .channel
+            .channel
+            .teams
+            .post_channel_message("First")
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+    });
+    let (ready, started) = std::sync::mpsc::sync_channel(1);
+    let (shutdown, teardown) = tokio::sync::oneshot::channel();
+    let owner = std::thread::spawn(move || {
+        first_runtime.block_on(async {
+            ready.send(()).unwrap();
+            tokio::select! {
+                result = stopped => result.unwrap(),
+                _ = teardown => {},
+            }
+        });
+        drop(first_runtime);
+        let _ = exited.send(());
+    });
+    started
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let second_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let sent = second_runtime.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            harness.channel.channel.teams.post_channel_message("Second"),
+        )
+        .await
+    });
+    let _ = shutdown.send(());
+    owner.join().unwrap();
+    let sent = sent
+        .expect("second runtime request stalled")
+        .expect("request retained the previous runtime's dispatch task");
+    assert_eq!(sent.activity.id, "ROOT");
+    let recorded = second_runtime.block_on(requests(&server));
+    assert_eq!(recorded.len(), 2);
+    for (method, path, _) in &recorded {
+        assert_eq!(method, "POST");
+        assert_eq!(path, "/v3/conversations/CONV/activities");
+    }
+    assert_eq!(recorded[0].2["text"], "First");
+    assert_eq!(recorded[1].2["text"], "Second");
+}
+
 #[tokio::test]
 async fn channel_root_receipts_reply_to_the_created_text_or_card_root() {
     for card in [false, true] {
