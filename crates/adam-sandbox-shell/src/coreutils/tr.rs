@@ -58,7 +58,25 @@ impl builtins::Command for TrCommand {
 
 /// Expands a `tr` character-set argument, supporting `a-z`-style ranges.
 fn expand_set(spec: &str) -> Vec<char> {
-    let chars: Vec<char> = spec.chars().collect();
+    let mut chars = Vec::new();
+    let mut input = spec.chars().peekable();
+    while let Some(character) = input.next() {
+        if character == '\\'
+            && let Some(escaped) = input.peek().copied()
+            && let Some(decoded) = match escaped {
+                'r' => Some('\r'),
+                'n' => Some('\n'),
+                't' => Some('\t'),
+                '\\' => Some('\\'),
+                _ => None,
+            }
+        {
+            input.next();
+            chars.push(decoded);
+        } else {
+            chars.push(character);
+        }
+    }
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -83,5 +101,12 @@ mod tests {
     fn expands_ranges() {
         assert_eq!(expand_set("a-c"), vec!['a', 'b', 'c']);
         assert_eq!(expand_set("abc"), vec!['a', 'b', 'c']);
+    }
+
+    #[test]
+    fn upstream_path_frame_strips_actual_line_endings_not_base64_letters() {
+        assert_eq!(expand_set(r"\r\n"), vec!['\r', '\n']);
+        assert_eq!(expand_set(r"\\r"), vec!['\\', 'r']);
+        assert_eq!(expand_set(r"\q"), vec!['\\', 'q']);
     }
 }
