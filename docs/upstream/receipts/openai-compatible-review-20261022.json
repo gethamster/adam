@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#21857",
+      "source_merge_commit": "04be48fbf36816b272948e8af785a4d8899321ae",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full nine-file source introduces supportsMultiPartToolContent defaultfalse, threads it only into chat models and reuses user-part projection for opt-in tool content. It preserves default output.value as JSON.stringify, and supports text/image/video/audio/PDF mappings with metadata and precise unsupported-kind/URL/media-type errors. Earlier native omission: OpenAiChatModel always projects tool content through openai_tool_result_text/tool_result_text, which joins text and attachment placeholders rather than preserving the source default JSON structure; tagged tool-result files are rejected before body projection. Required work is BOTH lossless default stringification and an explicit chat-only multipart capability. Reuse existing protocol FileData/ToolResultContentPart; map supported content/media forms and reject custom/text-file/unsupported audio/PDF-URL forms according to the frozen source. No missing native witness is claimed executed.",
+        "evidence": [
+          "docs/upstream/openai-compatible-review-20261022.md",
+          "docs/upstream/openai-compatible-review-20261022.json",
+          "https://github.com/vercel/ai/commit/04be48fbf36816b272948e8af785a4d8899321ae.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22466",
+      "source_merge_commit": "2c6996ec621b677e902038b1b834d8ffaa0b307d",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full nine-file source adds uploaded provider references to user and supported multipart tool content as type:file/file.file_id for both image and PDF media. Source assertions distinguish configured provider name including hyphens from camelCase provider-option keys, preserve part metadata, fail missing provider IDs and exercise doGenerate/doStream. Existing native TaggedFileData::Reference already stores provider references; do not invent a second reference type. But generic file_source returnsNone for Reference, user projection requires file_data and preflight rejects tagged tool-result files. Required work: provider-name-keyed reference resolver with safe errors, file_id projection, metadata preservation and JSON/SSE/tool fixtures; prerequisite21857 multipart capability. The example also invokes existing upstream uploadFile/Files API: native uploading remains separate applicable foundation work and is not supplied by a reference converter.",
+        "evidence": [
+          "docs/upstream/openai-compatible-review-20261022.md",
+          "docs/upstream/openai-compatible-review-20261022.json",
+          "https://github.com/vercel/ai/commit/2c6996ec621b677e902038b1b834d8ffaa0b307d.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23403",
+      "source_merge_commit": "d6ed4b9a24a6a83b8235f4f447403650991de11b",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full four-file main source extends image generation AND editing to URL/base64/mixed response entries, preserves order, prefers base64 when both fields exist and retains all-base64 string results without download. Actual source assertions cover injected fetch/abort, errors, invalid entries, no credentials on foreign URLs, private initial/redirect blocking and authenticated configured self-hosted origin with credential drop on foreign redirect. Native exported model API has no image generation/edit result/transport contract; ordinary credential HTTP clients with redirects disabled do not provide this behavior. Required native image API plus bounded download path, full mixed/base64/URL semantics and the explicit origin/redirect/cancellation controls. Missing provider/API is applicable work; an absent Zod runtime only closes separate import-optimization rows.",
+        "evidence": [
+          "docs/upstream/openai-compatible-review-20261022.md",
+          "docs/upstream/openai-compatible-review-20261022.json",
+          "https://github.com/vercel/ai/commit/d6ed4b9a24a6a83b8235f4f447403650991de11b.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23405",
+      "source_merge_commit": "5aa30861a37c328ccb8e58f55a1dc6906c8520b2",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full nine-file v6 backport was reviewed independently: beyond image/docs/tests it changes shared getFromApi, fetchWithValidatedRedirects, their full regression deltas and a new53-line header sanitizer. Required native implementation must include optional validateUrl compatibility (omitted/false preserves developer-endpoint requests), separate trustedOrigin and credentialedOrigin, blocked forwarding/metadata/cookie/hop headers, fresh per-hop header snapshots, first-hop credential policy, only301/302/303/307/308 redirects (300/304 stayfinal), nonblocking redirect-body cancellation, redirect limits, cross-origin removal of ALL caller headers except User-Agent and no credential reattachment when returning home. Image generation/edit/mixed order/base64 precedence/injected fetch/abort/private URL/download failures are also required. Native image API/download lifecycle is absent; native credential no-redirect transport is not evidence for the full opt-in downloader behavior. This backport is not a duplicate of main and remains wholly pending.",
+        "evidence": [
+          "docs/upstream/openai-compatible-review-20261022.md",
+          "docs/upstream/openai-compatible-review-20261022.json",
+          "https://github.com/vercel/ai/commit/5aa30861a37c328ccb8e58f55a1dc6906c8520b2.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23566",
+      "source_merge_commit": "869601f532641dc3b424dd509624ca05435c319d",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full ten-file main source changes doGenerate content order in compatible, Groq and Alibaba, preserving reasoning-before-text-before-tools, and updates Cerebras/Zai derived-adapter assertions plus snapshots. Groq preserves its jsonResponseToolName text-suppression condition. Native common JSON Chat projection reuses its parser, whose code emits reasoning before text then tools; existing Groq JSON fixtures carry both reasoning/text but reviewed assertions check presence rather than exact array order. Required exact JSON result-order fixtures for compatible/Groq and applicable native Alibaba/Cerebras/Zai adapter projections, including no/empty reasoning, alias precedence, ordinary text, tool calls and Groq JSON-tool suppression. Native absence of those dedicated provider adapters remains applicable portable work; no source production regression or failing missing fixture is claimed.",
+        "evidence": [
+          "docs/upstream/openai-compatible-review-20261022.md",
+          "docs/upstream/openai-compatible-review-20261022.json",
+          "https://github.com/vercel/ai/commit/869601f532641dc3b424dd509624ca05435c319d.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#23568",
+      "source_merge_commit": "b3c2bb498ff65e564aa48e0a9cb4814341c56ae3",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full ten-file v6 backport was read separately, including AlibabaLanguageModelV3, GroqLanguageModelV3, compatible converter, derived Cerebras/Zai assertions and snapshots. The Groq backport lacks main's later jsonResponseToolName branch; do not assume equal production patches. Native code already orders generic reasoning/text, but existing reviewed fixtures do not assert this complete cross-provider JSON result-order contract. Required native compatible/Groq exact ordering controls plus applicable Alibaba/Cerebras/Zai projections with preserved version-specific behavior; coordinate shared parser ownership and qualify before completion. Missing providers are implementation work, never inapplicability.",
+        "evidence": [
+          "docs/upstream/openai-compatible-review-20261022.md",
+          "docs/upstream/openai-compatible-review-20261022.json",
+          "https://github.com/vercel/ai/commit/b3c2bb498ff65e564aa48e0a9cb4814341c56ae3.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    }
+  ]
+}
