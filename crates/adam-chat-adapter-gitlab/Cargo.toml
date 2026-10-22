@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 adam-chat-adapter.workspace = true
+adam-channel-chat.workspace = true
 adam-channel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -27,7 +28,6 @@ http = "1"
 url = "2"
 
 [dev-dependencies]
-adam-channel-chat.workspace = true
 adam-context.workspace = true
 adam-protocol.workspace = true
 tokio.workspace = true

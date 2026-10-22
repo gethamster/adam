@@ -84,6 +84,13 @@ pub fn scaffolded_channels() -> SetupResult<Vec<ScaffoldedChannel>> {
             Some(super::github::setup::GITHUB_CHANNEL_FEATURE),
         ),
         entry(
+            "gitlab",
+            "portable",
+            super::gitlab::setup::GITLAB_CHANNEL_RELATIVE_PATH,
+            super::gitlab::setup::render_gitlab_channel(),
+            Some(super::gitlab::setup::GITLAB_CHANNEL_FEATURE),
+        ),
+        entry(
             "linear",
             "connection",
             LINEAR_CONNECTION_RELATIVE_PATH,

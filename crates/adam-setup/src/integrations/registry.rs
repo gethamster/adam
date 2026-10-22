@@ -6,6 +6,7 @@ use crate::error::SetupError;
 use super::discord::setup::discord_setup;
 use super::file_memory::setup::file_memory_setup;
 use super::github::setup::github_setup;
+use super::gitlab::setup::gitlab_setup;
 use super::linear::setup::linear_setup;
 use super::linq::setup::linq_setup;
 use super::photon::setup::photon_setup;
@@ -29,6 +30,7 @@ pub fn setup_integrations() -> Vec<SetupIntegration> {
         slack_setup(),
         discord_setup(),
         github_setup(),
+        gitlab_setup(),
         linear_setup(),
         linq_setup(),
         photon_setup(),

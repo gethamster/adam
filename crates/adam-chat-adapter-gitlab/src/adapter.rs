@@ -12,7 +12,11 @@ use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 use crate::{GitLabSubject, GitLabThreadId, GitLabWebhookVerification};
+mod channels;
+mod history;
 mod identity;
+pub use channels::{GitLabChannelInfo, GitLabListedThread, GitLabListedThreadPage};
+pub use history::{GitLabFetchOptions, GitLabHistoryDirection};
 mod operations;
 mod profiles;
 mod reactions;
@@ -33,12 +37,44 @@ pub enum GitLabError {
     InvalidResponse,
     #[error("GitLab API request failed with status {0}")]
     Api(u16),
+    #[error("GitLab API rate limit exceeded")]
+    RateLimited { retry_after: Option<u64> },
     #[error("GitLab API transport failed")]
     Transport,
     #[error("GitLab adapter has not been initialized")]
     NotInitialized,
     #[error("GitLab bot identity is unavailable")]
     UnknownBot,
+}
+
+/// Portable classifications for GitLab's redacted provider failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitLabErrorKind {
+    Authentication,
+    Permission,
+    NotFound,
+    RateLimit,
+    Validation,
+    Network,
+    Configuration,
+}
+impl GitLabError {
+    pub fn kind(&self) -> GitLabErrorKind {
+        match self {
+            Self::Api(401) => GitLabErrorKind::Authentication,
+            Self::Api(403) => GitLabErrorKind::Permission,
+            Self::Api(404) => GitLabErrorKind::NotFound,
+            Self::RateLimited { .. } => GitLabErrorKind::RateLimit,
+            Self::InvalidThread
+            | Self::InvalidNote
+            | Self::InvalidUser
+            | Self::InvalidResponse
+            | Self::UnknownBot
+            | Self::Api(400 | 422) => GitLabErrorKind::Validation,
+            Self::Api(_) | Self::Transport => GitLabErrorKind::Network,
+            Self::InvalidConfiguration | Self::NotInitialized => GitLabErrorKind::Configuration,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -66,7 +102,15 @@ fn chat_error(error: GitLabError) -> ChatAdapterError {
 }
 
 impl GitLabAdapter {
+    pub fn from_env() -> Result<Self, GitLabError> {
+        Self::new(GitLabAdapterConfig::from_env()?)
+    }
+
     pub fn new(config: GitLabAdapterConfig) -> Result<Self, GitLabError> {
+        let config = GitLabAdapterConfig {
+            user_name: config.user_name.filter(|name| !name.is_empty()),
+            ..config
+        };
         let mut base = url::Url::parse(
             config
                 .api_url
@@ -125,6 +169,34 @@ impl GitLabAdapter {
             .await
     }
 
+    fn api_request(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<reqwest::RequestBuilder, GitLabError> {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        if path.starts_with('/')
+            || path.contains("://")
+            || path.split('/').any(|part| matches!(part, "." | ".."))
+        {
+            return Err(GitLabError::InvalidConfiguration);
+        }
+        let url = self
+            .base
+            .join(path)
+            .map_err(|_| GitLabError::InvalidConfiguration)?;
+        if url.origin() != self.base.origin() || !url.path().starts_with(self.base.path()) {
+            return Err(GitLabError::InvalidConfiguration);
+        }
+        Ok(self
+            .client
+            .request(method, url)
+            .bearer_auth(&self.config.token)
+            .header("accept", "application/json")
+            .query(query))
+    }
+
     async fn response_with_timeout(
         &self,
         method: Method,
@@ -133,18 +205,7 @@ impl GitLabAdapter {
         query: &[(&str, String)],
         timeout: Option<std::time::Duration>,
     ) -> Result<reqwest::Response, GitLabError> {
-        let url = self
-            .base
-            .join(path)
-            .map_err(|_| GitLabError::InvalidConfiguration)?;
-        if url.origin() != self.base.origin() || !url.path().starts_with(self.base.path()) {
-            return Err(GitLabError::InvalidConfiguration);
-        }
-        let mut request = self
-            .client
-            .request(method, url)
-            .bearer_auth(&self.config.token)
-            .query(query);
+        let mut request = self.api_request(method, path, query)?;
         if let Some(body) = body {
             request = request.json(&body);
         }
@@ -152,19 +213,67 @@ impl GitLabAdapter {
             request = request.timeout(timeout);
         }
         let response = request.send().await.map_err(|_| GitLabError::Transport)?;
+        Self::check_status(response)
+    }
+
+    fn check_status(response: reqwest::Response) -> Result<reqwest::Response, GitLabError> {
+        if response.status().as_u16() == 429 {
+            return Err(GitLabError::RateLimited {
+                retry_after: response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse().ok()),
+            });
+        }
         if !response.status().is_success() {
             return Err(GitLabError::Api(response.status().as_u16()));
         }
         Ok(response)
     }
 
-    async fn request(
+    pub async fn request(
         &self,
         method: Method,
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, GitLabError> {
-        let response = self.response(method, path, body, &[]).await?;
+        self.request_with_query(method, path, body, &[]).await
+    }
+
+    /// Call an API-relative endpoint with the adapter credential and the same origin/no-redirect guards.
+    pub async fn request_with_query(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        query: &[(&str, String)],
+    ) -> Result<Value, GitLabError> {
+        let response = self.response(method, path, body, query).await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(Value::Null);
+        }
+        response
+            .json()
+            .await
+            .map_err(|_| GitLabError::InvalidResponse)
+    }
+
+    /// Arbitrary multipart REST calls use the same endpoint and status guards as JSON.
+    pub async fn request_multipart(
+        &self,
+        method: Method,
+        path: &str,
+        body: reqwest::multipart::Form,
+        query: &[(&str, String)],
+    ) -> Result<Value, GitLabError> {
+        let response = self
+            .api_request(method, path, query)?
+            .multipart(body)
+            .send()
+            .await
+            .map_err(|_| GitLabError::Transport)?;
+        let response = Self::check_status(response)?;
         if response.status() == StatusCode::NO_CONTENT {
             return Ok(Value::Null);
         }
@@ -215,8 +324,9 @@ impl GitLabAdapter {
         };
         let body = match message {
             AdapterPostableMessage::Markdown { markdown } => markdown,
-            AdapterPostableMessage::Card(card) => render_card(&card.children),
+            AdapterPostableMessage::Card(card) => crate::cards::render_shared(&card.children),
         };
+        let body = crate::emoji::placeholders(&body);
         if body.trim().is_empty() {
             return Err(chat_error(GitLabError::InvalidResponse));
         }
@@ -288,13 +398,17 @@ impl ChatAdapter for GitLabAdapter {
         if !self
             .config
             .verification
-            .verify_at(&request, Utc::now().timestamp())
+            .verify(&request, Utc::now().timestamp())
+            .await
         {
             return Ok(ChannelResponse::new(StatusCode::UNAUTHORIZED));
         }
         let Ok(payload) = request.json::<Value>() else {
             return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST));
         };
+        if self.chat.lock().is_none() {
+            return Ok(ChannelResponse::new(StatusCode::OK));
+        }
         if request.header("x-gitlab-event") == Some("Emoji Hook") {
             self.handle_emoji(&payload, &options).await?;
             return Ok(ChannelResponse::new(StatusCode::OK));
@@ -330,15 +444,15 @@ impl ChatAdapter for GitLabAdapter {
             return Ok(ChannelResponse::new(StatusCode::BAD_REQUEST));
         }
         let raw = json!({"projectId":project,"noteableType":kind,"noteableIid":parent["iid"],"discussionId":attributes["discussion_id"],"note":{
-            "id":attributes["id"],"body":attributes["note"],"created_at":attributes["created_at"],"author":payload["user"]}});
+            "id":attributes["id"],"body":attributes["note"],"created_at":attributes["created_at"],"updated_at":attributes["updated_at"],"system":attributes["system"],"type":attributes["type"],"internal":attributes["internal"],"discussion_id":attributes["discussion_id"],"noteable_type":attributes["noteable_type"],"noteable_iid":parent["iid"],"author":payload["user"]}});
         let message = self.parse_message(&raw)?;
         let chat = self
             .chat
             .lock()
             .clone()
             .ok_or_else(|| chat_error(GitLabError::NotInitialized))?;
-        let adapter = chat
-            .try_get_adapter("gitlab")
+        let (_, adapter) = chat
+            .receiving_adapter(self)
             .ok_or_else(|| chat_error(GitLabError::NotInitialized))?;
         chat.process_message(adapter, &message.thread_id.clone(), message, &options)
             .await
@@ -350,6 +464,36 @@ impl ChatAdapter for GitLabAdapter {
         GitLabThreadId::parse(thread_id)
             .map(|t| format!("gitlab:{}", t.project_id))
             .unwrap_or_default()
+    }
+
+    fn decode_thread_id(&self, thread_id: &str) -> serde_json::Map<String, Value> {
+        GitLabThreadId::parse(thread_id).ok().map(|thread|json!({"projectId":thread.project_id,"noteableType":thread.noteable_type,"noteableIid":thread.noteable_iid,"discussionId":thread.discussion_id}).as_object().cloned().unwrap_or_default()).unwrap_or_default()
+    }
+    fn encode_thread_id(&self, parts: &serde_json::Map<String, Value>) -> String {
+        let project = parts
+            .get("projectId")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        let iid = parts
+            .get("noteableIid")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        let kind = match parts.get("noteableType").and_then(Value::as_str) {
+            Some("merge_request") => "mr",
+            Some("issue") => "issue",
+            _ => return String::new(),
+        };
+        let discussion = parts
+            .get("discussionId")
+            .and_then(Value::as_str)
+            .map(|id| format!(":{id}"))
+            .unwrap_or_default();
+        GitLabThreadId::parse(&format!("gitlab:{project}:{kind}:{iid}{discussion}"))
+            .map(|id| id.to_string())
+            .unwrap_or_default()
+    }
+    async fn start_typing(&self, _thread_id: &str, _status: Option<&str>) -> ChatResult<()> {
+        Ok(())
     }
 
     async fn fetch_message_subject(
@@ -393,16 +537,7 @@ impl ChatAdapter for GitLabAdapter {
         let username = user["username"].as_str().unwrap_or_default();
         let date = note["created_at"]
             .as_str()
-            .and_then(|s| {
-                DateTime::parse_from_rfc3339(s)
-                    .ok()
-                    .map(|d| d.with_timezone(&Utc))
-                    .or_else(|| {
-                        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S UTC")
-                            .ok()
-                            .map(|date| date.and_utc())
-                    })
-            })
+            .and_then(parse_date)
             .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
         let text = plain_text(body, false);
         let is_mention = mentions(&plain_text(body, true), self.user_name());
@@ -412,7 +547,11 @@ impl ChatAdapter for GitLabAdapter {
             author: Author {
                 user_id: user_id.clone(),
                 user_name: username.into(),
-                full_name: user["name"].as_str().unwrap_or(username).into(),
+                full_name: user["name"]
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(username)
+                    .into(),
                 is_bot: IsBot::Known(profiles::is_bot_user(user)),
                 is_me: self.is_self(user),
                 ..Default::default()
@@ -434,15 +573,24 @@ impl ChatAdapter for GitLabAdapter {
     }
     async fn fetch_thread(&self, thread_id: &str) -> ChatResult<ThreadInfo> {
         let subject = self.fetch_subject(thread_id).await.map_err(chat_error)?;
+        let thread = GitLabThreadId::parse(thread_id).map_err(chat_error)?;
+        let kind = match thread.noteable_type {
+            crate::NoteableType::MergeRequest => "merge_request",
+            crate::NoteableType::Issue => "issue",
+        };
+        let reference = subject.raw["references"]["full"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}{}",
+                    if kind == "issue" { "#" } else { "!" },
+                    thread.noteable_iid
+                )
+            });
         Ok(ThreadInfo {
-            id: thread_id.into(),
-            channel_id: self.channel_id_from_thread_id(thread_id),
-            metadata: [
-                ("title".into(), json!(subject.title)),
-                ("webUrl".into(), json!(subject.url)),
-            ]
-            .into_iter()
-            .collect(),
+            id:thread_id.into(),channel_id:self.channel_id_from_thread_id(thread_id),
+            metadata:json!({"projectId":thread.project_id,"noteableType":kind,"noteableIid":thread.noteable_iid,"discussionId":thread.discussion_id,"title":subject.title,"state":subject.raw["state"],"webUrl":subject.url,"channelName":reference}).as_object().cloned().unwrap_or_default(),
             ..Default::default()
         })
     }
@@ -498,73 +646,15 @@ impl ChatAdapter for GitLabAdapter {
         thread_id: &str,
         options: FetchMessagesOptions,
     ) -> ChatResult<FetchResult> {
-        let thread = GitLabThreadId::parse(thread_id).map_err(chat_error)?;
-        self.fetch_subject(thread_id).await.map_err(chat_error)?;
-        let limit = options.limit.unwrap_or(100).clamp(1, 100);
-        let (mut notes, cursor) = if let Some(discussion) = &thread.discussion_id {
-            let result = self
-                .request(
-                    Method::GET,
-                    &format!("{}/discussions/{discussion}", thread.path()),
-                    None,
-                )
-                .await
-                .map_err(chat_error)?;
-            (
-                result["notes"]
-                    .as_array()
-                    .cloned()
-                    .ok_or_else(|| chat_error(GitLabError::InvalidResponse))?,
-                None,
-            )
-        } else {
-            let page = options.cursor.as_deref().unwrap_or("1");
-            if page.parse::<u64>().ok().is_none_or(|p| p == 0)
-                || !page.bytes().all(|b| b.is_ascii_digit())
-            {
-                return Err(chat_error(GitLabError::InvalidResponse));
-            }
-            let response = self
-                .response(
-                    Method::GET,
-                    &thread.notes_path(),
-                    None,
-                    &[
-                        ("sort", "desc".into()),
-                        ("order_by", "created_at".into()),
-                        ("per_page", limit.to_string()),
-                        ("page", page.into()),
-                    ],
-                )
-                .await
-                .map_err(chat_error)?;
-            let cursor = response
-                .headers()
-                .get("x-next-page")
-                .and_then(|h| h.to_str().ok())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            (
-                response
-                    .json::<Vec<Value>>()
-                    .await
-                    .map_err(|_| chat_error(GitLabError::InvalidResponse))?,
-                cursor,
-            )
-        };
-        notes.retain(|n| n["system"] != true && n["internal"] != true && n["confidential"] != true);
-        let mut messages = notes
-            .into_iter()
-            .map(|note| self.parse_message(&self.raw_message(&thread, note)))
-            .collect::<ChatResult<Vec<_>>>()?;
-        messages.sort_by_key(|m| m.metadata.date_sent);
-        if messages.len() > limit as usize {
-            messages = messages.split_off(messages.len() - limit as usize);
-        }
-        Ok(FetchResult {
-            messages,
-            next_cursor: cursor,
-        })
+        self.fetch_history(
+            thread_id,
+            GitLabFetchOptions {
+                limit: options.limit,
+                cursor: options.cursor,
+                direction: GitLabHistoryDirection::Backward,
+            },
+        )
+        .await
     }
 
     async fn fetch_message(
@@ -582,16 +672,50 @@ fn plain_text(body: &str, mentions_only: bool) -> String {
     use pulldown_cmark::{Event, Tag, TagEnd};
     let mut text = String::new();
     let mut excluded = 0usize;
-    for event in pulldown_cmark::Parser::new(body) {
+    let mut table_cell_index = 0usize;
+    let mut table_row_start = 0usize;
+    for event in pulldown_cmark::Parser::new_ext(
+        body,
+        pulldown_cmark::Options::ENABLE_GFM
+            | pulldown_cmark::Options::ENABLE_TABLES
+            | pulldown_cmark::Options::ENABLE_STRIKETHROUGH
+            | pulldown_cmark::Options::ENABLE_TASKLISTS,
+    ) {
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote(_)) => {
                 excluded += 1;
-                text.push(' ');
+                text.push(if mentions_only { ' ' } else { '\n' });
             }
             Event::End(TagEnd::CodeBlock | TagEnd::BlockQuote(_)) => {
                 excluded = excluded.saturating_sub(1);
-                text.push(' ');
+                text.push(if mentions_only { ' ' } else { '\n' });
             }
+            Event::Start(Tag::TableHead | Tag::TableRow) => {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                table_cell_index = 0;
+                table_row_start = text.len();
+            }
+            Event::Start(Tag::TableCell) => {
+                if table_cell_index > 0 {
+                    text.push('\t');
+                }
+                table_cell_index += 1;
+            }
+            Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                if text[table_row_start..].trim().is_empty() {
+                    text.truncate(table_row_start);
+                } else {
+                    text.push('\n');
+                }
+            }
+            Event::End(TagEnd::TableCell) => {}
+            Event::Html(value) | Event::InlineHtml(value) if !mentions_only => {
+                text.push_str(&value)
+            }
+            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item)
+            | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => text.push('\n'),
             Event::Text(value) if excluded == 0 || !mentions_only => text.push_str(&value),
             Event::Code(value) if !mentions_only => text.push_str(&value),
             Event::Code(_) | Event::Html(_) | Event::InlineHtml(_) if mentions_only => {
@@ -601,7 +725,7 @@ fn plain_text(body: &str, mentions_only: bool) -> String {
             _ => {}
         }
     }
-    text
+    text.trim_matches('\n').to_string()
 }
 
 fn mentions(text: &str, name: &str) -> bool {
@@ -619,17 +743,13 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
-fn render_card(children: &[adam_chat_adapter::CardChild]) -> String {
-    children
-        .iter()
-        .map(|child| match child {
-            adam_chat_adapter::CardChild::Text { content } => content.clone(),
-            adam_chat_adapter::CardChild::Button { button } => format!(
-                "**{}**",
-                button.label.replace('\\', "\\\\").replace('*', "\\*")
-            ),
-            adam_chat_adapter::CardChild::Actions { children } => render_card(children),
+fn parse_date(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|date| date.with_timezone(&Utc))
+        .or_else(|| {
+            chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S UTC")
+                .ok()
+                .map(|date| date.and_utc())
         })
-        .collect::<Vec<_>>()
-        .join("\n")
 }

@@ -1251,6 +1251,30 @@
       }
     },
     {
+      "name": "channel/gitlab",
+      "type": "registry:item",
+      "title": "GitLab",
+      "description": "Respond to merge request and issue discussions on GitLab.com or self-managed GitLab.",
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "docs": "/docs/channels/gitlab",
+          "implementation": "native",
+          "setup": [
+            {
+              "package": "adam",
+              "bin": "adam",
+              "args": [
+                "integration",
+                "setup",
+                "gitlab"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "channel/linear",
       "type": "registry:item",
       "title": "Linear Agent",

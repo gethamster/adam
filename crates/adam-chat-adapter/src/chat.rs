@@ -85,6 +85,14 @@ pub struct Chat {
 /// control, which Rust's trait-object boundary already provides.
 pub type ChatInstance = Chat;
 
+#[derive(Clone)]
+struct ReceivingAdapter {
+    owner: std::sync::Weak<ChatInner>,
+    name: String,
+    adapter: Arc<dyn ChatAdapter>,
+}
+tokio::task_local! { static RECEIVING_ADAPTER: ReceivingAdapter; }
+
 impl Chat {
     pub fn new(config: ChatConfig) -> Self {
         Self::new_with_streaming_options(config, crate::TextStreamOptions::default())
@@ -125,6 +133,57 @@ impl Chat {
 
     pub fn try_get_adapter(&self, name: &str) -> Option<Arc<dyn ChatAdapter>> {
         self.inner.config.adapters.get(name).cloned()
+    }
+
+    /// Resolve the exact receiving registration, never another instance with the same name.
+    /// Direct adapter entry points are supported only when their registration is unambiguous.
+    pub fn receiving_adapter(
+        &self,
+        candidate: &dyn ChatAdapter,
+    ) -> Option<(String, Arc<dyn ChatAdapter>)> {
+        if let Ok(binding) = RECEIVING_ADAPTER.try_with(Clone::clone) {
+            return (binding
+                .owner
+                .upgrade()
+                .is_some_and(|owner| Arc::ptr_eq(&owner, &self.inner))
+                && std::ptr::addr_eq(Arc::as_ptr(&binding.adapter), candidate))
+            .then_some((binding.name, binding.adapter));
+        }
+        let mut matches = self
+            .inner
+            .config
+            .adapters
+            .iter()
+            .filter(|(_, adapter)| std::ptr::addr_eq(Arc::as_ptr(adapter), candidate));
+        let (name, adapter) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some((name.clone(), adapter.clone()))
+    }
+
+    fn thread_registration(&self, adapter: &Arc<dyn ChatAdapter>) -> String {
+        if let Some((name, _)) = self.receiving_adapter(adapter.as_ref()) {
+            return name;
+        }
+        if self
+            .inner
+            .config
+            .adapters
+            .get(adapter.name())
+            .is_some_and(|registered| Arc::ptr_eq(registered, adapter))
+        {
+            return adapter.name().into();
+        }
+        // Explicit process_message calls retain their own registered adapter. An unrelated
+        // task-local receiving scope can never supply a registration to that direct path.
+        self.inner
+            .config
+            .adapters
+            .iter()
+            .find(|(_, registered)| Arc::ptr_eq(registered, adapter))
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| adapter.name().into())
     }
 
     /// `bot.getState()`.
@@ -219,7 +278,7 @@ impl Chat {
     ) -> Thread {
         let serialized = crate::SerializedThread {
             type_marker: crate::SERIALIZED_THREAD_TYPE.into(),
-            adapter_name: adapter.name().into(),
+            adapter_name: self.thread_registration(adapter),
             id: thread_id.into(),
             channel_id: adapter.channel_id_from_thread_id(thread_id),
             channel_visibility: adapter.get_channel_visibility(Some(thread_id)),
@@ -357,8 +416,17 @@ impl Chat {
         // synchronous constructor, so initialization happens lazily instead — idempotently, on
         // the adapter's first webhook dispatch, which is the only place an adapter needs the
         // `ChatInstance` handle before it can call back into `processMessage`/`processAction`.
-        self.ensure_initialized(adapter_name, &adapter).await?;
-        adapter.handle_webhook(request, options).await
+        let binding = ReceivingAdapter {
+            owner: Arc::downgrade(&self.inner),
+            name: adapter_name.into(),
+            adapter: adapter.clone(),
+        };
+        RECEIVING_ADAPTER
+            .scope(binding, async {
+                self.ensure_initialized(adapter_name, &adapter).await?;
+                adapter.handle_webhook(request, options).await
+            })
+            .await
     }
 
     async fn ensure_initialized(

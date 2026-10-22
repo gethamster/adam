@@ -80,6 +80,9 @@ pub use adam_channel_telegram as telegram;
 /// `eve/channels/twilio`.
 #[cfg(feature = "channel-twilio")]
 pub use adam_channel_twilio as twilio;
+/// GitLab merge-request and issue discussions through the native Chat bridge.
+#[cfg(feature = "channel-gitlab")]
+pub use adam_chat_adapter_gitlab as gitlab;
 
 use adam_channel::define_channel::{ChannelDefinition, define_channel};
 use adam_channel::route_context::HomeRouteMetadata;

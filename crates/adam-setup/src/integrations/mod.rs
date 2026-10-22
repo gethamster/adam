@@ -6,6 +6,7 @@ pub mod connector;
 pub mod discord;
 pub mod file_memory;
 pub mod github;
+pub mod gitlab;
 pub mod linear;
 pub mod linq;
 pub mod photon;
