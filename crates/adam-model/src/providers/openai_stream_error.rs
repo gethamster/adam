@@ -11,9 +11,14 @@ struct StreamError<'a> {
 
 pub(super) fn before_output(provider: &str, frame: &JsonValue) -> ModelError {
     let error = parse(frame);
+    let status = error.as_ref().map(status).unwrap_or(500);
+    let retryable = error
+        .as_ref()
+        .is_none_or(|error| is_retryable(error, status));
     ModelError::ApiCall {
+        retryable: Some(retryable),
         provider: provider.to_string(),
-        status: error.as_ref().map(status).unwrap_or(500),
+        status,
         message: error
             .map(|error| error.message)
             .unwrap_or("OpenAI stream failed before any output was generated")
@@ -23,11 +28,8 @@ pub(super) fn before_output(provider: &str, frame: &JsonValue) -> ModelError {
     }
 }
 
-/// Shared with ModelError so raw frames and status projection use the same parser.
-pub(crate) fn is_retryable(frame: &JsonValue, status: u16) -> bool {
-    let Some(error) = parse(frame) else {
-        return matches!(status, 408 | 409 | 429) || status >= 500;
-    };
+/// Classify the same normalized error used to project the native helper status.
+fn is_retryable(error: &StreamError<'_>, status: u16) -> bool {
     error.code.and_then(JsonValue::as_str) != Some("insufficient_quota")
         && error.kind != Some("insufficient_quota")
         && (matches!(status, 408 | 409 | 429) || status >= 500)

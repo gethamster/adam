@@ -67,6 +67,7 @@ pub(super) async fn project_response(
             })
         });
     Err(ModelError::ApiCall {
+        retryable: None,
         provider: "mistral.chat".into(),
         status,
         message: format!("Mistral API request failed with HTTP {status}."),

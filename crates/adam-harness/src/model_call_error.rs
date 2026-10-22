@@ -781,6 +781,7 @@ mod tests {
         #[test]
         fn returns_retry_when_the_model_client_marks_the_error_as_retryable() {
             let error = HarnessError::Model(std::sync::Arc::new(ModelError::ApiCall {
+                retryable: None,
                 provider: "gateway".into(),
                 status: 529,
                 message: "upstream flaky".into(),
@@ -791,6 +792,28 @@ mod tests {
                 classify_model_call_error(&error),
                 ModelCallErrorClass::Retry
             );
+        }
+
+        #[test]
+        fn origin_retry_metadata_does_not_replace_the_frozen_runtime_status_policy() {
+            for (status, retryable, expected) in [
+                (429, false, ModelCallErrorClass::Retry),
+                (500, false, ModelCallErrorClass::Retry),
+                (400, false, ModelCallErrorClass::Terminal),
+                (400, true, ModelCallErrorClass::Retry),
+            ] {
+                let model = ModelError::ApiCall {
+                    provider: "openai.chat".into(),
+                    status,
+                    message: "fixture".into(),
+                    body: String::new(),
+                    data: None,
+                    retryable: Some(retryable),
+                };
+                assert_eq!(model.is_retryable(), retryable);
+                let error = HarnessError::Model(std::sync::Arc::new(model));
+                assert_eq!(classify_model_call_error(&error), expected);
+            }
         }
 
         #[test]

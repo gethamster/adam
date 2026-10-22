@@ -277,6 +277,7 @@ async fn early_stream_status_and_retryability_match_frozen_openai_classifier() {
     }
     // The stream-only 409 rule must not change ordinary HTTP retry decisions.
     let error = adam_model::ModelError::ApiCall {
+        retryable: None,
         provider: "fixture".into(),
         status: 409,
         message: "fixture".into(),
@@ -295,6 +296,7 @@ fn malformed_stream_like_http_errors_keep_status_retryability() {
             json!({"type":"response.failed","response":{"error":{"message":null}}}),
         ] {
             let error = adam_model::ModelError::ApiCall {
+                retryable: None,
                 provider: "fixture".into(),
                 status,
                 message: "HTTP failure".into(),

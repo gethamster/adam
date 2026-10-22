@@ -26,6 +26,8 @@ struct ChatState {
     terminal_received: bool,
     metadata_sent: bool,
     finished: bool,
+    native_errors: bool,
+    output_received: bool,
     provider: String,
 }
 
@@ -38,8 +40,34 @@ pub fn parse_chat_stream<S>(
 where
     S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
 {
+    parse_chat_stream_profile(provider, events, abort, false)
+}
+
+/// The native adapter opts into OpenAI's early-error helper; compatible parsers retain
+/// their existing error projection independently of the provider label supplied by callers.
+pub(super) fn parse_native_chat_stream<S>(
+    provider: &str,
+    events: S,
+    abort: Option<adam_definitions::context::CancelToken>,
+) -> ModelStream
+where
+    S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
+{
+    parse_chat_stream_profile(provider, events, abort, true)
+}
+
+fn parse_chat_stream_profile<S>(
+    provider: &str,
+    events: S,
+    abort: Option<adam_definitions::context::CancelToken>,
+    native_errors: bool,
+) -> ModelStream
+where
+    S: futures::Stream<Item = ModelResult<SseEvent>> + Send + 'static,
+{
     let state = ChatState {
         provider: provider.to_string(),
+        native_errors,
         tool_calls: super::chat_tool_tracker::ChatToolTracker::new(provider),
         ..Default::default()
     };
@@ -137,8 +165,27 @@ fn handle_chunk(state: &mut ChatState, event: &SseEvent) -> ModelResult<Vec<Mode
         message: e.to_string(),
     })?;
     if let Some(error) = chunk.get("error") {
+        if state.native_errors && !state.output_received && !error.is_null() {
+            return Err(super::openai_stream_error::before_output(
+                &state.provider,
+                error,
+            ));
+        }
         let message = http::extract_error_message(&chunk).unwrap_or_else(|| error.to_string());
         return Err(ModelError::Other(message));
+    }
+    if state.native_errors {
+        state.output_received |= chunk["choices"].as_array().is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                let delta = &choice["delta"];
+                delta["content"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+                    || ["tool_calls", "annotations"]
+                        .iter()
+                        .any(|key| delta[key].as_array().is_some_and(|items| !items.is_empty()))
+            })
+        });
     }
     let mut parts = Vec::new();
     if !state.metadata_sent {

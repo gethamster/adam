@@ -36,6 +36,7 @@ fn unsupported_tool_error() -> ModelError {
         },
     });
     ModelError::ApiCall {
+        retryable: None,
         provider: "gateway".into(),
         status: 400,
         message: "Bad Request".into(),

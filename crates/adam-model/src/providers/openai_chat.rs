@@ -427,10 +427,16 @@ impl LanguageModel for OpenAiChatModel {
             body.insert("stream".into(), json!(true));
             let response = self.send_body(&request, &body, "text/event-stream").await?;
             let events = sse_events(http::body_stream(&self.provider, response));
-            Ok(super::convert::stream_warnings(
-                parse_chat_stream(&self.provider, events, request.abort.clone()),
-                warnings,
-            ))
+            let stream = if self.provider == "openai.chat" {
+                super::openai_chat_stream::parse_native_chat_stream(
+                    &self.provider,
+                    events,
+                    request.abort.clone(),
+                )
+            } else {
+                parse_chat_stream(&self.provider, events, request.abort.clone())
+            };
+            Ok(super::convert::stream_warnings(stream, warnings))
         })
     }
 }

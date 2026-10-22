@@ -127,6 +127,7 @@ pub fn api_error(provider: &str, status: u16, body: &str) -> ModelError {
             }
         });
     ModelError::ApiCall {
+        retryable: None,
         provider: provider.to_string(),
         status,
         message,

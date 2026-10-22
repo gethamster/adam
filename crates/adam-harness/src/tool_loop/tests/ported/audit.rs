@@ -1520,6 +1520,7 @@ fn gateway_error(status: u16, message: &str, error_type: &str) -> ModelError {
         "generationId": "gen_tool_loop",
     });
     ModelError::ApiCall {
+        retryable: None,
         provider: "gateway".into(),
         status,
         message: message.into(),
