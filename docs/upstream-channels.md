@@ -244,3 +244,64 @@ Public adapter regressions use real loopback HTTP and the actual Chat dispatcher
 The separate `channels-gitlab-identity.json` receipt retains partial/pending coverage for #1006. Catalog/scaffolding, other unqualified adapter behavior and live qualification remain open. #967's Channel/nested/modal/Workflow/SentMessage and broader streaming gaps are unchanged. Package versions, manifests, the lockfile and existing message/session wire identifiers are unchanged. Immutable release and assembled System qualification remain with the integration owner.
 
 The implementation is committed as `a3b93110df5b636619f05539ee3db687553c5333`. An independent reviewer cleared the pinned source, native ownership and cancellation boundaries, final documentation and exact execution/coverage hash binding without running builds or tests. The owning ledger integrity check passes with this partial receipt present; it does not certify whole-PR parity or release.
+
+## GitLab adapter completion (#1006)
+
+The completion candidate reviews the full immutable merge
+`115cd399b649a0f0af28514910aab126e97c77e7` against frozen Chat head
+`7c351d2f87377dd9e638c3cbdf71d31519775e84`. The merge is an ancestor of that
+head, and the fifteen extracted adapter files match their immutable Git blob
+hashes. The review also follows the frozen shared emoji, table, chart, and card
+fallback helpers rather than qualifying only the adapter entry point.
+
+The native catalog, offline `channel/gitlab` registry item, setup flow, generated
+module, and `channel-gitlab` facade feature expose the GitLab adapter to authored
+agents. The setup uses the existing encrypted credential store and environment
+fallback. It never writes token values into generated Rust. The adapter exposes
+complete native project/thread-list metadata, forward and backward history,
+ordered file uploads, rich GLFM cards and chart/text-input fallbacks, the frozen
+102-row emoji map, a guarded public REST helper, and redacted error classes with
+rate-limit timing. Its typed extensions preserve existing shared Card and message
+wire shapes. See [GitLab usage](channels/gitlab.md).
+
+The implementation is committed as `0574715cbfea1400770eef43c90fa8a4fbbceee2`.
+The first executable source-derived run reproduced seven failures and retained
+one passing pagination control before production changes. Separate regressions
+proved missing typed APIs, catalog discovery, native webhook forwarding,
+receiving-bot alias ownership, and the shared picker overlay. The final six-package
+unit run passes all 1,280 tests, including the full 1,047-test setup suite. Both
+catalog/picker integration cases pass, including GitLab serialization and existing
+`adam`/`github` wire-name compatibility. The public-facade E2E case rejects an
+invalid webhook, forwards an accepted mention without a principal, retains the
+native thread, and posts exactly one authenticated completed reply without a
+placeholder. It also compiles the exact generated registry module. Strict Clippy
+passes for all targets of the six affected packages; formatting and diff checks
+pass.
+
+Exact LLVM exports from seven executed test binaries and 21 owned profiles agree
+between JSON segments and LCOV. Added executable lines measure 830/933 (88.96%);
+complete touched source-function lines measure 1,460/1,615 (90.40%). Full lexical
+function spans include async poll bodies and associated closure groups; touched
+function groups measure 194/234 (82.91%). New modules measure 548/619 (88.53%).
+These totals retain the GitLab convenience channel's 0/39 instrumented lines;
+its execution evidence is the separate normal public-facade E2E test. The facade
+reexport adds no executable function. The generated registry macro construction
+body compiles in that normal test but was not instrumented; conservatively adding
+all ten of its physical lines as uncovered gives a supplemental mixed denominator
+of 830/943 (88.02%), rather than a claimed LLVM hit count.
+
+Independent source/security review cleared the full portable behavior map,
+receiving-instance and alias boundaries, shared task-local send helper, guarded
+REST/multipart calls, verifier failure modes, and additive setup/picker state.
+The adapter retains current confidentiality, origin/base-path and no-redirect
+controls. Its native equivalents preserve historical message/Card wire shapes;
+provider error reasons remain redacted in favor of typed status classifications,
+and cancellation follows Rust future ownership. The default subscription/lock
+store remains explicitly in-process. The separate completion receipt marks the
+applicable native #1006 behavior complete/adapted and preserves earlier partial
+receipts as historical evidence. See the committed
+[qualification record](upstream/integration/gitlab-completion-evidence.json).
+
+Named live GitLab.com, Self-Managed, and Dedicated qualification is separate from
+these implementable native behaviors. No live account, paid model, cloud change,
+release, or assembled System qualification is claimed by this candidate section.
