@@ -56,8 +56,9 @@ tests, inspect live artifacts, or independently verify release claims.
 
 Component publication records live in `releases/`. The
 [`v0.1.15` record](releases/v0.1.15.json),
-[`v0.1.16` record](releases/v0.1.16.json), and
-[`v0.1.17` record](releases/v0.1.17.json) bind each immutable component release,
+[`v0.1.16` record](releases/v0.1.16.json),
+[`v0.1.17` record](releases/v0.1.17.json), and
+[`v0.1.18` record](releases/v0.1.18.json) bind each immutable component release,
 source commit, asset IDs, sizes, digests, architectures and verified attestations.
 Their assembled consumer qualification remains false. A source receipt can
 reference that component release without advancing the overall shipped watermark or claiming

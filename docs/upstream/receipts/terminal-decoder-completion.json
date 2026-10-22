@@ -24,7 +24,7 @@
           "crates/adam-tui/tests/scenarios.rs",
           "docs/PARITY.md"
         ],
-        "adam_commit": "1954100c2f665bf817737918249450c1e2be50a2",
+        "adam_commit": "1cc192506b70b8ec151f678ad474270489d0fbf2",
         "release": null
       }
     }
