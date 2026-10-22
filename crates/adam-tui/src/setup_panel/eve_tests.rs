@@ -484,6 +484,35 @@ fn paints_an_unnumbered_single_select_with_one_state_glyph_column() {
     assert!(text.contains("esc to cancel"));
 }
 
+#[test]
+fn upstream_terminal_editing_search_picker_has_no_implicit_enter_badge() {
+    for width in [32, 80] {
+        let state = select(
+            search(None),
+            "Select your team",
+            vec![opt("one", "Project One"), opt("two", "Project Two")],
+        );
+        let rows = plains(&render_select_question(&state, &theme(), width));
+        let active = rows.iter().find(|row| row.contains("Project One")).unwrap();
+        assert_eq!(active.trim(), "› Project One", "{rows:?}");
+        let inactive = rows.iter().find(|row| row.contains("Project Two")).unwrap();
+        assert!(!inactive.contains('↵'));
+        let explicit = with_base(state, |base| {
+            base.cursor_badge = Some(Span::raw("↵ change"))
+        });
+        let rows = plains(&render_select_question(&explicit, &theme(), width));
+        let active = rows.iter().find(|row| row.contains("Project One")).unwrap();
+        assert_eq!(active.trim(), "› Project One ↵ change");
+        assert!(
+            !rows
+                .iter()
+                .find(|row| row.contains("Project Two"))
+                .unwrap()
+                .contains('↵')
+        );
+    }
+}
+
 /// "wraps a long question instead of clipping it"
 #[test]
 fn wraps_a_long_question_instead_of_clipping_it() {

@@ -192,6 +192,8 @@ pub enum SelectionEvent {
     Char(char),
     /// Deletes the last grapheme of the filter.
     Backspace,
+    /// Deletes the previous readline-style word of the filter.
+    DeleteWordBackward,
     /// Clears the filter entirely.
     Clear,
     /// Moves the cursor up.
@@ -267,6 +269,14 @@ pub fn reduce_selection(
             }
             let boundary = previous_grapheme_boundary(&state.filter, state.filter.len());
             set_filter(state, context, state.filter[..boundary].to_string())
+        }
+        SelectionEvent::DeleteWordBackward => {
+            if state.filter.is_empty() {
+                return state.clone();
+            }
+            let line = crate::line_editor::line_of(state.filter.as_str());
+            let start = crate::line_editor::move_word_backward(&line).cursor();
+            set_filter(state, context, state.filter[..start].to_string())
         }
         SelectionEvent::Clear => {
             if state.filter.is_empty() {
@@ -611,6 +621,13 @@ fn submit_setup_select(input: &SetupSelectInputState<'_>) -> SetupSelectInputRes
 
 fn edit_setup_select(input: &SetupSelectInputState<'_>) -> SetupSelectInputResult {
     match &input.key {
+        TerminalKey::AltBackspace => {
+            if input.kind.is_searchable_select() {
+                updated_select(input, SelectionEvent::DeleteWordBackward)
+            } else {
+                SetupSelectInputResult::Ignore
+            }
+        }
         TerminalKey::Backspace => {
             if input.kind.is_searchable_select() {
                 updated_select(input, SelectionEvent::Backspace)
@@ -762,6 +779,54 @@ mod tests {
         assert_eq!(
             setup_selection_intent(&TerminalKey::Enter, false),
             Some(SetupSelectionIntent::Submit)
+        );
+    }
+
+    #[test]
+    fn upstream_terminal_editing_deletes_search_word_and_preserves_marks() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = crate::stream_format::terminal_key_from_event(KeyEvent::new(
+            KeyCode::Backspace,
+            KeyModifiers::ALT,
+        ));
+        let options = options(&[("claude", "Claude Sonnet"), ("other", "Other")]);
+        let selected = HashSet::from(["other".to_string()]);
+        for kind in [
+            SetupSelectInputKind::Search,
+            SetupSelectInputKind::SearchableMulti {
+                required: false,
+                planner_navigation: false,
+            },
+        ] {
+            let result = reduce_setup_select_input(&SetupSelectInputState {
+                key: key.clone(),
+                options: &options,
+                search_action: None,
+                select: SelectionState {
+                    filter: "claude sonnet".into(),
+                    cursor: 1,
+                    selected: selected.clone(),
+                },
+                kind,
+                navigation: None,
+            });
+            let SetupSelectInputResult::Update { select } = result else {
+                panic!("expected searchable edit")
+            };
+            assert_eq!(select.filter, "claude ");
+            assert_eq!(select.cursor, 0);
+            assert_eq!(select.selected, selected);
+        }
+        assert_eq!(
+            reduce_setup_select_input(&SetupSelectInputState {
+                key,
+                options: &options,
+                search_action: None,
+                select: init(&options),
+                kind: SetupSelectInputKind::Single,
+                navigation: None,
+            }),
+            SetupSelectInputResult::Ignore
         );
     }
 

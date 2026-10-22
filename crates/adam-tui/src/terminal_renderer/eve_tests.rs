@@ -862,6 +862,24 @@ async fn clears_and_arms_on_the_first_idle_ctrl_c_then_exits_on_a_second_press()
     assert!(renderer.exit_requested());
 }
 
+#[tokio::test]
+async fn upstream_terminal_editing_prompt_deletes_previous_word() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let harness = make_renderer(80, 30);
+    let renderer = &harness.renderer;
+    let reading = renderer.read_prompt(AgentTUISessionOptions::default());
+    let driver = async {
+        settle().await;
+        type_text(renderer, "one,  two_three 世界");
+        renderer.push_key(crate::stream_format::terminal_key_from_event(
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT),
+        ));
+        renderer.push_key(TerminalKey::Enter);
+    };
+    let (read, ()) = tokio::join!(reading, driver);
+    assert_eq!(read.as_deref(), Some("one,  two_three "));
+}
+
 /// "does not yank-pop after a controller-owned repaint key"
 #[tokio::test]
 async fn does_not_yank_pop_after_a_controller_owned_repaint_key() {
