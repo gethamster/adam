@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "adam_review_base": "34559198a472869559ebb1aa1259498a9744a147",
+  "source_records": [
+    {
+      "id": "vercel/ai#21190",
+      "merge_commit": "80b969deae1014ccb424207ee9b23b82450b3e69",
+      "diff_sha256": "26ad777ce26fdca2b4f50ee97760b0a691a4302a1726cb650cefc689a3f30955",
+      "paths": [
+        {
+          "path": ".changeset/warm-bridges-reconnect.md",
+          "patch_sha256": "a22b6a6a451c05d75877e16e8954b5ee9eb3765d3fa41bca65df47b92e1db2e5",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "content/providers/02-ai-sdk-harnesses/04-opencode.mdx",
+          "patch_sha256": "5f59fa4f2d6a634a4148124247b024891e2b00046f39e2b69628202392d26f70",
+          "additions": 6,
+          "deletions": 0
+        },
+        {
+          "path": "examples/ai-functions/src/harness-agent/opencode/configure-reconnect.ts",
+          "patch_sha256": "bf3480915db1dc8b617259a5462e0ace3cce93762ce17aeff49d564993347e70",
+          "additions": 11,
+          "deletions": 0
+        },
+        {
+          "path": "packages/harness-opencode/src/opencode-harness.test-d.ts",
+          "patch_sha256": "344edd485ce379718af900d299c1d56ce6a419e6f02a84b84ccf0c6c011bc148",
+          "additions": 21,
+          "deletions": 0
+        },
+        {
+          "path": "packages/harness-opencode/src/opencode-harness.test.ts",
+          "patch_sha256": "9fe9e5a79de030fbe50fa78d5d6f708d365f690046fa51af855415c58ade3b00",
+          "additions": 41,
+          "deletions": 3
+        },
+        {
+          "path": "packages/harness-opencode/src/opencode-harness.ts",
+          "patch_sha256": "af68cb4b098ecf7a80b4867e5a09f58743e35d31305c1ede6c6277094a5da6a6",
+          "additions": 9,
+          "deletions": 0
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#21191",
+      "merge_commit": "01a671a4f072c6e605d15693e9f14a543619f8e2",
+      "diff_sha256": "eadf92f2f39d1a9f645c2abac1fc51c5a9c889be516f7d0039c5f857fa1b1708",
+      "paths": [
+        {
+          "path": ".changeset/friendly-otters-approve.md",
+          "patch_sha256": "a68b5941757b576f05d900509e54f446a89d647241a5511eef7ea7a537939797",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/harness-opencode/src/bridge/index.test.ts",
+          "patch_sha256": "013c773586b32065f0881d7134b52052d68eb28477d39a0fbcb2058dd88dc882",
+          "additions": 199,
+          "deletions": 4
+        },
+        {
+          "path": "packages/harness-opencode/src/bridge/index.ts",
+          "patch_sha256": "8dce8b922beef935f1836406a6f6ea5925afba0bc599d5f6916c192cfa5f3c17",
+          "additions": 31,
+          "deletions": 8
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#20989",
+      "merge_commit": "f39733ba5f86d434cf00eae56cf4649c34b3d8b1",
+      "diff_sha256": "9db3e5ac6fd3d7d1ca3e8d8ecd4a31c8ebc7c09cf9752310cae523f61cc239fb",
+      "paths": [
+        {
+          "path": ".changeset/calm-pandas-resolve.md",
+          "patch_sha256": "e4c122c9c49711b0bfc955eef3c3bed6cd5dbb585ac4ca9350eb9b8c28ce9a19",
+          "additions": 6,
+          "deletions": 0
+        },
+        {
+          "path": "packages/harness-pi/src/pi-remote-ops.test.ts",
+          "patch_sha256": "7a5fff06d4c47580db4b2b2e6d24a73be578954356484116b7731923b61ebde5",
+          "additions": 504,
+          "deletions": 30
+        },
+        {
+          "path": "packages/harness-pi/src/pi-remote-ops.ts",
+          "patch_sha256": "d9ce936364ab8237336cdb191f3582a3827237904df6008276843163158f4361",
+          "additions": 46,
+          "deletions": 13
+        },
+        {
+          "path": "packages/sandbox-just-bash/src/just-bash-sandbox.test.ts",
+          "patch_sha256": "acba4988c87f26bde2d48e51e6faffe0bbb7e5189cf3eca58f8a40fa9d1462d2",
+          "additions": 77,
+          "deletions": 0
+        },
+        {
+          "path": "packages/sandbox-just-bash/src/just-bash-sandbox.ts",
+          "patch_sha256": "cb1831838bbaa2bb0e8bc6268568be1b61df1d36cea0d0c0de929052514e586e",
+          "additions": 80,
+          "deletions": 11
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#20964",
+      "merge_commit": "b2baeba8b986f8936b56582287d20c7c79aa92ee",
+      "diff_sha256": "84c8ef5b9155cf31d4aa807fadd941afc29254df248724ed66597d775497f5e5",
+      "paths": [
+        {
+          "path": ".changeset/clean-tools-smile.md",
+          "patch_sha256": "8a36ab5656dedaac915a661678d36c1e721a62b4d00d3fc1770e124db87e4687",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/harness/src/agent/internal/strip-work-dir.test.ts",
+          "patch_sha256": "c02554f3fef7532de341fd75a06d3f2a717c394691941309ab9a654265fb4413",
+          "additions": 214,
+          "deletions": 1
+        },
+        {
+          "path": "packages/harness/src/agent/internal/strip-work-dir.ts",
+          "patch_sha256": "59e9e261c609e0ea6084c810aece85db8e108d8a0e55660ea5ebcc259b9c2756",
+          "additions": 91,
+          "deletions": 20
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#21230",
+      "merge_commit": "44f860baee912ef2a56712891b4b65578a2b4766",
+      "diff_sha256": "c0957c8d7303b098c68c3784a8a8cc0d32c3fe0b2bc259e5fb4cd239a0b10e0e",
+      "paths": [
+        {
+          "path": ".changeset/bright-tools-preserve.md",
+          "patch_sha256": "a14e133725458ae602413177a9a92184d8ee124902299f75432b6191b756b59b",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/harness-claude-code/src/bridge/index.test.ts",
+          "patch_sha256": "ffece0f00bcfd05b843633dcf476e1aa751742e4bcd269b57ef6fc1e8b22344f",
+          "additions": 51,
+          "deletions": 4
+        },
+        {
+          "path": "packages/harness-claude-code/src/bridge/index.ts",
+          "patch_sha256": "499cc78fd6af9ce4b1a075d6665f9412f9bbe97bee25a5248632bf307cdfb09f",
+          "additions": 6,
+          "deletions": 5
+        },
+        {
+          "path": "packages/harness-claude-code/src/bridge/json-schema-to-zod.test.ts",
+          "patch_sha256": "39f0dca524e35ab9a3c4963d90cfa621edd92dda64d99631b485200df833effc",
+          "additions": 153,
+          "deletions": 20
+        },
+        {
+          "path": "packages/harness-claude-code/src/bridge/json-schema-to-zod.ts",
+          "patch_sha256": "ccafd2536ce69e595da990ff158858ff0dff2548861a552b50f1e0bba43144e0",
+          "additions": 16,
+          "deletions": 3
+        },
+        {
+          "path": "packages/harness-claude-code/src/bridge/tool-input-schema.test.ts",
+          "patch_sha256": "919e60bb862bc02958eb1d0d4d1b6809928d0cd7d4f84dc32639525ace8b5a22",
+          "additions": 91,
+          "deletions": 0
+        }
+      ]
+    }
+  ],
+  "native_bindings": [
+    {
+      "path": "crates/adam-harness/src/lib.rs",
+      "sha256": "5352c401697ddc7e1e99ba28e228aaad4b149b65d2c9ea0e3c8d6fd24d6efd65"
+    },
+    {
+      "path": "crates/adam-harness/src/tools.rs",
+      "sha256": "686ff21ffa2b69ba2ff407ed5aff18a1cb6e37c77f936c64f6a41c2e59b7dcfa"
+    },
+    {
+      "path": "crates/adam-harness/src/model_call.rs",
+      "sha256": "f1f50bc32a81cd9e20976aa4c0cd77246143c5e9a2b6a1cad12b44cfbd31feb3"
+    },
+    {
+      "path": "crates/adam-acp/src/adapter.rs",
+      "sha256": "23ebcddc419f66a57acdcdd8232407e100027bcbf1903e37e7aed95c406d954f"
+    },
+    {
+      "path": "crates/adam-sandbox-shell/src/coreutils/mod.rs",
+      "sha256": "2d17ffdc858fb08f22ca7ec47d21e65fa4f2c0510d3866e596039b0b2896adc2"
+    },
+    {
+      "path": "crates/adam-sandbox-shell/src/coreutils/support.rs",
+      "sha256": "38234844cd8633ff11a1703c1b51fd65892e813021e3b09cb846e99704e149b1"
+    },
+    {
+      "path": "crates/adam-sandbox-shell/src/interpreter.rs",
+      "sha256": "b23953859e0ae160153ae1fb1eda6448ef83212c124cfee4162da494403a7918"
+    }
+  ],
+  "all_original_paths_and_line_counts_reconciled": true,
+  "all_five_pending": true,
+  "tests_executed": false,
+  "source_format": "Exact connector UTF8 patch strings; not Git full-index framing"
+}

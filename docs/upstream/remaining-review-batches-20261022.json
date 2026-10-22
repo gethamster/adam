@@ -10,7 +10,7 @@
     "frozen": 1710,
     "pending": 1414,
     "completed_review": 296,
-    "pending_with_partial_receipts": 165
+    "pending_with_partial_receipts": 170
   },
   "known_implementation_batches": [
     {
@@ -68,6 +68,31 @@
         "crates/adam-instrumentation-runtime/tests/runtime_eve_ports.rs"
       ],
       "work": "Portable typed warning diagnostics remain missing: native warnings contain strings, and harness model_call drops StreamStart warning data. Design a compatibility-safe structured diagnostic channel at warning construction through provider/harness/eval/instrumentation, with kind/severity/model/provider/full object, custom sink/disabled policy and idempotent installation. Preserve existing serialized string warnings and wire/history identifiers; npm-global-hook absence is not an exclusion."
+    },
+    {
+      "id": "vercel/ai#21190",
+      "native_ownership_document": "docs/upstream/harness-foundation-review-20261022.md",
+      "work": "Six-file original/merge delta reconciles exactly. Authored reconnect options maxElapsedMs/initialDelayMs/maxDelayMs are forwarded to both spawned and attached SandboxChannels; docs retain30s/50ms/2s defaults, exponential backoff and separation from startup timeout, plus permanent-loss limits. Source regression actually starts and attaches with caller token/endpoint headers and asserts both channels receive the same object; type and example deltas are included. Native adam-harness owns the Eve tool-loop and adam-acp translates incoming ACP sessions onto Adam client sessions, rather than implementing this OpenCode process/bridge client. A native bridge session/settings/reconnect foundation and controlled dropped-connection start/reattach regression remain prerequisite work. Existing sandbox file persistence or generic HTTP retry tests do not prove bridge recovery. No tests executed, source implementation, whole-PR disposition, release or consumer qualification claimed."
+    },
+    {
+      "id": "vercel/ai#21191",
+      "native_ownership_document": "docs/upstream/harness-foundation-review-20261022.md",
+      "work": "Complete three-file source delta moves external-directory rejection after absent/allow-all permission acceptance while retaining inactive-tool and authored-approval checks. Restrictive containment canonicalizes existing path components, recursively retains missing suffixes, accepts dot-prefixed children, and rejects actual symlink escapes. Source regression observes always for canonical workspace and dot-prefixed reads, reject for an escaping link, and always for allow-all external_directory. Native sandbox network allow-all is a different contract; capability-jailed file helpers are not an external OpenCode permission adapter. Implement source-specific bridge permission ownership/modes and synthetic event/reply cases after bridge foundation, preserving native jail and existing authorization; do not weaken sandbox roots to imitate a provider-level permission switch. No tests executed, source implementation, whole-PR disposition, release or consumer qualification claimed."
+    },
+    {
+      "id": "vercel/ai#20989",
+      "native_ownership_document": "docs/upstream/harness-foundation-review-20261022.md",
+      "work": "Full five-file immutable source delta reviewed, including all native-shell and just-bash fixtures. Managed sandbox seeds realpath only when absent and preserves caller-owned lifecycle/custom realpath. Pi remote ops use framed base64 canonical paths with strict UTF8 rejection, preserve spaces/internal/trailing newlines, resolve chained symlinks/missing suffixes and reject paths outside readable/writable roots before I/O. Tests actually inspect read/write calls and unchanged outside files; canonical grep-command assertion uses an explicit fake grep while realpath itself is real. Native managed interpreter has empty protected PATH and only its registered builtins; coreutils registers neither realpath nor readlink. Its cap-std jail/root policy must remain authoritative. Implement the native jailed canonical-path capability and managed execution regressions first, then native Pi remote-ops/bridge consumers and lossless-path/error fixtures; no external binary fallback or host-path escape. Existing bounded grep and generic filesystem APIs do not complete this PR. No tests executed, source implementation, whole-PR disposition, release or consumer qualification claimed."
+    },
+    {
+      "id": "vercel/ai#20964",
+      "native_ownership_document": "docs/upstream/harness-foundation-review-20261022.md",
+      "work": "Read complete three-file source delta and all complete/streaming regression assertions. Consumer-facing-only projection strips a true workdir path boundary, not .github/workflows/origin/workcell or repeated origin/work/work/foo; exact workdir becomes dot before whitespace/quote/shell delimiter. Streaming state retains preceding character and per-call incomplete prefix across deltas/end, including foo followed by /work/bar and split .github/wor+kflows alongside a genuine /wo+rk/a.ts. Native tool-set/schema/model loop does not establish the external HarnessV1 session-workdir display projection in this bounded source comparison. Specify that native bridge consumer projection separately from actual execution/history inputs, then implement one shared complete/streaming boundary-aware projection and whole-source fixtures. Unchanged generic native tool data alone is not complete harness consumer behavior. No tests executed, source implementation, whole-PR disposition, release or consumer qualification claimed."
+    },
+    {
+      "id": "vercel/ai#21230",
+      "native_ownership_document": "docs/upstream/harness-foundation-review-20261022.md",
+      "work": "Full six-file source delta reviewed, including bridge integration, schema matrix and real linked-MCP client/server input assertions. Replaces a property shape with whole-object registration so root/nested additionalProperties omitted/true/empty preserve unknown fields; false rejects extras; typed catchalls validate only undeclared properties and recurse through objects/arrays/unions/nullable cases. Declared required/type assertions remain. Actual client listTools advertises typed additionalProperties; valid call reaches handler exactly once unchanged, invalid call never reaches it. Native build_tool_set clones authored JSON input schema into ModelTool and existing assertions inspect actual schema, but no native Claude SDK host-tool/MCP registration bridge or matching round-trip has been qualified here. Implement that bridge/registration foundation and source-derived schema/consumer contract; a missing converter or provider is not inapplicability. No tests executed, source implementation, whole-PR disposition, release or consumer qualification claimed."
     }
   ],
   "independent_active_lanes": {
@@ -15727,7 +15752,9 @@
           "all_affected_source_scopes": [
             "ai/harness"
           ],
-          "existing_partial_receipts": []
+          "existing_partial_receipts": [
+            "docs/upstream/receipts/harness-foundation-review-20261022.json"
+          ]
         },
         {
           "id": "vercel/ai#21231",
@@ -18099,7 +18126,9 @@
           "all_affected_source_scopes": [
             "ai/harness-claude-code"
           ],
-          "existing_partial_receipts": []
+          "existing_partial_receipts": [
+            "docs/upstream/receipts/harness-foundation-review-20261022.json"
+          ]
         },
         {
           "id": "vercel/ai#21277",
@@ -18707,7 +18736,9 @@
             "ai/docs-examples-and-support",
             "ai/harness-opencode"
           ],
-          "existing_partial_receipts": []
+          "existing_partial_receipts": [
+            "docs/upstream/receipts/harness-foundation-review-20261022.json"
+          ]
         },
         {
           "id": "vercel/ai#21191",
@@ -18717,7 +18748,9 @@
           "all_affected_source_scopes": [
             "ai/harness-opencode"
           ],
-          "existing_partial_receipts": []
+          "existing_partial_receipts": [
+            "docs/upstream/receipts/harness-foundation-review-20261022.json"
+          ]
         },
         {
           "id": "vercel/ai#21568",
@@ -18856,7 +18889,9 @@
             "ai/harness-pi",
             "ai/sandbox-just-bash"
           ],
-          "existing_partial_receipts": []
+          "existing_partial_receipts": [
+            "docs/upstream/receipts/harness-foundation-review-20261022.json"
+          ]
         },
         {
           "id": "vercel/ai#21032",
@@ -20471,7 +20506,13 @@
     {
       "id": "vercel/ai#22352",
       "original": "vercel/ai#22342",
-      "state": "Pending full original/reversion/final-state review; fetched bytes alone provide no disposition."
+      "reintroduction": "vercel/ai#22368",
+      "backport": "vercel/ai#22465",
+      "later_schema_rows": [
+        "vercel/ai#23659",
+        "vercel/ai#23708"
+      ],
+      "state": "Pending full original/reversion/reintroduction/final-state review; fetched bytes alone provide no disposition. Native provider/media foundation remains applicable work."
     },
     {
       "id": "vercel/eve#4523",
@@ -20483,7 +20524,15 @@
       "id": "vercel/eve#3642",
       "original": "vercel/eve#3541",
       "original_commit": "2c983be78ff6ce9b64e4c2c5e42a7eb9088adba9",
-      "state": "Pending bundled-development-extension removal and runtime dependency/consumer reconciliation."
+      "recommit": "vercel/eve#3658",
+      "later_mount_rows": [
+        "vercel/eve#3968",
+        "vercel/eve#3969",
+        "vercel/eve#3970",
+        "vercel/eve#4100",
+        "vercel/eve#4251"
+      ],
+      "state": "Pending bundled-development-extension removal/recommit and runtime dependency/consumer reconciliation; no relationship completion from titles or file overlap."
     }
   ]
 }
