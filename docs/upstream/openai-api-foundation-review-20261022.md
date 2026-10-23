@@ -88,3 +88,25 @@ in the current worktree through later Mistral dispatch, so no new qualification
 is inferred from it. No missing regression was executed or described as a
 native failure. No test, build, cache, provider or credential action was used.
 Frozen identities and review/shipping watermarks remain intact.
+
+The next bounded follow-up at `695771ec931de5091eb437d00c8dc8551169a477`
+implements Responses user-file projection from the immutable `acbc819` source
+snapshot. OpenAI and Azure select their own reference keys and file-ID prefixes;
+URLs, inline data and explicit references retain their distinct wire shapes.
+The optional `passThroughUnsupportedFiles` policy is validated and consumed before
+HTTP. Selected image/cache metadata, indexed filenames and bounded source media
+detection survive JSON/SSE requests and serialized replay. The exact encoded
+payload stays unchanged, including source-compatible omitted padding and unused
+bits; malformed existing padding fails before HTTP. Legacy native Image parts
+without a media type retain their existing PNG default. Tool-result files remain
+explicitly rejected.
+
+Fifteen new file regressions, 102 affected controls and 238 model unit tests pass
+both normally and under instrumentation; strict all-target model Clippy passes.
+Independent review verified 97.63% added mapped lines (206/211) and 95.23% complete
+changed-function lines (639/671), with each of the 18 surviving functions and
+deletion-anchor scopes above 80%. The JSON follow-up binds the actual REDs,
+source, 15 archived objects, fresh profiles and review. This completes the
+user-file prerequisite only. Whole positioned-update PRs, hosted declaration
+baselines, file uploads, tool-result file conversion and hosted shell remain
+pending; no release, consumer adoption or watermark advancement is claimed.

@@ -652,6 +652,158 @@
         "positioned_rows_completed": false,
         "file_or_shell_foundations_completed": false
       }
+    },
+    {
+      "date": "2026-10-23",
+      "id": "Responses user-file projection prerequisite",
+      "adam_code_commit": "695771ec931de5091eb437d00c8dc8551169a477",
+      "source_snapshot_commit": "acbc819380788fc71137fb9117a8a00084743205",
+      "whole_pr_coverage": "partial prerequisite only",
+      "whole_pr_status": "pending",
+      "related_pending_items": [
+        "vercel/ai#21418",
+        "vercel/ai#21421",
+        "vercel/ai#21422"
+      ],
+      "completed_scope": [
+        "Responses user-file conversion consumes and validates optional passThroughUnsupportedFiles before HTTP. Inline non-PDF data requires true; URLs and explicit provider references follow their separate source branches. Internal camelCase controls never reach service JSON.",
+        "Explicit OpenAI/Azure identity selects reference namespace and soft-deprecated file-/assistant- prefixes. Empty reference IDs follow source; missing or malformed selected mappings fail safely without leaking references. Existing serialized FileData forms and the tool-result-file rejection fence remain unchanged.",
+        "Actual JSON/SSE HTTP covers file_url versus inline file_data, indexed default filenames, source signature/ID3-bounded media detection, selected imageDetail/promptCacheBreakpoint metadata, Azure fallback versus explicit-empty option selection, provider reference replay and caller immutability. Prefix decoding follows pinned atob handling of whitespace, URL-safe alphabet, omitted padding and unused bits while rejecting malformed existing padding; exact encoded wire payload remains unchanged."
+      ],
+      "actual_regressions": {
+        "new_model_tests": 15,
+        "affected_model_controls": 102,
+        "model_library_units": 238,
+        "normal_and_instrumented_tests_passed": 355,
+        "strict_clippy": "All-target adam-model on Rust1.98.0 passes without suppression.",
+        "actual_reds": "Initial compiled 12 failures with one safety control passing; separate compiled trailing-bit and malformed-existing-padding failures retained. The earlier fixture compile setup failure is excluded from behavioral RED evidence."
+      },
+      "coverage": {
+        "added_production": {
+          "covered": 206,
+          "mapped": 211,
+          "percent": 97.6303317535545
+        },
+        "complete_changed_functions": {
+          "covered": 639,
+          "mapped": 671,
+          "percent": 95.23099850968704,
+          "count": 18
+        },
+        "every_changed_function_at_least_80_percent": true,
+        "line_not_branch_or_whole_provider_coverage": true,
+        "lcov_json_boolean_line_crosscheck": {
+          "mapped_lines": 1901,
+          "mismatches": 0
+        }
+      },
+      "native_sources": [
+        {
+          "path": "crates/adam-model/src/providers/openai_responses_files.rs",
+          "sha256": "c99a5ffb0c8d0f3d2970bab0e1fa5ee9932519f44790ceff8aea7d650a9a2748"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_responses.rs",
+          "sha256": "93af701ddd07cdc82742568e366c078ab300ca78183045ef80ea11a24703dcad"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_reasoning.rs",
+          "sha256": "40549ba3d8df2e68bc5df35582b4d781974497826e748f21f9576721ea5017ee"
+        },
+        {
+          "path": "crates/adam-model/src/providers/azure.rs",
+          "sha256": "a962270dfb812259b85fc6bbed591bad997398362d04eeb9c1ab687099acd3b1"
+        },
+        {
+          "path": "crates/adam-model/src/providers/azure_projection.rs",
+          "sha256": "455c1031826c709fe079fd1472315e80d25a50e6499f078110f3b38b85635cb0"
+        },
+        {
+          "path": "crates/adam-model/src/providers/mod.rs",
+          "sha256": "5c052e46a42dcfd693a8eb007a733d6f1ef4f7445e4a6aa928fd1cbf6f687a11"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_files.rs",
+          "sha256": "b09522150d73a78911ca5f24465251656b54c97ab05d222bef0f937233649aa9"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_azure_options.rs",
+          "sha256": "609b985b32ea39e56e9bac800518d4adb025dcdf1437d0893b2effdaaf1536e0"
+        }
+      ],
+      "source_evidence": [
+        {
+          "path": "B2-openai-provider-source.ts",
+          "sha256": "49701273cc13a1a5f854f4f5cabf75394c9b1d00d0286891b17b2e5936852694"
+        },
+        {
+          "path": "B2-provider-reference-source.ts",
+          "sha256": "f43b8560e46e83942394ec996712c8570d4765ac7c286989732df75d8307b516"
+        },
+        {
+          "path": "B2-resolve-media-source.ts",
+          "sha256": "40787a01eecc8de60bfdc088a2713faac051aef211be398777fc5d48eb1c6329"
+        },
+        {
+          "path": "B2-detect-media-source.ts",
+          "sha256": "3a4865d57f12209c5c2d2db41dbc591f87a209b01201e9fbf2ccae4b0e99e8b1"
+        },
+        {
+          "path": "B2-base64-source.ts",
+          "sha256": "53bd2a8755cd97983205ba07cfab3d01c1781096236a772882d05a12cf10c4b6"
+        },
+        {
+          "path": "independent-responses-input-source.ts",
+          "sha256": "86a4a6d32b0758c3239d3e5a982469783d5e1a28847a0c575e31565c0a83f0a4"
+        },
+        {
+          "path": "independent-responses-options-source.ts",
+          "sha256": "abe304c9684df2cb594d53732a87c030382c6772d22a4672402c04f452b2cbd2"
+        }
+      ],
+      "immutable_evidence": [
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-readonly-admission-plan.json",
+          "sha256": "b6004f78821461e8862440e7f91c70160c4cc3337ab044224efc0d0a94863063"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-actual-RED.json",
+          "sha256": "04a216eb52ba7bd2262f12e11f8402a8278cd95dc4858ae2281d17b310bd745d"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-base64-source-actual-RED.json",
+          "sha256": "b23a42e7d1543399c4c232888d00049c499d20b6d2282badb8d9a12baac461d1"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-malformed-padding-actual-RED.json",
+          "sha256": "1bd3d1ea10bfc3f5c508f0f0a463204d7b8415c97c233d64215020ad957791c6"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-padding-repaired-source-binding.json",
+          "sha256": "46b6c3e430cb5ba0cba4a64b4821d1e54b44637587486ea14d1905a7a905b57a"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-padding-normal-qualification.json",
+          "sha256": "779652099536ac10a90612481777d8d07726e5e4b1ea71a63c6b86120b05841a"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-coverage-bindings.json",
+          "sha256": "ac991abb6e0fb4542409830d0237fab836731387af6e0dd929ced55b3a38bdba"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-coverage-scope-summary.json",
+          "sha256": "942727339e7ddbe4a151264f3f8966b559dd70ebad8d2e5ae9a7fa7f6b3032a4"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-independent-source-security-review.json",
+          "sha256": "395460ccf3044822169690bc16564ed6755f2632bcdc426799e968e1e6519015"
+        }
+      ],
+      "remaining_limits": [
+        "This is a user-file prerequisite, not whole #21418/#21421/#21422, whole converter, hosted declaration or API-helper parity. Existing pending dispositions, release fields and watermarks remain unchanged.",
+        "Legacy native Image parts without mediaType retain the existing image/png default; normalized File parts use the pinned source resolver.",
+        "No file-upload API, tool-result file support, hosted shell, native terminal execution, MCP/Horde networking, live-cloud qualification, publication or consumer-adoption claim."
+      ]
     }
   ]
 }
