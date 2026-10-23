@@ -340,6 +340,7 @@ fn lists_the_supported_init_options() {
     assert!(help.contains("-y, --yes"), "{help}");
     assert!(help.contains("--model <model>"), "{help}");
     assert!(help.contains("--reasoning <effort>"), "{help}");
+    assert!(help.contains("-n, --non-interactive"), "{help}");
 }
 
 /// eve "does not print the boot banner because interactive onboarding owns its header": eve's
@@ -391,13 +392,10 @@ fn forwards_model_settings_to_the_init_command() {
     assert!(agent.contains("reasoning: \"high\""), "{agent}");
 }
 
-/// eve "forwards -n to the init command": eve's `init` has two flags, `-n`/`--non-interactive`
-/// ("scaffold without starting development") and a no-op `-y`/`--yes` compatibility flag. adam
-/// drops the no-op and reuses `-y` as the short form of its own `--non-interactive`
-/// (`non_interactive: yes || non_interactive` in `main.rs`'s dispatch), so `-y` is the short flag
-/// this case exercises; `-n` itself is not adam's spelling and is not registered.
+/// Adam's existing `-y` compatibility behavior remains non-interactive. The source-derived
+/// `-n`/`--non-interactive` case separately exercises the real init pipeline and answer gate.
 #[test]
-fn forwards_the_short_non_interactive_flag_to_the_init_command() {
+fn preserves_yes_as_non_interactive_init_compatibility() {
     let dir = tempfile::tempdir().unwrap();
     let output = adam(dir.path())
         .env(

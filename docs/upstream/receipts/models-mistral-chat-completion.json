@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#21744",
+      "source_merge_commit": "5fa97cd0afb7091eb5883b31c35d02b038162cc2",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Disabling structuredOutputs retains authored schema guidance through first-system insertion/appending and json_object; native schema/default strict/name/description and schema-less controls pass JSON and SSE with immutable repeated inputs. Full immutable three-file diff reviewed, including production, regression and changeset, plus frozen4022ccf native Chat request/options/history/tools/content/usage and provider-utils dependencies. Completed native portable Chat, including typed max/temperature/topP/frequency/presence/stop/seed settings, unsupported topK warning, optional strict tools, exact tool choices, immutable text/reasoning/tool history, image/PDF URL/data and bounded MIME resolution, typed options, array/string JSON/SSE results, full native schemas and validated cached usage. Existing explicit-base compatibility, gateway precedence, wire/durable IDs, credential refresh/cancellation, privacy and terminal-receipt invariants remain; private obsolete native common-parser profile removed with generic public semantics preserved. Actual baseline ran12 scenarios:10 meaningful missing-behavior failures,1 malformed-error assertion classification mistake and1 pass. Separate portable-options and media-subtype regressions failed before their wiring/fixes. Compile-only failures and test-only classification/initializer corrections are retained separately. Final complete model package499 passed,0 failed/ignored across39 all-target executables; strict all-target Clippy and fmt pass. Two-call HTTP loopback saves/reopens the first result and replays exact tool identity/history into native JSON follow-up. Independent native source/security review and Root shared-cleanup/let-chain equivalence review clear. Exact39 final objects/profiles give added680/700 mapped production lines97.14%, complete touched function envelopes1011/1066 lines94.84%, whole8 affected files2048/2209 lines92.71%; added function groups78/80, touched96/102, whole196/218. Only actual cfg(test) ranges excluded; no remapping or production exclusions; unmapped syntax included through containing function envelopes. Whole types.rs75.27% is a disclosed legacy deficit; touched constructor and new mappings pass. Line/function coverage is not branch, performance or live-service qualification. Source-complete client scope does not certify Conversations#22237, package-wide lazy-schema#23665, full product harness/database recovery, real providers, integrated CI, consumers or publication; release remains null.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/mistral.rs",
+          "crates/adam-model/src/providers/mistral_request.rs",
+          "crates/adam-model/src/providers/mistral_response.rs",
+          "crates/adam-model/src/providers/mistral_media.rs",
+          "crates/adam-model/src/providers/openai_chat_stream.rs",
+          "crates/adam-model/src/types.rs",
+          "crates/adam-model/tests/upstream_mistral.rs",
+          "crates/adam-model/tests/upstream_mistral_complete.rs",
+          "crates/adam-model/tests/upstream_mistral_resolution.rs",
+          "crates/adam-model/tests/upstream_mistral_transport.rs",
+          "https://github.com/vercel/ai/commit/5fa97cd0afb7091eb5883b31c35d02b038162cc2",
+          "https://github.com/vercel/ai/tree/4022ccf683bbfd7795f79fc7e4aa0716d83f80dc/packages/mistral/src"
+        ],
+        "adam_commit": "03cf5b1f8b3131f8418b60d5d615aa61a632974b",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21745",
+      "source_merge_commit": "c636bb4453ef315e008907a8b01e9845b163412c",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Native provider error finishes map to existing Error and survive serialized array/reasoning results without becoming HTTP failure or Stop; all stop/length/model_length/tool_calls/unknown/null and compatible-provider controls pass. Full immutable three-file diff reviewed, including production, regression and changeset, plus frozen4022ccf native Chat request/options/history/tools/content/usage and provider-utils dependencies. Completed native portable Chat, including typed max/temperature/topP/frequency/presence/stop/seed settings, unsupported topK warning, optional strict tools, exact tool choices, immutable text/reasoning/tool history, image/PDF URL/data and bounded MIME resolution, typed options, array/string JSON/SSE results, full native schemas and validated cached usage. Existing explicit-base compatibility, gateway precedence, wire/durable IDs, credential refresh/cancellation, privacy and terminal-receipt invariants remain; private obsolete native common-parser profile removed with generic public semantics preserved. Actual baseline ran12 scenarios:10 meaningful missing-behavior failures,1 malformed-error assertion classification mistake and1 pass. Separate portable-options and media-subtype regressions failed before their wiring/fixes. Compile-only failures and test-only classification/initializer corrections are retained separately. Final complete model package499 passed,0 failed/ignored across39 all-target executables; strict all-target Clippy and fmt pass. Two-call HTTP loopback saves/reopens the first result and replays exact tool identity/history into native JSON follow-up. Independent native source/security review and Root shared-cleanup/let-chain equivalence review clear. Exact39 final objects/profiles give added680/700 mapped production lines97.14%, complete touched function envelopes1011/1066 lines94.84%, whole8 affected files2048/2209 lines92.71%; added function groups78/80, touched96/102, whole196/218. Only actual cfg(test) ranges excluded; no remapping or production exclusions; unmapped syntax included through containing function envelopes. Whole types.rs75.27% is a disclosed legacy deficit; touched constructor and new mappings pass. Line/function coverage is not branch, performance or live-service qualification. Source-complete client scope does not certify Conversations#22237, package-wide lazy-schema#23665, full product harness/database recovery, real providers, integrated CI, consumers or publication; release remains null.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/mistral.rs",
+          "crates/adam-model/src/providers/mistral_request.rs",
+          "crates/adam-model/src/providers/mistral_response.rs",
+          "crates/adam-model/src/providers/mistral_media.rs",
+          "crates/adam-model/src/providers/openai_chat_stream.rs",
+          "crates/adam-model/src/types.rs",
+          "crates/adam-model/tests/upstream_mistral.rs",
+          "crates/adam-model/tests/upstream_mistral_complete.rs",
+          "crates/adam-model/tests/upstream_mistral_resolution.rs",
+          "crates/adam-model/tests/upstream_mistral_transport.rs",
+          "https://github.com/vercel/ai/commit/c636bb4453ef315e008907a8b01e9845b163412c",
+          "https://github.com/vercel/ai/tree/4022ccf683bbfd7795f79fc7e4aa0716d83f80dc/packages/mistral/src"
+        ],
+        "adam_commit": "03cf5b1f8b3131f8418b60d5d615aa61a632974b",
+        "release": null
+      }
+    }
+  ]
+}

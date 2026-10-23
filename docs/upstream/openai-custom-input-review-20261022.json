@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "scope": "Three complete immutable custom-input deltas read; all remain pending.",
+  "source_records": [
+    {
+      "id": "vercel/ai#22535",
+      "source_merge_commit": "1f7e5ad1f5cefbfc6948ade2cfa8454bf44b7bc2",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "2823ad123efb98c4daf45cffef9cfadd2022b72968174fa1b2f68697c14c639c",
+      "portable_requirement": "The complete three-file source was read: it emits quote delimiters and escapeJSONDelta text between custom tool input start/end while retaining the final JSON-encoded call input. Later full main #23407 explicitly removes those delimiters/escaping and adds inputEncoding:text with persisted/resumed UI state, so the preferred final native contract must be raw text deltas plus explicit encoding, not double encoding. Native Responses handles only function_call input frames, and native ModelStreamPart/HarnessStreamPart tool input starts carry no encoding; typed custom tools/input/output and live/persisted consumer projection are unimplemented. Keep this earlier row pending until the later native contract and source-derived final-call/progressive/persistence controls qualify the supersession. The source relationship alone does not create a complete superseded disposition; no missing native witness was executed. Main original patch and its follow-up were compared directly.",
+      "paths": [
+        {
+          "path": ".changeset/tidy-custom-tool-stream.md",
+          "patch_sha256": "13a9312f529b61b957c7e7f387fe1668ac9ffb655b0f2fa163d460ae887a23ba"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "patch_sha256": "1c3f4125f7fe367e12944ada20ecd795d5216b48c6c8b45ef357bdc1c3ee5658"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "patch_sha256": "dfa64e06af284bbaeea024b69409456fc3ebba8b3e6fd2bc8b7fe509c5e483b8"
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#22536",
+      "source_merge_commit": "e8ce4544375b82183366ce9748c9d3f4704b6af5",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "8645c24b2172d8d77ac4007ea27df47856dfc1d36a033593ee6f45f0e467dc89",
+      "portable_requirement": "The complete three-file source was read: it emits quote delimiters and escapeJSONDelta text between custom tool input start/end while retaining the final JSON-encoded call input. Later full main #23407 explicitly removes those delimiters/escaping and adds inputEncoding:text with persisted/resumed UI state, so the preferred final native contract must be raw text deltas plus explicit encoding, not double encoding. Native Responses handles only function_call input frames, and native ModelStreamPart/HarnessStreamPart tool input starts carry no encoding; typed custom tools/input/output and live/persisted consumer projection are unimplemented. Keep this earlier row pending until the later native contract and source-derived final-call/progressive/persistence controls qualify the supersession. The source relationship alone does not create a complete superseded disposition; no missing native witness was executed. The v6 backport was read separately; it changes LanguageModelV3 offsets and must not be equated with main or silently discarded.",
+      "paths": [
+        {
+          "path": ".changeset/tidy-custom-tool-stream.md",
+          "patch_sha256": "13a9312f529b61b957c7e7f387fe1668ac9ffb655b0f2fa163d460ae887a23ba"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "patch_sha256": "4f5b9986380d9055df7278c089fd38f363c6c0bb51eb331f5fa1f5d5b140c403"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "patch_sha256": "ce40b301eb5f1b0211f2a99426aa7f20d22e702dbb769e27b3384ee4d25d5bd3"
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#23407",
+      "source_merge_commit": "130e871a27992c1b5425439503002830110e272b",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "40eaaf61fad107c55b6ca091eb6cb066145d00ad902c3b8cc92bf289b36c9130",
+      "portable_requirement": "The complete fifteen-file source restores raw custom-tool input deltas, marks inputEncoding:text on provider/core/UI starts, propagates it through static/dynamic partial tools and validators, persists it and seeds resumed partial state. Final tool-call input stays JSON-encoded; JSON/default-json inputs remain parsed as JSON and interleaved calls stay isolated. Actual source fixtures include quotes, backslashes/control characters, empty input, split UTF-16 surrogate halves, persistence/resumption for static+dynamic tools and input-end-before-call order. Native typed custom-tool Responses frames and encoding metadata are absent from ModelStreamPart/HarnessStreamPart and ActionInputAppended; existing String/raw_input fields do not establish that contract. Required portable work: typed custom input/result model, raw-delta plus explicit encoding propagation through harness/emission/protocol and persisted/resumed consumers, with source final/partial/interleaved fixtures. Explicitly choose/test a native UTF-16-split\u2192UTF-8 representation policy: a Rust String cannot contain an isolated surrogate, so silently dropping/rejecting that fixture is not parity. Preserve existing JSON consumers/default encoding, tool metadata, input-end ordering and raw final JSON string. This whole cross-module PR remains pending; missing modules/consumers are applicable work, not inapplicability.",
+      "paths": [
+        {
+          "path": ".changeset/fresh-custom-tool-input.md",
+          "patch_sha256": "3d3c1dfd0315283fbb82b3935dc6db94d72481fc4a3583d0c0b639af2d745721"
+        },
+        {
+          "path": "content/docs/04-ai-sdk-ui/50-stream-protocol.mdx",
+          "patch_sha256": "29a7abe238e71a4991973baecefeb9fdc2ed902e19112519ea222ccac8bc7a4d"
+        },
+        {
+          "path": "content/docs/07-reference/01-ai-sdk-core/02-stream-text.mdx",
+          "patch_sha256": "47949a9f9fed40ba3135d8fda3a7cc808e2f6603b32941483bb2acf8ee847b6b"
+        },
+        {
+          "path": "packages/ai/src/generate-text/stream-text-result.ts",
+          "patch_sha256": "129c35c3d53adbf37e78270e2714b82223866ea42a56fa86d7091873bc46bdb6"
+        },
+        {
+          "path": "packages/ai/src/ui-message-stream/read-ui-message-stream.test.ts",
+          "patch_sha256": "975c9746e5330c011dff58cfb56561adb5fa21667083c443554fcc967404149f"
+        },
+        {
+          "path": "packages/ai/src/ui-message-stream/to-ui-message-chunk.test.ts",
+          "patch_sha256": "a6833ee9b4d7f8830abf0d022c85af9575a412092e14764a1cbc736d9a58dfd9"
+        },
+        {
+          "path": "packages/ai/src/ui-message-stream/to-ui-message-chunk.ts",
+          "patch_sha256": "43442b0c781e98ab6c717bf2dfbf8b513152e71352badb0acb17499301353b6c"
+        },
+        {
+          "path": "packages/ai/src/ui-message-stream/ui-message-chunks.ts",
+          "patch_sha256": "061a5e8a65c95953df9edd35f8ec01114abc8a97bfe5f43bb844e082c4515724"
+        },
+        {
+          "path": "packages/ai/src/ui/process-ui-message-stream.ts",
+          "patch_sha256": "641fe23ec4cea76aae7b9c0907c0c3f063896d57214e86facc4950a29d93ff6a"
+        },
+        {
+          "path": "packages/ai/src/ui/ui-messages.ts",
+          "patch_sha256": "fc87d0cf2a654e09b126839dcc684094738cdd46fd136c3cab1273285d16f0d5"
+        },
+        {
+          "path": "packages/ai/src/ui/validate-ui-messages.ts",
+          "patch_sha256": "b681ef640301eb5506de1a0b3ef7a3934c9e0204b3ae7e2fc6e91d6bf4c8341d"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "patch_sha256": "9a885264550157a85f0af1c78794e03904a6d53d7888d7a5d88659fdf1132f59"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "patch_sha256": "123deef4ee7d33aa44e6cdd966cd76e43aa68062941f1f64a043c95c3b2a6bed"
+        },
+        {
+          "path": "packages/provider/src/language-model/v4/language-model-v4-stream-part.ts",
+          "patch_sha256": "fa21170509cac6c38d99e90ac116e9fb1e27d784b15991b1c892013728f3f70f"
+        },
+        {
+          "path": "packages/provider/src/language-model/v4/language-model-v4-tool-call.ts",
+          "patch_sha256": "45b2eeb2bce5935bd2e313c15ccd95aafee1655055d20833b100464e32ecfd11"
+        }
+      ]
+    }
+  ],
+  "native_source": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
+  "native_bindings": [
+    {
+      "path": "crates/adam-model/src/types.rs",
+      "qualified_sha256": "8c53b5390b55639e99fa0395abec83d95b10c3c3366a44024c8476d8ba3c7198"
+    },
+    {
+      "path": "crates/adam-model/src/providers/openai_responses.rs",
+      "qualified_sha256": "8a7515a2539dbc00ec98bc6a8972d614c38f5b02a4febd58881cf0e9dd370f9c"
+    },
+    {
+      "path": "crates/adam-harness/src/model_call.rs",
+      "qualified_sha256": "f1f50bc32a81cd9e20976aa4c0cd77246143c5e9a2b6a1cad12b44cfbd31feb3"
+    },
+    {
+      "path": "crates/adam-harness/src/emission.rs",
+      "qualified_sha256": "69bda37ba4a1e540fdae9ec6fec08442e78cdba3b735de5767caf9b6874c026f"
+    },
+    {
+      "path": "crates/adam-protocol/src/message.rs",
+      "qualified_sha256": "0c087e153fe7e8daa81a75eb6475b45bde368553879572b79bb1b8bd972a7e74"
+    }
+  ],
+  "source_relationships": [
+    {
+      "original": "vercel/ai#22535",
+      "backport": "vercel/ai#22536",
+      "later_raw_encoding_contract": "vercel/ai#23407",
+      "complete_superseded_disposition": false
+    }
+  ],
+  "implementation_scope": {
+    "owner": "Unassigned native model/protocol/consumer owner; coordinate exclusive paths with Root",
+    "paths": [
+      "crates/adam-model/src/types.rs",
+      "crates/adam-model/src/providers/openai_responses.rs",
+      "crates/adam-harness/src/model_call.rs",
+      "crates/adam-harness/src/emission.rs",
+      "crates/adam-protocol/src/message.rs"
+    ],
+    "prerequisites": [
+      "Typed custom-tool foundation from #21353 and #22209 output projection.",
+      "Raw-text vs JSON encoding through model/harness/emission/protocol plus persisted static/dynamic partial-tool state and resume.",
+      "Define/test split UTF16 surrogate handling at native UTF8 boundary; preserve final JSON-encoded string and ordinary JSON consumers.",
+      "Source-derived RED/GREEN controls for raw/control/empty/interleaved/persisted/resumed input before earlier rows can become complete superseded dispositions."
+    ]
+  },
+  "qualification_evidence": {
+    "qualified-workspace-test-result.json": "00b354fed27be0ab1e8a5119e059fbad5ad5110761420e56a1766a7265f6153e",
+    "qualified-workspace-test.log": "7db0c7f9812af03d263af99067f70e3b2a816711072c8a0bfcfc1609cd3c7feb",
+    "qualification-immutable-final.json": "48ddaa7ab1860c567a0922c498fa7b91c838bc5db83cd331a925ea89949e71d5"
+  },
+  "evidence_limits": "Native source/vocabulary inspected; no existing function-tool fixture is presented as custom/encoding/persistence execution evidence.",
+  "new_tests_executed": false,
+  "frozen_identifiers_unchanged": true,
+  "watermarks_advanced": false
+}

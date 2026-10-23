@@ -1096,13 +1096,8 @@ fn append_select_option_rows(rows: &mut Vec<Line<'static>>, input: &OptionRowsIn
             hint = None;
         }
         let railed = is_railed_search(presentation);
-        // Railed lists carry the Enter affordance on the cursor row by default; an explicit
-        // cursorBadge (the provider picker's `↵ change`) still wins.
-        let row_badge = input
-            .base
-            .cursor_badge
-            .clone()
-            .or_else(|| (railed && !is_trailing_task_action).then(|| enter_badge(theme, None)));
+        // The cursor already marks the active row; retain only explicit action badges.
+        let row_badge = input.base.cursor_badge.clone();
         let mut line = option_row(OptionRowArgs {
             option,
             hint,

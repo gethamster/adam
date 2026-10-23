@@ -3,10 +3,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use adam::prelude::*;
 use adam::{
-    Approval, ApprovalResponseContext, ApprovalResponseDecision, CompleteAuthorizationRequest,
-    ConnectionAuthError, ConnectionAuthorizationContext, ConnectionPrincipal,
-    InteractiveAuthorizationDefinition, StartedAuthorization, TokenRequest, TokenResult,
-    ToolAuthOptions, ToolAuthProvider, define_interactive_authorization,
+    Approval, ApprovalResponseContext, ApprovalResponseDecision, ApprovalResponseKind,
+    CompleteAuthorizationRequest, ConnectionAuthError, ConnectionAuthorizationContext,
+    ConnectionPrincipal, InteractiveAuthorizationDefinition, StartedAuthorization, TokenRequest,
+    TokenResult, ToolAuthOptions, ToolAuthProvider, define_interactive_authorization,
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -21,7 +21,8 @@ pub struct Output {
 }
 
 /// In-process credential store standing in for eve's fixture-scoped `Map` (`tokens`).
-static TOKENS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static TOKENS: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn principal_id(principal: &ConnectionPrincipal) -> Result<String, ConnectionAuthError> {
     match principal {
@@ -41,7 +42,11 @@ fn fake_oauth() -> ToolAuthProvider {
         get_token: Arc::new(|request: TokenRequest| {
             Box::pin(async move {
                 let id = principal_id(&request.principal)?;
-                let token = TOKENS.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+                let token = TOKENS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&id)
+                    .cloned();
                 match token {
                     Some(token) => Ok(TokenResult {
                         token,
@@ -121,12 +126,17 @@ fn oauth_authorized_gate_approval() -> Approval {
         request: adam::approval::always().request_policy().clone(),
         response: Some(Arc::new(|ctx: ApprovalResponseContext| {
             Box::pin(async move {
+                // Anyone may cancel; only approval requires the responder's OAuth identity.
+                if ctx.response.decision == ApprovalResponseKind::Cancel {
+                    return Ok(ApprovalResponseDecision::Allowed);
+                }
                 let credential = ctx
                     .auth
                     .get_token(fake_oauth(), Some(oauth_auth_options()))
                     .await
                     .map_err(|error| Box::new(error) as adam::BoxError)?;
-                if credential.provider_subject.as_deref() == Some(ctx.responder.principal_id.as_str())
+                if credential.provider_subject.as_deref()
+                    == Some(ctx.responder.principal_id.as_str())
                 {
                     Ok(ApprovalResponseDecision::Allowed)
                 } else {

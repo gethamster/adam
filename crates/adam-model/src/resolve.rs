@@ -25,8 +25,8 @@ use crate::model_auth::transport::{
 };
 use crate::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL;
 use crate::providers::{
-    AnthropicModel, DeepSeekModel, GatewayModel, GoogleModel, GroqModel, OpenAiChatModel,
-    OpenAiResponsesModel,
+    AnthropicModel, DeepSeekModel, GatewayModel, GoogleModel, GroqModel, MistralChatModel,
+    OpenAiChatModel, OpenAiResponsesModel,
 };
 
 /// Context key name under which the runtime binds the model resolver.
@@ -42,6 +42,7 @@ context_key!(
 pub const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 pub const GROQ_API_KEY_ENV: &str = "GROQ_API_KEY";
+pub const MISTRAL_API_KEY_ENV: &str = "MISTRAL_API_KEY";
 pub const DEEPSEEK_API_KEY_ENV: &str = "DEEPSEEK_API_KEY";
 pub const AZURE_API_KEY_ENV: &str = "AZURE_API_KEY";
 pub const GOOGLE_API_KEY_ENV: &str = "GOOGLE_GENERATIVE_AI_API_KEY";
@@ -269,6 +270,11 @@ impl DefaultModelResolver {
             ));
         }
         match provider {
+            // Keep existing local-gateway precedence above, including when a Mistral key exists.
+            "mistral" => match self.direct_auth(MISTRAL_API_KEY_ENV) {
+                Some(auth) => Ok(Arc::new(MistralChatModel::new(model_id, auth))),
+                None => Err(self.missing_key("Mistral", MISTRAL_API_KEY_ENV)),
+            },
             "groq" => match self.direct_auth(GROQ_API_KEY_ENV) {
                 Some(auth) => Ok(Arc::new(GroqModel::new(model_id, auth))),
                 None => Err(self.missing_key("Groq", GROQ_API_KEY_ENV)),
@@ -353,6 +359,16 @@ impl DefaultModelResolver {
         }
         let provider = instance.provider.split('.').next().unwrap_or("");
         Ok(match provider {
+            // An explicit-base Mistral descriptor already means generic Chat. Preserve that
+            // path, credentials, suffix handling and replay; only add the missing default route.
+            "mistral" if instance.base_url.is_none() => {
+                if !matches!(instance.provider.as_str(), "mistral" | "mistral.chat")
+                    || instance.api.is_some_and(|api| api != ModelApi::ChatCompletions)
+                {
+                    return Err(ModelError::config("Native Mistral requires the ChatCompletions API."));
+                }
+                Arc::new(MistralChatModel::new(&instance.model_id, key(MISTRAL_API_KEY_ENV)?))
+            }
             MOCK_DEFAULT_PROVIDER => Arc::new(registered_mock_model(&instance.model_id).ok_or_else(|| {
                 ModelError::config(format!(
                     "No mock model named \"{}\" is registered. Call adam_model::register_mock_model() before the session starts.",

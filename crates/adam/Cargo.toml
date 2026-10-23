@@ -27,6 +27,7 @@ adam-channel-eve.workspace = true
 adam-channel-chat = { workspace = true, optional = true }
 adam-channel-discord = { workspace = true, optional = true }
 adam-channel-github = { workspace = true, optional = true }
+adam-chat-adapter-gitlab = { workspace = true, optional = true }
 adam-channel-linear = { workspace = true, optional = true }
 adam-channel-linq = { workspace = true, optional = true }
 adam-channel-mcp = { workspace = true, optional = true }
@@ -73,6 +74,7 @@ channels = [
     "channel-chat-sdk",
     "channel-discord",
     "channel-github",
+    "channel-gitlab",
     "channel-linear",
     "channel-linq",
     "channel-mcp",
@@ -85,6 +87,7 @@ channels = [
 channel-chat-sdk = ["dep:adam-channel-chat"]
 channel-discord = ["dep:adam-channel-discord"]
 channel-github = ["dep:adam-channel-github"]
+channel-gitlab = ["dep:adam-chat-adapter-gitlab"]
 channel-linear = ["dep:adam-channel-linear"]
 channel-linq = ["dep:adam-channel-linq"]
 channel-mcp = ["dep:adam-channel-mcp"]
@@ -95,6 +98,7 @@ channel-telegram = ["dep:adam-channel-telegram"]
 channel-twilio = ["dep:adam-channel-twilio"]
 
 [dev-dependencies]
+wiremock.workspace = true
 # `tests/dynamic_remote_restart.rs` dispatches a stored selection through `adam-subagents`.
 adam-harness.workspace = true
 pretty_assertions.workspace = true

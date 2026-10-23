@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "qualified_native_source": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88",
+  "source_records": [
+    {
+      "id": "vercel/ai#21348",
+      "source_commit": "57256a0e136d37905ab44b5c8a4a57cdc58dbf43",
+      "full_patch_sha256": "e99e8b70dc39a86e9d2b454f03270e5b840740fd481263d49719c2c80ee822a4",
+      "paths": [
+        {
+          "path": ".changeset/quiet-quota-errors.md",
+          "patch_sha256": "16a236db6bfea7f095c56b95153c3dfb03f69bad4ee8f4b2f487b0f8ee5a853c",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/openai-stream-error.ts",
+          "patch_sha256": "e51788bc19375ba2544cb681e287a044113db0a17830701704da8e2b00fa4b7a",
+          "additions": 4,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "patch_sha256": "0d3f0cd4038634a141f986f78233eea5b84f1ab5a099145bdd646be515bab3a3",
+          "additions": 2,
+          "deletions": 2
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#22427",
+      "source_commit": "fde0b6c476b64be4031fe2d7b77c5abb298a4bb6",
+      "full_patch_sha256": "006cb73ec624ef1af1383eb45c8e09488cbea600c484ce489cb81b5b5aebbd40",
+      "paths": [
+        {
+          "path": ".changeset/tidy-errors-retry.md",
+          "patch_sha256": "5f015a605d3dd58cb331760b5cf7d4ef7c0632c72e9cd55156087e20dc905cb1",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-api.ts",
+          "patch_sha256": "a2e2958b18fb114b94b3a01293a81e1fe13b0bd64a3a3312a6c86318a73cf2b4",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "patch_sha256": "b03a7e50be2675a7cae7264b766814d2f333399efc657c561c313795d4100af9",
+          "additions": 20,
+          "deletions": 0
+        }
+      ]
+    }
+  ],
+  "native_bindings": [
+    {
+      "path": "crates/adam-model/src/error.rs",
+      "sha256": "7706a0c53e70007ce42fb3d55e17692a54fab052df99e729f9b4ad39f43cb8c9",
+      "focused_qualified_source": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88"
+    },
+    {
+      "path": "crates/adam-model/src/providers/openai_stream_error.rs",
+      "sha256": "298923a06070315c3ad31e456a9ac56ba31221c6e6ec7ea85b0d9d3565e2e6fb",
+      "focused_qualified_source": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88"
+    },
+    {
+      "path": "crates/adam-model/src/providers/openai_responses.rs",
+      "sha256": "8a7515a2539dbc00ec98bc6a8972d614c38f5b02a4febd58881cf0e9dd370f9c",
+      "focused_qualified_source": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88"
+    },
+    {
+      "path": "crates/adam-model/src/providers/mod.rs",
+      "sha256": "ddcef56c3db7e9616de2d98b16163c527859c708b1fa3e050e05034f795f1adb",
+      "focused_qualified_source": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88"
+    },
+    {
+      "path": "crates/adam-model/tests/upstream_provider_errors.rs",
+      "sha256": "97e580dbfaffc1cf7c89bc17b2a0df9f582e68d5054250bdb3386c8f5bf65867",
+      "focused_qualified_source": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88"
+    }
+  ],
+  "qualified_tests": [
+    "responses_nested_null_error_codes_before_output_are_retryable",
+    "responses_do_not_retry_errors_after_output_or_exhausted_quota",
+    "early_stream_status_and_retryability_match_frozen_openai_classifier",
+    "malformed_stream_like_http_errors_keep_status_retryability"
+  ],
+  "source_format": "SHA256 of exact connector UTF8 patches and concatenated diff, not Git full-index framing.",
+  "new_tests_executed": true,
+  "release_fields_added": false,
+  "previous_qualification_evidence": {
+    "qualified-workspace-test-result.json": "00b354fed27be0ab1e8a5119e059fbad5ad5110761420e56a1766a7265f6153e",
+    "qualified-workspace-test.log": "7db0c7f9812af03d263af99067f70e3b2a816711072c8a0bfcfc1609cd3c7feb",
+    "qualification-immutable-final.json": "48ddaa7ab1860c567a0922c498fa7b91c838bc5db83cd331a925ea89949e71d5"
+  },
+  "qualification_evidence": {
+    "classifier-red.json": "b0120c217d802917de29f897b00c3281422c10383cb8c147c404c3a029e9a8db",
+    "classifier-red.log": "8cc1a18d2c4daa6bd059d47358d31d4faa5a41cee974be3dad0a38ccfdde2857",
+    "classifier-red-array.json": "55a0cbc0e1e3ecff5ea4f3665b06ee63369a2b8bdc9bfacf704af035f0504e7a",
+    "classifier-red-array.log": "50dc14a34f14e5289d88b7507b216baac7494c3ac032160e618cbcaaf39029ba",
+    "classifier-full.json": "4b32456ae100c4f2ade630ba18b59ff6f734a47829814b6501c6e498890fd2af",
+    "classifier-full.log": "7a1f61b9e43bc258fd9246516c40352cc5cbba6c22dbee28b859b17f023c721c",
+    "classifier-clippy.json": "c779df4e3cc77c4424de37da595c05d9ff1aaaaf8a3adad361d0b6f0d0f1e34c",
+    "classifier-clippy.log": "3bb86af51cd24fab6986099721fb19515f823efbfc0258b06cad497148496311",
+    "classifier-qualified-object.json": "3489ffca39d5d175a4632325000a6c2c7e955457eb748fc6249dd76a0c6b9796",
+    "classifier-coverage-summary.json": "42feb4fe32c957cbd2ff2563155ca8b8710994ccc36060eaedb9d58e5fce4344",
+    "classifier-red-http.json": "7f6d6f6826c2b0b3d6e3875ab00e4059509a89039727767cc86a033ab220288c",
+    "classifier-red-http.log": "d990bb7748b567e4801a9d36f42d21fdab7e76f161a8ce9e116606b7456a82e8",
+    "classifier-full-final.json": "527b4b294421c219efd15606d586719222bf75043cfdc5e0e6c4efb72fb9728a",
+    "classifier-full-final.log": "649620df3aa6024ed9353247219b4d3be473b7a2334aadbcdba8180b7da60a83",
+    "classifier-clippy-final.json": "903b031088677020966842accdc823456045c74a0f463feb9d01a3a604fcb922",
+    "classifier-clippy-final.log": "cf00957ee357ab8dbb44217ac38ef0451d7e7e6c09f50459968ef7a862b67db1",
+    "classifier-full-cov-final.json": "6f6d0072193717bda4bb3465b10c55b9428473ead19defe74d70c0eed79e90c6",
+    "classifier-full-cov-final.log": "1564223f00d31d2f07cd273d1b7be0a29b659f164ef981b3381499969b4d0973",
+    "classifier-final-qualified-object.json": "f96309ac09ecd2880276aca6ac1ee32a90b59ab042c8bf329b9a4c3e6e85aef3",
+    "classifier-exact-final-coverage-summary.json": "a1688d4699831bb1d1d2399c60a41d12b2a32bdedc77ea2c2dbe05c33e6c3b08"
+  },
+  "source_helper": {
+    "commit": "57256a0e136d37905ab44b5c8a4a57cdc58dbf43",
+    "path": "packages/openai/src/openai-stream-error.ts",
+    "git_blob": "9094ddf07c82720b40131165c7e166ba8e321f40",
+    "sha256": "85446ebbb615753d6bc9d847cee5484eb1b98bc267f363b9349ad5ee830c516c"
+  },
+  "qualification": {
+    "red": [
+      {
+        "case": "integer-valued JSON400.0",
+        "actual_status": 500,
+        "expected_status": 400,
+        "exit_code": 101
+      },
+      {
+        "case": "nested error array shadows top-level401",
+        "actual_status": 401,
+        "expected_status": 500,
+        "exit_code": 101
+      },
+      {
+        "case": "malformed stream-like HTTP400 envelope",
+        "actual_retryable": true,
+        "expected_retryable": false,
+        "exit_code": 101
+      }
+    ],
+    "green": {
+      "provider_error_tests_passed": 6,
+      "exit_code": 0,
+      "all_targets_clippy_warnings_denied": true,
+      "profile": "ordinary; no coverage wrapper/flags in normal shared target"
+    },
+    "classifier_coverage": {
+      "lines_covered": 85,
+      "lines_count": 88,
+      "functions_covered": 12,
+      "functions_count": 12,
+      "branch_coverage_available": false,
+      "source_commit": "f6eae44161d56a607d86de9b7000c4c7a7ca8a88",
+      "status": "Exact final source, final six-test instrumented target, retained current object and only full-cov-final profiles.",
+      "regions_covered": 151,
+      "regions_count": 158
+    },
+    "limits": "Fresh final offline six-test ordinary and instrumented execution, exact-source classifier85/88lines and12/12functions, and strict all-target Clippy. Whole unchanged legacy error.rs file is21/35lines in this focused target; no branch or whole-workspace coverage claim. Final workspace/release qualification belongs to integrating owner. Previous qualified18 evidence corroborates unchanged nullable-code assertions, not the repaired classifier."
+  }
+}

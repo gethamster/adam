@@ -146,7 +146,7 @@ enum Command {
         #[arg(long, value_name = "names", value_parser = parse_agent_names)]
         agents: Option<AgentNames>,
         /// Run without interactive prompts; answer them with --answer
-        #[arg(long)]
+        #[arg(short = 'n', long)]
         non_interactive: bool,
         /// Answer a setup question with JSON (init-target, init-target-name); requires --non-interactive; repeatable.
         #[arg(long = "answer", value_name = "key=value", value_parser = parse_answer)]
@@ -1133,9 +1133,34 @@ fn finish(outcome: anyhow::Result<i32>) -> ! {
 mod tests {
     use std::collections::BTreeSet;
 
-    use clap::CommandFactory;
+    use clap::{CommandFactory, Parser};
 
     use super::Cli;
+
+    #[test]
+    fn init_short_non_interactive_matches_the_long_option() {
+        for flag in ["-n", "--non-interactive"] {
+            let parsed = Cli::try_parse_from(["adam", "init", "my-agent", flag]).unwrap();
+            assert!(matches!(
+                parsed.command,
+                Some(super::Command::Init {
+                    target: Some(target),
+                    non_interactive: true,
+                    yes: false,
+                    ..
+                }) if target == "my-agent"
+            ));
+        }
+        let parsed = Cli::try_parse_from(["adam", "init", "my-agent"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Some(super::Command::Init {
+                non_interactive: false,
+                yes: false,
+                ..
+            })
+        ));
+    }
 
     fn command_paths(command: &clap::Command, parent: &str, paths: &mut BTreeSet<String>) {
         let path = if parent.is_empty() {

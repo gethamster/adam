@@ -59,13 +59,20 @@ impl TurnIdCell {
     /// Waits for the outcome, resolving immediately if it is already decided.
     async fn wait(&self) -> Option<String> {
         loop {
+            let notified = self.notify.notified();
+            futures::pin_mut!(notified);
+            notified.as_mut().enable();
             if let Some(value) = &*self.decided.lock().await {
                 return value.clone();
             }
-            self.notify.notified().await;
+            notified.await;
         }
     }
 }
+
+#[cfg(test)]
+#[path = "message_response/wakeup_tests.rs"]
+mod wakeup_tests;
 
 /// Like `fetch()`, the response exposes its session ID as soon as the POST completes. Collect
 /// the event stream via [`MessageResponse::result`] or consume it with [`MessageResponse::events`]

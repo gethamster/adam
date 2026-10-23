@@ -51,6 +51,13 @@ tagline = "Drive your agent from issues, pull requests, and comments, with guide
 surfaces = { scaffoldable = false, registry = true, gallery = true }
 
 [[integration]]
+slug = "gitlab"
+name = "GitLab"
+kind = "channel"
+tagline = "Respond to merge request and issue discussions on GitLab.com or self-managed GitLab."
+surfaces = { scaffoldable = true, registry = true, gallery = true }
+
+[[integration]]
 slug = "linear-agent"
 name = "Linear Agent"
 kind = "channel"

@@ -37,6 +37,8 @@ pub enum TerminalKey {
     Newline,
     /// Backspace.
     Backspace,
+    /// Option/Alt+Backspace: delete to the previous readline word boundary.
+    AltBackspace,
     /// Delete.
     Delete,
     /// Enter.
@@ -186,6 +188,10 @@ pub fn terminal_key_from_event(event: KeyEvent) -> TerminalKey {
     match event.code {
         KeyCode::Enter if shift || alt => TerminalKey::Newline,
         KeyCode::Enter => TerminalKey::Enter,
+        KeyCode::Backspace if alt => TerminalKey::AltBackspace,
+        // crossterm represents ESC+BS as Ctrl+Alt+H, and kitty CSI8;3u as Alt+BS.
+        KeyCode::Char('h') if alt && control => TerminalKey::AltBackspace,
+        KeyCode::Char('\u{8}' | '\u{7f}') if alt => TerminalKey::AltBackspace,
         KeyCode::Backspace => TerminalKey::Backspace,
         KeyCode::Delete => TerminalKey::Delete,
         KeyCode::Up => TerminalKey::Up,
@@ -442,6 +448,140 @@ mod tests {
                 framing: TextFraming::Unframed
             }
         );
+    }
+
+    #[test]
+    fn upstream_terminal_editing_alt_backspace_is_distinct_from_plain_backspace() {
+        let alt = terminal_key_from_event(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT));
+        let plain = terminal_key_from_event(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_ne!(alt, plain, "Option/Alt must survive terminal event mapping");
+        assert_eq!(plain, TerminalKey::Backspace);
+        assert_eq!(
+            terminal_key_from_event(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE)),
+            TerminalKey::Delete
+        );
+    }
+
+    #[test]
+    fn upstream_terminal_editing_normalizes_supported_decoder_forms() {
+        for event in [
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT),
+            KeyEvent::new(
+                KeyCode::Char('h'),
+                KeyModifiers::ALT | KeyModifiers::CONTROL,
+            ),
+            KeyEvent::new(KeyCode::Char('\u{8}'), KeyModifiers::ALT),
+        ] {
+            let key = terminal_key_from_event(event);
+            let edited = crate::line_editor::apply_line_editor_key(
+                &crate::line_editor::line_of("one two"),
+                &key,
+                crate::line_editor::LineEditorOptions::default(),
+            )
+            .expect("decoded Alt deletion is an edit");
+            assert_eq!(edited.text(), "one ", "{event:?}");
+        }
+        // Plain Ctrl+H and a non-Alt BS character are not Alt word deletion.
+        assert_eq!(
+            terminal_key_from_event(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL)),
+            TerminalKey::Ignore
+        );
+        assert_ne!(
+            terminal_key_from_event(KeyEvent::new(KeyCode::Char('\u{8}'), KeyModifiers::NONE)),
+            terminal_key_from_event(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT))
+        );
+    }
+
+    /// The ordinary Unix suite drives all source terminal forms through fresh fixture PTYs.
+    /// Python's standard library is part of the Adam ARC runner baseline (runner-canary.yml).
+    #[cfg(unix)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Wall-clock naming for isolated test fixtures, never a durable workflow body"
+    )]
+    #[test]
+    fn upstream_terminal_editing_pty_protocols() {
+        struct FixtureDirectory(std::path::PathBuf);
+        impl Drop for FixtureDirectory {
+            fn drop(&mut self) {
+                if let Err(error) = std::fs::remove_dir_all(&self.0) {
+                    eprintln!("could not remove owned PTY fixture directory: {error}");
+                }
+            }
+        }
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "adam-terminal-protocol-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).expect("reserve owned PTY fixture directory");
+        let directory = FixtureDirectory(directory);
+        let output = std::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/terminal_protocol_pty.py"
+            ))
+            .arg(std::env::current_exe().expect("current library test executable"))
+            .arg(directory.0.join("cases"))
+            .output()
+            .expect("Python3 standard library is required for the Unix PTY regression");
+        assert!(
+            output.status.success(),
+            "bounded six-form PTY regression failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    /// Explicit PTY child probe for the real pinned crossterm decoder. The parent regression
+    /// supplies only synthetic key bytes on a fresh PTY; an ordinary direct entry is inactive.
+    #[cfg(unix)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Explicit synthetic PTY test selection, never a durable workflow body"
+    )]
+    #[test]
+    fn upstream_terminal_editing_host_event_probe() {
+        use std::io::Write;
+        match std::env::var("ADAM_TUI_TERMINAL_EDITING_PROBE") {
+            Err(std::env::VarError::NotPresent) => {
+                eprintln!("PTY probe inactive; no terminal effects");
+                return;
+            }
+            Ok(value) if value == "1" => {}
+            _ => panic!("invalid explicit terminal probe selection"),
+        }
+        struct RawMode;
+        impl Drop for RawMode {
+            fn drop(&mut self) {
+                let _ = crossterm::terminal::disable_raw_mode();
+            }
+        }
+        crossterm::terminal::enable_raw_mode().expect("fresh fixture PTY");
+        let _raw = RawMode;
+        println!("ADAM_PTY_READY");
+        std::io::stdout().flush().unwrap();
+        use futures::StreamExt;
+        let mut events = crate::terminal_input::host_event_stream();
+        let event = futures::executor::block_on(events.next())
+            .expect("host event stream remains open")
+            .expect("decoder read");
+        println!("ADAM_PTY_DECODED {event:?}");
+        let crossterm::event::Event::Key(event) = event else {
+            panic!("expected key")
+        };
+        let key = terminal_key_from_event(event);
+        let edited = crate::line_editor::apply_line_editor_key(
+            &crate::line_editor::line_of("one two"),
+            &key,
+            crate::line_editor::LineEditorOptions::default(),
+        )
+        .expect("word deletion edit");
+        println!("ADAM_PTY_EDIT {:?}", edited.text());
+        assert_eq!(edited.text(), "one ");
     }
 
     #[test]

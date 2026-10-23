@@ -1085,7 +1085,9 @@ impl PendingSetup {
         key: &TerminalKey,
     ) -> PumpKeyOutcome {
         let options = to_selection_options(&model_picker_options(&request, phase, &draft));
-        let kind = if matches!(phase, ModelPickerPhase::Model) {
+        let kind = if matches!(phase, ModelPickerPhase::Model)
+            && matches!(request.model_kind, ModelKind::Pick)
+        {
             SetupSelectInputKind::Search
         } else {
             SetupSelectInputKind::Single
@@ -1785,6 +1787,55 @@ mod tests {
             supports_reasoning: true,
             supports_fast: true,
             ..ModelChoice::default()
+        }
+    }
+
+    #[test]
+    fn upstream_terminal_editing_model_picker_routes_only_editable_search() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = crate::stream_format::terminal_key_from_event(KeyEvent::new(
+            KeyCode::Backspace,
+            KeyModifiers::ALT,
+        ));
+        for (phase, model_kind, editable) in [
+            (ModelPickerPhase::Model, ModelKind::Pick, true),
+            (ModelPickerPhase::Reasoning, ModelKind::Pick, false),
+            (ModelPickerPhase::Speed, ModelKind::Pick, false),
+            (
+                ModelPickerPhase::Model,
+                ModelKind::Fixed {
+                    reason: "Source-backed".into(),
+                },
+                false,
+            ),
+        ] {
+            let pending = PendingSetup::ModelPicker {
+                request: ModelSettingsRequest {
+                    model_kind,
+                    models: vec![fast_reasoning_model()],
+                    ..ModelSettingsRequest::default()
+                },
+                phase,
+                pages: vec![
+                    ModelPickerPhase::Model,
+                    ModelPickerPhase::Reasoning,
+                    ModelPickerPhase::Speed,
+                ],
+                select: SelectionState {
+                    filter: "gpt alpha".into(),
+                    ..SelectionState::default()
+                },
+                draft: ModelDraft::default(),
+            };
+            match pending.apply_key(&key) {
+                PumpKeyOutcome::Update(PendingSetup::ModelPicker { select, .. }) if editable => {
+                    assert_eq!(select.filter, "gpt ")
+                }
+                PumpKeyOutcome::Ignored(PendingSetup::ModelPicker { select, .. }) if !editable => {
+                    assert_eq!(select.filter, "gpt alpha")
+                }
+                _ => panic!("unexpected model picker transition: {phase:?}"),
+            }
         }
     }
 

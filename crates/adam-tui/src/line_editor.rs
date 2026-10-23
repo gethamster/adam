@@ -265,6 +265,19 @@ pub fn kill_to_start(state: &LineState) -> LineState {
     }
 }
 
+/// Deletes the span traversed by Alt+Left, including separators and newlines.
+#[must_use]
+pub fn delete_word_backward(state: &LineState) -> LineState {
+    let start = move_word_backward(state).cursor();
+    if start == state.cursor() {
+        return state.clone();
+    }
+    let mut text = String::with_capacity(state.text().len());
+    text.push_str(&state.text()[..start]);
+    text.push_str(&state.text()[state.cursor()..]);
+    LineState::with_cursor(text, start)
+}
+
 /// eve's `deleteWord` (Ctrl+W).
 ///
 /// Bound to the current logical line, like [`kill_to_end`] / [`kill_to_start`]: Ctrl+W stops at
@@ -344,6 +357,7 @@ pub fn apply_line_editor_key(
             }
         }
         TerminalKey::Backspace => Some(backspace(state)),
+        TerminalKey::AltBackspace => Some(delete_word_backward(state)),
         TerminalKey::Delete => Some(delete_forward(state)),
         TerminalKey::Left | TerminalKey::CtrlB => Some(move_left(state)),
         TerminalKey::Right | TerminalKey::CtrlF => Some(move_right(state)),
@@ -363,9 +377,10 @@ fn is_whitespace(text: &str) -> bool {
 }
 
 fn is_word_character(text: &str) -> bool {
-    text.chars()
-        .next()
-        .is_some_and(|character| character.is_alphanumeric() || character == '_')
+    static WORD_START: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{L}\p{M}\p{N}_]").expect("static Unicode word predicate")
+    });
+    WORD_START.is_match(text)
 }
 
 /// The next grapheme boundary strictly after `offset`.
@@ -837,6 +852,50 @@ mod tests {
         let state = LineState::with_cursor("ab\ncd\nef", 4);
         assert_eq!(text(&kill_to_end(&state)), ("ab\nc\nef", 4));
         assert_eq!(text(&kill_to_start(&state)), ("ab\nd\nef", 3));
+    }
+
+    #[test]
+    fn upstream_terminal_editing_alt_backspace_uses_word_motion_span() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = crate::stream_format::terminal_key_from_event(KeyEvent::new(
+            KeyCode::Backspace,
+            KeyModifiers::ALT,
+        ));
+        for (input, cursor, expected, next_cursor) in [
+            (
+                "one,  two_three 世界",
+                "one,  two_three 世界".len(),
+                "one,  two_three ",
+                16,
+            ),
+            ("one,  two_three 世界", 16, "one,  世界", 6),
+            ("e\u{301}lan vital", "e\u{301}lan".len(), " vital", 0),
+            ("one\ntwo", 7, "one\n", 4),
+            ("one\ntwo", 4, "two", 0),
+            ("hello brave new world", 16, "hello brave world", 12),
+            ("👩‍👩‍👧hello", "👩‍👩‍👧hello".len(), "👩‍👩‍👧", "👩‍👩‍👧".len()),
+            ("one\n\u{301}", "one\n\u{301}".len(), "one\n", 4),
+            ("one, \u{301}", "one, \u{301}".len(), "", 0),
+            ("unchanged", 0, "unchanged", 0),
+        ] {
+            let state = LineState::with_cursor(input, cursor);
+            let moved = move_word_backward(&state);
+            let edited = apply_line_editor_key(&state, &key, LineEditorOptions { multiline: true })
+                .expect("Alt+Backspace is owned by the text editor");
+            assert_eq!(
+                text(&edited),
+                (expected, next_cursor),
+                "input={input:?} cursor={cursor}"
+            );
+            assert_eq!(edited.cursor(), moved.cursor());
+        }
+        assert_eq!(
+            move_word_forward(&LineState::with_cursor("one\n\u{301} next", 4)).cursor(),
+            6
+        );
+        // Ctrl+W remains line-bound; Alt+Backspace crosses the same newline as Alt+Left.
+        let state = LineState::with_cursor("one\ntwo", 4);
+        assert_eq!(text(&delete_word(&state)), ("one\ntwo", 4));
     }
 
     #[test]

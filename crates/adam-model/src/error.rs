@@ -14,6 +14,9 @@ pub enum ModelError {
         body: String,
         /// Structured error body when the provider returned JSON.
         data: Option<JsonValue>,
+        /// Origin-specific retry decision; absent preserves the legacy status/data policy.
+        /// This runtime error metadata is not part of any serialized wire format.
+        retryable: Option<bool>,
     },
     #[error("network error talking to {provider}: {message}")]
     Network { provider: String, message: String },
@@ -44,6 +47,10 @@ impl ModelError {
     /// Throttles, overloads and transport failures are worth retrying.
     pub fn is_retryable(&self) -> bool {
         match self {
+            ModelError::ApiCall {
+                retryable: Some(retryable),
+                ..
+            } => *retryable,
             ModelError::ApiCall { status, data, .. } => {
                 let stream = data.as_ref().filter(|value| {
                     matches!(value["type"].as_str(), Some("error" | "response.failed"))

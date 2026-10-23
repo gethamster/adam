@@ -1095,6 +1095,7 @@ fn failing_model(error: impl Fn() -> ModelError + Send + Sync + 'static) -> StdA
 
 fn api_error(status: u16, message: &str) -> ModelError {
     ModelError::ApiCall {
+        retryable: None,
         provider: "eve-mock".into(),
         status,
         message: message.into(),

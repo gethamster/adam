@@ -245,17 +245,13 @@ mod tests {
         assert!(catalog.memory().any(|e| e.slug == "file"));
     }
 
-    /// Entry-for-entry parity with `packages/eve-catalog/src/index.ts`'s `INTEGRATIONS` array:
-    /// same total (93) and the same per-kind counts (28 channels, 45 connections, 8 extensions,
-    /// 8 instrumentation providers, 4 memory providers), verified by diffing the two sources
-    /// slug-by-slug when this catalog was transcribed. A count drifting here means an eve
-    /// integration was added, removed, or reclassified upstream without a matching catalog.toml
-    /// update.
+    /// The transcribed Eve catalog plus the portable GitLab adapter entry from chat#1006.
+    /// Keep exact total and per-kind counts so additions cannot silently reclassify entries.
     #[test]
     fn matches_eve_catalog_counts_per_kind() {
         let catalog = catalog();
-        assert_eq!(catalog.entries().len(), 93, "total integration count");
-        assert_eq!(catalog.channels().count(), 28, "channel count");
+        assert_eq!(catalog.entries().len(), 94, "total integration count");
+        assert_eq!(catalog.channels().count(), 29, "channel count");
         assert_eq!(catalog.connections().count(), 45, "connection count");
         assert_eq!(catalog.extensions().count(), 8, "extension count");
         assert_eq!(

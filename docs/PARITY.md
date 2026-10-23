@@ -190,6 +190,40 @@ available proof.
 | `tracing` | `adam-tracing` | `cargo test -p adam-tracing`; `commit 7bc0d84`. |
 | `vue` | `adam-web` (Leptos/WASM) | **adapted**, same as `react`/`svelte`. |
 
+## Init noninteractive follow-up (Eve #3596)
+
+The complete [Eve #3596 merge](https://github.com/vercel/eve/commit/d98edb250f9179499e441e5670a188f9fc4d70c9)
+adds `-n, --non-interactive` and returns after initialization when that option is explicit,
+including when a terminal is interactive. Adam already had the long option and the handoff
+guard; this follow-up adds the missing short alias. It preserves the native `-y` compatibility
+behavior, project generation, dependency installation, new-project Git initialization, and the
+default interactive `adam dev` handoff (`--onboard` only for a fresh scaffold). The merged source
+does not add a `--scaffold-only` option.
+
+The missing alias failed both a real parser regression and an actual init process before the
+one-line registration change. The existing long option passed the actual scaffold/install/Git
+fixture before that change. Six tests at the owning handoff seam independently prove that
+explicit noninteractive mode with `interactive=true` never spawns, that the default interactive
+path does spawn with the original target and onboarding choice, and that coding-agent,
+non-terminal, unsuccessful-exit, and spawn-error behavior is preserved. The process fixture's
+null stdin establishes its parser/pipeline contract; the injectable terminal and spawn controls
+establish the interactive handoff behavior.
+
+Qualification passed 298 CLI library tests, 3 binary tests, 39 init integration tests, 35 help
+snapshots, 59 command tests, strict all-target CLI Clippy, formatting, and diff checks. These
+executions used Darwin; the new shell fixture is restricted to Unix. Windows execution and
+publication are separate qualifications.
+
+The final LLVM export has a **49/49 mapped source-line union** for added production lines and
+the complete handoff functions: `hand_off` 11/11 and `hand_off_with` 38/38. The alias attribute
+has no executable mapping and is qualified by the parser, process, and help regressions. This
+union combines the exact same source across the unit-test and CLI objects. LLVM's raw file
+summary separately reports 36/49 (73.47%) and 8/9 function instantiations; it is not a 100% LLVM
+summary or a branch-coverage claim. The inherited production-file unions are 188/479 (39.25%)
+for `main.rs` and 701/806 (86.97%) for `init.rs`. No whole-workspace coverage claim follows.
+The run used rustc 1.98.1 and the existing LLVM 22.1.8 exporter. See the
+[source receipt](upstream/receipts/init-noninteractive.json) for the scoped qualification.
+
 ## Open items summary (HANDOFF.md "Known gaps", 2026-09-22)
 
 All ten first-pass items are closed:
@@ -218,3 +252,14 @@ The open list is now:
 | 7 | Registry breadth (27 npm-only items) | Registry items |
 | 8 | Test-parity backlog | [TEST-PARITY.md](TEST-PARITY.md) |
 | 9 | Small items (a stale doc comment, orphaned worker after a macOS SIGKILL, adapted `link --team`/`integration connect`) | Setup; `link`; `integration connect` |
+
+
+### Upstream terminal editing follow-up (unreleased)
+
+Adam adapts Eve [#3430](https://github.com/vercel/eve/pull/3430): Option/Alt+Backspace follows Alt+Left's Unicode/grapheme word span through the shared editor and searchable filters. The original native adaptation in `e3e25d64014ac59032c98b7d58b751e76c29470b` preserves multiline deletion, attached and standalone combining marks, Ctrl+W/plain Backspace, marked selections and fixed model pages. The decoder follow-up in `1954100c2f665bf817737918249450c1e2be50a2` completes the two missing xterm modifyOtherKeys forms while retaining crossterm as the sole terminal reader. Fresh Darwin ARM64 PTYs now qualify all six source forms through Adam's actual asynchronous host event stream: ESC+DEL, ESC+BS, kitty CSI127;3u/CSI8;3u and xterm CSI27;3;127~/CSI27;3;8~. Windows has not been qualified.
+
+The follow-up patches the pinned published crossterm 0.28.1 source because the checked maintained decoder revisions still reject CSI-27 input. The [vendor provenance](../vendor/crossterm/ADAM-PATCH.json) binds the archive, license and unchanged source hashes; the authored production change recognizes exactly the two required forms. The [PTY runner](../crates/adam-tui/tests/terminal_protocol_pty.py) provides a repeatable fixture for the host stream. The ordinary Unix Cargo suite now invokes that same six-form runner through the current test executable, with a forty-second parent bound and six-second child bounds. Local execution remains Darwin ARM64; Linux execution is left to the existing workspace CI job.
+
+Eve [#3627](https://github.com/vercel/eve/pull/3627) is adapted by removing only the implicit Enter badge from searchable picker rows. The cursor remains; explicit provider action badges still render. Actual narrow/wide row assertions and both existing model-picker integration snapshots verify the change.
+
+All 1,343 affected TUI package tests and 33 direct production-parser unit cases pass, including the earlier editor/filter regressions and new decoder preservation controls. Strict affected all-target Clippy, formatting and diff checks pass. The six mapped added production lines and all 39 mapped lines of the complete touched decoder function are covered (100% each), including its error closure. The entire inherited parser measures 383/580 production lines (66.03%); no test code enters these denominators. The earlier editor/filter coverage remains documented in the [original receipt](upstream/receipts/terminal-editing.json). The [decoder completion receipt](upstream/receipts/terminal-decoder-completion.json) records the new source and execution evidence. Release and installed-consumer qualification remain integration-owner work.

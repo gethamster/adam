@@ -12,11 +12,15 @@
 //! distinct from `setup_panel`'s menu atoms rather than colliding with them.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use crate::line_editor::previous_grapheme_boundary;
 use crate::setup_flow::NavigationDirection;
 use crate::stream_format::{TerminalKey, TextFraming};
+
+mod search;
+pub use search::{
+    SearchActionOption, filter_selection_options, search_action_query, search_action_value,
+};
 
 // ---------------------------------------------------------------------------------------------
 // Port of eve's `setup/cli/select-state.ts` (a dependency of this file, not itself assigned here)
@@ -37,105 +41,11 @@ pub struct SelectionState {
     pub selected: HashSet<String>,
 }
 
-/// A virtual row appended to local matches for a non-empty type-ahead query (eve's
-/// `SearchActionOption`).
-#[derive(Clone)]
-pub struct SearchActionOption {
-    label_fn: Arc<dyn Fn(&str) -> String + Send + Sync>,
-}
-
-impl SearchActionOption {
-    /// Builds a search action whose row label is computed from the live query.
-    #[must_use]
-    pub fn new(label_fn: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
-        Self {
-            label_fn: Arc::new(label_fn),
-        }
-    }
-
-    /// The row's label for `query`.
-    #[must_use]
-    pub fn label(&self, query: &str) -> String {
-        (self.label_fn)(query)
-    }
-}
-
-impl std::fmt::Debug for SearchActionOption {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("SearchActionOption").finish()
-    }
-}
-
-const SEARCH_ACTION_PREFIX: &str = "\0search-action:";
-
-/// eve's `searchActionValue`: encodes a query behind a virtual search action for picker
-/// transport.
-#[must_use]
-pub fn search_action_value(query: &str) -> String {
-    format!("{SEARCH_ACTION_PREFIX}{query}")
-}
-
-/// eve's `searchActionQuery`: reads a query from a virtual search action value.
-#[must_use]
-pub fn search_action_query(value: &str) -> Option<&str> {
-    value.strip_prefix(SEARCH_ACTION_PREFIX)
-}
-
 /// eve's `submitRowIndex`: the cursor index of the virtual Submit row, one past the visible
 /// options.
 #[must_use]
 pub fn submit_row_index(visible: &[SelectionOption]) -> usize {
     visible.len()
-}
-
-/// eve's `filterOptions`: case-insensitive substring match across an option's label, value,
-/// hint, focus hint and keywords. An empty query returns every option.
-#[must_use]
-pub fn filter_selection_options(
-    options: &[SelectionOption],
-    filter: &str,
-    search_action: Option<&SearchActionOption>,
-) -> Vec<SelectionOption> {
-    let query = filter.trim();
-    if query.is_empty() {
-        return options.to_vec();
-    }
-    let needle = query.to_lowercase();
-    let matches_needle = |option: &SelectionOption| -> bool {
-        option.label.to_lowercase().contains(&needle)
-            || option.value.to_lowercase().contains(&needle)
-            || option
-                .hint
-                .as_deref()
-                .is_some_and(|hint| hint.to_lowercase().contains(&needle))
-            || option
-                .focus_hint
-                .as_deref()
-                .is_some_and(|hint| hint.to_lowercase().contains(&needle))
-            || option
-                .keywords
-                .iter()
-                .any(|keyword| keyword.to_lowercase().contains(&needle))
-    };
-    let mut matches: Vec<SelectionOption> = options
-        .iter()
-        .filter(|option| !option.trailing_action && matches_needle(option))
-        .cloned()
-        .collect();
-    if let Some(action) = search_action {
-        matches.push(SelectionOption {
-            value: search_action_value(query),
-            label: action.label(query),
-            ..SelectionOption::default()
-        });
-    }
-    matches.extend(
-        options
-            .iter()
-            .filter(|option| option.trailing_action)
-            .cloned(),
-    );
-    matches
 }
 
 /// A row the cursor can land on: neither disabled nor locked.
@@ -192,6 +102,8 @@ pub enum SelectionEvent {
     Char(char),
     /// Deletes the last grapheme of the filter.
     Backspace,
+    /// Deletes the previous readline-style word of the filter.
+    DeleteWordBackward,
     /// Clears the filter entirely.
     Clear,
     /// Moves the cursor up.
@@ -267,6 +179,14 @@ pub fn reduce_selection(
             }
             let boundary = previous_grapheme_boundary(&state.filter, state.filter.len());
             set_filter(state, context, state.filter[..boundary].to_string())
+        }
+        SelectionEvent::DeleteWordBackward => {
+            if state.filter.is_empty() {
+                return state.clone();
+            }
+            let line = crate::line_editor::line_of(state.filter.as_str());
+            let start = crate::line_editor::move_word_backward(&line).cursor();
+            set_filter(state, context, state.filter[..start].to_string())
         }
         SelectionEvent::Clear => {
             if state.filter.is_empty() {
@@ -611,6 +531,13 @@ fn submit_setup_select(input: &SetupSelectInputState<'_>) -> SetupSelectInputRes
 
 fn edit_setup_select(input: &SetupSelectInputState<'_>) -> SetupSelectInputResult {
     match &input.key {
+        TerminalKey::AltBackspace => {
+            if input.kind.is_searchable_select() {
+                updated_select(input, SelectionEvent::DeleteWordBackward)
+            } else {
+                SetupSelectInputResult::Ignore
+            }
+        }
         TerminalKey::Backspace => {
             if input.kind.is_searchable_select() {
                 updated_select(input, SelectionEvent::Backspace)
@@ -762,6 +689,54 @@ mod tests {
         assert_eq!(
             setup_selection_intent(&TerminalKey::Enter, false),
             Some(SetupSelectionIntent::Submit)
+        );
+    }
+
+    #[test]
+    fn upstream_terminal_editing_deletes_search_word_and_preserves_marks() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = crate::stream_format::terminal_key_from_event(KeyEvent::new(
+            KeyCode::Backspace,
+            KeyModifiers::ALT,
+        ));
+        let options = options(&[("claude", "Claude Sonnet"), ("other", "Other")]);
+        let selected = HashSet::from(["other".to_string()]);
+        for kind in [
+            SetupSelectInputKind::Search,
+            SetupSelectInputKind::SearchableMulti {
+                required: false,
+                planner_navigation: false,
+            },
+        ] {
+            let result = reduce_setup_select_input(&SetupSelectInputState {
+                key: key.clone(),
+                options: &options,
+                search_action: None,
+                select: SelectionState {
+                    filter: "claude sonnet".into(),
+                    cursor: 1,
+                    selected: selected.clone(),
+                },
+                kind,
+                navigation: None,
+            });
+            let SetupSelectInputResult::Update { select } = result else {
+                panic!("expected searchable edit")
+            };
+            assert_eq!(select.filter, "claude ");
+            assert_eq!(select.cursor, 0);
+            assert_eq!(select.selected, selected);
+        }
+        assert_eq!(
+            reduce_setup_select_input(&SetupSelectInputState {
+                key,
+                options: &options,
+                search_action: None,
+                select: init(&options),
+                kind: SetupSelectInputKind::Single,
+                navigation: None,
+            }),
+            SetupSelectInputResult::Ignore
         );
     }
 

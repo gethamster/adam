@@ -197,6 +197,59 @@ fn returns_after_scaffolding_without_opening_the_tui_in_a_noninteractive_termina
     assert!(output.contains("adam dev"), "{output}");
 }
 
+/// Eve #3596's parser forwarding and scaffold/install/Git contract. No-TTY execution here
+/// only checks those stages; init::handoff's interactive=true tests prove spawn suppression.
+#[cfg(unix)]
+#[test]
+fn source3596_non_interactive_flags_preserve_scaffold_install_and_git() {
+    check_source3596_scaffold_install_and_git("-n");
+}
+
+#[cfg(unix)]
+#[test]
+fn source3596_existing_long_flag_preserves_scaffold_install_and_git() {
+    check_source3596_scaffold_install_and_git("--non-interactive");
+}
+
+#[cfg(unix)]
+fn check_source3596_scaffold_install_and_git(flag: &str) {
+    let parent = tempfile::tempdir().unwrap();
+    let install_log = parent.path().join("install.log");
+    let git_config = parent.path().join("gitconfig");
+    std::fs::write(&git_config, "").unwrap();
+    let cargo = FakeCargo::with_body(
+        "if [ \"$1\" = metadata ]; then printf '%s' '{\"workspace_members\":[],\"packages\":[]}'; else printf '%s\\n' \"$*\" >> \"$ADAM_TEST_INIT_INSTALL_LOG\"; fi\nexit 0",
+    );
+    let output = adam(parent.path())
+        .env("CARGO", &cargo.program)
+        .env("ADAM_TEST_INIT_INSTALL_LOG", &install_log)
+        .env("EVE_TELEMETRY_DISABLED", "1")
+        .env("GIT_CONFIG_GLOBAL", &git_config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env("GIT_AUTHOR_NAME", "Fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .args([
+            "init",
+            "agent",
+            flag,
+            "--answer",
+            "init-target=\"current-directory\"",
+        ])
+        .output()
+        .expect("run source-derived init flags");
+    let output = succeeded(&output);
+    let project = parent.path().join("agent");
+    assert!(project.join("agent/agent.rs").is_file());
+    assert!(project.join("Cargo.toml").is_file());
+    assert!(project.join(".git").is_dir());
+    assert!(read(&install_log).contains("fetch"));
+    assert!(output.contains("adam dev"), "{output}");
+}
+
 #[test]
 fn creates_an_agent_workspace_from_comma_separated_names() {
     let parent = tempfile::tempdir().unwrap();

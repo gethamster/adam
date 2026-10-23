@@ -9,7 +9,7 @@ expression: screen.transcript_snapshot()
    Select model
 
     type to filter
-    › openai/gpt-5     Current model ↵
+    › openai/gpt-5     Current model
       Claude Opus 4.8  Anthropic
       Grok 5           xAI
       GLM 4.6          Z.AI

@@ -112,6 +112,7 @@ impl OpenAiResponsesModel {
                         description,
                         input_schema,
                         provider_options,
+                        ..
                     } => {
                         let mut function = json!({
                             "type": "function",
@@ -164,7 +165,24 @@ impl OpenAiResponsesModel {
                     ToolChoice::None => json!("none"),
                     ToolChoice::Required => json!("required"),
                     ToolChoice::Tool { tool_name } => {
-                        json!({ "type": "function", "name": tool_name })
+                        // Only declared hosted tools change wire kind. A native function may
+                        // legitimately use a reserved-looking name such as `web_search`.
+                        let hosted = request.tools.iter().find_map(|tool| match tool {
+                            ToolSpec::Provider { name, id, .. }
+                                if name == tool_name
+                                    && matches!(
+                                        id.as_str(),
+                                        "openai.web_search" | "openai.web_search_preview"
+                                    ) =>
+                            {
+                                id.strip_prefix("openai.")
+                            }
+                            _ => None,
+                        });
+                        match hosted {
+                            Some(kind) => json!({ "type": kind }),
+                            None => json!({ "type": "function", "name": tool_name }),
+                        }
                     }
                 };
                 body.insert("tool_choice".into(), value);

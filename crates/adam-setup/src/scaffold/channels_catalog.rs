@@ -49,6 +49,13 @@ const CHANNEL_SCAFFOLDS: &[ChannelScaffold] = &[
         label: "Slack",
         hint: Some("Slack app mentions and DMs"),
     },
+    ChannelScaffold {
+        slug: "gitlab",
+        kind: ChannelKind::Gitlab,
+        registry_item: "channel/gitlab",
+        label: "GitLab",
+        hint: Some("Merge request and issue discussions"),
+    },
 ];
 
 /// A catalog channel adam can scaffold, paired with its picker presentation.
@@ -176,6 +183,7 @@ mod tests {
             vec![
                 (ChannelKind::Adam, "channel/web"),
                 (ChannelKind::Slack, "channel/slack"),
+                (ChannelKind::Gitlab, "channel/gitlab"),
             ]
         );
     }
@@ -191,6 +199,7 @@ mod tests {
             vec![
                 ("Web Chat", Some("Rust/WASM app")),
                 ("Slack", Some("Slack app mentions and DMs")),
+                ("GitLab", Some("Merge request and issue discussions")),
             ]
         );
         // The overlay label agrees with the catalog's own name for the channel.

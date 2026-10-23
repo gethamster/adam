@@ -23,11 +23,13 @@ impl GitLabAdapter {
         }) else {
             return Ok(());
         };
-        self.identify().await.map_err(chat_error)?;
-        let Some(user_id) = payload["user"]["id"].as_u64().filter(|id| *id > 0) else {
+        if !self.ensure_identity(false).await {
+            return Ok(());
+        }
+        let Some(_) = payload["user"]["id"].as_u64().filter(|id| *id > 0) else {
             return Ok(());
         };
-        if Some(user_id.to_string().as_str()) == self.bot_user_id() {
+        if self.is_self(&payload["user"]) {
             return Ok(());
         }
         let (kind, parent) = match note["noteable_type"].as_str() {
@@ -50,27 +52,20 @@ impl GitLabAdapter {
             Err(GitLabError::Api(403 | 404)) => return Ok(()),
             Err(error) => return Err(chat_error(error)),
         }
-        let canonical = match emoji {
-            "thumbsup" => "thumbs_up",
-            "thumbsdown" => "thumbs_down",
-            "face_palm" => "facepalm",
-            "hugging" => "hug",
-            "first_place" => "medal",
-            "pencil" => "memo",
-            "e-mail" => "email",
-            "cloud_rain" => "rain",
-            name => name,
-        };
+        let canonical = crate::emoji::canonical(emoji);
         let chat = self
             .chat
             .lock()
             .clone()
             .ok_or_else(|| chat_error(GitLabError::NotInitialized))?;
+        let (registered_name, _) = chat
+            .receiving_adapter(self)
+            .ok_or_else(|| chat_error(GitLabError::NotInitialized))?;
         chat.process_reaction(
             adam_chat_adapter::ReactionInput {
-                adapter_name: "gitlab".into(),
+                adapter_name: registered_name,
                 added: payload["event_type"] == "award",
-                emoji: canonical.into(),
+                emoji: canonical,
                 raw_emoji: emoji.into(),
                 message_id: message.id,
                 thread_id: message.thread_id,

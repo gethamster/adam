@@ -191,6 +191,15 @@ impl ChatSdkChannelBridge {
         input: impl Into<UserContent>,
         options: ChatSdkSendOptions,
     ) -> Result<Session, crate::BoxError> {
+        Self::send_from_webhook(input, options).await
+    }
+
+    /// Forward within the current webhook's owning ChannelFrom without capturing this Chat.
+    /// The route task-local scope supplies authority; calling outside that scope fails closed.
+    pub async fn send_from_webhook(
+        input: impl Into<UserContent>,
+        options: ChatSdkSendOptions,
+    ) -> Result<Session, crate::BoxError> {
         let from = ACTIVE_FROM
             .try_with(Clone::clone)
             .map_err(|_| "chat_channel().send can only run during a Chat SDK webhook handler for this bridge.")?;

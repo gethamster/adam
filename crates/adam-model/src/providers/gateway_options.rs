@@ -165,8 +165,10 @@ pub(super) fn private_error(error: ModelError) -> ModelError {
             provider,
             status,
             data,
+            retryable,
             ..
         } => ModelError::ApiCall {
+            retryable,
             provider,
             status,
             message: PRIVATE_ERROR.into(),
@@ -194,5 +196,29 @@ pub(super) fn private_part(part: ModelResult<ModelStreamPart>) -> ModelResult<Mo
         }),
         Ok(part) => Ok(part),
         Err(error) => Err(private_error(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn privacy_projection_preserves_explicit_origin_retryability() {
+        for (status, retryable) in [(429, false), (400, true)] {
+            let error = private_error(ModelError::ApiCall {
+                provider: "gateway".into(),
+                status,
+                message: "private fixture".into(),
+                body: "private fixture".into(),
+                data: Some(json!({"message":"private fixture"})),
+                retryable: Some(retryable),
+            });
+            assert_eq!(error.is_retryable(), retryable);
+            assert!(
+                matches!(&error, ModelError::ApiCall { retryable: Some(value), .. } if *value == retryable)
+            );
+            assert!(!format!("{error:?}").contains("private fixture"));
+        }
     }
 }

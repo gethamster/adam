@@ -14,20 +14,6 @@ pub struct GitLabThreadPage {
     pub next_cursor: Option<String>,
 }
 
-fn emoji_name(reaction: &str) -> &str {
-    match reaction.trim_matches(':') {
-        "thumbs_up" => "thumbsup",
-        "thumbs_down" => "thumbsdown",
-        "facepalm" => "face_palm",
-        "hug" => "hugging",
-        "medal" => "first_place",
-        "memo" => "pencil",
-        "email" => "e-mail",
-        "rain" => "cloud_rain",
-        name => name,
-    }
-}
-
 impl GitLabAdapter {
     /// Fetches one comment under its exact merge request or issue. Internal notes are never
     /// returned, even when the configured API token can read them.
@@ -37,7 +23,11 @@ impl GitLabAdapter {
         message_id: &str,
     ) -> Result<Option<Message>, GitLabError> {
         let thread = GitLabThreadId::parse(thread_id)?;
-        let path = thread.note_path(message_id)?;
+        let path = match thread.note_path(message_id) {
+            Ok(path) => path,
+            Err(GitLabError::InvalidNote) => return Ok(None),
+            Err(error) => return Err(error),
+        };
         self.fetch_subject(thread_id).await?;
         let note = match self.request(Method::GET, &path, None).await {
             Ok(note) => note,
@@ -55,7 +45,7 @@ impl GitLabAdapter {
     async fn all(&self, path: &str) -> Result<Vec<Value>, GitLabError> {
         let mut values = Vec::new();
         let mut page = 1u64;
-        loop {
+        for _ in 0..20 {
             let response = self
                 .response(
                     Method::GET,
@@ -96,7 +86,7 @@ impl GitLabAdapter {
     ) -> Result<(), GitLabError> {
         let thread = GitLabThreadId::parse(thread_id)?;
         let path = format!("{}/award_emoji", thread.note_path(message_id)?);
-        let name = emoji_name(reaction);
+        let name = crate::emoji::award_name(reaction);
         if name.is_empty() {
             return Err(GitLabError::InvalidResponse);
         }
@@ -128,11 +118,11 @@ impl GitLabAdapter {
         message_id: &str,
         reaction: &str,
     ) -> Result<(), GitLabError> {
-        self.identify().await?;
+        self.ensure_identity(false).await;
         let bot = self.bot_user_id().ok_or(GitLabError::UnknownBot)?;
         let thread = GitLabThreadId::parse(thread_id)?;
         let path = format!("{}/award_emoji", thread.note_path(message_id)?);
-        let name = emoji_name(reaction);
+        let name = crate::emoji::award_name(reaction);
         for award in self.all(&path).await? {
             if award["name"] == name
                 && award["user"]["id"]
@@ -156,13 +146,9 @@ impl GitLabAdapter {
         file: GitLabFile,
     ) -> Result<String, GitLabError> {
         let thread = GitLabThreadId::parse(thread_id)?;
-        if file.filename.is_empty() || file.filename.contains(['\r', '\n']) {
+        if file.filename.is_empty() || file.filename.chars().any(char::is_control) {
             return Err(GitLabError::InvalidResponse);
         }
-        let url = self
-            .base
-            .join(&format!("projects/{}/uploads", thread.project_id))
-            .map_err(|_| GitLabError::InvalidConfiguration)?;
         let part = reqwest::multipart::Part::bytes(file.data)
             .file_name(file.filename)
             .mime_str(
@@ -171,25 +157,56 @@ impl GitLabAdapter {
                     .unwrap_or("application/octet-stream"),
             )
             .map_err(|_| GitLabError::InvalidResponse)?;
-        let response = self
-            .client
-            .post(url)
-            .bearer_auth(&self.config.token)
-            .multipart(reqwest::multipart::Form::new().part("file", part))
-            .send()
-            .await
-            .map_err(|_| GitLabError::Transport)?;
-        if !response.status().is_success() {
-            return Err(GitLabError::Api(response.status().as_u16()));
-        }
-        response
-            .json::<Value>()
-            .await
-            .map_err(|_| GitLabError::InvalidResponse)?["markdown"]
+        let upload = self
+            .request_multipart(
+                Method::POST,
+                &format!("projects/{}/uploads", thread.project_id),
+                reqwest::multipart::Form::new().part("file", part),
+                &[],
+            )
+            .await?;
+        upload["markdown"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .ok_or(GitLabError::InvalidResponse)
+    }
+
+    /// Append uploaded references in caller order and publish only after every upload succeeds.
+    pub async fn post_with_files(
+        &self,
+        thread_id: &str,
+        message: AdapterPostableMessage,
+        files: Vec<GitLabFile>,
+    ) -> ChatResult<RawMessage> {
+        GitLabThreadId::parse(thread_id).map_err(chat_error)?;
+        if files
+            .iter()
+            .any(|file| file.filename.is_empty() || file.filename.chars().any(char::is_control))
+        {
+            return Err(chat_error(GitLabError::InvalidResponse));
+        }
+        let body = match message {
+            AdapterPostableMessage::Markdown { markdown } => markdown,
+            AdapterPostableMessage::Card(card) => crate::cards::render_shared(&card.children),
+        };
+        let mut parts = if body.is_empty() {
+            Vec::new()
+        } else {
+            vec![body]
+        };
+        for file in files {
+            parts.push(
+                self.upload_file(thread_id, file)
+                    .await
+                    .map_err(chat_error)?,
+            );
+        }
+        self.post_message(
+            thread_id,
+            AdapterPostableMessage::markdown(parts.join("\n\n")),
+        )
+        .await
     }
 
     /// GitLab rejects empty placeholders: accumulate a streamed answer and post it once.
@@ -248,6 +265,12 @@ impl GitLabAdapter {
             .and_then(|h| h.to_str().ok())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        if next_cursor
+            .as_deref()
+            .is_some_and(|page| !super::history::valid_page(page))
+        {
+            return Err(GitLabError::InvalidResponse);
+        }
         let rows = response
             .json::<Vec<Value>>()
             .await

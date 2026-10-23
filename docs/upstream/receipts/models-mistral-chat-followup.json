@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#21744",
+      "source_merge_commit": "5fa97cd0afb7091eb5883b31c35d02b038162cc2",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable three-file diff reviewed, including production, source regression and changeset, plus frozen native dependencies. Native JSON/SSE text requests retain authored schema guidance when structuredOutputs is false; default schema/strict/name/description and schema-less JSON modes, first-system instruction placement and immutable repeated preparation are covered by actual HTTP regressions. Additive MistralChatModel/default endpoint/key resolution preserves all old explicit-base generic descriptors, serialized opaque tool history, selected-key behavior and existing explicit/local Gateway precedence. Native-only biased cancellation around initial/401 credential resolution (including ignoring-token sources), bounded/cancellable private error/SSE readers and consumed-shape validation protect terminal receipts; existing providers and wire IDs unchanged; strict-budget capability remains false. Final complete model package: 484 tests passed, zero failed/ignored; 27 new integration scenarios and 3 framer units, meaningful actual RED/GREEN, strict all-target Clippy and fmt passed; independent source/security review clear. Added production coverage 506/515 lines and 65/67 function groups; complete touched scopes 769/834 lines and 66/68 groups; whole affected scope 1336/1530 lines and 156/183 groups. Whole PR remains partial: native array output, reasoning/media/tools/results/history, remaining native options/full schemas and broader provider contract are unqualified or unimplemented. The generic compatibility path does not establish native Chat or Conversations parity. Integrated CI, database/process recovery, real providers, consumer qualification and publication remain separate, with no release claim.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/mistral.rs",
+          "crates/adam-model/src/providers/mistral_sse.rs",
+          "crates/adam-model/src/providers/mistral_transport.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/model_auth/transport.rs",
+          "crates/adam-model/src/resolve.rs",
+          "crates/adam-model/tests/upstream_mistral.rs",
+          "crates/adam-model/tests/upstream_mistral_resolution.rs",
+          "crates/adam-model/tests/upstream_mistral_transport.rs",
+          "https://github.com/vercel/ai/commit/5fa97cd0afb7091eb5883b31c35d02b038162cc2"
+        ],
+        "adam_commit": "78c31f4495016b1967c53b657d89dbf68df16b0e",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21745",
+      "source_merge_commit": "c636bb4453ef315e008907a8b01e9845b163412c",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Full immutable three-file diff reviewed, including production, source regression and changeset, plus frozen native dependencies. Native JSON/SSE text response error finish maps to the existing Error variant and survives serialization, with stop/length/model_length/tool_calls/unknown/null controls; it is neither an HTTP exception nor Stop. Additive MistralChatModel/default endpoint/key resolution preserves all old explicit-base generic descriptors, serialized opaque tool history, selected-key behavior and existing explicit/local Gateway precedence. Native-only biased cancellation around initial/401 credential resolution (including ignoring-token sources), bounded/cancellable private error/SSE readers and consumed-shape validation protect terminal receipts; existing providers and wire IDs unchanged; strict-budget capability remains false. Final complete model package: 484 tests passed, zero failed/ignored; 27 new integration scenarios and 3 framer units, meaningful actual RED/GREEN, strict all-target Clippy and fmt passed; independent source/security review clear. Added production coverage 506/515 lines and 65/67 function groups; complete touched scopes 769/834 lines and 66/68 groups; whole affected scope 1336/1530 lines and 156/183 groups. Whole PR remains partial: native array output, reasoning/media/tools/results/history, remaining native options/full schemas and broader provider contract are unqualified or unimplemented. The generic compatibility path does not establish native Chat or Conversations parity. Integrated CI, database/process recovery, real providers, consumer qualification and publication remain separate, with no release claim.",
+        "evidence": [
+          "docs/reference/upstream-model-ports.md",
+          "crates/adam-model/src/providers/mistral.rs",
+          "crates/adam-model/src/providers/mistral_sse.rs",
+          "crates/adam-model/src/providers/mistral_transport.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/model_auth/transport.rs",
+          "crates/adam-model/src/resolve.rs",
+          "crates/adam-model/tests/upstream_mistral.rs",
+          "crates/adam-model/tests/upstream_mistral_resolution.rs",
+          "crates/adam-model/tests/upstream_mistral_transport.rs",
+          "https://github.com/vercel/ai/commit/c636bb4453ef315e008907a8b01e9845b163412c"
+        ],
+        "adam_commit": "78c31f4495016b1967c53b657d89dbf68df16b0e",
+        "release": null
+      }
+    }
+  ]
+}

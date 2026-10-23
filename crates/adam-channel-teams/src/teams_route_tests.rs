@@ -24,9 +24,16 @@ mod receipt_tests;
 mod ai_generated_tests;
 
 async fn connector(activity_id: &str) -> MockServer {
-    let server = MockServer::start().await;
+    // A dedicated origin cannot inherit another test runtime's pooled connection.
+    let server = MockServer::builder().start().await;
     Mock::given(any())
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": activity_id })))
+        // Keep fixture connections on the request's own test runtime, including
+        // explicit runtime-lifetime tests; production pooling remains unchanged.
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("connection", "close")
+                .set_body_json(json!({ "id": activity_id })),
+        )
         .mount(&server)
         .await;
     server

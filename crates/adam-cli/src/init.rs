@@ -20,6 +20,10 @@
 //! - the coding-agent handoff text is eve's `agent-instructions.ts`, ported at
 //!   `adam_setup::agent_instructions` (`init_agent_ready_summary`/`init_agent_dev_handoff`).
 
+mod handoff;
+
+use handoff::hand_off;
+
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1069,59 +1073,6 @@ fn report_existing_project_changes(
 ) {
     for line in existing_project_report(project_path, added) {
         println!("{line}");
-    }
-}
-
-/// The tail of eve's `runInitCommand` shared by fresh and existing targets: a coding agent gets
-/// the ready summary plus the dev handoff text, a non-interactive run gets the handoff text, and
-/// an interactive run hands off to `adam dev` (with `--onboard` only for a fresh scaffold).
-fn hand_off(options: &InitOptions, target: &Path, fresh_scaffold: bool) -> anyhow::Result<i32> {
-    let agent_launched =
-        adam_setup::primitives::in_coding_agent(adam_setup::env::system_env().as_ref());
-    let dev_command = "adam dev";
-    if agent_launched {
-        println!(
-            "{}",
-            adam_setup::init_agent_ready_summary(
-                options.model.as_deref(),
-                target,
-                options.agents.is_some()
-            )
-        );
-        println!(
-            "{}",
-            adam_setup::init_agent_dev_handoff(target, dev_command)
-        );
-        return Ok(0);
-    }
-
-    let interactive = !options.non_interactive && has_interactive_terminal();
-    if !interactive {
-        println!(
-            "{}",
-            adam_setup::init_agent_dev_handoff(target, dev_command)
-        );
-        return Ok(0);
-    }
-
-    // Hand off to `adam dev` (`--onboard` for a fresh scaffold), exactly as eve's
-    // `runInitCommand` spawns `spawnPackageManager(pm, projectPath, [...devArguments,
-    // ...(freshScaffold ? ["--onboard"] : [])])`: the onboarding wizard (provider login, channel
-    // setup) runs inside `adam dev`'s TUI, not `adam init` itself. Re-exec the current `adam`
-    // binary rather than calling into `crate::dev`/the TUI in-process, matching eve's "hand off
-    // to a child process" shape.
-    println!();
-    match spawn_dev(target, fresh_scaffold) {
-        Ok(status) if status.success() => Ok(0),
-        Ok(status) => Err(anyhow!(
-            "Development server exited unsuccessfully in {}.",
-            target.display()
-        )
-        .context(format!("exit status: {status}"))),
-        Err(error) => Err(anyhow!(error).context(format!(
-            "could not start `adam dev` in {}",
-            target.display()
-        ))),
     }
 }
 

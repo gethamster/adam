@@ -1,0 +1,474 @@
+{
+  "schema_version": 1,
+  "qualified_native_source": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
+  "source_records": [
+    {
+      "id": "vercel/ai#23667",
+      "head_commit": "dc8c5e5b6562697316ad8e126708c2b5695b361d",
+      "merge_commit": "c787919a961bf20301d2b1284e6d5548e62a36de",
+      "original_head_merge_diff_equal": true,
+      "diff_sha256": "bee4160a3f163a8e4f0ddd25438b58e91877ee61aa58dfcab8c5ec43f26e7d7b",
+      "paths": [
+        {
+          "path": ".changeset/lazy-openai-schema-construction.md",
+          "patch_sha256": "c6dffbe2568d53bf7aeeebb886aa529bad3d5b4ffc362ba5f9b6a6ea7682339a",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/chat/openai-chat-api.ts",
+          "patch_sha256": "5806ffd658ab3436b2b6696decd627746af0e3dbe0d5833f55b96109c99eb377",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "path": "packages/openai/src/completion/openai-completion-api.ts",
+          "patch_sha256": "afbd68cc1ae3c7c6de2081572b02c3ecd7199f6da1e1c79f9c2933f2dcbc8560",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "path": "packages/openai/src/image/openai-image-model-options.ts",
+          "patch_sha256": "f3dec5a25312a041b12742885ff2c6718854dbe4f6c3aa9c5fc0a83ea4901ec7",
+          "additions": 40,
+          "deletions": 39
+        },
+        {
+          "path": "packages/openai/src/lazy-schemas.test.ts",
+          "patch_sha256": "1a4a26d1994827fd36ee5b457cff4bf9fe21f9c6c052b7bca3013fc8a94724ff",
+          "additions": 89,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/live/openai-realtime-model-live.ts",
+          "patch_sha256": "d02898a154bab3e3e1744390799f03ef1785ff268df3cc9f6054fe24c586115c",
+          "additions": 13,
+          "deletions": 4
+        },
+        {
+          "path": "packages/openai/src/openai-batch.ts",
+          "patch_sha256": "104b9a6bcf6d0d8d33956b48f179f4071c725fec0499d418bfb0c1ec18a0fbe3",
+          "additions": 2,
+          "deletions": 2
+        },
+        {
+          "path": "packages/openai/src/openai-decision-model.ts",
+          "patch_sha256": "37c40741c93a375c1ac1622d0003a9c3dc89a7edfdd0fd8951e7808ab30be48b",
+          "additions": 55,
+          "deletions": 44
+        },
+        {
+          "path": "packages/openai/src/openai-error.test.ts",
+          "patch_sha256": "53f98777e7e74b7cc95bfdd51a6d678ab6326cefeae23427e78bcc12d9889063",
+          "additions": 2,
+          "deletions": 2
+        },
+        {
+          "path": "packages/openai/src/openai-error.ts",
+          "patch_sha256": "54b2b37322a535ad9c489533df70e7e55def15c891fd9d2fc698042b5631e941",
+          "additions": 22,
+          "deletions": 14
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "patch_sha256": "8cc8fbf9679eeed1d9dce9fee35e65893130430cd5369c9df03961037055976c",
+          "additions": 12,
+          "deletions": 5
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-api.ts",
+          "patch_sha256": "04ec00ecc55ccca32b195f12279884edd927f7d4d7656d5912cdf2d698cb9449",
+          "additions": 194,
+          "deletions": 179
+        },
+        {
+          "path": "packages/openai/src/tool/computer.ts",
+          "patch_sha256": "05cd5327c0b1047ab1db10946898bf14a071c83eb3d0086b78fc076702b85fb1",
+          "additions": 64,
+          "deletions": 58
+        },
+        {
+          "path": "packages/openai/src/tool/file-search.ts",
+          "patch_sha256": "b716c0a67e46065460015501929de78e64db50ac0d75021c7bd483ef07dd1e1d",
+          "additions": 15,
+          "deletions": 12
+        },
+        {
+          "path": "packages/openai/src/tool/mcp.ts",
+          "patch_sha256": "0caf5ce8a459de302be7a4f625e5d1943499bf794d8237faee3a40ac00ec9580",
+          "additions": 13,
+          "deletions": 11
+        },
+        {
+          "path": "packages/openai/src/tool/shell.ts",
+          "patch_sha256": "d5f6f0466160864b7c683b3350ee31b056bc3cd58e58e8f6a48501d960f298be",
+          "additions": 22,
+          "deletions": 21
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#23668",
+      "head_commit": "144311283c6f35c330b85b7c67b6448b00e73983",
+      "merge_commit": "e61965514794df440ce137b02e3674a4e59e7971",
+      "original_head_merge_diff_equal": true,
+      "diff_sha256": "eb13a7686c25a4dca4f13c1bbbaa29d60702045dd23ab09200157be31e89cf3c",
+      "paths": [
+        {
+          "path": ".changeset/lazy-openai-compatible-schema-construction.md",
+          "patch_sha256": "4149c3e162c70dec85478001ac8547a9b8d09477a7d3bfbcdeada199b4450ec5",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai-compatible/src/chat/openai-compatible-chat-language-model.ts",
+          "patch_sha256": "a4a67e9027c1af73975258b80b73d7619a0caa62e109fc6844db57aa841edd87",
+          "additions": 126,
+          "deletions": 114
+        },
+        {
+          "path": "packages/openai-compatible/src/completion/openai-compatible-completion-language-model-options.ts",
+          "patch_sha256": "a8c5b0429c569e576e63ee9f65bd85559f42390089e879a7e5e8b88970bfd914",
+          "additions": 32,
+          "deletions": 23
+        },
+        {
+          "path": "packages/openai-compatible/src/completion/openai-compatible-completion-language-model.ts",
+          "patch_sha256": "97799c6e75b5a3a9e7be91f6d0f64f2224cc55e948029e789056139466813728",
+          "additions": 22,
+          "deletions": 15
+        },
+        {
+          "path": "packages/openai-compatible/src/embedding/openai-compatible-embedding-model-options.ts",
+          "patch_sha256": "1efeced2e6aa44659ddfccdd85d0a74369a798e48c659acb2a6330794ff251ff",
+          "additions": 22,
+          "deletions": 13
+        },
+        {
+          "path": "packages/openai-compatible/src/embedding/openai-compatible-embedding-model.ts",
+          "patch_sha256": "a4863255e477b8342c9863b10432a86ba1ef9c871988365d0ea7415804883f0e",
+          "additions": 13,
+          "deletions": 7
+        },
+        {
+          "path": "packages/openai-compatible/src/image/openai-compatible-image-model-options.ts",
+          "patch_sha256": "8497b31c7c4b94ccce447b1c2f1a163a3097ebdffaaac455a92df4b8cdea354f",
+          "additions": 40,
+          "deletions": 31
+        },
+        {
+          "path": "packages/openai-compatible/src/image/openai-compatible-image-model.ts",
+          "patch_sha256": "5e718d24b90cfdbf0ba973c677ba98cb41abefbcff44f13960a40a39b25ad644",
+          "additions": 27,
+          "deletions": 20
+        },
+        {
+          "path": "packages/openai-compatible/src/lazy-schemas.test.ts",
+          "patch_sha256": "9448c4d89a10d20c6e88f7bdc58da493a8ef5ae06505bfcc752558b645db2a61",
+          "additions": 62,
+          "deletions": 0
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#23716",
+      "head_commit": "b6ad16c7f95eeeb7eecd07f56fdca4b33a9d52b9",
+      "merge_commit": "6afa8a8e5e3b2ee845627bd3b2abbdb7da01c31e",
+      "original_head_merge_diff_equal": true,
+      "diff_sha256": "db831dd3f01db70f137703d243a593f62978e762b2caf56a0f3c70faaa556572",
+      "paths": [
+        {
+          "path": ".changeset/lazy-openai-schema-construction.md",
+          "patch_sha256": "2ec8264a6d6a75cbe0f5123b8cf9887c8ad62d0ba7a4d7f8d5ea592f8edb57b4",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/chat/openai-chat-api.ts",
+          "patch_sha256": "5806ffd658ab3436b2b6696decd627746af0e3dbe0d5833f55b96109c99eb377",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "path": "packages/openai/src/completion/openai-completion-api.ts",
+          "patch_sha256": "8d5a0c0bb1f45a21d1b46077e0ef81a2fb62fec02f693b05df144c92f8969437",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "path": "packages/openai/src/image/openai-image-model-options.ts",
+          "patch_sha256": "f3dec5a25312a041b12742885ff2c6718854dbe4f6c3aa9c5fc0a83ea4901ec7",
+          "additions": 40,
+          "deletions": 39
+        },
+        {
+          "path": "packages/openai/src/lazy-schemas.test.ts",
+          "patch_sha256": "faecb0f59c0a93e4490aa50a5862713f5ef43be8aa1291b3cbcf832106c18058",
+          "additions": 89,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/openai-error.test.ts",
+          "patch_sha256": "41d767238d7ec60f54f7a78e14700f5227404b2b55f13be8427b6fd4012fa660",
+          "additions": 5,
+          "deletions": 2
+        },
+        {
+          "path": "packages/openai/src/openai-error.ts",
+          "patch_sha256": "54b2b37322a535ad9c489533df70e7e55def15c891fd9d2fc698042b5631e941",
+          "additions": 22,
+          "deletions": 14
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "patch_sha256": "4cb454276e35c9b6044289113935cc07069509f106fd57b3cd64ac1cc4ff0e6f",
+          "additions": 12,
+          "deletions": 5
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-api.ts",
+          "patch_sha256": "5cf415a145855541aaf758a695fd2324567b0068ddfdd3e517d95e58dbf7ad28",
+          "additions": 90,
+          "deletions": 81
+        },
+        {
+          "path": "packages/openai/src/tool/file-search.ts",
+          "patch_sha256": "b716c0a67e46065460015501929de78e64db50ac0d75021c7bd483ef07dd1e1d",
+          "additions": 15,
+          "deletions": 12
+        },
+        {
+          "path": "packages/openai/src/tool/mcp.ts",
+          "patch_sha256": "0caf5ce8a459de302be7a4f625e5d1943499bf794d8237faee3a40ac00ec9580",
+          "additions": 13,
+          "deletions": 11
+        },
+        {
+          "path": "packages/openai/src/tool/shell.ts",
+          "patch_sha256": "6def6d6bdb56ad3fcb2f72b0995c920d9f7ca7a3e0720b8847de64789411d6a5",
+          "additions": 22,
+          "deletions": 21
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#23717",
+      "head_commit": "7b399a35a47dccaaf341aeef2a573a10f78f8032",
+      "merge_commit": "81df03902eb2b583599926f08b6dfb927db4cd03",
+      "original_head_merge_diff_equal": true,
+      "diff_sha256": "9912a2b0c45ec5043a06c9a664722ccee21d206d55201bac6358598a4ac25e4d",
+      "paths": [
+        {
+          "path": ".changeset/lazy-openai-compatible-schema-construction.md",
+          "patch_sha256": "0ad91f42eba00948e6dcee3224b927c3ca5f8ae74e0daa3793f6f4b316daf331",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai-compatible/src/chat/openai-compatible-chat-language-model.ts",
+          "patch_sha256": "2e65c124892a3bddf462161093d3f3651d3da548ad93d46b26829118e7282826",
+          "additions": 126,
+          "deletions": 114
+        },
+        {
+          "path": "packages/openai-compatible/src/completion/openai-compatible-completion-language-model.ts",
+          "patch_sha256": "3d6358802b1e414ade45b289311ee617e3d0c23c21e50dd847e4912ab75cd9a4",
+          "additions": 22,
+          "deletions": 15
+        },
+        {
+          "path": "packages/openai-compatible/src/completion/openai-compatible-completion-options.ts",
+          "patch_sha256": "a8c5b0429c569e576e63ee9f65bd85559f42390089e879a7e5e8b88970bfd914",
+          "additions": 32,
+          "deletions": 23
+        },
+        {
+          "path": "packages/openai-compatible/src/embedding/openai-compatible-embedding-model.ts",
+          "patch_sha256": "a35fa3b0a6b52a2ce09cc6f58079aa4d3e6f0e7fab192df9c0018d69a42c5e74",
+          "additions": 13,
+          "deletions": 7
+        },
+        {
+          "path": "packages/openai-compatible/src/embedding/openai-compatible-embedding-options.ts",
+          "patch_sha256": "1efeced2e6aa44659ddfccdd85d0a74369a798e48c659acb2a6330794ff251ff",
+          "additions": 22,
+          "deletions": 13
+        },
+        {
+          "path": "packages/openai-compatible/src/image/openai-compatible-image-model.ts",
+          "patch_sha256": "e84c8b62963e28450ec219ee366f4e3f2cc4a34e5fa72c7030f04a430e086729",
+          "additions": 19,
+          "deletions": 12
+        },
+        {
+          "path": "packages/openai-compatible/src/lazy-schemas.test.ts",
+          "patch_sha256": "1b49396d6ede875c3ba447d29a32411ac48177342179606a6c4252edc2ff7cb6",
+          "additions": 62,
+          "deletions": 0
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#23745",
+      "head_commit": "9d236e4b777c0f3871c599f56f87e50cd42996d1",
+      "merge_commit": "2d22edbf8d641e1df22caf028fe950ac782cc6fe",
+      "original_head_merge_diff_equal": true,
+      "diff_sha256": "7d3a0f876e14d8ef8aa32050acaf509698ba6849119167a02fdb8c58260a5aaa",
+      "paths": [
+        {
+          "path": ".changeset/lazy-openai-schema-construction.md",
+          "patch_sha256": "2ec8264a6d6a75cbe0f5123b8cf9887c8ad62d0ba7a4d7f8d5ea592f8edb57b4",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/chat/openai-chat-api.ts",
+          "patch_sha256": "3305d99a695306b64e03c7692c2cff65998468ce104b84b062b7fbe1baa8e593",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "path": "packages/openai/src/completion/openai-completion-api.ts",
+          "patch_sha256": "9d6f21940fc5c5fb54cdb9c0ffa369a70329675598cf0535e0ff2f0e2bb65b1b",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "path": "packages/openai/src/image/openai-image-options.ts",
+          "patch_sha256": "0276abcd783adaf4732ab307617cd6984bc72b503297c624e3c6be1e40889137",
+          "additions": 34,
+          "deletions": 33
+        },
+        {
+          "path": "packages/openai/src/lazy-schemas.test.ts",
+          "patch_sha256": "5034293a629d92e311e73dcadfff5184f9a3a2676851331c3824d569186f03d0",
+          "additions": 71,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai/src/openai-error.test.ts",
+          "patch_sha256": "41d767238d7ec60f54f7a78e14700f5227404b2b55f13be8427b6fd4012fa660",
+          "additions": 5,
+          "deletions": 2
+        },
+        {
+          "path": "packages/openai/src/openai-error.ts",
+          "patch_sha256": "54b2b37322a535ad9c489533df70e7e55def15c891fd9d2fc698042b5631e941",
+          "additions": 22,
+          "deletions": 14
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "patch_sha256": "25ab5d8404e68575a8163b18b7033b0575dac3f760f64f964963128ba8311f53",
+          "additions": 12,
+          "deletions": 5
+        },
+        {
+          "path": "packages/openai/src/tool/file-search.ts",
+          "patch_sha256": "b716c0a67e46065460015501929de78e64db50ac0d75021c7bd483ef07dd1e1d",
+          "additions": 15,
+          "deletions": 12
+        }
+      ]
+    },
+    {
+      "id": "vercel/ai#23746",
+      "head_commit": "3b753e580820c64b2e9b9149a5a18f5e167f6af7",
+      "merge_commit": "994464988e09b6cb099fd038ad4071778086eb9d",
+      "original_head_merge_diff_equal": true,
+      "diff_sha256": "a28de1d782fdaaea4875297d1f10206847fc2c085a7e24fc21024b6c66cc06fe",
+      "paths": [
+        {
+          "path": ".changeset/lazy-openai-compatible-schema-construction.md",
+          "patch_sha256": "0ad91f42eba00948e6dcee3224b927c3ca5f8ae74e0daa3793f6f4b316daf331",
+          "additions": 5,
+          "deletions": 0
+        },
+        {
+          "path": "packages/openai-compatible/src/chat/openai-compatible-chat-language-model.ts",
+          "patch_sha256": "9ee3f4b844a954d64c33b6aedeba332606bc347ae057ffefcdde9dccd966454b",
+          "additions": 66,
+          "deletions": 55
+        },
+        {
+          "path": "packages/openai-compatible/src/completion/openai-compatible-completion-language-model.ts",
+          "patch_sha256": "010805a672fe4fc35556f46bf43d11b521048195caad69f8fc518db4272a4e1b",
+          "additions": 22,
+          "deletions": 15
+        },
+        {
+          "path": "packages/openai-compatible/src/completion/openai-compatible-completion-options.ts",
+          "patch_sha256": "0de45ce815a5058a531e0675897d0238f6b4215bb125e031c89141d4f066cad3",
+          "additions": 32,
+          "deletions": 23
+        },
+        {
+          "path": "packages/openai-compatible/src/embedding/openai-compatible-embedding-model.ts",
+          "patch_sha256": "3ae1fa0cd799fa66f966d77fcabe49c8a72eb5a11ca63199a1c9e852f4ee49e9",
+          "additions": 13,
+          "deletions": 7
+        },
+        {
+          "path": "packages/openai-compatible/src/embedding/openai-compatible-embedding-options.ts",
+          "patch_sha256": "338c402570abda8faf9e7178210d9f48830e6a230bd182f01a5dadab3cdf5c2f",
+          "additions": 22,
+          "deletions": 13
+        },
+        {
+          "path": "packages/openai-compatible/src/image/openai-compatible-image-model.ts",
+          "patch_sha256": "1b93d0b802e5be12f392cb8bed562d0b99180601f10bc6b8b50b5af43c63e39a",
+          "additions": 9,
+          "deletions": 3
+        },
+        {
+          "path": "packages/openai-compatible/src/lazy-schemas.test.ts",
+          "patch_sha256": "909645e6d06ab3aa0a053a5f3afbc9175903dc87265e84aff18aa85a59d60f0b",
+          "additions": 60,
+          "deletions": 0
+        }
+      ]
+    }
+  ],
+  "native_bindings": [
+    {
+      "path": "crates/adam-model/Cargo.toml",
+      "qualified_sha256": "860f751dc5d70b2b0f8dbe56ed69a35c999f2cf587944965214991d108d9b3b2"
+    },
+    {
+      "path": "crates/adam-model/src/lib.rs",
+      "qualified_sha256": "e46c75132799f37cbd071a432bd3c21bda654af171611580dbfbc1c21749c3c1"
+    },
+    {
+      "path": "crates/adam-model/src/providers/openai_chat.rs",
+      "qualified_sha256": "7fb25a2635b0627a4c501c32837d79d19495820555cb5092fee51149c63c66d9"
+    },
+    {
+      "path": "crates/adam-model/src/providers/openai_responses.rs",
+      "qualified_sha256": "8a7515a2539dbc00ec98bc6a8972d614c38f5b02a4febd58881cf0e9dd370f9c"
+    },
+    {
+      "path": "crates/adam-model/src/providers/json_completion.rs",
+      "qualified_sha256": "0888c6a779053ba08cec68b56e9c51c9259a4042bb3b18cd599105aaf18559e2"
+    },
+    {
+      "path": "crates/adam-model/src/providers/openai_schema.rs",
+      "qualified_sha256": "0f574f1a4cd4a33c9e9796ee2296868893fde407340cad3aa1f835b442d0aa79"
+    },
+    {
+      "path": "crates/adam-model/tests/upstream_openai_capabilities.rs",
+      "qualified_sha256": "cfb9fa4b0c8014c39dff1cc5e53764d60ef7d63090b6f2c6e5f405f7cf5cd60f"
+    }
+  ],
+  "corroborating_native_tests": [
+    "sol_luna_disabled_reasoning_uses_native_wire_and_no_unsupported_warning",
+    "exact_effort_sets_apply_to_raw_and_typed_requests_with_provider_precedence"
+  ],
+  "qualification_evidence": {
+    "qualified-workspace-test-result.json": "00b354fed27be0ab1e8a5119e059fbad5ad5110761420e56a1766a7265f6153e",
+    "qualified-workspace-test.log": "7db0c7f9812af03d263af99067f70e3b2a816711072c8a0bfcfc1609cd3c7feb",
+    "qualification-immutable-final.json": "48ddaa7ab1860c567a0922c498fa7b91c838bc5db83cd331a925ea89949e71d5"
+  },
+  "source_format": "SHA256 of exact connector UTF8 patches/diff, not Git full-index framing.",
+  "coverage": "Only import-time schema-construction and recursive schema-object caching deltas; no provider/API foundation certification or latency claim.",
+  "new_tests_executed": false
+}

@@ -1256,3 +1256,115 @@ assembled consumer validation, required integrated CI and immutable release rema
 separate qualification stages. Code commit
 `688965c9254cb8503924813e31c75d838c155c58` and `release:null` are recorded in
 the new `models-gateway-filtering.json` receipt.
+
+### Mistral Chat completion, schema fallback and error finishes
+
+The full three-file diffs for AI [#21744](https://github.com/vercel/ai/commit/5fa97cd0afb7091eb5883b31c35d02b038162cc2)
+and [#21745](https://github.com/vercel/ai/commit/c636bb4453ef315e008907a8b01e9845b163412c)
+were reviewed, including their source regressions and changesets, against frozen
+Mistral Chat source `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`. The native
+`MistralChatModel` now projects the complete portable Chat request, history and
+result behavior needed by these ports. The earlier text foundation remains
+recorded in `models-mistral-chat-followup.json`; the completion receipt records
+the additional work and qualification separately. Release qualification remains
+owned by the combined upstream integration.
+
+Native JSON schema mode defaults to enabled and non-strict. Disabling structured
+outputs retains the authored schema in a JSON instruction on the first system
+message, or inserts a system message when needed, and selects `json_object`.
+Existing system text precedes the instruction with one blank line. Schema-less
+JSON receives the generic JSON instruction; schema mode retains the name,
+description, schema and requested strictness. Reusing a request never mutates its
+durable history or accumulates instructions. JSON and SSE finishes preserve
+`error` as the existing `FinishReason::Error`; unknown and null finishes use
+`Other`, while stop, length, model_length and tool_calls retain their mappings.
+
+Every portable request setting has a native projection: `max_tokens`, temperature,
+`top_p`, frequency/presence penalties, stop sequences and `random_seed`. Floating
+settings must be finite. Mistral does not support topK, so the result reports a
+warning and omits that field. Function tools preserve descriptions, schemas and
+optional strictness. Required choice maps to `any`; named choice filters the
+advertised functions and uses `any`. Provider tools produce unsupported warnings.
+The typed namespace accepts safePrompt, documentImageLimit, documentPageLimit,
+structuredOutputs, strictJsonSchema, parallelToolCalls, promptCacheKey and
+reasoningEffort; unknown keys cannot replace model, messages or other authority.
+Parallel configuration is sent only with function tools. Provider reasoning effort
+wins over the portable level; supported models map none to none and other custom
+levels to high. Frozen non-reasoning model IDs omit effort and warn for a custom
+portable level, while unknown model IDs retain reasoning support.
+
+User text uses an array of text parts. Wildcard and top-level inline media types
+resolve through the frozen image/PDF signature tables. Materialized image/PDF bytes and HTTP(S)
+URLs become `image_url` or `document_url`; provider references, explicitly tagged
+text files and unsupported media fail before network I/O. Assistant history
+preserves ordered thinking/text, closed thinking blocks, tool IDs and JSON inputs.
+Only a final original assistant message receives the prefix flag. Tool results
+retain text/error text, execution-denied reasons and JSON/content output; approval
+records are omitted from provider requests. JSON and SSE results support legacy
+text and validated text/thinking/image/reference arrays, preserve tool calls and
+reasoning, and retain text/reasoning sequence when modes change. The native SSE
+projection deliberately retains original within-frame order; frozen upstream
+streaming instead groups thinking before concatenated text in a frame. Ignored
+image/reference output still receives full structural validation.
+
+Native JSON responses require the upstream object tag, assistant message, choice
+index and complete usage shape. SSE validates each delta, index, optional metadata,
+content, tool-call fields and optional usage before updating state. Cache accounting
+uses num_cached_tokens before plural and singular prompt-token detail aliases.
+Invalid token counts and excessive cache/reasoning counts cannot certify usage. Missing usage,
+missing finish, malformed/interrupted streams and EOF without the terminal marker
+cannot manufacture a verified receipt. Strict token counting and output ceilings
+remain unsupported. No arbitrary worker, task or tool-call cap is introduced.
+
+Selection retains the existing compatibility contract: explicit-base Mistral
+descriptors keep their generic adapter, selected credentials, opaque tool history
+and wire projection. Native no-base instances accept mistral or mistral.chat and
+the default/ChatCompletions API. Explicit-key and local-gateway routes keep
+precedence over the native direct fallback. Model identity, wire enums, durable
+message fields and old serialized tool specs remain unchanged. Newly optional
+request settings default to None, and absent ToolSpec strictness stays absent on
+serialization; other provider projections retain their existing behavior.
+
+The existing credential boundary still rejects empty credentials, refreshes an
+eligible 401 once, observes cancellation during credential resolution and uses
+the no-redirect client. Error bodies remain bounded to 64 KiB, static and private;
+only existing retry/quota markers survive. Native SSE retains fragmented UTF-8,
+mixed newlines, the 1 MiB frame bound and cancellation while peers stall. A
+cancelled stream emits one abort error and then ends.
+
+The completion regressions exercise native wire bodies, malformed required and
+ignored fields, serialized history replay, fragmented parallel tools, cache
+aliases, cancellation, compatibility routes, schema guidance and Error finishes.
+The two-call loopback journey receives a tool call over SSE, saves and reopens the
+result, replays the exact call ID and reasoning with its tool result, and receives
+a native JSON answer. Local qualification and coverage totals are recorded in
+`models-mistral-chat-completion.json`; no paid provider was called. The exact final
+model package passes 499 tests across 39 all-target executables with no failures
+or ignored tests, and strict all-target Clippy and formatting pass. The initial
+baseline ran 12 scenarios: ten failures exposed missing behavior, one failure
+came from a test-only error-classification mistake, and one scenario passed.
+Separate portable-setting and MIME regressions also failed before their
+corresponding implementation changes. Compile-only failures and test assertion
+corrections are retained separately.
+
+All 39 successful final objects and profiles are archived with exact source
+hashes. Added production coverage is 680/700 mapped lines (97.14%) and 78/80
+function groups (97.50%). Complete touched function envelopes, including nested
+groups and unmapped changed syntax, cover 1011/1066 lines (94.84%) and 96/102
+groups (94.12%). Whole production coverage across all eight affected files is
+2048/2209 lines (92.71%) and 196/218 groups (89.91%). Whole types.rs coverage is
+75.27%, a disclosed legacy deficit; its touched constructor is fully covered.
+Only actual cfg(test) ranges are omitted; production entrypoints, generated
+functions and source paths are retained. LLVM JSON segments and LCOV agree.
+These metrics measure mapped lines and function groups; they make no branch,
+performance or live-provider claim. Code commit
+`18c5426ea266a1a2fa53ef5ae34518f5daf8799d` contains the exact tested source, followed by this
+documentation and release-null receipt.
+
+Conversations remains a separate API under [#22237](https://github.com/vercel/ai/pull/22237).
+It requires `/conversations`, store:false, inputs/instructions/completion_args,
+entry replay filtering, hosted standard/premium search, citations, stateless
+per-call stream state and executed-tool metadata. Chat completion does not certify
+those requirements or the package-wide lazy-schema change #23665. Full product
+harness, database/process recovery, real-provider journeys, required integration
+CI, assembled consumers and immutable publication remain separate gates.
