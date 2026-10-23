@@ -25,7 +25,8 @@ use crate::model_auth::transport::{
 };
 use crate::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL;
 use crate::providers::{
-    AnthropicModel, DeepSeekModel, GatewayModel, GoogleModel, GroqModel, MistralChatModel,
+    AnthropicModel, AzureApi, AzureAuthentication, AzureLanguageModelSettings, AzureOpenAiProvider,
+    AzureProviderSettings, DeepSeekModel, GatewayModel, GoogleModel, GroqModel, MistralChatModel,
     OpenAiChatModel, OpenAiResponsesModel,
 };
 
@@ -304,6 +305,79 @@ impl DefaultModelResolver {
         }
     }
 
+    /// Resolves Azure OpenAI without sending deployment/settings fields to OpenAI adapters.
+    fn resolve_azure(&self, instance: &ModelInstance) -> ModelResult<SharedModel> {
+        let api = match (instance.provider.as_str(), instance.api) {
+            ("azure", None | Some(ModelApi::Responses))
+            | ("azure.responses", None | Some(ModelApi::Responses)) => AzureApi::Responses,
+            ("azure", Some(ModelApi::ChatCompletions))
+            | ("azure.chat", None | Some(ModelApi::ChatCompletions)) => AzureApi::Chat,
+            ("azure", Some(ModelApi::Completions))
+            | ("azure.completion", None | Some(ModelApi::Completions)) => AzureApi::Completion,
+            _ => {
+                return Err(ModelError::config(
+                    "Unsupported Azure OpenAI provider/API pair.",
+                ));
+            }
+        };
+        let config = instance
+            .provider_options
+            .as_ref()
+            .and_then(|options| options.get("azure"));
+        let mut settings: AzureProviderSettings = serde_json::from_value(
+            config
+                .cloned()
+                .map(serde_json::Value::Object)
+                .unwrap_or_else(|| serde_json::json!({})),
+        )
+        .map_err(|_| ModelError::config("Invalid Azure provider settings."))?;
+        settings.base_url = instance.base_url.clone().or(settings.base_url);
+        settings.resource_name = settings
+            .resource_name
+            .or_else(|| self.credentials.var("AZURE_RESOURCE_NAME"));
+        let string = |name: &str| -> ModelResult<Option<String>> {
+            match config
+                .and_then(|options| options.get(name))
+                .filter(|value| !value.is_null())
+            {
+                None => Ok(None),
+                Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
+                Some(_) => Err(ModelError::config(
+                    "Invalid Azure model or authentication setting.",
+                )),
+            }
+        };
+        let deployment = string("deploymentId")?.unwrap_or_else(|| instance.model_id.clone());
+        let model_id = string("modelId")?.unwrap_or_else(|| instance.model_id.clone());
+        let auth = if let Some(env) = string("tokenEnv")? {
+            if instance.api_key_env.is_some() {
+                return Err(ModelError::config(
+                    "Choose one Azure authentication method.",
+                ));
+            }
+            AzureAuthentication::EntraToken(
+                self.credentials
+                    .var(&env)
+                    .map(ModelAuth::ApiKey)
+                    .ok_or_else(|| self.missing_key("Azure", &env))?,
+            )
+        } else {
+            let env = instance.api_key_env.as_deref().unwrap_or(AZURE_API_KEY_ENV);
+            AzureAuthentication::ApiKey(
+                self.direct_auth(env)
+                    .ok_or_else(|| self.missing_key("Azure", env))?,
+            )
+        };
+        let model = AzureOpenAiProvider::new(settings, auth)?.create(
+            &deployment,
+            Some(AzureLanguageModelSettings {
+                model_id: Some(model_id),
+            }),
+            api,
+        )?;
+        Ok(Arc::new(model))
+    }
+
     /// Resolves a direct provider instance.
     pub fn resolve_instance(&self, instance: &ModelInstance) -> ModelResult<SharedModel> {
         if self.credentials.mock_authored_models && instance.provider != MOCK_DEFAULT_PROVIDER {
@@ -341,6 +415,14 @@ impl DefaultModelResolver {
                 key(AZURE_API_KEY_ENV)?,
                 base_url,
             )));
+        }
+        if instance.provider == "azure" || instance.provider.starts_with("azure.") {
+            return self.resolve_azure(instance);
+        }
+        if instance.api == Some(ModelApi::Completions) {
+            return Err(ModelError::config(
+                "Legacy Completions is supported only by Azure OpenAI.",
+            ));
         }
         let vertex = matches!(
             instance.provider.as_str(),

@@ -9,6 +9,10 @@ mod anthropic_reasoning;
 mod anthropic_safeguards;
 mod anthropic_stream;
 mod anthropic_system;
+pub mod azure;
+mod azure_completion;
+mod azure_projection;
+mod azure_transport;
 mod chat_completion;
 mod chat_tool_tracker;
 pub mod convert;
@@ -40,6 +44,10 @@ mod openai_web_search;
 mod responses_completion;
 
 pub use anthropic::AnthropicModel;
+pub use azure::{
+    AzureApi, AzureAuthentication, AzureLanguageModelSettings, AzureOpenAiModel,
+    AzureOpenAiProvider, AzureProviderSettings,
+};
 pub use deepseek::DeepSeekModel;
 pub use gateway::GatewayModel;
 pub use gateway_evaluation::GatewayEvaluationModel;

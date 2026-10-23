@@ -3,6 +3,9 @@
 //! `public/models/openai/index.ts`'s `chatgpt`/`experimental_chatgpt`, folding in
 //! `shared/chatgpt-model.ts`'s `normalizeChatGptModelId`.
 
+pub mod azure;
+pub use azure::{Azure, azure};
+
 use adam_definitions::agent::{ModelApi, ModelInstance, StaticModel};
 
 /// Bare model ids reject provider prefixes other than the helper's own.

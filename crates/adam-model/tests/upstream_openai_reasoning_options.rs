@@ -725,7 +725,8 @@ async fn continuation_filtering_preserves_ordinary_grouped_reasoning_without_a_c
                 {"role":"user","content":[{"type":"input_text","text":"Continue"}]}
             ])
         );
-        assert!(result.warnings.is_empty());
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].contains("Non-OpenAI reasoning"));
     }
 }
 

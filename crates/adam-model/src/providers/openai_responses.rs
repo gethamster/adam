@@ -235,6 +235,7 @@ impl OpenAiResponsesModel {
 pub(super) fn convert_input(
     messages: &[ModelMessage],
     request: &ModelRequest,
+    reasoning_model: bool,
     warnings: &mut Vec<String>,
 ) -> ModelResult<Vec<JsonValue>> {
     let options = request.provider_namespace("openai");
@@ -248,6 +249,10 @@ pub(super) fn convert_input(
                 .or_else(|| options.get("previous_response_id"))
         })
         .is_some_and(|value| !value.is_null());
+    let store = options
+        .and_then(|options| options.get("store"))
+        .and_then(JsonValue::as_bool)
+        == Some(true);
     let mut out = Vec::new();
     for message in messages {
         match message {
@@ -273,14 +278,15 @@ pub(super) fn convert_input(
                     out.push(assistant_text(text, None));
                 }
                 AssistantMessageContent::Parts(parts) => {
-                    let mut reasoning_group: Option<ReasoningGroup> = None;
+                    let mut reasoning_groups = BTreeMap::<String, ReasoningGroup>::new();
+                    let mut emitted_text_ids = std::collections::BTreeSet::new();
+                    let mut has_preceding_reasoning = false;
                     for part in parts {
                         match part {
                             AssistantContentPart::Text {
                                 text,
                                 provider_options,
                             } if !text.is_empty() => {
-                                flush_reasoning_group(&mut reasoning_group, &mut out);
                                 if !conversation
                                     || provider_option(
                                         provider_options.as_ref(),
@@ -289,48 +295,73 @@ pub(super) fn convert_input(
                                     )
                                     .is_none_or(JsonValue::is_null)
                                 {
-                                    out.push(assistant_text(text, provider_options.as_ref()));
+                                    let id = provider_option(
+                                        provider_options.as_ref(),
+                                        "openai",
+                                        "itemId",
+                                    )
+                                    .and_then(JsonValue::as_str);
+                                    if store
+                                        && (!reasoning_model || has_preceding_reasoning)
+                                        && let Some(id) = id
+                                    {
+                                        if emitted_text_ids.insert(id.to_string()) {
+                                            out.push(json!({"type":"item_reference","id":id}));
+                                        }
+                                    } else {
+                                        out.push(assistant_text(text, provider_options.as_ref()));
+                                    }
                                 }
                             }
                             AssistantContentPart::Reasoning {
                                 text,
                                 provider_options,
                             } => {
-                                if conversation || previous_response {
-                                    flush_reasoning_group(&mut reasoning_group, &mut out);
-                                    continue;
-                                }
-                                let Some(item_id) =
+                                has_preceding_reasoning = true;
+                                let item_id =
                                     provider_option(provider_options.as_ref(), "openai", "itemId")
-                                        .and_then(JsonValue::as_str)
-                                else {
-                                    flush_reasoning_group(&mut reasoning_group, &mut out);
-                                    continue;
-                                };
-                                if reasoning_group.as_ref().map(|group| group.item_id.as_str())
-                                    != Some(item_id)
-                                {
-                                    flush_reasoning_group(&mut reasoning_group, &mut out);
-                                    reasoning_group = Some(ReasoningGroup {
-                                        item_id: item_id.to_string(),
-                                        encrypted_content: None,
-                                        summary: Vec::new(),
-                                    });
-                                }
-                                let group = reasoning_group
-                                    .as_mut()
-                                    .expect("just inserted above when absent");
-                                if !text.is_empty() {
-                                    group.summary.push(text.clone());
-                                }
-                                if let Some(encrypted) = provider_option(
+                                        .and_then(JsonValue::as_str);
+                                let encrypted = provider_option(
                                     provider_options.as_ref(),
                                     "openai",
                                     "reasoningEncryptedContent",
                                 )
-                                .and_then(JsonValue::as_str)
-                                {
-                                    group.encrypted_content = Some(encrypted.to_string());
+                                .and_then(JsonValue::as_str);
+                                if item_id.is_some() && (conversation || previous_response) {
+                                    continue;
+                                }
+                                if let Some(item_id) = item_id {
+                                    if let Some(group) = reasoning_groups.get(item_id) {
+                                        if !store {
+                                            if text.is_empty() {
+                                                warnings.push("Cannot append empty reasoning part to existing reasoning sequence. Skipping reasoning part.".into());
+                                            } else {
+                                                out[group.index]["summary"]
+                                                    .as_array_mut()
+                                                    .expect("reasoning summary array")
+                                                    .push(
+                                                        json!({"type":"summary_text","text":text}),
+                                                    );
+                                            }
+                                            if let Some(encrypted) = encrypted {
+                                                out[group.index]["encrypted_content"] =
+                                                    json!(encrypted);
+                                            }
+                                        }
+                                    } else {
+                                        let index = out.len();
+                                        out.push(if store {
+                                            json!({"type":"item_reference","id":item_id})
+                                        } else {
+                                            reasoning_item(text, encrypted)
+                                        });
+                                        reasoning_groups
+                                            .insert(item_id.to_string(), ReasoningGroup { index });
+                                    }
+                                } else if let Some(encrypted) = encrypted {
+                                    out.push(reasoning_item(text, Some(encrypted)));
+                                } else {
+                                    warnings.push("Non-OpenAI reasoning parts are not supported. Skipping reasoning part.".into());
                                 }
                             }
                             AssistantContentPart::ToolResult {
@@ -342,17 +373,14 @@ pub(super) fn convert_input(
                             } if super::openai_web_search::wire_name(tool_name, &request.tools)
                                 .is_some() =>
                             {
-                                flush_reasoning_group(&mut reasoning_group, &mut out);
                                 let id =
                                     provider_option(provider_options.as_ref(), "openai", "itemId")
                                         .and_then(JsonValue::as_str)
                                         .unwrap_or(tool_call_id);
-                                if request
-                                    .provider_namespace("openai")
-                                    .and_then(|options| options.get("store"))
-                                    .and_then(JsonValue::as_bool)
-                                    == Some(true)
-                                {
+                                if conversation {
+                                    continue;
+                                }
+                                if store {
                                     out.push(json!({"type":"item_reference","id":id}));
                                 } else if let Some(replayed) =
                                     super::openai_web_search::replay(id, output)
@@ -370,7 +398,6 @@ pub(super) fn convert_input(
                                 provider_options,
                                 ..
                             } if !provider_executed.unwrap_or(false) => {
-                                flush_reasoning_group(&mut reasoning_group, &mut out);
                                 if conversation
                                     && provider_option(
                                         provider_options.as_ref(),
@@ -391,7 +418,6 @@ pub(super) fn convert_input(
                             _ => {}
                         }
                     }
-                    flush_reasoning_group(&mut reasoning_group, &mut out);
                 }
             },
             ModelMessage::Tool { content, .. } => {
@@ -412,38 +438,35 @@ pub(super) fn convert_input(
             }
         }
     }
+    if !store
+        && out
+            .iter()
+            .any(|item| item["type"] == "reasoning" && item["encrypted_content"].is_null())
+    {
+        warnings.push("Reasoning parts without encrypted content are not supported when store is false. Skipping reasoning parts.".into());
+        out.retain(|item| item["type"] != "reasoning" || !item["encrypted_content"].is_null());
+    }
     Ok(out)
 }
 
-/// Accumulates consecutive `AssistantContentPart::Reasoning` parts that share one
-/// `openai.itemId` into a single Responses `reasoning` input item (`groups summaries by
-/// reasoning item and preserves encrypted-only items`). eve's own grouping runs inside the
-/// vendored `@ai-sdk/openai` package, so this ports only the behavior the eve test pins down: a
-/// non-empty summary text from any part in the group is kept, in order, and the last non-absent
-/// `reasoningEncryptedContent` in the group wins.
+/// Indexes one reasoning item across all parts of the owning assistant message.
 struct ReasoningGroup {
-    item_id: String,
-    encrypted_content: Option<String>,
-    summary: Vec<String>,
+    index: usize,
 }
 
-/// Emits the pending reasoning group, if any, as one Responses input item with no leaked `id`.
-fn flush_reasoning_group(group: &mut Option<ReasoningGroup>, out: &mut Vec<JsonValue>) {
-    let Some(group) = group.take() else {
-        return;
-    };
-    let mut value = json!({
-        "type": "reasoning",
-        "summary": group
-            .summary
-            .into_iter()
-            .map(|text| json!({ "type": "summary_text", "text": text }))
-            .collect::<Vec<_>>(),
-    });
-    if let Some(encrypted) = group.encrypted_content {
-        value["encrypted_content"] = json!(encrypted);
+/// Stateless encrypted replay retains Adam's published wire format without item IDs.
+fn reasoning_item(text: &str, encrypted: Option<&str>) -> JsonValue {
+    let mut item = json!({"type":"reasoning","summary":[]});
+    if !text.is_empty() {
+        item["summary"]
+            .as_array_mut()
+            .expect("summary array")
+            .push(json!({"type":"summary_text","text":text}));
     }
-    out.push(value);
+    if let Some(encrypted) = encrypted {
+        item["encrypted_content"] = json!(encrypted);
+    }
+    item
 }
 
 /// `phase` (e.g. `"final_answer"`) is preserved at the top level when set through

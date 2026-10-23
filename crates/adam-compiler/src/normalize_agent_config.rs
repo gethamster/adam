@@ -1,7 +1,7 @@
 //! Compiles the agent-level configuration for one node (`compiler/normalize-agent-config.ts`).
 
 use adam_definitions::Export;
-use adam_definitions::agent::{AgentDefinition, AgentModel, ModelRouting, StaticModel};
+use adam_definitions::agent::{AgentDefinition, AgentModel, ModelApi, ModelRouting, StaticModel};
 use adam_definitions::source_ref::ModuleSourceRef;
 use adam_discover::filesystem::normalize_logical_path;
 use adam_discover::manifest::AgentSourceManifest;
@@ -298,7 +298,26 @@ pub fn normalize_authored_model_reference(
                     input.purpose
                 ));
             };
-            if instance.provider.is_empty() || instance.model_id.is_empty() {
+            // Azure may report an explicit empty underlying model identity while routing
+            // through a separate deployment. No other provider gains this exception.
+            let azure_deployment = matches!(
+                (instance.provider.as_str(), instance.api),
+                (
+                    "azure",
+                    None | Some(
+                        ModelApi::Responses | ModelApi::ChatCompletions | ModelApi::Completions
+                    )
+                ) | ("azure.responses", None | Some(ModelApi::Responses))
+                    | ("azure.chat", None | Some(ModelApi::ChatCompletions))
+                    | ("azure.completion", None | Some(ModelApi::Completions))
+            ) && instance
+                .provider_options
+                .as_ref()
+                .and_then(|options| options.get("azure"))
+                .and_then(|options| options.get("deploymentId"))
+                .and_then(|value| value.as_str())
+                .is_some_and(|deployment| !deployment.is_empty());
+            if instance.provider.is_empty() || instance.model_id.is_empty() && !azure_deployment {
                 return Err(compile_err!(
                     "Expected the authored agent config export \"{}\" from \"{}\" to provide a valid AI SDK language model.",
                     source.export_name.as_deref().unwrap_or("default"),

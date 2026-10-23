@@ -86,6 +86,10 @@ pub(super) fn input(
     if let Some(effort) = options.and_then(|options| options.get("reasoningEffortUpdate")) {
         update_effort(effort)?;
     }
+    let reasoning_model = super::openai_capabilities::reasoning_enabled(
+        id,
+        &mut options.cloned().unwrap_or_default(),
+    )?;
     let mut input = Vec::new();
     let mut warnings = Vec::new();
     for message in &request.messages {
@@ -112,6 +116,7 @@ pub(super) fn input(
             input.extend(super::openai_responses::convert_input(
                 std::slice::from_ref(message),
                 request,
+                reasoning_model,
                 &mut warnings,
             )?);
         }
