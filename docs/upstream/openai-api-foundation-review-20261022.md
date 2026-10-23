@@ -5,7 +5,8 @@ The complete immutable patches [#22192](https://github.com/vercel/ai/commit/99bd
 [#23441](https://github.com/vercel/ai/commit/3cb1dae6af24966f23a0de1447db9f81220b0530)
 and [#23463](https://github.com/vercel/ai/commit/acbc819380788fc71137fb9117a8a00084743205)
 have been read, including all 45 changed file occurrences, tests, snapshots,
-examples and documentation. All four remain pending. The
+examples and documentation. The portable #23291 and #23441 contracts are now
+adapted; #22192 and #23463 remain pending. Publication is tracked separately. The
 [source report](openai-api-foundation-review-20261022.json) records exact
 immutable source and per-path patch hashes, frozen path/count checks, native
 bindings, existing assertion evidence and four concrete implementation scopes.
@@ -129,8 +130,9 @@ changed-function lines (946/987), with all 27 functions above 80%, including the
 full request, history, SSE-event and JSON-completion dispatch functions. An early
 mock transport failure is retained; a test-only server-lifetime repair preserves
 the assertions and the final gate passes without retries. The JSON follow-up
-binds all REDs, exact objects/profiles and review. The #23441 receipt remains
-partial/pending for final full-source reconciliation and protected delivery.
+binds all REDs, exact objects/profiles and review. The initial scoped review left
+#23441 partial/pending; the whole-source reconciliation below closes that source
+review gate.
 Other positioned-update and hosted-tool baselines, publication and consumer
 qualification remain separate unfinished work; no watermark advances.
 
@@ -159,6 +161,56 @@ is 421/433 (97.23%), with all five functions above 80%. A conservative initial
 brace alignment counted 42/44; its original evidence is retained and the full
 function result is unchanged. Exact objects, fresh profiles, source and review
 bindings appear in the JSON follow-up. The complete portable contract now has an adapted receipt bound to implementation
-commit `756dd39e9948d7c47b1d49314d2a8e749818be58`. Its release remains null until
-protected integration and publication; the earlier #23291 implementation blockers
-are resolved, and collection and shipping watermarks remain unchanged.
+commit `756dd39e9948d7c47b1d49314d2a8e749818be58`. Its component publication is recorded by the owning v0.1.21 release receipt;
+source qualification and consumer adoption remain separate.
+
+The whole-source #23441 review now reconciles all eight immutable files and both
+source commits at upstream `3cb1dae6af24966f23a0de1447db9f81220b0530` with native
+implementation `49e0574cf299f0af455ad9bd9d0db4889499cfa2`, preserved in protected
+Adam `8913183f3aac1e5a48abc82bd810730c7d8d82ce`. The JSON report records every
+immutable source URL, Git blob and patch hash, alongside the Rust control-flow
+and assertion links. The complete/adapted source disposition is separate from
+component publication. The owning receipt gains a release binding only from
+actual immutable release qualification.
+
+The [wire schemas](https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-api.ts#L1057-L1092)
+retain optional numeric timeout and output-length controls in added, done and JSON
+response items. Rust's [shared converter](https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_shell.rs#L232-L279)
+projects them in both directions. The [actual HTTP matrix](https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/tests/upstream_openai_shell.rs#L60-L178)
+compares complete values: timeout 750.5 and maximum 2048 survive JSON and SSE,
+including done-only streams; null controls produce commands-only input and no
+output maximum. It checks exactly two generated parts, custom names, distinct
+item/call identity, provider execution origin, exit 0 and timeout outcomes.
+
+Both [assistant replay](https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.ts#L1210-L1248)
+and [tool-role replay](https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.ts#L1560-L1594)
+map the optional output maximum. The [native request assertions](https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/tests/upstream_openai_shell.rs#L259-L313)
+inspect the exact separate `shell_call_output` with maximum 64 under both roles
+and storage modes. A [second actual request](https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/tests/upstream_openai_shell.rs#L385-L446)
+restores serialized generated JSON/SSE output and preserves that output separately
+from the stored call reference. The optional output schema/type uses native JSON
+validation; captured snapshot maxima 9907/8912 correspond to the same behavior
+proved with a distinct nondefault value. The npm changeset maps to the owning
+Rust release workflow.
+
+No dedicated tool-role missing-max HTTP assertion was executed. Its omission is
+source-qualified: the shared converter creates an output-only map and inserts
+`max_output_length` only for a present number; nullable-wire omission corroborates
+that converter. This forwards controls through existing native callback input;
+it adds no executor and promises no automatic local timeout enforcement. No local
+command/callback, live provider, UI/database or System adoption is newly qualified.
+
+The existing focused command `cargo +1.98.0 test --locked --offline -p adam-model
+--test upstream_openai_shell` passed all 12 tests (log SHA256
+`93ffa522a1d61502a9b8cab7ddc3f37e4c1673c37156bd2a238ef4dd4e88aed8`).
+All 12 passed again in final B4 controls (log SHA256
+`d5acdf5017276e91c61eed31a1f034b28b8d09268be7cd764b1569be16592af7`;
+archived shell executable SHA256
+`811414793b20846a23173f3ec5b83721a231e6835d26a826fa720d898127c1d0`).
+The previously qualified 367 B3 and 392 final B4 normal/instrumented tests, strict
+Clippy and source-bound coverage remain the execution evidence; this whole-source
+review runs no new tests. Independent reviews `a42da0e8` and `c78e4527` close the
+remaining source gate. The controls persist through the frozen upstream head;
+#23572 is a release-note/version back-reference, not another implementation.
+This source review changes no other upstream items or watermarks. Component
+publication is recorded separately by the owning release receipts.
