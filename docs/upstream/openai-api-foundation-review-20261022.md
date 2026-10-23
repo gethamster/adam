@@ -133,3 +133,31 @@ binds all REDs, exact objects/profiles and review. The #23441 receipt remains
 partial/pending for final full-source reconciliation and protected delivery.
 Other positioned-update and hosted-tool baselines, publication and consumer
 qualification remain separate unfinished work; no watermark advances.
+
+The final #23291 follow-up at `756dd39e9948d7c47b1d49314d2a8e749818be58`
+closes the earlier output-schema and journey gaps. Function output schemas are
+registered before omission, normalized only for advertised declarations, and
+used to JSON-encode scalar text/denial results even when the function is hidden
+from the eager wire list. Existing error encoding and native schema normalization
+are reused; explicit function strictness and selected result-cache metadata follow
+source without changing authored validation or the tagged tool-file fence.
+
+The new native journey executes search, prepares definitions from its real
+result, executes the discovered function, manually restores serialized history
+and reuses the function without another search. A second actual search inserts a
+different definition at a second stable position. Both store modes preserve the
+prefix and avoid duplicate definitions. Independent review reconciled the combined
+B1/B4 behavior with all 13 immutable #23291 paths and qualified the portable
+feature as a native adaptation. The example's Next.js packaging and typed exports
+use existing Rust model/message APIs; this does not claim UI or database-session
+persistence, live cloud execution or complete inherited helper parity.
+
+All 392 affected tests (390 model tests and two native harness journeys) pass
+normally and instrumented, along with strict model and harness-fixture Clippy.
+Canonical added-line coverage is 43/44 (97.73%); complete changed-function coverage
+is 421/433 (97.23%), with all five functions above 80%. A conservative initial
+brace alignment counted 42/44; its original evidence is retained and the full
+function result is unchanged. Exact objects, fresh profiles, source and review
+bindings appear in the JSON follow-up. The receipt stays pending with no release
+until protected integration and publication; the earlier #23291 implementation
+blockers are resolved, and no watermark advances.

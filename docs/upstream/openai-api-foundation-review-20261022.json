@@ -960,6 +960,140 @@
         "This does not complete positioned-update #21418/#21421/#21422, all provider-hosted taxonomy, function output-schema/declaration baselines or whole helper parity.",
         "No core protocol variant, native terminal/Horde/MCP execution, live provider qualification, publication, consumer-adoption claim or watermark advancement."
       ]
+    },
+    {
+      "date": "2026-10-23",
+      "id": "vercel/ai#23291",
+      "adam_code_commit": "756dd39e9948d7c47b1d49314d2a8e749818be58",
+      "depends_on_code_commit": "b30d49c6aae2ae273ce2a27a8e8fe445001174f0",
+      "source_merge_commit": "fa98094401a7318eec5d4005d427579150f970aa",
+      "source_diff_sha256": "222f5cc5afcc808f7a5800113c4d2e890f473224afc6e24f87e7aa3c7f1947f2",
+      "immutable_pr_paths_reconciled": 13,
+      "whole_pr_coverage": "portable behavioral contract adapted and source-qualified",
+      "whole_pr_status": "pending protected integration and publication",
+      "completed_scope": [
+        "The complete function registry registers non-null OpenAI outputSchema options before eager omission. Declared output_schema uses the existing native schema normalizer; omitted declarations skip normalization while their scalar results remain schema-aware. Authored schemas and local validation stay unchanged; the existing ToolSpec.strict true/false/omitted field now follows source in Responses.",
+        "Function result text and execution-denied scalar values become valid JSON string literals when their tool has an output schema, including omitted history-loaded tools. Existing error wrapping is reused. Scalar cache metadata follows the selected result namespace; function outputSchema options remain OpenAI-owned for direct and Azure Responses. The tagged tool-result-file fence remains intact.",
+        "A native model-step journey starts with actual connection_search execution, derives additionalTools from the real tool result using the source example prepareStep-style new-message projection, executes the discovered local function, manually serializes/restores history and reuses it without searching. A second actual search discovers a different definition at its own position; both definition blocks retain their original prefix/order with no duplication under both store modes.",
+        "Independent review reconciled all thirteen immutable changed paths with the combined B1/B4 native feature. Prior output-schema, explicit two-insertion-point and search-execution/prepare-history witness gaps are closed for the portable feature. The native witnesses adapt the example behavior; they do not certify product UI/database persistence, live cloud execution or all inherited helper features."
+      ],
+      "actual_regressions": {
+        "new_model_tests": 7,
+        "affected_model_controls": 145,
+        "model_library_units": 238,
+        "native_harness_journeys": 2,
+        "new_native_harness_journeys": 1,
+        "normal_and_instrumented_tests_passed": 392,
+        "actual_reds": "Five compiled behavioral RED failures plus two passing safety/ownership controls on the previous production source; no setup failures.",
+        "strict_clippy": "All-target adam-model and the affected adam-harness fixture pass on Rust1.98.0 without suppression.",
+        "actual_native_effects_per_storage_mode": {
+          "connection_search": 2,
+          "list_issues": 2,
+          "get_issue": 1
+        },
+        "journey_limit": "Native model-step execution and manual JSON history restore; no product database/UI-session persistence or live provider qualification."
+      },
+      "coverage": {
+        "added_production": {
+          "covered": 43,
+          "mapped": 44,
+          "percent": 97.72727272727273
+        },
+        "complete_changed_functions": {
+          "covered": 421,
+          "mapped": 433,
+          "percent": 97.22863741339492,
+          "count": 5
+        },
+        "every_changed_function_at_least_80_percent": true,
+        "line_not_branch_or_whole_provider_coverage": true,
+        "added_line_method": "Canonical git diff --unified=0 new-line coordinates against exact base; newly untracked source file all lines. Full changed-function/deletion-anchor scope unchanged.",
+        "lcov_json_boolean_line_crosscheck": {
+          "mapped_lines": 1122,
+          "mismatches": 0
+        },
+        "numerical_correction": "Canonical Git-added coordinates count43/44; an initial conservative SequenceMatcher42/44 matched an identical preexisting closing brace instead. Both original artifacts are retained; complete-function421/433 and all source/tests/objects/profiles are unchanged."
+      },
+      "native_sources": [
+        {
+          "path": "crates/adam-model/src/providers/openai_function_output.rs",
+          "sha256": "f72c869c42fad4ae94bd934cf8e7d81d77310ad30496f4b43df4b729c624c9ba"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_responses.rs",
+          "sha256": "3323cb359c48292ddbddc20229cfeb3ea1d66479574c43f8f0a7cca0ecb30caa"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_schema.rs",
+          "sha256": "c0d80d8131a5f5378c3468633d749924fe56f843185b10a20115052b3ea257e9"
+        },
+        {
+          "path": "crates/adam-model/src/providers/mod.rs",
+          "sha256": "b3dd705b53272a1be11c51d4e6d6ec1f0f545ffc559cc143830e0d6624a1eae6"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_output_schema.rs",
+          "sha256": "bc72312dd175cf52c5a961231ce5e40639a94a677f19f2d6754f6ce9dd6be8dc"
+        },
+        {
+          "path": "crates/adam-harness/tests/upstream_openai_additional_tools.rs",
+          "sha256": "2ec165a5457c98bb4a6f339a5852fd762365f31670375d928ebca517a5a57fcd"
+        }
+      ],
+      "source_evidence": [
+        {
+          "snapshot": "tool-preparation-source.ts",
+          "sha256": "cdd92836a63713071323ee07e1d7088a1d94766c3b76107c79ee17492ec6bfc5",
+          "source_url": "https://github.com/vercel/ai/blob/acbc819380788fc71137fb9117a8a00084743205/packages/openai/src/responses/openai-responses-prepare-tools.ts",
+          "git_blob": "8ed1034ad2235b21aee00b8556f3fa776467457c"
+        },
+        {
+          "snapshot": "23441-input-source.ts",
+          "sha256": "143d3ceba9e227c40dbfad161ac6c3259b1d5771edf57c1191be4fd34246c4bd",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "git_blob": "20af9530c240376ff64cf3fee572663bdbdb6bdd"
+        },
+        {
+          "snapshot": "B4-normalize-schema-source.ts",
+          "sha256": "d5664a20317e1177f390ccfee206ddfed2b96a1afe7452fae9c134b2a5f5e769",
+          "source_url": "https://github.com/vercel/ai/blob/acbc819380788fc71137fb9117a8a00084743205/packages/openai/src/normalize-openai-json-schema.ts",
+          "git_blob": "285c53eb8f0397ae917b43cd40b7c1e9f0398b44"
+        }
+      ],
+      "immutable_evidence": [
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-actual-RED.json",
+          "sha256": "4edb870cd90dca3c7c82a4caaf03eaaec0e76c00b762e1ffbad025ca66802333"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-review-source-binding.json",
+          "sha256": "fcea5c4473f9849146247053bd5e8afdf65037d4d51a9ca89849a04a5dac83d9"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-normal-qualification.json",
+          "sha256": "6aba67964c9c4be865f6a4c00b499039e5868d29cb2f9b5c0c18a4b797125956"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-coverage-bindings.json",
+          "sha256": "50513779887f0d31fbf56d280d71d552bc805a49ec92cffcbbbdcd1547cecc37"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-coverage-scope-summary.json",
+          "sha256": "0e1acf503ecd66d93882468173e744a70fda2251986881b39e0860cadf58bbba"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-independent-source-security-review.json",
+          "sha256": "e5c8d10caa6092f8d3a97df9fe21e325fba60879252a02f366c1d24adc6fb3b4"
+        }
+      ],
+      "adaptations": [
+        "Reuse the existing native ToolSpec/provider_options and ModelMessage representation rather than TypeScript factories/exports or Next.js packaging. The strict ordered definition schema and executable registry behavior are covered natively.",
+        "Reuse the existing native schema warning deduplication policy and retain current legacy content-result handling; this is not whole function-result/helper parity."
+      ],
+      "remaining_limits": [
+        "Review remains pending and release remains null until Root protected integration and immutable publication; no watermark/counter advances or consumer qualification are claimed.",
+        "Other positioned-update PRs, inherited hosted/function-helper taxonomy and tagged tool-result files remain separate applicable backlog work."
+      ]
     }
   ]
 }
