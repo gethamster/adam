@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#20989",
+      "source_merge_commit": "f39733ba5f86d434cf00eae56cf4649c34b3d8b1",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "The explicit generic Unix-process Pi consumer and caller-capability host mapper are implemented and source/security reviewed. Actual unsupported mapper and real native/remote six-operation routing REDs preceded implementation. Eight mapper regressions, 29 remote regressions and 32 native public Pi controls pass within all 411 affected-package tests (one ignored doctest); strict four-package all-target Clippy and the existing dependency architecture check, full formatting and diff checks pass. An actual architecture-gate RED was repaired by moving the six unchanged subprocess fixture files to the concrete process backend, removing the reverse core dev-dependency without relaxing its allowlist. Retained host-mirror authority does not provide file contents: decoy controls verify actual sandbox reads/mutations. Raw process ownership, delayed admission, cancellation, partial writes, output admission, command status, newline framing and callback/lifecycle behavior have executable controls. A separate instrumented run of 332 tests using the supported cargo-llvm-cov wrapper archived 11 exact successful objects and profiles; LLVM JSON/LCOV agree: added mapped production lines 1,092/1,164 (93.81%), whole touched-function lines 1,200/1,275 (94.12%), touched function/closure groups 141/159 (88.68%). Every production entrypoint remains included; uncovered rows/groups retained. No whole-PR closure, release or System consumer claim. The portable Node pattern forms explicitly rejected by the bounded glob adapter and managed-shell mid-execution termination remain owned applicable work; this explicit process route does not repair the interpreter\u2019s blocking-thread termination limitation.",
+        "evidence": [
+          "docs/reference/upstream-pi-remote-unix-operations.md",
+          "crates/adam-sandbox/src/pi_paths.rs",
+          "crates/adam-sandbox/src/pi_remote_unix_ops.rs",
+          "crates/adam-sandbox/src/pi_remote_unix_ops/process.rs",
+          "crates/adam-sandbox/src/pi_remote_unix_ops/paths.rs",
+          "crates/adam-sandbox/src/pi_remote_unix_ops/search.rs",
+          "crates/adam-sandbox/src/pi_remote_ops.rs",
+          "crates/adam-sandbox/tests/upstream_pi_path_mapper.rs",
+          "crates/adam-sandbox-process/tests/pi_remote_unix/contracts.rs::remote_source_object_consumes_explicit_host_mirror_paths_through_all_six_operations",
+          "crates/adam-sandbox-shell/tests/pi_ops/contracts.rs::native_source_object_consumes_explicit_host_mirror_paths_through_all_six_operations",
+          "crates/adam-sandbox-process/tests/pi_remote_unix/cancellation.rs",
+          "crates/adam-sandbox-process/tests/pi_remote_unix/contracts.rs::grep_diagnostics_without_matches_remain_errors_for_otherwise_accepted_statuses"
+        ],
+        "adam_commit": "1e515e2f4113117a77c104f1fa30e54781a48d72",
+        "release": null
+      }
+    }
+  ]
+}
