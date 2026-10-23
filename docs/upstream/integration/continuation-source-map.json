@@ -260,5 +260,10 @@
     "Linear/Notion comment and session ownership foundation.",
     "Eve approval continuation and preserved-session recovery."
   ],
-  "qualification": "Scoped worker execution and independent reviews are evidence for these changes, not combined candidate CI or publication. Exact source patch and parsed lock-delta comparisons are recorded separately."
+  "qualification": "Scoped worker execution and independent reviews are evidence for these changes, not combined candidate CI or publication. Exact source patch and parsed lock-delta comparisons are recorded separately.",
+  "cargoLockCanonicalOrdering": {
+    "beforeSha256": "20e27f16ded5e0957ef563c4fb0a477973ea86b11afa9c4fb004ddc7679268f6",
+    "afterSha256": "8ed9679aa66e65b2584008df68dca0f2162f45f70a3aa15cb6fb2df437d9fd32",
+    "behavior": "Cargo metadata canonically reordered the existing ferralk-glob package block. Parsed full lock TOML is equal after package ordering; no dependency/version/checksum changes."
+  }
 }
