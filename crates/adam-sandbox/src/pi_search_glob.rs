@@ -3,7 +3,7 @@
 use adam_definitions::BoxError;
 use ferralk_glob::{Pattern, PatternOptions};
 
-pub(super) struct FileGlob {
+pub struct FileGlob {
     pattern: Pattern,
     expanded_upper_bound: usize,
     negative: bool,
@@ -12,10 +12,10 @@ pub(super) struct FileGlob {
 }
 
 impl FileGlob {
-    pub(super) fn find(pattern: &str) -> Result<Self, BoxError> {
+    pub fn find(pattern: &str) -> Result<Self, BoxError> {
         Self::compile(pattern, true)
     }
-    pub(super) fn include(pattern: &str) -> Result<Self, BoxError> {
+    pub fn include(pattern: &str) -> Result<Self, BoxError> {
         Self::compile(pattern, false)
     }
 
@@ -62,7 +62,7 @@ impl FileGlob {
         })
     }
 
-    pub(super) fn matches(&self, candidate: &str) -> Result<bool, BoxError> {
+    pub fn matches(&self, candidate: &str) -> Result<bool, BoxError> {
         if candidate.len() > 4096 {
             return Err("native glob candidate exceeds the 4096-byte admission limit".into());
         }

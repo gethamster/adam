@@ -66,3 +66,11 @@ pub use template_prewarm_lock::{
     wait_for_sandbox_template_prewarm_lock, with_sandbox_template_prewarm_lock,
 };
 pub use workspace::seed_workspace;
+
+/// Explicit Unix-process Pi consumer; never a fallback from the native capability route.
+pub mod pi_remote_unix_ops;
+
+#[doc(hidden)]
+pub mod pi_search_glob;
+
+pub mod pi_paths;

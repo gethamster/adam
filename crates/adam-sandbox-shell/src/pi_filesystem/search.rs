@@ -6,9 +6,9 @@ use adam_definitions::BoxError;
 use adam_definitions::sandbox_filesystem::SandboxGrepOptions;
 use cap_std::fs::{Dir, Metadata};
 
-use super::globs::FileGlob;
 use super::patterns::Matcher;
 use super::{ScopedFiles, nonempty};
+use adam_sandbox::pi_search_glob::FileGlob;
 
 const DIAGNOSTIC_BYTES: usize = 8_192;
 
@@ -337,11 +337,13 @@ fn append_matches(
                 end = end.max(row.saturating_add(context).min(lines.len() - 1));
             }
             let separator = if hit { ':' } else { '-' };
-            output.push(format!(
-                "{display}{separator}{}{separator}{}",
-                row + 1,
-                lines[row]
-            ));
+            let rendered = format!("{display}{separator}{}{separator}{}", row + 1, lines[row]);
+            output.extend(
+                rendered
+                    .split_terminator('\n')
+                    .take(limit - output.len())
+                    .map(str::to_owned),
+            );
             last = Some(row);
             row += 1;
         }

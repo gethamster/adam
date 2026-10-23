@@ -1,7 +1,6 @@
 //! Typed Pi file operations over retained policy-root capabilities.
 
 mod files;
-mod globs;
 mod io;
 mod patterns;
 mod search;

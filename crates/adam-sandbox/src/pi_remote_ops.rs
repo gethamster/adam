@@ -28,6 +28,7 @@ pub struct PiExecResult {
 
 pub struct PiRemoteOps {
     listener: Option<PiFileChangeListener>,
+    paths: Option<Arc<crate::pi_paths::PiPathMapper>>,
     session: Arc<dyn SandboxSession>,
     files: Arc<dyn SandboxFileOps>,
     workspace: String,
@@ -49,10 +50,24 @@ impl PiRemoteOps {
             workspace: policy_workspace,
             env: Default::default(),
             listener: None,
+            paths: None,
             files,
         })
     }
 
+    pub async fn new_with_paths(
+        session: Arc<dyn SandboxSession>,
+        paths: Arc<crate::pi_paths::PiPathMapper>,
+    ) -> Result<Self, BoxError> {
+        let ops = Self::new(session, paths.policy().clone()).await?;
+        Ok(Self {
+            paths: Some(paths),
+            ..ops
+        })
+    }
+    pub fn paths(&self) -> Option<&crate::pi_paths::PiPathMapper> {
+        self.paths.as_deref()
+    }
     pub fn with_env(self, env: std::collections::BTreeMap<String, String>) -> Self {
         Self { env, ..self }
     }
@@ -80,7 +95,8 @@ impl PiRemoteOps {
             return Err("Pi execution was cancelled before admission".into());
         }
         let mut input = adam_definitions::sandbox::SandboxRunOptions::shell(command);
-        input.cwd = Some(execution_cwd(&self.workspace, cwd)?);
+        let cwd = self.map_path(cwd, true)?;
+        input.cwd = Some(execution_cwd(&self.workspace, &cwd)?);
         input.abort = options.abort;
         input.env = self.env.clone();
         if let Some(seconds) = options.timeout_seconds.filter(|seconds| *seconds > 0.0) {
@@ -102,10 +118,13 @@ impl PiRemoteOps {
     }
 
     pub async fn read_buffer(&self, path: &str) -> Result<Bytes, BoxError> {
-        self.files.read_buffer(path.into()).await
+        self.files.read_buffer(self.map_path(path, false)?).await
     }
     pub async fn write_file(&self, path: &str, content: &str) -> Result<(), BoxError> {
-        let change = self.files.write_file(path.into(), content.into()).await?;
+        let change = self
+            .files
+            .write_file(self.map_path(path, true)?, content.into())
+            .await?;
         if let Some(listener) = &self.listener {
             listener(&change);
         }
@@ -114,7 +133,7 @@ impl PiRemoteOps {
     pub async fn edit_file(&self, path: &str, old: &str, new: &str) -> Result<String, BoxError> {
         let result = self
             .files
-            .edit_file(path.into(), old.into(), new.into())
+            .edit_file(self.map_path(path, true)?, old.into(), new.into())
             .await?;
         if let Some(listener) = &self.listener {
             listener(&result.change);
@@ -122,7 +141,9 @@ impl PiRemoteOps {
         Ok(result.content)
     }
     pub async fn list_directory(&self, path: &str, limit: usize) -> Result<Vec<String>, BoxError> {
-        self.files.list_directory(path.into(), limit).await
+        self.files
+            .list_directory(self.map_path(path, false)?, limit)
+            .await
     }
     pub async fn find_files(
         &self,
@@ -131,7 +152,7 @@ impl PiRemoteOps {
         limit: usize,
     ) -> Result<Vec<String>, BoxError> {
         self.files
-            .find_files(pattern.into(), path.into(), limit)
+            .find_files(pattern.into(), self.map_path(path, false)?, limit)
             .await
     }
     pub async fn grep_files(
@@ -139,7 +160,17 @@ impl PiRemoteOps {
         pattern: &str,
         options: PiGrepOptions,
     ) -> Result<String, BoxError> {
-        self.files.grep_files(pattern.into(), options).await
+        let path = self.map_path(&options.path, false)?;
+        self.files
+            .grep_files(pattern.into(), PiGrepOptions { path, ..options })
+            .await
+    }
+    fn map_path(&self, path: &str, write: bool) -> Result<String, BoxError> {
+        match &self.paths {
+            Some(paths) if write => paths.to_sandbox_path(path),
+            Some(paths) => paths.to_readable_sandbox_path(path),
+            None => Ok(path.into()),
+        }
     }
     pub async fn access(&self, path: &str) -> Result<(), BoxError> {
         self.read_buffer(path).await.map(|_| ())

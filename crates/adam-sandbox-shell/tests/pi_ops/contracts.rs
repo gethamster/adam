@@ -466,3 +466,76 @@ async fn unsupported_and_excessive_glob_forms_are_explicit_errors_not_false_no_m
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn native_newline_search_label_obeys_physical_global_output_line_cap() {
+    let fixture = Fixture::new().await;
+    fixture.seed("repo/first\nsecond", b"match\nmatch\n");
+    let ops = fixture.ops().await;
+    let output = ops
+        .grep_files(
+            "match",
+            PiGrepOptions {
+                limit: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        output.lines().count(),
+        1,
+        "physical line cap exceeded: {output:?}"
+    );
+    assert_eq!(
+        ops.read_buffer("first\nsecond").await.unwrap().as_ref(),
+        b"match\nmatch\n"
+    );
+}
+
+#[tokio::test]
+async fn native_source_object_consumes_explicit_host_mirror_paths_through_all_six_operations() {
+    let fixture = Fixture::new().await;
+    fixture.seed("repo/docs/file", b"old\n");
+    let mirror = fixture.root.join("host-mirror");
+    std::fs::create_dir_all(mirror.join("docs")).unwrap();
+    std::fs::write(mirror.join("docs/file"), b"mirror decoy").unwrap();
+    let mapper = Arc::new(
+        adam_sandbox::pi_paths::PiPathMapper::new(
+            mirror.clone(),
+            cap_std::fs::Dir::open_ambient_dir(&mirror, cap_std::ambient_authority()).unwrap(),
+            Fixture::policy(),
+        )
+        .unwrap(),
+    );
+    let ops = PiRemoteOps::new_with_paths(fixture.handle.session(), mapper)
+        .await
+        .unwrap();
+    let path = mirror.join("docs/file").to_str().unwrap().to_string();
+    let dir = mirror.join("docs").to_str().unwrap().to_string();
+    assert_eq!(ops.paths().unwrap().host_work_dir(), mirror);
+    assert_eq!(ops.read_buffer(&path).await.unwrap().as_ref(), b"old\n");
+    ops.write_file(&path, "old updated\n").await.unwrap();
+    assert_eq!(
+        ops.edit_file(&path, "old", "new").await.unwrap(),
+        "new updated\n"
+    );
+    assert_eq!(ops.list_directory(&dir, 20).await.unwrap(), ["file"]);
+    assert_eq!(ops.find_files("*", &dir, 20).await.unwrap(), ["file"]);
+    assert!(
+        ops.grep_files(
+            "new",
+            PiGrepOptions {
+                path: dir,
+                ..Default::default()
+            }
+        )
+        .await
+        .unwrap()
+        .contains("docs/file:1:new updated")
+    );
+    assert_eq!(
+        std::fs::read(mirror.join("docs/file")).unwrap(),
+        b"mirror decoy"
+    );
+}
