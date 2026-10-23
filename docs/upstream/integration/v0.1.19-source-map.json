@@ -585,6 +585,34 @@
         "crates/adam-channel-teams/src/teams_receipt_tests.rs",
         "crates/adam-channel-teams/src/teams_route_tests.rs"
       ]
+    },
+    {
+      "reviewedWorkerCommit": "c94f14c2c48baf5a64f2ee8330566d3b604f8a9f",
+      "integratedCommit": "28f7d5cd36f4aca426c87cc667a52b03ab1a6e48",
+      "exactPatchSha256": "e8e475a6d8ca7a72dd833021000caf6fc8219005353d931c7c7d8f5ca97645ba",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-model/tests/upstream_openai_chat_errors.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "486ee6f69967b8f7b22596a20ada5fce5504eaba",
+      "integratedCommit": "a4d49d42162563d9119e25107f8087843aa3d0d3",
+      "exactPatchSha256": "45aae09a81b57c7c0f3a3ae119e52f4795b7506cda186b19a46319710c7b798c",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-client/src/message_response.rs",
+        "crates/adam-client/src/message_response/wakeup_tests.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "f4baafb528132a76a6335ce154c277f6458b77a1",
+      "integratedCommit": "dc93705ee29334af7902bb605640d67050d39fc7",
+      "exactPatchSha256": "439b132d08be8f027dff1ff4f2501f7fd3ded718c4a7a6ae977409af91a192ae",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "e2e/fixtures/agent-tools-hitl/agent/tools/oauth-authorized-gate.rs"
+      ]
     }
   ],
   "structuralExtractionCommit": "6ed612e9876b3a0fad6e3fa269a234c06677bc20",
@@ -634,6 +662,31 @@
         "format and diff checks"
       ]
     },
-    "correctedRequiredCI": "All nine required groups must pass on the final corrected PR head; local gates do not certify workspace CI, a release, or consumer qualification."
+    "correctedRequiredCI": "All nine required groups must pass on the final corrected PR head; local gates do not certify workspace CI, a release, or consumer qualification.",
+    "secondCandidate": {
+      "head": "9627d707f80392dbc195000116d93aed1bbd5677",
+      "run": "https://github.com/gethamster/adam/actions/runs/39873758928",
+      "outcome": "Seven required groups passed; workspace failed one HTTP fixture and SQLite shard2 reached its two-hour job timeout. Both failures were investigated before this correction.",
+      "openaiFixture": {
+        "canonicalCommit": "28f7d5cd36f4aca426c87cc667a52b03ab1a6e48",
+        "behavior": "Isolate native HTTP fixture origins and close connections; deterministic two-runtime request reproduces Network error without close protection. Production transport and assertions remain unchanged.",
+        "localGates": "All8 target tests, strict affected Clippy, format/diff checks.",
+        "causalLimit": "Original CI error diagnostics lacked the actual ModelError; controlled reachable failure is demonstrated, not an exact original interleaving."
+      },
+      "oauthCancellationFixture": {
+        "canonicalCommit": "dc93705ee29334af7902bb605640d67050d39fc7",
+        "upstreamCommit": "8aba0f6a6ee3c719bd4465e5849b9a53011c126a",
+        "upstreamBlob": "53e6238c5c5b801bdab338f6317cfc66390a60b4",
+        "behavior": "Restore explicit Cancel Allowed before OAuth lookup, matching frozen Eve fixture. Approval still validates OAuth responder identity. Actual stuck CI persisted sequence matches the missing branch.",
+        "localGates": "Unchanged isolated cancel eval reaches supervised45s cutoff before fix and passes after fix; final unchanged full20 fixture passes on fresh SQLite. Strict both-fixture all-target Clippy, format/diff checks.",
+        "limits": "No core authorization bypass, eval assertion weakening, or claimed connection to the separate client race."
+      },
+      "clientNotificationRace": {
+        "canonicalCommit": "a4d49d42162563d9119e25107f8087843aa3d0d3",
+        "behavior": "Register and enable TurnIdCell notification before checking its decided state, preventing cancellation from losing a publication wakeup.",
+        "localGates": "Two deterministic public cancel/observer RED regressions, full350 client tests GREEN, strict all-target Clippy.",
+        "causalLimit": "Independently reproduced client bug; not the cause established for current CI timeout."
+      }
+    }
   }
 }
