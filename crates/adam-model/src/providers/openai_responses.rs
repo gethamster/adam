@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use adam_definitions::BoxFuture;
 use adam_protocol::{
     AssistantContentPart, AssistantMessageContent, JsonObject, JsonValue, ModelMessage,
-    ToolContentPart, UserContentPart, UserMessageContent,
+    ToolContentPart, UserMessageContent,
 };
 use futures::StreamExt;
 use serde_json::json;
@@ -15,8 +15,7 @@ use crate::http;
 use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
 use crate::providers::convert::{
-    file_data_url, openai_reasoning_effort, openai_tool_result_text, parse_tool_input,
-    provider_option,
+    openai_reasoning_effort, openai_tool_result_text, parse_tool_input, provider_option,
 };
 use crate::providers::openai_chat::OPENAI_DEFAULT_BASE_URL;
 use crate::sse::{SseEvent, sse_events};
@@ -36,6 +35,7 @@ pub struct OpenAiResponsesModel {
     auth: ModelAuth,
     base_url: String,
     headers: BTreeMap<String, String>,
+    file_policy: super::openai_responses_files::FilePolicy,
 }
 
 impl std::fmt::Debug for OpenAiResponsesModel {
@@ -72,7 +72,15 @@ impl OpenAiResponsesModel {
             auth: api_key.into(),
             base_url: OPENAI_DEFAULT_BASE_URL.to_string(),
             headers: BTreeMap::new(),
+            file_policy: Default::default(),
         }
+    }
+    pub(super) fn with_file_policy(
+        mut self,
+        policy: super::openai_responses_files::FilePolicy,
+    ) -> Self {
+        self.file_policy = policy;
+        self
     }
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
@@ -95,7 +103,8 @@ impl OpenAiResponsesModel {
         super::convert::reject_tagged_tool_files(&request.messages)?;
         super::openai_responses_tools::validate_choice(request)?;
         let mut body = JsonObject::new();
-        let (input, mut warnings) = super::openai_reasoning::input(&self.model_id, request)?;
+        let files = super::openai_responses_files::Files::new(self.file_policy, request)?;
+        let (input, mut warnings) = super::openai_reasoning::input(&self.model_id, request, files)?;
         body.insert("model".into(), json!(self.model_id));
         if !request.system.is_empty() {
             let instructions: Vec<&str> =
@@ -219,7 +228,7 @@ impl OpenAiResponsesModel {
         body.insert("stream".into(), json!(true));
         if let Some(options) = request.provider_namespace("openai") {
             for (key, value) in options {
-                if key != "allowedTools" {
+                if !matches!(key.as_str(), "allowedTools" | "passThroughUnsupportedFiles") {
                     body.insert(key.clone(), value.clone());
                 }
             }
@@ -239,6 +248,7 @@ pub(super) fn convert_input(
     messages: &[ModelMessage],
     request: &ModelRequest,
     reasoning_model: bool,
+    files: super::openai_responses_files::Files,
     warnings: &mut Vec<String>,
 ) -> ModelResult<Vec<JsonValue>> {
     let options = request.provider_namespace("openai");
@@ -270,7 +280,8 @@ pub(super) fn convert_input(
                     UserMessageContent::Parts(parts) => JsonValue::Array(
                         parts
                             .iter()
-                            .map(convert_user_part)
+                            .enumerate()
+                            .map(|(index, part)| files.part(part, index))
                             .collect::<ModelResult<Vec<_>>>()?,
                     ),
                 };
@@ -495,36 +506,6 @@ fn assistant_text(text: &str, provider_options: Option<&JsonObject>) -> JsonValu
         value["phase"] = json!(phase);
     }
     value
-}
-
-fn convert_user_part(part: &UserContentPart) -> ModelResult<JsonValue> {
-    Ok(match part {
-        UserContentPart::Text { text, .. } => json!({ "type": "input_text", "text": text }),
-        UserContentPart::Image {
-            image, media_type, ..
-        } => {
-            let media_type = media_type.as_deref().unwrap_or("image/png");
-            let url = file_data_url(image, media_type).ok_or_else(unsupported_file)?;
-            json!({ "type": "input_image", "image_url": url })
-        }
-        UserContentPart::File {
-            data,
-            media_type,
-            filename,
-            ..
-        } => {
-            let url = file_data_url(data, media_type).ok_or_else(unsupported_file)?;
-            json!({
-                "type": "input_file",
-                "filename": filename.clone().unwrap_or_else(|| "file".to_string()),
-                "file_data": url,
-            })
-        }
-    })
-}
-
-fn unsupported_file() -> ModelError {
-    ModelError::Config("file references must be materialized before the model call".into())
 }
 
 impl LanguageModel for OpenAiResponsesModel {

@@ -262,8 +262,6 @@ async fn azure_responses_optional_and_unimplemented_controls_fail_before_http() 
         ("reasoningContext", Value::Null),
         ("includeWebSearchSources", Value::Null),
         ("allowedTools", Value::Null),
-        ("passThroughUnsupportedFiles", json!(true)),
-        ("passThroughUnsupportedFiles", json!(false)),
         ("passThroughUnsupportedFiles", Value::Null),
     ] {
         fixture(&server).await;

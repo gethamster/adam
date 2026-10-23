@@ -157,6 +157,7 @@ impl AzureOpenAiModel {
                 &self.model_id,
                 self.transport.auth(),
             )
+            .with_file_policy(super::openai_responses_files::FilePolicy::Azure)
             .prepare_body(&projected)?,
             AzureApi::Chat => {
                 super::openai_chat::OpenAiChatModel::new(&self.model_id, self.transport.auth())
