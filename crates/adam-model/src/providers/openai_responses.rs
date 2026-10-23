@@ -14,9 +14,7 @@ use crate::error::{ModelError, ModelResult};
 use crate::http;
 use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
-use crate::providers::convert::{
-    openai_reasoning_effort, openai_tool_result_text, parse_tool_input, provider_option,
-};
+use crate::providers::convert::{openai_reasoning_effort, parse_tool_input, provider_option};
 use crate::providers::openai_chat::OPENAI_DEFAULT_BASE_URL;
 use crate::sse::{SseEvent, sse_events};
 use crate::types::{
@@ -123,14 +121,18 @@ impl OpenAiResponsesModel {
                         description,
                         input_schema,
                         provider_options,
+                        strict,
                         ..
                     } => {
                         let mut function = json!({
                             "type": "function",
                             "name": name,
                             "parameters": input_schema,
-                            "strict": false,
+                            "strict": strict.unwrap_or(false),
                         });
+                        if let Some(schema) = super::openai_function_output::schema(tool) {
+                            function["output_schema"] = schema.clone();
+                        }
                         if let Some(description) = description {
                             function["description"] = json!(description);
                         }
@@ -506,7 +508,7 @@ pub(super) fn convert_input(
                         out.push(json!({
                             "type": "function_call_output",
                             "call_id": tool_call_id,
-                            "output": openai_tool_result_text(output),
+                            "output": super::openai_function_output::output(output,tool_name,&request.tools,provider_options.as_ref()),
                         }));
                         super::openai_responses_tools::append_definitions(
                             &mut out,
