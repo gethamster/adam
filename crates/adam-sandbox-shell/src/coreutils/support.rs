@@ -49,7 +49,7 @@ pub fn resolve_arg<SE: ShellExtensions>(
     let root = jail_root(shell)?;
     let cwd = shell.working_dir().to_path_buf();
 
-    let candidate: PathBuf = if let Some(rest) = arg.strip_prefix('/') {
+    let candidate: PathBuf = if let Some(rest) = crate::jail::logical_absolute_relative(arg) {
         root.join(rest)
     } else {
         cwd.join(arg)

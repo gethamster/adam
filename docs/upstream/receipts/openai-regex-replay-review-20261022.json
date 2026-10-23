@@ -7,7 +7,7 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The complete six-file delta removes only regex lookaround constraints from the provider schema copy, preserves ordinary/escaped/character-class patterns, leaves authored/local schema unchanged and reports compatibility warnings. The full immutable normalizer and native recursive visitor/detector were read, including all four lookaround prefixes, escape/class state and schema-child traversal. Native body fixtures inspect both Chat and Responses function-tool and structured-output schemas: unsupported patterns/propertyNames are absent, literal defaults and authored schemas remain exact, ordinary/noncapturing/escaped/class patterns remain exact, and invalid non-string propertyNames are rejected. Actual Responses and Codex stream fixtures assert compatibility warnings; unrelated gateway schemas remain untouched. All owning qualified source/test blobs and successful executions are bound to95fde. Rust owned JSON walking adapts the TypeScript/Zod schema representation, with the existing native nesting bound retained. This closes the lookaround source delta, not later recursive-reference corrections or the full provider/consumer/release contract.",
+        "reason": "The complete six-file delta removes only regex lookaround constraints from the provider schema copy, preserves ordinary/escaped/character-class patterns, leaves authored/local schema unchanged and reports compatibility warnings. The full immutable normalizer and native recursive visitor/detector were read, including all four lookaround prefixes, escape/class state and schema-child traversal. Native body fixtures inspect both Chat and Responses function-tool and structured-output schemas: unsupported patterns/propertyNames are absent, literal defaults and authored schemas remain exact, ordinary/noncapturing/escaped/class patterns remain exact, and invalid non-string propertyNames are rejected. Actual Responses and Codex stream fixtures assert compatibility warnings; unrelated gateway schemas remain untouched. All owning qualified source/test blobs and successful executions are bound to95fde. Rust owned JSON walking adapts the TypeScript/Zod schema representation, with the existing native nesting bound retained. This closes the lookaround source delta, not later recursive-reference corrections or the full provider/consumer/release contract. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/openai-regex-replay-review-20261022.md",
           "docs/upstream/openai-regex-replay-review-20261022.json",
@@ -15,10 +15,11 @@
           "crates/adam-model/src/providers/openai_web_search.rs",
           "crates/adam-model/tests/upstream_openai_schemas.rs",
           "crates/adam-model/tests/upstream_openai_web_search.rs",
-          "https://github.com/vercel/ai/commit/411b3f295e525c8722ccc2724455a47f7d77da1d.diff"
+          "https://github.com/vercel/ai/commit/411b3f295e525c8722ccc2724455a47f7d77da1d.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {
@@ -27,7 +28,7 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The complete four-file main delta reconstructs provider-executed web-search JSON results for store:false, preserving identity, search query/queries/sources and openPage/findInPage mappings; store:true keeps item references and invalid/unreplayable outputs keep warnings. The full immutable webSearchOutputSchema was read alongside the new converter: optional/nullable action fields and validated URL/API sources match the native replay visitor. Native exact assertions cover both hosted variants/custom names, provider itemId, ordered text before/after results, search query/queries/stripped source fields, page/find actions and stored references. Actual generate\u2192serialize\u2192restore\u2192second HTTP fixtures assert reconstructed search input and no warnings; invalid JSON shapes produce empty input plus warning. Source code rejects non-JSON results and validates optional fields before replay. Qualified95fde source/test blobs and actual executions are unchanged; native default store:false preserves its existing privacy policy, while both explicit source modes are covered. Full main delta is adapted; later Azure-specific namespace plumbing remains separate and is not certified here.",
+        "reason": "The complete four-file main delta reconstructs provider-executed web-search JSON results for store:false, preserving identity, search query/queries/sources and openPage/findInPage mappings; store:true keeps item references and invalid/unreplayable outputs keep warnings. The full immutable webSearchOutputSchema was read alongside the new converter: optional/nullable action fields and validated URL/API sources match the native replay visitor. Native exact assertions cover both hosted variants/custom names, provider itemId, ordered text before/after results, search query/queries/stripped source fields, page/find actions and stored references. Actual generate\u2192serialize\u2192restore\u2192second HTTP fixtures assert reconstructed search input and no warnings; invalid JSON shapes produce empty input plus warning. Source code rejects non-JSON results and validates optional fields before replay. Qualified95fde source/test blobs and actual executions are unchanged; native default store:false preserves its existing privacy policy, while both explicit source modes are covered. Full main delta is adapted; later Azure-specific namespace plumbing remains separate and is not certified here. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/openai-regex-replay-review-20261022.md",
           "docs/upstream/openai-regex-replay-review-20261022.json",
@@ -35,10 +36,11 @@
           "crates/adam-model/src/providers/openai_web_search.rs",
           "crates/adam-model/tests/upstream_openai_schemas.rs",
           "crates/adam-model/tests/upstream_openai_web_search.rs",
-          "https://github.com/vercel/ai/commit/6aedb07c54c2af2ce6b7b50825f3d1be0e98c12c.diff"
+          "https://github.com/vercel/ai/commit/6aedb07c54c2af2ce6b7b50825f3d1be0e98c12c.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {
@@ -47,7 +49,7 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The complete four-file v6 backport was read separately from main: it adds the same validated stateless web-search reconstruction and item-reference branch to its LanguageModelV3 converter, with its own file offsets/context and unchanged output schema. Native exact body assertions cover both hosted variants/custom names, provider item identity, query/queries/URL and API sources, openPage/findInPage wire conversion, text ordering and stored item references; actual generated-result serialization followed by a second HTTP request preserves the reconstructed call without warnings. Invalid/unreplayable JSON results retain empty input/warnings; the production replay visitor also rejects non-JSON output. The source and native schema checks were compared in full, and qualified95fde source/tests and successful executions are bound in the report. Native owned JSON/protocol values adapt the versioned TypeScript interface; default store:false is the existing native privacy policy. This closes this whole backport delta independently; the v5 Azure-namespace/custom-name follow-up remains pending.",
+        "reason": "The complete four-file v6 backport was read separately from main: it adds the same validated stateless web-search reconstruction and item-reference branch to its LanguageModelV3 converter, with its own file offsets/context and unchanged output schema. Native exact body assertions cover both hosted variants/custom names, provider item identity, query/queries/URL and API sources, openPage/findInPage wire conversion, text ordering and stored item references; actual generated-result serialization followed by a second HTTP request preserves the reconstructed call without warnings. Invalid/unreplayable JSON results retain empty input/warnings; the production replay visitor also rejects non-JSON output. The source and native schema checks were compared in full, and qualified95fde source/tests and successful executions are bound in the report. Native owned JSON/protocol values adapt the versioned TypeScript interface; default store:false is the existing native privacy policy. This closes this whole backport delta independently; the v5 Azure-namespace/custom-name follow-up remains pending. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/openai-regex-replay-review-20261022.md",
           "docs/upstream/openai-regex-replay-review-20261022.json",
@@ -55,10 +57,11 @@
           "crates/adam-model/src/providers/openai_web_search.rs",
           "crates/adam-model/tests/upstream_openai_schemas.rs",
           "crates/adam-model/tests/upstream_openai_web_search.rs",
-          "https://github.com/vercel/ai/commit/ce4202b9aacb860dc47619bc87304537451059b5.diff"
+          "https://github.com/vercel/ai/commit/ce4202b9aacb860dc47619bc87304537451059b5.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     }
   ]

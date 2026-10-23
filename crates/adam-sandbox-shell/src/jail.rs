@@ -9,6 +9,9 @@
 //! directory (not just the jail root) and rejecting anything that would land outside it,
 //! entirely in terms of real, absolute `std::path::PathBuf`s.
 
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use adam_definitions::BoxError;
@@ -38,18 +41,13 @@ impl Jail {
 
     /// Converts a logical, already-resolved sandbox path (`/workspace/foo`, a bare `foo`, or an
     /// unrelated absolute path a model tried to escape with) into a path relative to the jail
-    /// root, safe to hand to [`Jail::dir`]'s methods. Mirrors
-    /// `adam-sandbox-process`'s `Jail::relativize` exactly, so the file surface behaves
-    /// identically across both dependency-free backends.
+    /// root, safe to hand to [`Jail::dir`]'s methods. The existing `/workspace` root alias is
+    /// recognized only at a complete component; names such as `/workspaceevil` remain distinct.
     pub fn relativize(&self, logical: &str) -> Result<PathBuf, BoxError> {
-        let stripped = logical
-            .strip_prefix("/workspace/")
-            .or_else(|| logical.strip_prefix("/workspace"))
-            .or_else(|| logical.strip_prefix('/'))
-            .unwrap_or(logical);
+        let stripped = logical_absolute_relative(logical).unwrap_or_else(|| logical.into());
 
         let mut relative = PathBuf::new();
-        for component in Path::new(stripped).components() {
+        for component in stripped.components() {
             match component {
                 Component::Normal(part) => relative.push(part),
                 Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
@@ -75,7 +73,7 @@ impl Jail {
     /// Returns an error whose message is safe to show the model (used verbatim as the jailed
     /// `cd` builtin's stderr line) when `arg` would resolve outside the jail.
     pub fn resolve_from(&self, cwd: &Path, arg: &str) -> Result<PathBuf, BoxError> {
-        let candidate: PathBuf = if let Some(rest) = arg.strip_prefix('/') {
+        let candidate: PathBuf = if let Some(rest) = logical_absolute_relative(arg) {
             self.root_path.join(rest)
         } else {
             cwd.join(arg)
@@ -102,6 +100,135 @@ impl Jail {
         }
         Ok(normalized)
     }
+
+    /// Resolves links component by component through the capability directory. The returned
+    /// absolute path is logical to this jail, so it can be passed back to a managed coreutil
+    /// or sandbox file API; it never exposes the physical scratch directory. Missing suffixes
+    /// remain valid write destinations. Invalid UTF-8 and attempts to leave the jail fail.
+    pub fn canonicalize_from(&self, cwd: &Path, arg: &str) -> io::Result<String> {
+        let relative = self.canonical_relative_from(cwd, arg)?;
+        let path = relative.to_str().ok_or_else(invalid_path_encoding)?;
+        Ok(if path.is_empty() {
+            "/workspace".into()
+        } else {
+            format!("/workspace/{path}")
+        })
+    }
+
+    pub(crate) fn canonical_relative_from(&self, cwd: &Path, arg: &str) -> io::Result<PathBuf> {
+        if arg.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty path"));
+        }
+        let relative = match logical_absolute_relative(arg) {
+            Some(absolute) => absolute,
+            None => cwd
+                .strip_prefix(&self.root_path)
+                .map_err(|_| path_escape())?
+                .join(arg),
+        };
+        let mut pending = path_parts(&relative)?;
+        let mut resolved = PathBuf::new();
+        let mut links = 0;
+        while let Some(part) = pending.pop_front() {
+            match part {
+                PathPart::Parent => {
+                    if !resolved.pop() {
+                        return Err(path_escape());
+                    }
+                }
+                PathPart::Name(name) => {
+                    let candidate = resolved.join(name);
+                    match self.dir.symlink_metadata(&candidate) {
+                        Ok(metadata) if metadata.file_type().is_symlink() => {
+                            links += 1;
+                            let mut target_parts = link_parts(&self.dir, &candidate, links)?;
+                            target_parts.append(&mut pending);
+                            pending = target_parts;
+                        }
+                        Ok(_) => resolved = candidate,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            resolved = candidate;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// Canonicalizes the parent while preserving the final link itself for readlink/ln.
+    pub(crate) fn link_operand_from(&self, cwd: &Path, arg: &str) -> io::Result<PathBuf> {
+        if arg.ends_with('/')
+            || arg.ends_with("/.")
+            || logical_absolute_relative(arg).is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a link, not a directory traversal",
+            ));
+        }
+        let operand = Path::new(arg);
+        let name = operand
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a link name"))?;
+        let parent = operand.parent().unwrap_or(Path::new("."));
+        let parent = if parent.as_os_str().is_empty() {
+            "."
+        } else {
+            parent.to_str().ok_or_else(invalid_path_encoding)?
+        };
+        Ok(self.canonical_relative_from(cwd, parent)?.join(name))
+    }
+}
+
+/// Map existing `/workspace` aliases only at a complete component, retaining parent parts.
+/// Removing leading separators before component operations cannot construct a host path.
+pub(crate) fn logical_absolute_relative(arg: &str) -> Option<PathBuf> {
+    arg.strip_prefix('/')?;
+    let path = Path::new(arg.trim_start_matches('/'));
+    Some(path.strip_prefix("workspace").unwrap_or(path).to_path_buf())
+}
+
+fn link_parts(dir: &Dir, candidate: &Path, links: usize) -> io::Result<VecDeque<PathPart>> {
+    if links > 64 {
+        return Err(io::Error::other("too many symbolic links (maximum 64)"));
+    }
+    // Unlike read_link_contents, this rejects physical absolute targets. Decode strictly
+    // before continuation could accidentally address a replacement-character filename.
+    let target = dir.read_link(candidate)?;
+    target.to_str().ok_or_else(invalid_path_encoding)?;
+    path_parts(&target)
+}
+
+enum PathPart {
+    Parent,
+    Name(OsString),
+}
+
+fn path_parts(path: &Path) -> io::Result<VecDeque<PathPart>> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::CurDir => None,
+            Component::ParentDir => Some(Ok(PathPart::Parent)),
+            Component::Normal(name) => Some(Ok(PathPart::Name(name.into()))),
+            Component::RootDir | Component::Prefix(_) => Some(Err(path_escape())),
+        })
+        .collect()
+}
+
+fn path_escape() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "path escapes the sandbox workspace",
+    )
+}
+
+fn invalid_path_encoding() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "canonical path is not valid UTF-8",
+    )
 }
 
 #[cfg(test)]

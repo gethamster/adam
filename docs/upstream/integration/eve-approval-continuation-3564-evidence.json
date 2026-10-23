@@ -1,0 +1,1018 @@
+{
+  "schema_version": 1,
+  "upstream": "vercel/eve#3564",
+  "source_merge_commit": "e110eb2af4e4611bf12309960085b1eff79648a4",
+  "frozen_upstream_head": "8aba0f6a6ee3c719bd4465e5849b9a53011c126a",
+  "baseline": "8d67f5f13f66477b49753e09a2ff51028ddea126",
+  "implementation_commit": "4fc6b31fca62a1d7f6ee48fca3f9770488d4c20b",
+  "source_record_sha256": "93052ac7da9186aff20bc1a35e16a0c2c1f2be0bb53dfc063ba63dde2e572b8a",
+  "whole_delta_file_count": 67,
+  "scope": "Complete portable historical-approval continuation behavior from the 67-file source delta, adapted at the existing native harness/session boundary. Release and consumer qualification remain separate.",
+  "contract_map": {
+    "partial": {
+      "behavior": "Partial A/B answers survive serialization while unrelated text/tool work settles, without running unapproved tools or an extra model call; late B executes each approved call once.",
+      "production": [
+        "crates/adam-harness/src/approval_delivery_coordinator.rs",
+        "crates/adam-harness/src/input_requests.rs",
+        "crates/adam-harness/src/tool_loop.rs"
+      ],
+      "native_regressions": [
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scenarios.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/settlements.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/batches.rs"
+      ]
+    },
+    "batches": {
+      "behavior": "Independent approval/cancellation batches resolve in durable order, alone or together; stale answers become new input and never authorize pending historical calls.",
+      "production": [
+        "crates/adam-harness/src/approval_delivery_coordinator.rs",
+        "crates/adam-harness/src/input_requests.rs"
+      ],
+      "native_regressions": [
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/batches.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scenarios.rs"
+      ]
+    },
+    "authorization": {
+      "behavior": "Response-authorized and ordinary batches remain independent in both orders. Wrong responders cannot execute/consume requests; attributed answers retain their own principal, note and request identity.",
+      "production": [
+        "crates/adam-harness/src/approval_delivery_coordinator.rs",
+        "crates/adam-harness/src/input_requests.rs"
+      ],
+      "native_regressions": [
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/authorization.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/settlements.rs"
+      ]
+    },
+    "questions": {
+      "behavior": "Answered questions run beside incomplete approvals; unrelated historical questions do not silence an active turn; same-turn prompts still park, and session-limit gates retain priority.",
+      "production": [
+        "crates/adam-harness/src/input_requests.rs",
+        "crates/adam-harness/src/tool_loop.rs"
+      ],
+      "native_regressions": [
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/questions.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scenarios.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scheduling.rs"
+      ]
+    },
+    "ordinary": {
+      "behavior": "Reads, writes, parallel tools, validation repair, tool errors and final_output finish current work while older approvals remain answerable.",
+      "production": [
+        "crates/adam-harness/src/input_requests.rs",
+        "crates/adam-harness/src/tool_loop.rs"
+      ],
+      "native_regressions": [
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/ordinary.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scenarios.rs"
+      ]
+    },
+    "runtime": {
+      "behavior": "Persisted workflow/runtime-control results finish their owning turn. Same-turn parallel approval still parks. Scripted provider results and real background executor admission never execute a local substitute.",
+      "production": [
+        "crates/adam-harness/src/input_requests.rs",
+        "crates/adam-harness/src/tool_loop.rs"
+      ],
+      "native_regressions": [
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/runtime.rs"
+      ]
+    },
+    "scheduling": {
+      "behavior": "Stored response-only partial data is not runnable; complete approval/answered question batches or real non-answer carriers are runnable. Duplicate/unknown persisted kinds reject. Budget grants run once then repark; decline cancels without extra execution.",
+      "production": [
+        "crates/adam-harness/src/input_requests.rs",
+        "crates/adam-harness/src/tool_loop.rs"
+      ],
+      "native_regressions": [
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scheduling.rs"
+      ]
+    },
+    "events": {
+      "behavior": "Effective/coordinated input drives the preamble. Actual HarnessSession round-trips preserve owning turns, saved requests, settlement notes and attributed wrappers. Combined approval/question answers retain one resumed turn and both replies.",
+      "production": [
+        "crates/adam-harness/src/tool_loop.rs",
+        "crates/adam-harness/src/approval_delivery_coordinator.rs"
+      ],
+      "native_regressions": [
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scenarios.rs",
+        "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/settlements.rs"
+      ]
+    }
+  },
+  "source_file_review": [
+    {
+      "path": ".changeset/continue-past-historical-hitl.md",
+      "patch_sha256": "a39fa0bc38bd6df022314f730edaafca9ddbd148e5586c77cb17bd46306b4976",
+      "disposition": "inapplicable",
+      "reason": "TypeScript package publication/compiler metadata; native Cargo and Rust fixture wiring are retained. No portable runtime behavior is excluded."
+    },
+    {
+      "path": "docs/concepts/sessions-runs-and-streaming.md",
+      "patch_sha256": "bd46e86185b7adecf09037ee79bfb35f54e0225a99ebe81047d3efb6f1c48e03",
+      "disposition": "adapted",
+      "contracts": [
+        "partial"
+      ],
+      "reason": "Native parity documentation states saved partial-answer continuation and no extra call after an unrelated reply."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/agent.ts",
+      "patch_sha256": "355c7f4c9f9841c16f43585951e5ccd63c857389ccc499efb8f1e4db81874b23",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/channels/eve.ts",
+      "patch_sha256": "2c20a7bb5aea03e574c45943b14e2a1bd440963777c2d64dc84c670c6e505f9b",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/lib/continuation/model.ts",
+      "patch_sha256": "042b116218b9cb76aab7e710962ba889702e749acfe2e6b09cd97d5efaed7315",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/lib/continuation/respond.ts",
+      "patch_sha256": "6fdf682301c2ac172350ebbba2e3837e21ef80de3b0cdc220222ec0463175ce9",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/tools/authorized-change.ts",
+      "patch_sha256": "186925065d1f101bdf7cacd70969275bfec34df0744a95147eeafdd1b878a5d2",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/tools/background-draft.ts",
+      "patch_sha256": "43bbf61c9df6febe860c551cc091361585f72b9efd965bcb04fae421b396151f",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/tools/change-a.ts",
+      "patch_sha256": "af91283d30141fe14436032f1d8c734921d90ec7e766a6730342ba536c8b6630",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/tools/change-b.ts",
+      "patch_sha256": "84819aa7e24ff3e76b26344bbca76c1776314206d4d358b771b84a7e65da3fb5",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/tools/read-draft.ts",
+      "patch_sha256": "7d0afcda077644b6a48a98909ac78f253de46f04f3b6a40762cb9e64bf17a91e",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/tools/read-status.ts",
+      "patch_sha256": "f4ad6a06bc11bf3c28a542da39c1ff8d394cede2598f897ab233eb555f5bdada",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/tools/save-draft.ts",
+      "patch_sha256": "07d8902664dc84126d739667f197024fe7e7b6f71a7504f0534729b97b65d89b",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/tools/unavailable-draft.ts",
+      "patch_sha256": "0859fd9b6db635f955c207fed72dac21f70b4de9fc93ecbdd7605bc29a81e344",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/agent/tools/workflow-draft.ts",
+      "patch_sha256": "370fc04a6c62f7faad9d20bac01cd2ed62fc97fa56b1793761cc28a035ef31ab",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/evals.config.ts",
+      "patch_sha256": "ab017a41d92ec93274064e98ea9b72d2c721477965b54b366325d7c6211743c2",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/README.md",
+      "patch_sha256": "2b16c0915dadfa51036cfd3ae79c55fea01dfce744b0dbb84c919cf29517e8de",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/answer-question.eval.ts",
+      "patch_sha256": "84cd09dc1f592577463a7ca8cdd5fa1acecae6bc0e2193644a9e8b6b60158c5f",
+      "disposition": "adapted",
+      "contracts": [
+        "questions"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/approval-and-question.eval.ts",
+      "patch_sha256": "b4841cfb05f052022658b04d86941cabbfaae6ebb07118aa405015f7c6a4b08e",
+      "disposition": "adapted",
+      "contracts": [
+        "questions",
+        "events"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/approve-both.control.eval.ts",
+      "patch_sha256": "a6afc96ca0ebb9a7df973e5dd101d5321bae1344d1777d27e9935a8b85cb4b41",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/approve-sibling.eval.ts",
+      "patch_sha256": "8daec8478c5d96b5b54446a977a5443b3bed15736bed5c55d2d8b5319550bdb6",
+      "disposition": "adapted",
+      "contracts": [
+        "batches"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/authorized-older-sibling.eval.ts",
+      "patch_sha256": "cea000bcd28dc21a40d278c2558d4999bd37d9eeac5e94037ca8ce8ca2a54d60",
+      "disposition": "adapted",
+      "contracts": [
+        "authorization"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/authorized-pending.eval.ts",
+      "patch_sha256": "01bb7c4c584f809ffa61d5c7f28c932a9810a23739b268cf3f4324534c81f481",
+      "disposition": "adapted",
+      "contracts": [
+        "authorization"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/authorized-sibling.eval.ts",
+      "patch_sha256": "315699216f47d1b9fdd29ef5dd5cd6b92a3f5a4db1a4fb72a0c47e24aff91061",
+      "disposition": "adapted",
+      "contracts": [
+        "authorization"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/background-receipt.control.eval.ts",
+      "patch_sha256": "5e9aceb2be3d29df86ca8b4a446b645d7c9492a701f92427c8cadbd8de94a300",
+      "disposition": "adapted",
+      "contracts": [
+        "runtime"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/background-receipt.eval.ts",
+      "patch_sha256": "7d27850ad755df383f67ec087bef6fc793ab2144a114309c4496153bd9b1703d",
+      "disposition": "adapted",
+      "contracts": [
+        "runtime"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/budget-grant.control.eval.ts",
+      "patch_sha256": "e3e0dabe39d5689b4764599f187a7271ae92284e0aa6bdf19af353efe34d3c26",
+      "disposition": "adapted",
+      "contracts": [
+        "scheduling"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/budget-grant.eval.ts",
+      "patch_sha256": "65ab1f067feb4bd34811af61eed18ddb0be8c0475ae1748c41522ce0c50d235c",
+      "disposition": "adapted",
+      "contracts": [
+        "scheduling"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/cancel-sibling.eval.ts",
+      "patch_sha256": "d689360f56ea7d7fb310002d8cb887b1fee5f747baa3805418e83201e19d9f11",
+      "disposition": "adapted",
+      "contracts": [
+        "batches"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/helpers.ts",
+      "patch_sha256": "70e7566b138cb683df88620abd822bcc40ebc7fa3302f8133a8ee8dcc2335cbe",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Scripted model/tool/fixture wiring, helper assertions and documented scenario corpus are represented by the owning native Rust fixture, actual tool closures, persisted coordination receipts and event collector. No JavaScript is added to product runtime."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/invalid-input.control.eval.ts",
+      "patch_sha256": "8a71d23e589875af5afb23918c6a232a0e96ab05775071811cc4fc8e7c9ae813",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/invalid-input.eval.ts",
+      "patch_sha256": "95db8663c6c2572b692315ccc339ecc1d1b56e6dfafe3c030a3495ebb4cfc7c1",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/multiple-questions.eval.ts",
+      "patch_sha256": "cbbf42c4a2ddf1fa55cb099324cde2f890a8763a4a8fd456fbba8e401d184fc6",
+      "disposition": "adapted",
+      "contracts": [
+        "questions"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/ordinary-older-sibling.eval.ts",
+      "patch_sha256": "77744f2069203bb86c7ebdcd5dd7cfc776ec64e8470af53d5ec920688c5bf86e",
+      "disposition": "adapted",
+      "contracts": [
+        "authorization"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/parallel-tools.control.eval.ts",
+      "patch_sha256": "3c54bb5a78fd97c49d6ba053d6f8e4664169f27ff7ad6ab237267767c3561c65",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/parallel-tools.eval.ts",
+      "patch_sha256": "9730d714ed311440f106de487d6e9d62dcdbfeaad476e129002d3f8fce3082d1",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/partial-approval-text.eval.ts",
+      "patch_sha256": "acaf5da368bcae9e5d8357bc39d9a1702cf9d04129ae8d01564f76464e5e37ed",
+      "disposition": "adapted",
+      "contracts": [
+        "partial"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/partial-approval-tool.eval.ts",
+      "patch_sha256": "c47b6059ab73383dff2918c77515814d49c1a995dfcd498deb132b1323884027",
+      "disposition": "adapted",
+      "contracts": [
+        "partial"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/provider-result.control.eval.ts",
+      "patch_sha256": "c73ff61e90acbcf41f3a807f8808d47aa4e9695eace95d7a613208d53054d272",
+      "disposition": "adapted",
+      "contracts": [
+        "runtime"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/provider-result.eval.ts",
+      "patch_sha256": "03593478d907ed930043da3d6e0988b4590f78aee7a80f772f150e04f882e1a2",
+      "disposition": "adapted",
+      "contracts": [
+        "runtime"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/read.control.eval.ts",
+      "patch_sha256": "6c99bc0e8a3fab48aedb6c1ec684c7ced774fc2afa4338c5cd4fffefe25e2622",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/read.eval.ts",
+      "patch_sha256": "984ef6e2ebaf064d601adcb6ab2d05b214c0ad237889e254891187c5c10bdffc",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/resolve-only-approval.control.eval.ts",
+      "patch_sha256": "245594947c23d072367d395682780e5d63328c5227dee91fa2c4223da9e97083",
+      "disposition": "adapted",
+      "contracts": [
+        "batches"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/runtime-control.control.eval.ts",
+      "patch_sha256": "ed062b11b02658b48da4ce4373ef7de4ce7bcd4c5c3762a705a54b37c9e7bc48",
+      "disposition": "adapted",
+      "contracts": [
+        "runtime"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/runtime-control.eval.ts",
+      "patch_sha256": "dab7557bb5045b6606704065d8b6c613325b93b6e5357a916014d679d3c62710",
+      "disposition": "adapted",
+      "contracts": [
+        "runtime"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/same-turn-workflow.control.eval.ts",
+      "patch_sha256": "1c8aabeccbcb1a55383512e57d7ce5ba9948580796e219b1e5e3b89824e9321e",
+      "disposition": "adapted",
+      "contracts": [
+        "runtime"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/separate-approval-responses.eval.ts",
+      "patch_sha256": "1a15955e7d4c884337494b54ce11b1c99b21042dd07fb4f225de4535294aeaaa",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "events"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/stale-response.eval.ts",
+      "patch_sha256": "154e0a016f028cef49ec57d29d8bf24e48a305637d34a8570c572fa8b696227f",
+      "disposition": "adapted",
+      "contracts": [
+        "batches"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/text-only.control.eval.ts",
+      "patch_sha256": "89c4823042bb811681cff7f333d80e79d49a9318bb6da055b3f1448e6ec5770d",
+      "disposition": "adapted",
+      "contracts": [
+        "partial"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/tool-error.control.eval.ts",
+      "patch_sha256": "dd2e65be370a8150c46f3de2c20d18e0b9f9e8599bcc5bbf70604180c05fbfa1",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/tool-error.eval.ts",
+      "patch_sha256": "f24514f013faa8e64aa8201ca45c75d190497650dc546059c44503333a4a98bb",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/workflow-result.control.eval.ts",
+      "patch_sha256": "5b2840461749a09835f3cb0fb9c333ed877d5e577bac600a36cad410db11dba2",
+      "disposition": "adapted",
+      "contracts": [
+        "runtime"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/workflow-result.eval.ts",
+      "patch_sha256": "955c1540b060202d94167662a341e558b37dacdac44d3a21c5ed8bb6f415de0e",
+      "disposition": "adapted",
+      "contracts": [
+        "runtime"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/write.control.eval.ts",
+      "patch_sha256": "9ec5867f8267f7eb79e32db4d7276ca578698b0a8ead54fd0d2531f3b0f5c373",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/continuation/write.eval.ts",
+      "patch_sha256": "3db8f072bdd7efa1947e4405040d2fbda735180e3404a02842a10981d2125255",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary"
+      ],
+      "reason": "Source scenario and its negative/exact-once controls are represented through the real native harness/session boundary; HTTP-delivery qualification remains separate."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/evals/hitl/pending-approval-tool-followup.eval.ts",
+      "patch_sha256": "2698f20f413b102fa9ca7342cd5009d69801e20f54f863f68046a170181b78a9",
+      "disposition": "adapted",
+      "contracts": [
+        "ordinary",
+        "batches"
+      ],
+      "reason": "Native deterministic tool-followup and saved-approval journeys implement the scenario; optional live-model siblings are not claimed as vendor evidence."
+    },
+    {
+      "path": "e2e/fixtures/agent-tools-hitl/tsconfig.json",
+      "patch_sha256": "ed347128d2823262a392614c0788162402704de09e7542c2c9ba48029922f2f5",
+      "disposition": "inapplicable",
+      "reason": "TypeScript package publication/compiler metadata; native Cargo and Rust fixture wiring are retained. No portable runtime behavior is excluded."
+    },
+    {
+      "path": "packages/eve/src/execution/session/entry.integration.test.ts",
+      "patch_sha256": "32074788efd9c53da211d0fdd7b98b9a16c25a5e0dd816e859744586b311e07f",
+      "disposition": "adapted",
+      "contracts": [
+        "events"
+      ],
+      "reason": "Upstream adds a test synchronization wait for a parked durable step; native synchronous harness boundaries and session serialization do not require the TypeScript runtime helper. This is not process/database qualification."
+    },
+    {
+      "path": "packages/eve/src/harness/approval-delivery-coordinator.test.ts",
+      "patch_sha256": "3f51bdc4cad18ccddeba8460fa5eabd874be5d7c2116a53c9d0f1156f96bad1b",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization"
+      ],
+      "reason": "Complete immutable production/test delta reconciled to native changed modules, preserved existing owner-turn selection, and exact-source behavioral tests."
+    },
+    {
+      "path": "packages/eve/src/harness/approval-delivery-coordinator.ts",
+      "patch_sha256": "c8dfbf38b69bdf4385e32f0636fa24553d4c69e483bfe22e4fb9732894f10c1e",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization"
+      ],
+      "reason": "Complete immutable production/test delta reconciled to native changed modules, preserved existing owner-turn selection, and exact-source behavioral tests."
+    },
+    {
+      "path": "packages/eve/src/harness/hitl/approval-input-requests.ts",
+      "patch_sha256": "f1ad56b2b03d470d72dc8bc334426fb9fb21fd83afed2da5e67a0051116e3397",
+      "disposition": "already present",
+      "contracts": [
+        "batches",
+        "questions",
+        "scheduling"
+      ],
+      "reason": "Native boolean answered-batch predicate and resolver already share the same complete-batch semantics; response routing uses the predicate without an unnecessary return-type/API migration."
+    },
+    {
+      "path": "packages/eve/src/harness/input-requests.test.ts",
+      "patch_sha256": "b80dc53e0faccd192872f3d4209ecae97580307a41e091db95c263e4b2eb4d30",
+      "disposition": "adapted",
+      "contracts": [
+        "questions",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Complete immutable production/test delta reconciled to native changed modules, preserved existing owner-turn selection, and exact-source behavioral tests."
+    },
+    {
+      "path": "packages/eve/src/harness/input-requests.ts",
+      "patch_sha256": "6d3eb1ff50aa957cba45b324690ef3714e82289524f2df087372119d0222cfc3",
+      "disposition": "adapted",
+      "contracts": [
+        "questions",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Complete immutable production/test delta reconciled to native changed modules, preserved existing owner-turn selection, and exact-source behavioral tests."
+    },
+    {
+      "path": "packages/eve/src/harness/issue-3494-adversarial.integration.test.ts",
+      "patch_sha256": "5db6b5fa15f9c06093bdfa684e036b04ecffcbfe1ea97081fd4b6c9575b04691",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Complete immutable production/test delta reconciled to native changed modules, preserved existing owner-turn selection, and exact-source behavioral tests."
+    },
+    {
+      "path": "packages/eve/src/harness/issue-3494-diagnosis.integration.test.ts",
+      "patch_sha256": "1dff7ba685f7a6a1e4833544c0bdab82605430a72c80e02a61458a1ed0029d0a",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Complete immutable production/test delta reconciled to native changed modules, preserved existing owner-turn selection, and exact-source behavioral tests."
+    },
+    {
+      "path": "packages/eve/src/harness/pending-input-batches.ts",
+      "patch_sha256": "dcefbf8cc107a3e7aa8fc849a44d861a06180103cbb3c7edcb48201fc1556a19",
+      "disposition": "already present",
+      "contracts": [
+        "scheduling"
+      ],
+      "reason": "The native get_deferred_step_input accessor is already public; preserve native API naming and durable key."
+    },
+    {
+      "path": "packages/eve/src/harness/tool-loop.ts",
+      "patch_sha256": "32ec85518e70825e7eb3b9d9c9929caa9845e1f851b2785413713b7899970726",
+      "disposition": "adapted",
+      "contracts": [
+        "partial",
+        "batches",
+        "authorization",
+        "questions",
+        "ordinary",
+        "runtime",
+        "scheduling",
+        "events"
+      ],
+      "reason": "Complete immutable production/test delta reconciled to native changed modules, preserved existing owner-turn selection, and exact-source behavioral tests."
+    }
+  ],
+  "tdd": {
+    "initial_actual_red": {
+      "failed": 9,
+      "passed": 2
+    },
+    "later_assertion_representation_repairs": "Unchanged native empty-carrier normalization, cross-delivery attribution coalescing and typed session-limit decline were inspected against frozen source before correcting new-test expectations. Exact wrappers, notes, principal authority, zero duplicate answers and no-extra-call assertions remain. Original failed logs retained."
+  },
+  "normal_qualification": {
+    "new_tests": 34,
+    "library_tests": 936,
+    "integration_tests": 40,
+    "total_tests": 976,
+    "failed": 0,
+    "ignored": 0,
+    "strict_all_target_clippy": "adam-harness passed",
+    "source_binding_sha256": "bfe5557b6512d2e903f57f072827180e3e7cac2921fe36a79503636e61cdb215",
+    "independent_root_source_execution_review_sha256": "34ee45afa804e13cf88329eda00892e71458ea1f3100454ca728cd0ccc5120b1",
+    "upstream_ledger_integrity": "passed; read-only qualified xtask with absolute worktree ledger output; not a parity/release certification"
+  },
+  "coverage": {
+    "instrumented_library_tests": 936,
+    "scopes": {
+      "whole_production_lines": {
+        "covered": 3272,
+        "mapped": 3633,
+        "percent": 90.06330856041839
+      },
+      "added_mapped_production_lines": {
+        "covered": 67,
+        "mapped": 69,
+        "percent": 97.10144927536231
+      },
+      "changed_logic_function_lines": {
+        "covered": 1398,
+        "mapped": 1547,
+        "percent": 90.36845507433743
+      },
+      "whole_mapped_function_groups": {
+        "covered": 233,
+        "mapped": 274,
+        "percent": 85.03649635036497
+      },
+      "added_mapped_function_groups": {
+        "covered": 13,
+        "mapped": 13,
+        "percent": 100.0
+      },
+      "changed_logic_function_groups": {
+        "covered": 68,
+        "mapped": 83,
+        "percent": 81.92771084337349
+      }
+    },
+    "per_file": [
+      {
+        "path": "crates/adam-harness/src/approval_delivery_coordinator.rs",
+        "added_mapped_production_lines": {
+          "covered": 16,
+          "mapped": 17,
+          "percent": 94.11764705882354
+        },
+        "changed_logic_function_lines": {
+          "covered": 232,
+          "mapped": 272,
+          "percent": 85.29411764705883
+        },
+        "changed_logic_function_groups": {
+          "covered": 19,
+          "mapped": 23,
+          "percent": 82.6086956521739
+        },
+        "uncovered_added_mapped_lines": [
+          {
+            "line": 211,
+            "source": "        remove_consumed_responses(step_input, &deduplicable_settled_request_ids)"
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-harness/src/input_requests.rs",
+        "added_mapped_production_lines": {
+          "covered": 47,
+          "mapped": 48,
+          "percent": 97.91666666666667
+        },
+        "changed_logic_function_lines": {
+          "covered": 65,
+          "mapped": 67,
+          "percent": 97.01492537313433
+        },
+        "changed_logic_function_groups": {
+          "covered": 8,
+          "mapped": 8,
+          "percent": 100.0
+        },
+        "uncovered_added_mapped_lines": [
+          {
+            "line": 277,
+            "source": "            _ => return false,"
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-harness/src/tool_loop.rs",
+        "added_mapped_production_lines": {
+          "covered": 4,
+          "mapped": 4,
+          "percent": 100.0
+        },
+        "changed_logic_function_lines": {
+          "covered": 1101,
+          "mapped": 1208,
+          "percent": 91.14238410596026
+        },
+        "changed_logic_function_groups": {
+          "covered": 41,
+          "mapped": 52,
+          "percent": 78.84615384615384
+        },
+        "uncovered_added_mapped_lines": []
+      }
+    ],
+    "method": "All changed production modules and complete touched-function/closure envelopes; independently matching LLVM JSON/LCOV. One exact archived successful executable and one fresh harness profile. Separate two-function compiler build-script profile retained but not imported. No source/function exclusions, historical hit import or branch-coverage claim.",
+    "minimum_free_bytes": 24941154304,
+    "supervisor_hold": null
+  },
+  "native_adaptations": [
+    "Native typed public harness/session journeys replace TypeScript scripted HTTP fixture machinery for this behavior. All pending requests originate from actual tool execution, and each step serializes/restores the returned session.",
+    "Existing Rust public accessor, answered-batch predicate, mixed resolver and coordination-owner selection retain their native API and wire identifiers.",
+    "Workflow and runtime-control completions are injected as results for actual persisted coordination call IDs. Background executor admission is exercised; actual external task cancellation, background completion and wake are not newly qualified.",
+    "Provider-executed results are supplied through the scripted model stream, as upstream does; no provider performs a live tool.",
+    "Upstream 37 scripted evals include variant matrices and controls; the native34 tests combine variants and add authority/routing/settlement controls. Counts or names alone do not establish parity."
+  ],
+  "private_evidence_sha256": {
+    "immutable-source-inventory.json": "828630368f6b6e4974c9b7f40e0a0046639c07e1ef5a8fdeafc8f10cd6a938b8",
+    "final-source-manifest.json": "bfe5557b6512d2e903f57f072827180e3e7cac2921fe36a79503636e61cdb215",
+    "initial-four-red-result.json": "1aeb07413d8a18df6a4a18295331b907f1275c3045f9fd9e3e8de15d3046dcc5",
+    "eleven-red-result.json": "c0f8cc3c20a7b533cb4a712d24996ed04c262df9f678ab34691c92d9218d365e",
+    "eleven-red.log": "aa670731aca75a2645dab2e6b05bba366933be652a5d7c66e98c6f394c6d071c",
+    "eleven-green2-result.json": "9841ab7581b6a20bac149c310dbfb8596848ed85a8f4a007114cca506683354d",
+    "full-contract-focused2-result.json": "dd786376cfa1f7d69c432c1a0ab0e3885eab68df61967382895a297b198bdcef",
+    "full-contract-focused2.log": "4c5f1fa086e3a2bff1a9fd254eef2294812cb3be7bcd703ad55c1b6ebf65ec43",
+    "full-harness-result.json": "7f0101151d7ee8a69c28d0ee8b0f99413967778c7152e0dc4e0267a55a2538ff",
+    "full-harness-counts.json": "2e1adc115568fbfc5c518e07247a6d6733b9b36872656fab03752be213496a53",
+    "full-harness.log": "e16e29a01c9367301dc12924a2b16178c51fb6eb357ad88d2b68d79ccc98f99c",
+    "strict-harness-clippy-result.json": "b77f0c507b8905514bc3741040fcac3533ea7f52cd57728aa8a6ebab6ada9813",
+    "strict-harness-clippy.log": "3ece8080bafb04724aaad96e9d04ee20f5e2852abda4b370c89d4a2f6dbf0259",
+    "independent-source-review-provisional.json": "6248cd8bfe93c9c7cc4b643d0a15799baabdb3a16575947a9c7a9e74637c5461",
+    "root-independent-normal-review.json": "34ee45afa804e13cf88329eda00892e71458ea1f3100454ca728cd0ccc5120b1",
+    "attributed-response-assertion-review.md": "d04121dfad53d39070325eefc22a1ad5096c5533062ef514b956eb2a5d5853fa",
+    "extended-control-assumption-review.md": "0b8fd869a874e53b14dae2c44917acf63924af70d5949fb68333082ebfe76063",
+    "upstream-messages-pinned.json": "eabcb3e0bb32d5210e9b22700da655d2792d926d826a7872295742345715372e",
+    "normal-test-executable-identities.json": "334578cb08fcaef585387ca2680a7f48c48cfa09e66c22f83cbf33f7837b7418",
+    "coverage/run-coverage.py": "37362615f6e4bae3c47b63d6e884dac154142d84bb2c40c8ef9dd1f8ddc66ac6",
+    "coverage/coverage-run-result.json": "f8edba6f61226d5b3d5487976ffe5a9e005033122c31f4c4bf1a10b45b42f213",
+    "coverage/exact-export-binding.json": "d6fd6dda0238c262764d9c77b18844400d11369c7b08b7e154173299308ad3d5",
+    "coverage/coverage-plan.json": "04ea0842b8ebeb50621d4fd384f45015d0799634b85e16628a474c2c0e4b2ce6",
+    "coverage/analyze-coverage.py": "db3c71ea6fe39feaeb943d3115a55bbd6d49df7e725e9ddad9997e5ef443ef28",
+    "coverage/coverage-result.json": "e4f17974c8701dee8a87b34ab7047059b9e18ab662f0de4aaa83f0c666491c1a",
+    "upstream-integrity.log": "9b138318b8b8d1715e77a8180ad4d6a443018338619edf7691a94e4464bb2653",
+    "upstream-integrity-binding.json": "847d6d964274bedea7575937bb9b4c1c877c2181b2a6320ffd15d79a29c85eea"
+  },
+  "qualification_limits": [
+    "Combined candidate CI and immutable publication are owned by integration; release remains null.",
+    "No new HTTP session delivery, live model/provider, SQLite/PostgreSQL, process restart, concurrent delivery, child-agent, OAuth or installed System qualification is claimed.",
+    "Session serialization recovery is exercised at every native harness boundary; it is not a database or process-restart test.",
+    "Per-file touched tool_loop function/closure groups measure41/52(78.85%); all touched lines are included, and aggregate group coverage is68/83(81.93%). The two uncovered added mapped lines and all other scope metrics are retained."
+  ],
+  "release": null
+}

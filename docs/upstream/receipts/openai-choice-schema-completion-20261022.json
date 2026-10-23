@@ -7,14 +7,15 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Both existing hosted web-search variants now force their provider tool type by exact declared native name/provider ID, including custom names. Actual JSON/SSE HTTP bodies preserve high search context and full approximate location; empty options and no warnings qualify both variants. Native adaptation preserves an ordinary function named web_search, unknown forced names and auto/none/required behavior, rather than adopting the upstream helper reserved-string behavior outside declared hosted tools. Prefer openai.web_search; retain openai.web_search_preview as the deprecated compatibility variant. Full four-file source including deprecation documentation/factory annotation and tests was read; native string-ID provider authoring has no equivalent JavaScript factory annotation to apply.",
+        "reason": "Both existing hosted web-search variants now force their provider tool type by exact declared native name/provider ID, including custom names. Actual JSON/SSE HTTP bodies preserve high search context and full approximate location; empty options and no warnings qualify both variants. Native adaptation preserves an ordinary function named web_search, unknown forced names and auto/none/required behavior, rather than adopting the upstream helper reserved-string behavior outside declared hosted tools. Prefer openai.web_search; retain openai.web_search_preview as the deprecated compatibility variant. Full four-file source including deprecation documentation/factory annotation and tests was read; native string-ID provider authoring has no equivalent JavaScript factory annotation to apply. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/openai-choice-schema-completion-20261022.md",
           "docs/upstream/openai-choice-schema-completion-20261022.json",
-          "https://github.com/vercel/ai/commit/2be133ec9d2857a8aa147ec6d6d597b5d35ac105.diff"
+          "https://github.com/vercel/ai/commit/2be133ec9d2857a8aa147ec6d6d597b5d35ac105.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "7574ebc4c4be3b8c43fcf45fcd359296e0aff76e",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {
@@ -23,14 +24,15 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Native recursive singleton allOf normalization now preserves root references with empty encoded definition names or names containing ECMAScript line terminators, matching the full source reference syntax. Complete four-file main delta and full helper were read. Qualified public request and actual HTTP assertions cover Chat/Responses function-tool and structured-output consumers, ordinary nested refs, root definition expansion and overlay/default precedence, escaped/quoted/backslash/Unicode names, all schema-bearing child positions, unsupported multi/intersection/dangling/external/boolean root cases and authored required/minLength/pattern/default constraints remaining unchanged. Only provider schema copies normalize; no output-validator enforcement or live provider claim is inferred.",
+        "reason": "Native recursive singleton allOf normalization now preserves root references with empty encoded definition names or names containing ECMAScript line terminators, matching the full source reference syntax. Complete four-file main delta and full helper were read. Qualified public request and actual HTTP assertions cover Chat/Responses function-tool and structured-output consumers, ordinary nested refs, root definition expansion and overlay/default precedence, escaped/quoted/backslash/Unicode names, all schema-bearing child positions, unsupported multi/intersection/dangling/external/boolean root cases and authored required/minLength/pattern/default constraints remaining unchanged. Only provider schema copies normalize; no output-validator enforcement or live provider claim is inferred. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/openai-choice-schema-completion-20261022.md",
           "docs/upstream/openai-choice-schema-completion-20261022.json",
-          "https://github.com/vercel/ai/commit/4e94782655bfd581ae1e27103cc9d42fa4de0d0d.diff"
+          "https://github.com/vercel/ai/commit/4e94782655bfd581ae1e27103cc9d42fa4de0d0d.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "7574ebc4c4be3b8c43fcf45fcd359296e0aff76e",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {
@@ -39,14 +41,15 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Read the complete six-file v5 backport independently, including both Chat and Responses structured-schema consumers, its standalone normalizer, recursive example, tests and changeset. Native shared normalizer plus current empty/line-terminator root-reference fix implements the portable allOf behavior through both existing native APIs. Actual JSON/SSE HTTP fixtures inspect both function and structured provider schema copies while retaining authored validation constraints and default data. No Azure-specific consumer or missing provider foundation occurs in this full source delta; modern shared traversal retains existing compatibility warnings and strict flags. This disposition qualifies the whole changed portable contract, not merely a helper name or a backport title.",
+        "reason": "Read the complete six-file v5 backport independently, including both Chat and Responses structured-schema consumers, its standalone normalizer, recursive example, tests and changeset. Native shared normalizer plus current empty/line-terminator root-reference fix implements the portable allOf behavior through both existing native APIs. Actual JSON/SSE HTTP fixtures inspect both function and structured provider schema copies while retaining authored validation constraints and default data. No Azure-specific consumer or missing provider foundation occurs in this full source delta; modern shared traversal retains existing compatibility warnings and strict flags. This disposition qualifies the whole changed portable contract, not merely a helper name or a backport title. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/openai-choice-schema-completion-20261022.md",
           "docs/upstream/openai-choice-schema-completion-20261022.json",
-          "https://github.com/vercel/ai/commit/d131a3bb06cf44c33c6826e57c59e71a9a33d12a.diff"
+          "https://github.com/vercel/ai/commit/d131a3bb06cf44c33c6826e57c59e71a9a33d12a.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "7574ebc4c4be3b8c43fcf45fcd359296e0aff76e",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     }
   ]

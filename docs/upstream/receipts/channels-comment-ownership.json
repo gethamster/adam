@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/chat#965",
+      "source_merge_commit": "d7aa75b1d8b8fdc075a4241e7350813c01c85151",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Root comment history verifies the actual issue before children, authors, or content conversion. Every changed immutable source file in Chat #965 was reviewed against the frozen head, and the applicable contract is implemented through native Rust adapters and receiving-runtime tools. Actual HTTP regressions failed before ownership guards; eight review regressions preceded the final repairs. Qualification passes 114 core/adapter tests, two facade E2E cases, the actual source-cap gate, and strict all-target Clippy for four packages. Added executable-line coverage is 95.47%; complete touched-function coverage is 95.61%, with associated async/closure groups at 89.24%. Independent source/security review clears the four findings. Typed APIs, bounded fresh ancestry, weak runtime identity, redacted diagnostics, and terminal Rust cancellation are explicit adaptations. Live provider accounts, publication, and assembled System remain separately unqualified; release is null.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "docs/channels/linear-chat.md",
+          "docs/channels/notion.md",
+          "docs/upstream/integration/comment-ownership-evidence.json",
+          "crates/adam-chat-adapter-linear/tests/ownership_http.rs",
+          "crates/adam-chat-adapter-linear/tests/history_http.rs",
+          "crates/adam-chat-adapter-linear/tests/authors_http.rs"
+        ],
+        "adam_commit": "f3b04ae08a8e1df1096a3e65f5d4e4b4e1e14e52",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#974",
+      "source_merge_commit": "2d2b933a412b5c3aacc6aa09700097517a2e872e",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Session history verifies its actual issue relation before root or activity reads and preserves canonical session identity. Every changed immutable source file in Chat #974 was reviewed against the frozen head, and the applicable contract is implemented through native Rust adapters and receiving-runtime tools. Actual HTTP regressions failed before ownership guards; eight review regressions preceded the final repairs. Qualification passes 114 core/adapter tests, two facade E2E cases, the actual source-cap gate, and strict all-target Clippy for four packages. Added executable-line coverage is 95.47%; complete touched-function coverage is 95.61%, with associated async/closure groups at 89.24%. Independent source/security review clears the four findings. Typed APIs, bounded fresh ancestry, weak runtime identity, redacted diagnostics, and terminal Rust cancellation are explicit adaptations. Live provider accounts, publication, and assembled System remain separately unqualified; release is null.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "docs/channels/linear-chat.md",
+          "docs/channels/notion.md",
+          "docs/upstream/integration/comment-ownership-evidence.json",
+          "crates/adam-chat-adapter-linear/tests/history_http.rs",
+          "crates/adam-chat-adapter-linear/tests/ownership_http.rs"
+        ],
+        "adam_commit": "f3b04ae08a8e1df1096a3e65f5d4e4b4e1e14e52",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/chat#1038",
+      "source_merge_commit": "0fff9d1d264f26358b61ef9df400793584769618",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Both native adapters enforce current comment ownership before public mutations, and private streams update only their own freshly posted anchors. Every changed immutable source file in Chat #1038 was reviewed against the frozen head, and the applicable contract is implemented through native Rust adapters and receiving-runtime tools. Actual HTTP regressions failed before ownership guards; eight review regressions preceded the final repairs. Qualification passes 114 core/adapter tests, two facade E2E cases, the actual source-cap gate, and strict all-target Clippy for four packages. Added executable-line coverage is 95.47%; complete touched-function coverage is 95.61%, with associated async/closure groups at 89.24%. Independent source/security review clears the four findings. Typed APIs, bounded fresh ancestry, weak runtime identity, redacted diagnostics, and terminal Rust cancellation are explicit adaptations. Live provider accounts, publication, and assembled System remain separately unqualified; release is null.",
+        "evidence": [
+          "docs/upstream-channels.md",
+          "docs/channels/linear-chat.md",
+          "docs/channels/notion.md",
+          "docs/upstream/integration/comment-ownership-evidence.json",
+          "crates/adam-chat-adapter-linear/tests/mutations_http.rs",
+          "crates/adam-chat-adapter-linear/tests/api_http.rs",
+          "crates/adam-chat-adapter-notion/tests/mutations_http.rs",
+          "crates/adam-chat-adapter-notion/tests/ownership_http.rs",
+          "crates/adam-chat-adapter-notion/tests/history_http.rs",
+          "crates/adam-chat-adapter-linear/tests/streaming_http.rs",
+          "crates/adam-chat-adapter-notion/tests/streaming_http.rs",
+          "crates/adam/tests/upstream_comment_ownership.rs",
+          "crates/adam-chat-adapter/src/scoped_tools_tests.rs",
+          "crates/adam-chat-adapter-linear/tests/native_chat.rs",
+          "crates/adam-chat-adapter-notion/tests/native_chat.rs"
+        ],
+        "adam_commit": "f3b04ae08a8e1df1096a3e65f5d4e4b4e1e14e52",
+        "release": null
+      }
+    }
+  ]
+}

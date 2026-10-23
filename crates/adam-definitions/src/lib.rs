@@ -28,6 +28,7 @@ pub mod instrumentation;
 pub mod link;
 pub mod memory;
 pub mod sandbox;
+pub mod sandbox_filesystem;
 pub mod schedule;
 pub mod skill;
 pub mod source_ref;

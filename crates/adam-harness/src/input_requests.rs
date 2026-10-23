@@ -12,14 +12,16 @@ use crate::hitl::pending_input_resolution::{
     InputDomainResolverInput, ResolutionOutcome, ResolvePendingInputResult, ResolvedStepInput,
     compact_step_input, compact_step_input_plain,
 };
-use crate::hitl::question_input_requests::resolve_question_only_input_batches;
+use crate::hitl::question_input_requests::{
+    find_answered_question_batches, resolve_question_only_input_batches,
+};
 use crate::hitl::session_limit_input_requests::{
     is_session_limit_input_batch, resolve_session_limit_input,
 };
 use crate::input_request_class::is_approval_request;
 use crate::pending_input_batches::{
-    PendingInputBatch, get_pending_input_batches, queue_deferred_step_input,
-    try_get_pending_input_batches,
+    PendingInputBatch, get_deferred_step_input, get_pending_input_batches,
+    queue_deferred_step_input, try_get_pending_input_batches,
 };
 use crate::types::{HarnessSession, StepInput};
 
@@ -40,6 +42,56 @@ pub fn has_step_input(input: Option<&StepInput>) -> bool {
             .input_responses
             .as_ref()
             .is_some_and(|r| !r.is_empty())
+}
+
+/// Stored partial answers are not runnable work until they can resolve a batch.
+pub fn has_runnable_deferred_step_input(session: &HarnessSession) -> HarnessResult<bool> {
+    let Some(deferred) = get_deferred_step_input(session) else {
+        return Ok(false);
+    };
+    if deferred.message.is_some()
+        || deferred
+            .context
+            .as_ref()
+            .is_some_and(|context| !context.is_empty())
+        || deferred.client_context.is_some()
+        || deferred.output_schema.is_some()
+        || deferred
+            .runtime_action_results
+            .as_ref()
+            .is_some_and(|results| !results.is_empty())
+    {
+        return Ok(true);
+    }
+    let mut responses = deferred.input_responses.unwrap_or_default();
+    responses.extend(
+        deferred
+            .attributed_input_responses
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| entry.response),
+    );
+    if responses.is_empty() {
+        return Ok(false);
+    }
+    let batches = try_get_pending_input_batches(session.state.as_ref())?;
+    Ok(match route_pending_input(&batches)? {
+        PendingInputRoute::SessionLimit(batch) => batch.requests.iter().all(|request| {
+            responses
+                .iter()
+                .any(|response| response.request_id == request.request_id)
+        }),
+        PendingInputRoute::Approval {
+            approval_batches,
+            question_batches,
+        } => {
+            has_answered_approval_batch(&approval_batches, &responses)
+                || !find_answered_question_batches(&question_batches, &responses).is_empty()
+        }
+        PendingInputRoute::Question => {
+            !find_answered_question_batches(&batches, &responses).is_empty()
+        }
+    })
 }
 
 /// True when any pending batch still contains a tool approval.
@@ -210,8 +262,20 @@ fn can_continue_past_historical_input(
     if matches!(route, PendingInputRoute::SessionLimit(_)) {
         return false;
     }
-    if !responses.is_empty() && has_answered_approval_batch(batches, responses) {
-        return false;
+    if !responses.is_empty() {
+        match route {
+            PendingInputRoute::Approval {
+                approval_batches,
+                question_batches,
+            } => {
+                if has_answered_approval_batch(approval_batches, responses)
+                    || !find_answered_question_batches(question_batches, responses).is_empty()
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
     }
     batches.iter().all(|batch| {
         batch

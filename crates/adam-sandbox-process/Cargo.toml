@@ -26,6 +26,7 @@ cap-std.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 pretty_assertions.workspace = true
 tempfile = "3"
 filetime = "0.2"

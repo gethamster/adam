@@ -197,14 +197,18 @@ pub async fn coordinate_approval_delivery(
         .filter(|settlement| pending_request_ids.contains(&settlement.request_id))
         .cloned()
         .collect();
-    let settled_request_ids: HashSet<String> = audit
+    // An individually settled answer remains useful until its entire batch resolves.
+    // Only discard repeats after the request has left pending input completely.
+    let deduplicable_settled_request_ids: HashSet<String> = audit
         .settlements
         .iter()
+        .filter(|settlement| !pending_request_ids.contains(&settlement.request_id))
         .map(|s| s.request_id.clone())
         .collect();
-    let discarded_duplicate = has_response_for_request(step_input, &settled_request_ids);
+    let discarded_duplicate =
+        has_response_for_request(step_input, &deduplicable_settled_request_ids);
     let deduplicated_input = if discarded_duplicate {
-        remove_consumed_responses(step_input, &settled_request_ids)
+        remove_consumed_responses(step_input, &deduplicable_settled_request_ids)
     } else {
         step_input.cloned()
     };
@@ -628,9 +632,20 @@ fn append_settled_responses(
     if settlements.is_empty() {
         return step_input;
     }
+    let existing_request_ids: HashSet<String> = all_responses(step_input.as_ref())
+        .into_iter()
+        .map(|response| response.request_id)
+        .collect();
+    let missing_settlements: Vec<_> = settlements
+        .iter()
+        .filter(|settlement| !existing_request_ids.contains(settlement.request_id.as_str()))
+        .collect();
+    if missing_settlements.is_empty() {
+        return step_input;
+    }
     let mut input = step_input.unwrap_or_default();
     let mut responses = input.input_responses.take().unwrap_or_default();
-    responses.extend(settlements.iter().map(|settlement| {
+    responses.extend(missing_settlements.into_iter().map(|settlement| {
         InputResponse {
             option_id: Some(
                 if settlement.outcome == ApprovalSettlementOutcome::Allowed {

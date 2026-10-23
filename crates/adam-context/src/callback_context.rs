@@ -113,6 +113,12 @@ impl RuntimeSandboxLifecycle {
 }
 
 impl SandboxSession for RuntimeSandboxLifecycle {
+    fn filesystem(
+        &self,
+    ) -> Option<Arc<dyn adam_definitions::sandbox_filesystem::SandboxFileSystem>> {
+        self.sandbox.filesystem()
+    }
+
     fn id(&self) -> &str {
         self.sandbox.id()
     }

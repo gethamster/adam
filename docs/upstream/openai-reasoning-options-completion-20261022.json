@@ -1,0 +1,2029 @@
+{
+  "schema_version": 1,
+  "scope": "Five whole immutable source patches read (55 file occurrences); two changed portable contracts complete, three positioned-update rows partial/pending with explicit Azure and replay prerequisites.",
+  "source_records": [
+    {
+      "id": "vercel/ai#21418",
+      "source_merge_commit": "ca31b890a6a55f1f084bc807266bcdd2663a06e1",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "916108654859549748144e6e0ac1b88f40a39a336843515070a4a5ba2fea8c08",
+      "paths": [
+        {
+          "path": ".changeset/bright-lions-reason.md",
+          "patch_sha256": "be56c4c2f0324391d4f671cd20f8ba698c13caaf888d8fdf0d10173253300f59"
+        },
+        {
+          "path": ".changeset/quiet-owls-reason.md",
+          "patch_sha256": "b7fae36a2eb9f253e4ac8915f8d6b30eb48f050b89e4e448657bd72971c85282"
+        },
+        {
+          "path": ".changeset/tidy-foxes-explain.md",
+          "patch_sha256": "924a46364007abaaeaff4999ed61954ce704598a1d62881607b99467d99b67fb"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/03-openai.mdx",
+          "patch_sha256": "a9a9e06d92ce1a62ce53e1372ac65d8f05078929e1d0caaffed59ab1a6d0f27f"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/04-azure.mdx",
+          "patch_sha256": "5115a6717396fd54df38d91b53d809d184094ed798428b73869f2e70abbb57df"
+        },
+        {
+          "path": "examples/ai-functions/src/generate-text/openai/responses-positioned-reasoning-effort.ts",
+          "patch_sha256": "36ac262129c03ab94129f611301d9145a8604884aa834476e02b5121874c8c9d"
+        },
+        {
+          "path": "examples/ai-functions/src/stream-text/openai/responses-positioned-reasoning-effort.ts",
+          "patch_sha256": "96e2f1666939edcabf11cea6ae94524f0e244039f5fb6c262374bbf7321578c3"
+        },
+        {
+          "path": "packages/ai/src/generate-text/openai-reasoning-effort-update.test.ts",
+          "patch_sha256": "e83bd5fc3cff42c912c05429963d5c28500daed1fec584a4fcceef31b12b1ac7"
+        },
+        {
+          "path": "packages/ai/src/prompt/standardize-prompt.ts",
+          "patch_sha256": "b839cddbef76e4ff7326f69f4555e340727ff356814a716cb264bd67fe347abd"
+        },
+        {
+          "path": "packages/azure/src/index.ts",
+          "patch_sha256": "4927045d83fac3aee4c649b3ee5ef1622550d0bbd6728a8a8eb264b347c48583"
+        },
+        {
+          "path": "packages/openai/src/index.ts",
+          "patch_sha256": "49207bd0b9f5cf024d967a44e60034847eae21ce77941dc2384f953362eb8e7a"
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "patch_sha256": "a2a31052e3407e09b70bde8da66063527005b8af85ccea8416e8b7be4feafe56"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model-options.ts",
+          "patch_sha256": "120d0a1938cab6b1bbbce25ba1f6bd2a776b74b0aa19f1610c63dca6385698e3"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "patch_sha256": "9ce80902ab6695457f8d3a92b91a8cd0d39e0e62fc6cd3d7d03518b4c5ebb11e"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-reasoning-effort-update.test.ts",
+          "patch_sha256": "f738344e67af2c8129f4f13dfb5a44872b96b3e6890607598b20b8b66d1e1303"
+        }
+      ],
+      "original_pr_head": "a45fd1c717523871406df1a79ef6aba3683260dc",
+      "source_branch": "main",
+      "coverage": "partial",
+      "native_disposition": "Existing native OpenAI request/message controls are qualified through actual JSON/SSE bodies: schema validity is checked before unsupported-model policy, serialized system/continuation projection precedes request deduplication and adjacency checks, initial reasoning effort and caller history remain unchanged, and plain previousResponseId function call/output pairing is preserved. Main contextManagement projection/incompatibility and final compaction_trigger controls are qualified. Whole row remains pending: native Azure Responses factory/transport/deployment identity and azure-option precedence/fallback are absent. Broader baseline replay foundations also remain applicable: no-ID encrypted reasoning fallback, complete stored/provider-hosted conversation rules and namespace-aware replay. This batch does not certify the entire upstream input helper."
+    },
+    {
+      "id": "vercel/ai#21421",
+      "source_merge_commit": "0fb3a2241334c3e9df9aa15c86cb26c1cee9ba3a",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "21dd6d5a9ba950fbeae01a7e9399f0784f5d195f2370bcfd9a4cd09eddf7cbc9",
+      "paths": [
+        {
+          "path": ".changeset/bright-lions-reason.md",
+          "patch_sha256": "be56c4c2f0324391d4f671cd20f8ba698c13caaf888d8fdf0d10173253300f59"
+        },
+        {
+          "path": ".changeset/quiet-owls-reason.md",
+          "patch_sha256": "b7fae36a2eb9f253e4ac8915f8d6b30eb48f050b89e4e448657bd72971c85282"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/03-openai.mdx",
+          "patch_sha256": "daf7da5eb7e2da0a15baf62cc6f060f29074151b20dc06d720d39bcbc2198391"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/04-azure.mdx",
+          "patch_sha256": "d759db6c9e2593da8d6df186f6a8fadfb053e81f614f433b48c8bfcb5d43ea18"
+        },
+        {
+          "path": "examples/ai-functions/src/generate-text/openai/responses-positioned-reasoning-effort.ts",
+          "patch_sha256": "434b056cd503d4ad9e6eed9be2144ef5cb87d4882bd0ff1e2bd9ae8b8b8e8522"
+        },
+        {
+          "path": "examples/ai-functions/src/stream-text/openai/responses-positioned-reasoning-effort.ts",
+          "patch_sha256": "7d17818b9e94c98f4219daadba349a0fdd9a24b170609a3f5d03d757681bbea9"
+        },
+        {
+          "path": "packages/ai/src/generate-text/openai-reasoning-effort-update.test.ts",
+          "patch_sha256": "f145bf363aef18c732abfffd9b68e94059acf7082bc613c1c5d002dd3b84dc12"
+        },
+        {
+          "path": "packages/azure/src/index.ts",
+          "patch_sha256": "938e878f5fc908d2cb8d8ab37b99a5b37f0d96b995c51c2065fd1f44937aedb4"
+        },
+        {
+          "path": "packages/openai/src/index.ts",
+          "patch_sha256": "2f81b4297e40ed72773a6dc8ea26e4583f282c0d4a8bce368b051478d0046c36"
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "patch_sha256": "9989b6ffb483be5a3b9a8f014303d4b07bcb20a255c8c1be87800ed5c940e24a"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "patch_sha256": "cc0a4b52516a22d456a52f1e288461d2f987e395f167ded2545bd9fadb7c0b5c"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-options.ts",
+          "patch_sha256": "fa22067767ef87cf76010f17944e60be8f62b66a44655737b015e64e6d069d4f"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-reasoning-effort-update.test.ts",
+          "patch_sha256": "f3e07930f44f7c0a1e1ad8652f5e8a2403a9eaef81a70049865e971227563cd0"
+        }
+      ],
+      "original_pr_head": "55497131fc06cfbe1ca7199b6b82778ff37d84c5",
+      "source_branch": "release-v6.0",
+      "coverage": "partial",
+      "native_disposition": "Existing native OpenAI request/message controls are qualified through actual JSON/SSE bodies: schema validity is checked before unsupported-model policy, serialized system/continuation projection precedes request deduplication and adjacency checks, initial reasoning effort and caller history remain unchanged, and plain previousResponseId function call/output pairing is preserved. Read the complete v6 backport separately, including Azure exports/docs and its core mock normalization fixture; it has no main-only contextManagement/explicit-compaction delta. Whole row remains pending: native Azure Responses factory/transport/deployment identity and azure-option precedence/fallback are absent. Broader baseline replay foundations also remain applicable: no-ID encrypted reasoning fallback, complete stored/provider-hosted conversation rules and namespace-aware replay. This batch does not certify the entire upstream input helper."
+    },
+    {
+      "id": "vercel/ai#21422",
+      "source_merge_commit": "f912d4ac1f533e13ce1638da2d9dd49e75228095",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "fc778db4c6e9ef74379f12e33edc004a9094dbadacd6660ec581c33726bf290e",
+      "paths": [
+        {
+          "path": ".changeset/bright-lions-reason.md",
+          "patch_sha256": "be56c4c2f0324391d4f671cd20f8ba698c13caaf888d8fdf0d10173253300f59"
+        },
+        {
+          "path": ".changeset/quiet-owls-reason.md",
+          "patch_sha256": "b7fae36a2eb9f253e4ac8915f8d6b30eb48f050b89e4e448657bd72971c85282"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/03-openai.mdx",
+          "patch_sha256": "934293b274471683616728ecdf55909193c68fbd293392164d26f7ba32e8b62c"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/04-azure.mdx",
+          "patch_sha256": "14952fa6dbe7ee0f2c5746415d2195fe81a627701bf87a22366751a9ded648fb"
+        },
+        {
+          "path": "examples/ai-core/src/generate-text/openai/responses-positioned-reasoning-effort.ts",
+          "patch_sha256": "434b056cd503d4ad9e6eed9be2144ef5cb87d4882bd0ff1e2bd9ae8b8b8e8522"
+        },
+        {
+          "path": "examples/ai-core/src/stream-text/openai/responses-positioned-reasoning-effort.ts",
+          "patch_sha256": "7d17818b9e94c98f4219daadba349a0fdd9a24b170609a3f5d03d757681bbea9"
+        },
+        {
+          "path": "packages/ai/src/generate-text/openai-reasoning-effort-update.test.ts",
+          "patch_sha256": "03eb59a2d91b9ea7656a095baa16f3d35d028375f916dd39fa336d1d2e277c6c"
+        },
+        {
+          "path": "packages/azure/src/index.ts",
+          "patch_sha256": "7b5314bd958dd423c34fc031255df40d44a2f521bf7e2dc8713baa6342d586ad"
+        },
+        {
+          "path": "packages/openai/src/index.ts",
+          "patch_sha256": "f812c8ecb34230789e3c8392c7a9144a50f73e85bbbaa31ab4fb85d1dc04743b"
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "patch_sha256": "eebfc25069d16b4c46c1f2e22e85645cad3a55c5db254e2f1291d2ad7aab1cc1"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "patch_sha256": "197154d4d27f9d81c939c2cc7a6cb89b72425b74b32c6ebb4fe51a256be26b80"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-options.ts",
+          "patch_sha256": "d360b1c4c65043a09fadd1f1f8793ec27e96c402c13ac2147678ffad5d0c0e43"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-reasoning-effort-update.test.ts",
+          "patch_sha256": "c89d7631791405c5fda6598e776e04c8d84afc7e2dd50d20dfd1119f26fd7db9"
+        }
+      ],
+      "original_pr_head": "99d06cbfcc6d8d5732fd2813bd453f2ef04efe95",
+      "source_branch": "release-v5.0",
+      "coverage": "partial",
+      "native_disposition": "Existing native OpenAI request/message controls are qualified through actual JSON/SSE bodies: schema validity is checked before unsupported-model policy, serialized system/continuation projection precedes request deduplication and adjacency checks, initial reasoning effort and caller history remain unchanged, and plain previousResponseId function call/output pairing is preserved. Read the complete v5 backport separately, including V2 core/warning consumers and Azure providerOptionsName selection; it has no main-only compaction/configurable-system/server-history delta. Native richer main behavior does not erase those source differences. Whole row remains pending: native Azure Responses factory/transport/deployment identity and azure-option precedence/fallback are absent. Broader baseline replay foundations also remain applicable: no-ID encrypted reasoning fallback, complete stored/provider-hosted conversation rules and namespace-aware replay. This batch does not certify the entire upstream input helper."
+    },
+    {
+      "id": "vercel/ai#21518",
+      "source_merge_commit": "94d5d6d3e607f5cdaf112ca8674a86f1da03f8b7",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "8e4423293127d8bd728e8d4a95fdc33f1fb21272c36d188fe8edc73efd66b65c",
+      "paths": [
+        {
+          "path": ".changeset/quiet-stars-listen.md",
+          "patch_sha256": "2084010b6de26ece901a8c634ad3504c8fad2b1fbd69e6ec053b31a5fdb5b9fe"
+        },
+        {
+          "path": "content/providers/01-ai-sdk-providers/03-openai.mdx",
+          "patch_sha256": "11d441d129ea37c49ba7852f018266eb148d04bf1e5411d21aa75b68252f9a51"
+        },
+        {
+          "path": "examples/ai-functions/src/generate-text/openai/responses-none-reasoning-effort-update.ts",
+          "patch_sha256": "387a479f534203dfdf00fc0297247a302613347d8cacd9b0ab6c3fec64eeb71d"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-api.ts",
+          "patch_sha256": "4f07904de83a10f718c8a8aa54f6f417f78c58b6c52ab3142c25bc4e12a1c42e"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model-options.ts",
+          "patch_sha256": "a5b8a9d1eee43c6330863445580aa98d73cfe00b882c650280ff80c589eec1ba"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "patch_sha256": "45a52cb6afb7ccd83f000077375a20f1d7077663d8c2ed96762662f18b77ec2c"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-reasoning-effort-update.test.ts",
+          "patch_sha256": "e4f7b6ed522fadaef6795c7a4a33bf8e392a8c6c3fbda0e41d0b2341426cfea3"
+        }
+      ],
+      "original_pr_head": "244f045683c1e0b3becda7da9c579a4cc2b37fd2",
+      "source_branch": "main",
+      "coverage": "complete",
+      "native_disposition": "Full seven-file delta is adapted: none is accepted for Sol and Luna in request and positioned-message carriers; request prepend and matching-first-update deduplication preserve initial effort. JSON/SSE requests qualify none-to-low history, original-message immutability, Astra historical rejection before IO and valid unsupported request warning/omission with valid history retained. Actual RED established invalid minimal request acceptance; both request/message enums now reject minimal, null and wrong types before dispatch. Source API/type/schema/example/docs changes are represented by the native validated JSON authoring contract and local mock HTTP cases. This completes this OpenAI-only changed delta, without certifying the broader Azure/replay foundations of its earlier positioned-update prerequisites."
+    },
+    {
+      "id": "vercel/ai#22304",
+      "source_merge_commit": "6c59fb1d65b0d39cf96acc991733642579e7749a",
+      "full_immutable_patch_read": true,
+      "diff_sha256": "6a726aa61e569ffac35de079415daab8a2978a50c0810715a06fd82cc811e1ea",
+      "paths": [
+        {
+          "path": ".changeset/calm-stars-sample.md",
+          "patch_sha256": "a58662cc98043c220584e6006606ff4b214511bd0e9d45a8146e4be086c66986"
+        },
+        {
+          "path": "packages/openai/src/chat/openai-chat-language-model.ts",
+          "patch_sha256": "b31a82ff9418194d02d44b70ce1ce717e633b1f469840d99f68023b82fc4031b"
+        },
+        {
+          "path": "packages/openai/src/openai-language-model-capabilities.test.ts",
+          "patch_sha256": "c3e4abd7c27e14ddf23ad579eb89871717c00962f166d34788a4040d69afef2e"
+        },
+        {
+          "path": "packages/openai/src/openai-language-model-capabilities.ts",
+          "patch_sha256": "2252d1422289624b106873ebd5fdecab33a8291fff659051ac537f0309833c55"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "patch_sha256": "a722202b731a23ec9082b9a1f124aae32abc31f4828ea19a5c0e9339de9328f8"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "patch_sha256": "783ea9c3a51b2dab699ad57b2341e122b14daaef9261943932108def99817ee0"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-reasoning-effort-update.test.ts",
+          "patch_sha256": "1518ffbf8a112414023cc4d200842389c842fe85c1bcc786cada2068a1c0f9df"
+        }
+      ],
+      "original_pr_head": "f9c33af77a634590b295c268a15cd9d6a7b46d83",
+      "source_branch": "main",
+      "coverage": "complete",
+      "native_disposition": "Full seven-file delta is adapted. Exact shared model capability boundaries retain sampling for Sol/Luna and GPT5.1-5.x at none; future6.1/Astra controls retain their restrictions. Six source request/positioned-update carriers run for both models on JSON/SSE, using the last serialized update while preserving initial effort. Authored logprobs bool/count projection, nullish include append, duplicate prevention, unrelated includes and unsupported empty-include omission are qualified. Legacy gpt5.1/o3/custom-force reasoners keep logprobs while temperature/top_p remain unsupported; pruning is gated by the source GPT6+ supported-effort set. Native Chat preserves source removal of top_logprobs even at none, while retaining supported temperature/top_p/logprobs. Raw native options and unrelated Gateway namespace remain controlled. No live provider or whole input-helper parity is inferred."
+    }
+  ],
+  "standalone_source_helpers": [
+    {
+      "url": "https://github.com/vercel/ai/blob/ca31b890a6a55f1f084bc807266bcdd2663a06e1/packages/openai/src/responses/openai-responses-language-model.ts",
+      "git_blob": "84dfe7385f207582c37a841780cd27f24e97ec66",
+      "sha256": "d1a13bf1d5d2d8599ac4574e26077a0be7331afe0e52888d2f0d79c10d046e48",
+      "bytes": 110815
+    },
+    {
+      "url": "https://github.com/vercel/ai/blob/ca31b890a6a55f1f084bc807266bcdd2663a06e1/packages/openai/src/responses/convert-to-openai-responses-input.ts",
+      "git_blob": "eea4d97685f3d87c3a512758d60502ac74f15c13",
+      "sha256": "b548c1a07c4ed7d0d06a535a3306d6b0e042f941edbbb96c749f15ec84b72ca2",
+      "bytes": 61609
+    },
+    {
+      "url": "https://github.com/vercel/ai/blob/6c59fb1d65b0d39cf96acc991733642579e7749a/packages/openai/src/chat/openai-chat-language-model.ts",
+      "git_blob": "9b4982e6304e30b1e61a9820380d4175894a80c4",
+      "sha256": "b836d5c9c4fd6aec00515d2d3b83710b10eb7c6e0f346e3a58a1de07f088f548",
+      "bytes": 21856
+    },
+    {
+      "url": "https://github.com/vercel/ai/blob/6c59fb1d65b0d39cf96acc991733642579e7749a/packages/openai/src/responses/openai-responses-language-model-options.ts",
+      "git_blob": "737ea615d1f22baf2e385b2004881b3492b6948e",
+      "sha256": "d41abaf5aa3e098d26cf18b55c50dca1e4cf9b6f14a00d9a15629571dbb93cd3",
+      "bytes": 14997
+    },
+    {
+      "url": "https://github.com/vercel/ai/blob/6c59fb1d65b0d39cf96acc991733642579e7749a/packages/openai/src/responses/openai-responses-language-model.ts",
+      "git_blob": "38c37f8a1bbc6eec57b60773bdb92f734638d33b",
+      "sha256": "a277cc9d8c291d0d91e52d76840768a33045fdb7b8cf7401bc618b353c0d64b8",
+      "bytes": 112268
+    },
+    {
+      "url": "https://github.com/vercel/ai/blob/6c59fb1d65b0d39cf96acc991733642579e7749a/packages/openai/src/openai-language-model-capabilities.ts",
+      "git_blob": "ff51ee01a3f72f047e47b06316959b17f3a56ed1",
+      "sha256": "cc930aecd4025fc7db3746a0bd5d18f848be424e3ded12205aca5dc3de3afea6",
+      "bytes": 3251
+    }
+  ],
+  "native_base": "a466a26608eceea93e733656462515b95613c6b0",
+  "native_code_commit": "200c5ae87a4521b8c25dbfbc645ff334670c7687",
+  "native_bindings": {
+    "crates/adam-model/src/providers/openai_reasoning.rs": "a35b682aea393120018f2cda823ad2831f680d199850e8d70f863de3919e045f",
+    "crates/adam-model/src/providers/openai_capabilities.rs": "76c8f17836584f4ea0fa9025b5baa3faa58b60b9dde5f656b77aafcfdf7de177",
+    "crates/adam-model/src/providers/openai_responses.rs": "df9825a6dda4687fa07e06ee481f544d002c6c5fbcb544a694066066c930afba",
+    "crates/adam-model/tests/upstream_openai_reasoning_options.rs": "57546db3b2a84fce89ab16fb9ea72179e46f220c584088a592cf35909e9bdce1",
+    "crates/adam-model/tests/upstream_openai_reasoning.rs": "ec1a05bb7164e8b478bedb8452232c499962600629c71064685c66e77cd6e404",
+    "crates/adam-model/tests/upstream_openai_chat_options.rs": "41cdd3d7534a2cd3370f05f6b1340744a949a6160263b5c9e40abaefe789243e",
+    "crates/adam-model/tests/upstream_openai_capabilities.rs": "cfb9fa4b0c8014c39dff1cc5e53764d60ef7d63090b6f2c6e5f405f7cf5cd60f",
+    "crates/adam-model/tests/upstream_openai_history.rs": "eb7ec3f5f4ebdaa3c71af119d354ee70512eb297557f271e38482fce0e8f7fd6",
+    "crates/adam-model/tests/upstream_openai_web_search.rs": "eced18baed1cad79a9425ad7d0606d386aefb715ec67bcd585877cdc567e4ebd"
+  },
+  "actual_reds": [
+    {
+      "proof": "red.json",
+      "tests_passed": 2,
+      "tests_failed": 9,
+      "source_unchanged": true,
+      "failures": "Projected-system dedup/adjacency, malformed update enum, continuation identity/filtering, compaction controls and canonical logprobs projection/validation."
+    },
+    {
+      "proof": "include-red.json",
+      "tests_passed": 0,
+      "tests_failed": 1,
+      "source_unchanged": true,
+      "failures": "Unsupported logprobs left an empty include array instead of omitting the wire field."
+    },
+    {
+      "proof": "review-red.json",
+      "tests_passed": 14,
+      "tests_failed": 2,
+      "source_unchanged": true,
+      "failures": "Legacy reasoners lost supported logprobs; null include caused a predispatch config error instead of source-nullish projection."
+    }
+  ],
+  "qualification": {
+    "final_normal_new_tests": 16,
+    "prior_normal_existing_controls": 20,
+    "final_instrumented_new_tests": 16,
+    "final_instrumented_existing_controls": 29,
+    "final_instrumented_all_passed": true,
+    "final_normal_and_strict_clippy_passed": true,
+    "strict_clippy": "cargo clippy --locked --offline -p adam-model --all-targets -- -D warnings",
+    "toolchain": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
+    "profile": "dev/test debug=0; incremental=0; jobs=1; owning cargo-llvm-cov show-env wrapper only; no manual RUSTFLAGS",
+    "cargo_lock_sha256": "c945645786378775da95cb3933794867a2c08c0ed62f30b68a67ecf91a8d1e53",
+    "lockfile_changed": false,
+    "existing_targets_reused": true,
+    "fresh_final_owned_profiles": 6,
+    "archived_final_test_objects": 6,
+    "minimum_final_normal_free_bytes": 23190175744,
+    "final_qualification_uses_exact_native_hashes": true,
+    "qualification_commit_note": "Commands recorded assigned base plus uncommitted source SHA256. The committed native code bytes match those exact qualification hashes; no later production change or fabricated commit-time rerun is claimed."
+  },
+  "coverage": {
+    "scopes": [
+      {
+        "path": "crates/adam-model/src/providers/openai_reasoning.rs",
+        "function": "update_error",
+        "range": [
+          47,
+          70
+        ],
+        "mapped_lines": 24,
+        "covered_lines": 24,
+        "percent": 100.0,
+        "uncovered_lines": [],
+        "functions_and_closures": [
+          {
+            "name": "_RNCNCNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning12update_error000Bb_",
+            "executions": 31,
+            "first_region": [
+              54,
+              63,
+              54,
+              64
+            ]
+          },
+          {
+            "name": "_RNCNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning12update_error00B9_",
+            "executions": 127,
+            "first_region": [
+              54,
+              25,
+              54,
+              32
+            ]
+          },
+          {
+            "name": "_RNCNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning12update_error0s0_0B9_",
+            "executions": 4,
+            "first_region": [
+              59,
+              35,
+              59,
+              36
+            ]
+          },
+          {
+            "name": "_RNCNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning12update_error0s_0B9_",
+            "executions": 127,
+            "first_region": [
+              58,
+              29,
+              58,
+              36
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning12update_error0B7_",
+            "executions": 132,
+            "first_region": [
+              51,
+              38,
+              51,
+              39
+            ]
+          },
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning12update_error",
+            "executions": 137,
+            "first_region": [
+              47,
+              1,
+              47,
+              94
+            ]
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_reasoning.rs",
+        "function": "update_effort",
+        "range": [
+          72,
+          79
+        ],
+        "mapped_lines": 8,
+        "covered_lines": 8,
+        "percent": 100.0,
+        "uncovered_lines": [],
+        "functions_and_closures": [
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning13update_effort0B7_",
+            "executions": 181,
+            "first_region": [
+              75,
+              26,
+              75,
+              75
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning13update_efforts_0B7_",
+            "executions": 15,
+            "first_region": [
+              76,
+              24,
+              76,
+              25
+            ]
+          },
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning13update_effort",
+            "executions": 192,
+            "first_region": [
+              72,
+              1,
+              72,
+              57
+            ]
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_reasoning.rs",
+        "function": "input",
+        "range": [
+          81,
+          120
+        ],
+        "mapped_lines": 35,
+        "covered_lines": 34,
+        "percent": 97.14285714285714,
+        "uncovered_lines": [
+          116
+        ],
+        "functions_and_closures": [
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning5input0B7_",
+            "executions": 333,
+            "first_region": [
+              86,
+              54,
+              86,
+              61
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning5inputs0_0B7_",
+            "executions": 107,
+            "first_region": [
+              99,
+              31,
+              99,
+              32
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning5inputs_0B7_",
+            "executions": 107,
+            "first_region": [
+              98,
+              31,
+              98,
+              32
+            ]
+          },
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning5input",
+            "executions": 352,
+            "first_region": [
+              81,
+              1,
+              84,
+              48
+            ]
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_reasoning.rs",
+        "function": "finish_updates",
+        "range": [
+          124,
+          174
+        ],
+        "mapped_lines": 43,
+        "covered_lines": 37,
+        "percent": 86.04651162790698,
+        "uncovered_lines": [
+          147,
+          148,
+          149,
+          150,
+          151,
+          152
+        ],
+        "functions_and_closures": [
+          {
+            "name": "_RNCNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning14finish_updatess_00B9_",
+            "executions": 297,
+            "first_region": [
+              164,
+              25,
+              164,
+              37
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning14finish_updates0B7_",
+            "executions": 29,
+            "first_region": [
+              155,
+              47,
+              155,
+              48
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning14finish_updatess_0B7_",
+            "executions": 199,
+            "first_region": [
+              162,
+              36,
+              162,
+              37
+            ]
+          },
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning14finish_updates",
+            "executions": 299,
+            "first_region": [
+              124,
+              1,
+              124,
+              98
+            ]
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_reasoning.rs",
+        "function": "project_continuation",
+        "range": [
+          176,
+          209
+        ],
+        "mapped_lines": 34,
+        "covered_lines": 33,
+        "percent": 97.05882352941177,
+        "uncovered_lines": [
+          206
+        ],
+        "functions_and_closures": [
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning20project_continuation0B7_",
+            "executions": 1,
+            "first_region": [
+              193,
+              32,
+              193,
+              50
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning20project_continuations_0B7_",
+            "executions": 3,
+            "first_region": [
+              196,
+              30,
+              196,
+              31
+            ]
+          },
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning20project_continuation",
+            "executions": 307,
+            "first_region": [
+              176,
+              1,
+              176,
+              66
+            ]
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_reasoning.rs",
+        "function": "normalize",
+        "range": [
+          211,
+          304
+        ],
+        "mapped_lines": 88,
+        "covered_lines": 88,
+        "percent": 100.0,
+        "uncovered_lines": [],
+        "functions_and_closures": [
+          {
+            "name": "_RNCNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes5_00B9_",
+            "executions": 84,
+            "first_region": [
+              271,
+              56,
+              271,
+              57
+            ]
+          },
+          {
+            "name": "_RNCNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes6_00B9_",
+            "executions": 142,
+            "first_region": [
+              290,
+              42,
+              290,
+              47
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalize0B7_",
+            "executions": 142,
+            "first_region": [
+              224,
+              69,
+              224,
+              70
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes0_0B7_",
+            "executions": 93,
+            "first_region": [
+              237,
+              68,
+              237,
+              73
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes1_0B7_",
+            "executions": 1,
+            "first_region": [
+              240,
+              32,
+              240,
+              50
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes2_0B7_",
+            "executions": 1,
+            "first_region": [
+              251,
+              28,
+              251,
+              46
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes3_0B7_",
+            "executions": 401,
+            "first_region": [
+              269,
+              20,
+              269,
+              29
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes4_0B7_",
+            "executions": 70,
+            "first_region": [
+              270,
+              19,
+              270,
+              43
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes5_0B7_",
+            "executions": 220,
+            "first_region": [
+              271,
+              21,
+              271,
+              25
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes6_0B7_",
+            "executions": 140,
+            "first_region": [
+              287,
+              44,
+              287,
+              45
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes7_0B7_",
+            "executions": 161,
+            "first_region": [
+              296,
+              40,
+              296,
+              45
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalizes_0B7_",
+            "executions": 5,
+            "first_region": [
+              229,
+              38,
+              229,
+              57
+            ]
+          },
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_reasoning9normalize",
+            "executions": 318,
+            "first_region": [
+              211,
+              1,
+              211,
+              85
+            ]
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_capabilities.rs",
+        "function": "common",
+        "range": [
+          34,
+          104
+        ],
+        "mapped_lines": 61,
+        "covered_lines": 60,
+        "percent": 98.36065573770492,
+        "uncovered_lines": [
+          72
+        ],
+        "functions_and_closures": [
+          {
+            "name": "_RNCNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons4_00B9_",
+            "executions": 2,
+            "first_region": [
+              89,
+              60,
+              89,
+              61
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6common0B7_",
+            "executions": 62,
+            "first_region": [
+              57,
+              39,
+              57,
+              40
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons0_0B7_",
+            "executions": 29,
+            "first_region": [
+              81,
+              25,
+              81,
+              85
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons1_0B7_",
+            "executions": 2,
+            "first_region": [
+              82,
+              28,
+              82,
+              46
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons2_0B7_",
+            "executions": 18,
+            "first_region": [
+              85,
+              51,
+              85,
+              56
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons3_0B7_",
+            "executions": 2,
+            "first_region": [
+              88,
+              27,
+              88,
+              39
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons4_0B7_",
+            "executions": 2,
+            "first_region": [
+              89,
+              25,
+              89,
+              38
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons5_0B7_",
+            "executions": 2,
+            "first_region": [
+              90,
+              27,
+              90,
+              28
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons6_0B7_",
+            "executions": 2,
+            "first_region": [
+              92,
+              31,
+              92,
+              32
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons7_0B7_",
+            "executions": 18,
+            "first_region": [
+              92,
+              74,
+              92,
+              84
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons8_0B7_",
+            "executions": 2,
+            "first_region": [
+              94,
+              34,
+              94,
+              35
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons9_0B7_",
+            "executions": 18,
+            "first_region": [
+              95,
+              54,
+              95,
+              55
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6commons_0B7_",
+            "executions": 29,
+            "first_region": [
+              78,
+              62,
+              78,
+              63
+            ]
+          },
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities6common",
+            "executions": 396,
+            "first_region": [
+              34,
+              1,
+              39,
+              30
+            ]
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_capabilities.rs",
+        "function": "chat",
+        "range": [
+          152,
+          185
+        ],
+        "mapped_lines": 32,
+        "covered_lines": 32,
+        "percent": 100.0,
+        "uncovered_lines": [],
+        "functions_and_closures": [
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities4chat",
+            "executions": 80,
+            "first_region": [
+              152,
+              1,
+              152,
+              80
+            ]
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_capabilities.rs",
+        "function": "logprobs",
+        "range": [
+          108,
+          150
+        ],
+        "mapped_lines": 37,
+        "covered_lines": 37,
+        "percent": 100.0,
+        "uncovered_lines": [],
+        "functions_and_closures": [
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities8logprobs0B7_",
+            "executions": 59,
+            "first_region": [
+              118,
+              40,
+              118,
+              50
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities8logprobss0_0B7_",
+            "executions": 1,
+            "first_region": [
+              138,
+              32,
+              138,
+              50
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities8logprobss1_0B7_",
+            "executions": 45,
+            "first_region": [
+              141,
+              30,
+              141,
+              35
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities8logprobss_0B7_",
+            "executions": 8,
+            "first_region": [
+              135,
+              67,
+              135,
+              72
+            ]
+          },
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers19openai_capabilities8logprobs",
+            "executions": 381,
+            "first_region": [
+              108,
+              1,
+              108,
+              82
+            ]
+          }
+        ]
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_responses.rs",
+        "function": "convert_input",
+        "range": [
+          235,
+          416
+        ],
+        "mapped_lines": 150,
+        "covered_lines": 147,
+        "percent": 98.0,
+        "uncovered_lines": [
+          272,
+          273,
+          274
+        ],
+        "functions_and_closures": [
+          {
+            "name": "_RNCNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_responses13convert_inputs0_00B9_",
+            "executions": 361,
+            "first_region": [
+              248,
+              29,
+              248,
+              36
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_responses13convert_input0B7_",
+            "executions": 375,
+            "first_region": [
+              242,
+              29,
+              242,
+              36
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_responses13convert_inputs0_0B7_",
+            "executions": 375,
+            "first_region": [
+              245,
+              29,
+              245,
+              30
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_responses13convert_inputs1_0B7_",
+            "executions": 14,
+            "first_region": [
+              250,
+              31,
+              250,
+              36
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_responses13convert_inputs2_0B7_",
+            "executions": 6,
+            "first_region": [
+              310,
+              73,
+              310,
+              86
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_responses13convert_inputs3_0B7_",
+            "executions": 25,
+            "first_region": [
+              352,
+              57,
+              352,
+              64
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_responses13convert_inputs4_0B7_",
+            "executions": 1,
+            "first_region": [
+              380,
+              59,
+              380,
+              64
+            ]
+          },
+          {
+            "name": "_RNCNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_responses13convert_inputs_0B7_",
+            "executions": 13,
+            "first_region": [
+              243,
+              31,
+              243,
+              36
+            ]
+          },
+          {
+            "name": "_RNvNtNtCsgLtNDEsqizO_10adam_model9providers16openai_responses13convert_input",
+            "executions": 403,
+            "first_region": [
+              235,
+              1,
+              239,
+              33
+            ]
+          }
+        ]
+      }
+    ],
+    "added_lines": {
+      "crates/adam-model/src/providers/openai_capabilities.rs": {
+        "added_lines": [
+          40,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          64,
+          105,
+          106,
+          107,
+          108,
+          109,
+          110,
+          111,
+          112,
+          113,
+          114,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          121,
+          122,
+          123,
+          124,
+          125,
+          126,
+          127,
+          128,
+          129,
+          130,
+          131,
+          132,
+          133,
+          134,
+          135,
+          136,
+          137,
+          138,
+          139,
+          140,
+          141,
+          142,
+          143,
+          144,
+          145,
+          146,
+          147,
+          148,
+          149,
+          150,
+          151,
+          155
+        ],
+        "mapped_added_lines": [
+          40,
+          57,
+          58,
+          59,
+          60,
+          62,
+          64,
+          108,
+          109,
+          110,
+          112,
+          113,
+          114,
+          115,
+          116,
+          117,
+          118,
+          120,
+          123,
+          124,
+          125,
+          128,
+          129,
+          130,
+          131,
+          132,
+          133,
+          134,
+          135,
+          136,
+          137,
+          138,
+          139,
+          140,
+          141,
+          142,
+          143,
+          144,
+          145,
+          146,
+          147,
+          148,
+          149,
+          150,
+          155
+        ],
+        "covered_added_lines": [
+          40,
+          57,
+          58,
+          59,
+          60,
+          62,
+          64,
+          108,
+          109,
+          110,
+          112,
+          113,
+          114,
+          115,
+          116,
+          117,
+          118,
+          120,
+          123,
+          124,
+          125,
+          128,
+          129,
+          130,
+          131,
+          132,
+          133,
+          134,
+          135,
+          136,
+          137,
+          138,
+          139,
+          140,
+          141,
+          142,
+          143,
+          144,
+          145,
+          146,
+          147,
+          148,
+          149,
+          150,
+          155
+        ],
+        "uncovered_added_lines": [],
+        "unmapped_added_lines": [
+          61,
+          63,
+          105,
+          106,
+          107,
+          111,
+          119,
+          121,
+          122,
+          126,
+          127,
+          151
+        ]
+      },
+      "crates/adam-model/src/providers/openai_reasoning.rs": {
+        "added_lines": [
+          47,
+          66,
+          72,
+          73,
+          74,
+          75,
+          76,
+          77,
+          78,
+          79,
+          80,
+          86,
+          87,
+          88,
+          101,
+          119,
+          120,
+          121,
+          122,
+          123,
+          124,
+          125,
+          126,
+          127,
+          128,
+          129,
+          130,
+          131,
+          132,
+          133,
+          134,
+          135,
+          136,
+          137,
+          138,
+          139,
+          140,
+          141,
+          142,
+          143,
+          144,
+          145,
+          146,
+          147,
+          148,
+          149,
+          150,
+          152,
+          153,
+          154,
+          155,
+          156,
+          157,
+          158,
+          159,
+          160,
+          170,
+          171,
+          172,
+          173,
+          174,
+          175,
+          176,
+          177,
+          178,
+          179,
+          180,
+          181,
+          182,
+          183,
+          184,
+          185,
+          186,
+          187,
+          188,
+          189,
+          190,
+          191,
+          192,
+          193,
+          194,
+          195,
+          196,
+          197,
+          198,
+          199,
+          200,
+          201,
+          202,
+          203,
+          204,
+          205,
+          206,
+          207,
+          208,
+          261,
+          262,
+          263,
+          275,
+          280,
+          281,
+          282,
+          283,
+          284,
+          285,
+          286,
+          287,
+          288,
+          289,
+          290,
+          291,
+          292,
+          293,
+          294,
+          295,
+          296,
+          297,
+          298,
+          299,
+          300
+        ],
+        "mapped_added_lines": [
+          47,
+          66,
+          72,
+          73,
+          74,
+          75,
+          76,
+          77,
+          78,
+          79,
+          86,
+          87,
+          88,
+          101,
+          119,
+          120,
+          124,
+          125,
+          126,
+          127,
+          128,
+          129,
+          131,
+          134,
+          136,
+          137,
+          138,
+          140,
+          141,
+          142,
+          145,
+          146,
+          147,
+          148,
+          149,
+          150,
+          152,
+          154,
+          155,
+          156,
+          157,
+          158,
+          159,
+          160,
+          170,
+          171,
+          172,
+          173,
+          174,
+          176,
+          177,
+          178,
+          179,
+          180,
+          181,
+          182,
+          183,
+          184,
+          185,
+          186,
+          187,
+          188,
+          189,
+          190,
+          191,
+          192,
+          193,
+          194,
+          195,
+          196,
+          197,
+          198,
+          199,
+          200,
+          201,
+          202,
+          203,
+          204,
+          205,
+          206,
+          207,
+          208,
+          261,
+          262,
+          263,
+          275,
+          282,
+          283,
+          284,
+          285,
+          286,
+          287,
+          288,
+          289,
+          290,
+          291,
+          292,
+          293,
+          294,
+          295,
+          296,
+          297,
+          298,
+          299,
+          300
+        ],
+        "covered_added_lines": [
+          47,
+          66,
+          72,
+          73,
+          74,
+          75,
+          76,
+          77,
+          78,
+          79,
+          86,
+          87,
+          88,
+          101,
+          119,
+          120,
+          124,
+          125,
+          126,
+          127,
+          128,
+          129,
+          131,
+          134,
+          136,
+          137,
+          138,
+          140,
+          141,
+          142,
+          145,
+          146,
+          154,
+          155,
+          156,
+          157,
+          158,
+          159,
+          160,
+          170,
+          171,
+          172,
+          173,
+          174,
+          176,
+          177,
+          178,
+          179,
+          180,
+          181,
+          182,
+          183,
+          184,
+          185,
+          186,
+          187,
+          188,
+          189,
+          190,
+          191,
+          192,
+          193,
+          194,
+          195,
+          196,
+          197,
+          198,
+          199,
+          200,
+          201,
+          202,
+          203,
+          204,
+          205,
+          207,
+          208,
+          261,
+          262,
+          263,
+          275,
+          282,
+          283,
+          284,
+          285,
+          286,
+          287,
+          288,
+          289,
+          290,
+          291,
+          292,
+          293,
+          294,
+          295,
+          296,
+          297,
+          298,
+          299,
+          300
+        ],
+        "uncovered_added_lines": [
+          147,
+          148,
+          149,
+          150,
+          152,
+          206
+        ],
+        "unmapped_added_lines": [
+          80,
+          121,
+          122,
+          123,
+          130,
+          132,
+          133,
+          135,
+          139,
+          143,
+          144,
+          153,
+          175,
+          280,
+          281
+        ]
+      },
+      "crates/adam-model/src/providers/openai_responses.rs": {
+        "added_lines": [
+          240,
+          241,
+          242,
+          243,
+          244,
+          245,
+          246,
+          247,
+          248,
+          249,
+          250,
+          284,
+          285,
+          286,
+          287,
+          288,
+          289,
+          290,
+          291,
+          292,
+          293,
+          299,
+          300,
+          301,
+          302,
+          370,
+          374,
+          375,
+          376,
+          377,
+          378,
+          379,
+          380,
+          381,
+          382,
+          383
+        ],
+        "mapped_added_lines": [
+          240,
+          241,
+          242,
+          243,
+          244,
+          245,
+          246,
+          247,
+          248,
+          249,
+          250,
+          284,
+          285,
+          286,
+          287,
+          288,
+          290,
+          291,
+          292,
+          293,
+          299,
+          300,
+          301,
+          302,
+          370,
+          374,
+          375,
+          376,
+          377,
+          378,
+          380,
+          382,
+          383
+        ],
+        "covered_added_lines": [
+          240,
+          241,
+          242,
+          243,
+          244,
+          245,
+          246,
+          247,
+          248,
+          249,
+          250,
+          284,
+          285,
+          286,
+          287,
+          288,
+          290,
+          291,
+          292,
+          293,
+          299,
+          300,
+          301,
+          302,
+          370,
+          374,
+          375,
+          376,
+          377,
+          378,
+          380,
+          382,
+          383
+        ],
+        "uncovered_added_lines": [],
+        "unmapped_added_lines": [
+          289,
+          379,
+          381
+        ]
+      }
+    },
+    "file_summaries": {
+      "openai_capabilities.rs": {
+        "branches": {
+          "count": 0,
+          "covered": 0,
+          "notcovered": 0,
+          "percent": 0
+        },
+        "functions": {
+          "count": 29,
+          "covered": 28,
+          "percent": 96.55172413793103
+        },
+        "instantiations": {
+          "count": 29,
+          "covered": 28,
+          "percent": 96.55172413793103
+        },
+        "lines": {
+          "count": 199,
+          "covered": 197,
+          "percent": 98.99497487437185
+        },
+        "mcdc": {
+          "count": 0,
+          "covered": 0,
+          "notcovered": 0,
+          "percent": 0
+        },
+        "regions": {
+          "count": 323,
+          "covered": 319,
+          "notcovered": 4,
+          "percent": 98.76160990712074
+        }
+      },
+      "openai_reasoning.rs": {
+        "branches": {
+          "count": 0,
+          "covered": 0,
+          "notcovered": 0,
+          "percent": 0
+        },
+        "functions": {
+          "count": 46,
+          "covered": 45,
+          "percent": 97.82608695652173
+        },
+        "instantiations": {
+          "count": 46,
+          "covered": 45,
+          "percent": 97.82608695652173
+        },
+        "lines": {
+          "count": 302,
+          "covered": 292,
+          "percent": 96.68874172185431
+        },
+        "mcdc": {
+          "count": 0,
+          "covered": 0,
+          "notcovered": 0,
+          "percent": 0
+        },
+        "regions": {
+          "count": 515,
+          "covered": 497,
+          "notcovered": 18,
+          "percent": 96.50485436893203
+        }
+      },
+      "openai_responses.rs": {
+        "branches": {
+          "count": 0,
+          "covered": 0,
+          "notcovered": 0,
+          "percent": 0
+        },
+        "functions": {
+          "count": 61,
+          "covered": 41,
+          "percent": 67.21311475409836
+        },
+        "instantiations": {
+          "count": 84,
+          "covered": 57,
+          "percent": 67.85714285714286
+        },
+        "lines": {
+          "count": 799,
+          "covered": 606,
+          "percent": 75.84480600750939
+        },
+        "mcdc": {
+          "count": 0,
+          "covered": 0,
+          "notcovered": 0,
+          "percent": 0
+        },
+        "regions": {
+          "count": 1276,
+          "covered": 955,
+          "notcovered": 321,
+          "percent": 74.84326018808778
+        }
+      }
+    },
+    "limits": "Full touched functions and all mapped closure entries retained. LCOV mapped executable lines, with added mapped/unmapped separately. No branch or whole-workspace claim."
+  },
+  "coverage_artifact_bindings": {
+    "objects": {
+      "upstream_openai_reasoning_options-4c55b2ef05f4f446": "e054048867b016a306eec8899245e96ca85f3be215dc4a4136dcf79fd7406787",
+      "upstream_openai_reasoning-a4761c757b9fadee": "8b0de9f1506a5aa8546ed474764a3b89abcb816470e12a17aec0cdb58e19f614",
+      "upstream_openai_chat_options-fde7139f5852a3b6": "1c5ed1b7549f0a5c4de463fe75f150af3789579f9ac7655c4b054adc7b01548b",
+      "upstream_openai_capabilities-9cf1e0e9b6909867": "fdefc4b625895d79c986055f53d9700730d58df84e60256601b454919cb97167",
+      "upstream_openai_history-e18af93fad6e379d": "9af69e163093d2fbaa250524a5bb0a14739c67d9ba64ae6c9fc0973010ecf10d",
+      "upstream_openai_web_search-4de0b729f203e97c": "0634bd1b85b683bccb9199598b57c1ce81cfb136df43476793d717e027b29227"
+    },
+    "profiles": {
+      "coverage-final-43092-6803082077211920539_0.profraw": "196630f76ceeda184e0317d951f4ff9175a95988c9c92f674a18d36cd13c7cea",
+      "coverage-final-43094-13254792583386097999_0.profraw": "98b04456a2cb70b901626ab943e90de2f0f1516340ad8d39669d06a8052bac39",
+      "coverage-final-43095-4495148060226822733_0.profraw": "b394dabdb72e529da61b8c61de7ee0216afbd884d9847093d99ed1f07c2be887",
+      "coverage-final-43096-5804022384324309379_0.profraw": "6b22be3914a0a3daec3960cb9802d16ff218ce99f16021b39fa724dc51c42b6d",
+      "coverage-final-43097-12251609299876254023_0.profraw": "a680dc7d6d2b2e789d9f7198d7e201eb34b593fda99d5f7bed61c5fba1b119fc",
+      "coverage-final-43098-9767613493408282569_0.profraw": "d1d6f28d883642e5d0376b564093813a928c0c27c823ff19b46d8a5fb3faf998"
+    },
+    "exports": {
+      "coverage-final.json": "9e0b9d8aec32423a29f68708676d45a12b791eefc02f85765f5c29da5a5144ed",
+      "coverage-final.lcov": "1c1e493f4b7e83f9efd5d40dd3c5cc1f5afeb7dcb2efe1d8f3e333ebf7f7ced2",
+      "coverage-final-show.txt": "b1bfd0bafca8b9fb7681cb532338520eb1eafc2a838ebf92318682cf8bc06c38",
+      "combined-final.profdata": "bda3bb94f099da80ddbeb2b8fec52ecd69fae53d4a2a1f1b75be240c6452e57d"
+    },
+    "native_source": {
+      "crates/adam-model/src/providers/openai_reasoning.rs": "a35b682aea393120018f2cda823ad2831f680d199850e8d70f863de3919e045f",
+      "crates/adam-model/src/providers/openai_capabilities.rs": "76c8f17836584f4ea0fa9025b5baa3faa58b60b9dde5f656b77aafcfdf7de177",
+      "crates/adam-model/src/providers/openai_responses.rs": "df9825a6dda4687fa07e06ee481f544d002c6c5fbcb544a694066066c930afba",
+      "crates/adam-model/tests/upstream_openai_reasoning_options.rs": "57546db3b2a84fce89ab16fb9ea72179e46f220c584088a592cf35909e9bdce1"
+    },
+    "fresh_owned_profiles_only": true,
+    "red_profiles_excluded": true,
+    "toolchain": "rustc 1.98.0 (88d9e12ae 2026-08-18)"
+  },
+  "external_evidence_sha256": {
+    "red.json": "79c683636a795c1a923c93c8236f0e2f5dd8b6b430e6cf0384a11a8ddc81277c",
+    "red.log": "9f562f548d65374156dd598edeb27843178affe07842db0aa41a5eac98ff2ed8",
+    "include-red.json": "d70236e95bd9e10c0da69b8fde975fb8a1aafa2e440a9af13cdddd6344935533",
+    "include-red.log": "c6ffa4fbfb8b7ded148bc30d59d436a82f38bd24bd26136cf092112613fea6d3",
+    "review-red.json": "7c55ea3133d349ddf1413ab0be80e6f3921e8502d573f49e3ab3c8e7a9747b14",
+    "review-red.log": "0f3e6a3e7507fd47740b375201bc416184abbdfbb8bba908550f47f58c7a23ff",
+    "normal-final.json": "35135115be6654ab4cc7fad219135962b393867d45257bc003da5c83cc2e907d",
+    "normal-final.log": "d5875ef0acfe2ce912d7acc403c3d8debd4c47c610254860120e01592e6fbaaf",
+    "clippy-final.json": "16fdc8679b35df38b26e5d488a71442ef312d0364c120cd3285a66e16bdd3e80",
+    "clippy-final.log": "00dfc146268c04f128875e479edd05fb02ec7690a39b0117f0c5a7f1262541fb",
+    "coverage-final-run.json": "06d2bf482dc43d79ae52f924128eee8dda3783c2e0b29e3d8050fb9e28e319c5",
+    "coverage-final.json": "9e0b9d8aec32423a29f68708676d45a12b791eefc02f85765f5c29da5a5144ed",
+    "coverage-final.log": "589e426e313c30adee0eba0e4256864ea58178fb8844e41176556994d73642f1",
+    "coverage-final-bindings.json": "c146cc957c4d9e3c8c50cbf50f1693b5b22bb948b8f949969ba35b3864ee0f36",
+    "coverage-final-scope-summary.json": "69bf211404e755bacf9539aaf88e1a0d2e727369067e56b8b4b8bbd1da3c9dfd",
+    "independent-source-review-reasoning-options.json": "eb1a5c9e980c99034ea086b26f932d21da332cc83eee682dc18682678832a092"
+  },
+  "native_adaptations": [
+    "ModelMessage is the native typed authoring surface; positioned system messages have no separate JavaScript allowSystemInMessages toggle. Nonempty update-message content still rejects before HTTP.",
+    "Native top_p and top_logprobs spellings remain accepted when canonical authored options are absent; canonical fields take precedence. Responses and Chat have distinct boolean/count projection, and their source sampling/logprobs restrictions are not conflated.",
+    "Source logprobs schema accepts fractional numbers from1through20; request-body fixtures preserve that source schema rather than claiming live provider acceptance.",
+    "Ordinary identified reasoning without continuation retains the native grouped/encrypted representation and strips item IDs. Continuation filtering does not certify missing no-ID encrypted fallback or the full hosted/provider replay foundation."
+  ],
+  "remaining_implementation_batches": [
+    {
+      "id": "azure-responses-positioned-update-foundation",
+      "owner": "ledger_completion retains implementation ownership; Root coordinates public API/shared-module scope before execution",
+      "source_items": [
+        "vercel/ai#21418",
+        "vercel/ai#21421",
+        "vercel/ai#21422"
+      ],
+      "paths": [
+        "crates/adam-model/src/resolve.rs",
+        "crates/adam-model/src/providers/mod.rs",
+        "crates/adam-model/src/providers/openai_responses.rs",
+        "crates/adam-model/src/providers/openai_reasoning.rs",
+        "crates/adam-definitions/src/agent.rs"
+      ],
+      "requirements": [
+        "Introduce the actual native Azure Responses provider/factory and resolver route; preserve deployment request/routing identity separately from recognized capability model identity, coordinating the already audited Azure modelId prerequisite. A generic custom base URL is not equivalent.",
+        "Verify and implement exact immutable Azure endpoint/API/auth/header contracts through local JSON/SSE fixtures before exposing the factory. Do not guess credentials or borrow the OpenAI provider label.",
+        "Thread provider namespace into request conversion and historical update validation. Azure message options win; fallback to openai only when Azure options are absent, and explicit azure:{} suppresses fallback. Qualify invalid selected namespace, both-carrier model capability rejection, returned provider identity and zero-IO historical failures.",
+        "Reuse the current validated serialized update/control helper after namespace selection; preserve main-only compaction/contextManagement contracts and distinct v5/v6 source provenance."
+      ]
+    },
+    {
+      "id": "responses-complete-replay-foundation",
+      "owner": "ledger_completion retains source-derived foundation ownership; coordinate bounded scope with Root",
+      "source_items": [
+        "vercel/ai#21418",
+        "vercel/ai#21421",
+        "vercel/ai#21422"
+      ],
+      "paths": [
+        "crates/adam-model/src/providers/openai_responses.rs",
+        "crates/adam-model/src/providers/openai_web_search.rs",
+        "crates/adam-model/tests/upstream_openai_reasoning_options.rs"
+      ],
+      "requirements": [
+        "Implement and qualify no-ID encrypted reasoning fallback under no chain, previousResponseId and conversation; source filters identified prior reasoning but retains valid no-ID encrypted items. Native baseline currently omits these items even without a continuation.",
+        "Read/qualify complete store/conversation/provider-hosted replay cases, namespace-aware item identity and provider-defined function/result behavior. Preserve existing plain client previousResponseId call/output pairing and native no-orphan-ID compatibility.",
+        "Keep these whole positioned-update rows partial until remaining applicable provider/replay contracts have concrete native source and JSON/SSE behavior evidence; an absent provider or module is implementation work."
+      ]
+    }
+  ],
+  "evidence_limits": "Complete changed functions and every mapped closure entry are retained in coverage. Unmapped added comments/formatting and uncovered raw-input compatibility guards remain explicit. Whole Responses file coverage is below80% and is reported; no branch, whole-workspace, live-provider, assembled-consumer or release certification. Two complete rows qualify their full changed OpenAI contracts, not inherited Azure/provider/replay parity.",
+  "prior_partial_reports_retained": [
+    "docs/upstream/openai-reasoning-review-20261022.json",
+    "docs/upstream/openai-cohort-source-index-20261022.json"
+  ],
+  "frozen_collection_unchanged": true,
+  "watermarks_advanced": false,
+  "release": null,
+  "ledger_integrity": {
+    "exit_code": 0,
+    "qualified_xtask_sha256": "283fdbe46d43e0e9ebd69fc4d2a395dfa3ed06825379d089cfc26ea2432ed246",
+    "full_explicit_owner_path": true,
+    "metadata_overlay": false,
+    "lock_overlay": false,
+    "proof_sha256": "de45bbcc58f51f18c7938db5cfe8f88a8e8cf1eb9c4b6da1776e1086d63e0ac9"
+  }
+}

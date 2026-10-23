@@ -26,7 +26,10 @@ fs4.workspace = true
 hex.workspace = true
 base64 = "0.22"
 filetime = "0.2"
+ferralk-glob = "=1.1.0"
 libc.workspace = true
+cap-std = "4"
+cap-primitives = "4"
 
 [dev-dependencies]
 pretty_assertions.workspace = true

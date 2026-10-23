@@ -147,6 +147,7 @@ pub struct ModelInstance {
 #[serde(rename_all = "kebab-case")]
 pub enum ModelApi {
     Responses,
+    Completions,
     ChatCompletions,
     Messages,
     Gemini,

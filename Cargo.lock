@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adam"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -21,6 +21,8 @@ dependencies = [
  "adam-channel-telegram",
  "adam-channel-twilio",
  "adam-chat-adapter-gitlab",
+ "adam-chat-adapter-linear",
+ "adam-chat-adapter-notion",
  "adam-compiler",
  "adam-connections",
  "adam-context",
@@ -75,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "adam-acp"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-client",
  "adam-protocol",
@@ -91,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "adam-acp-buzz"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-acp",
  "adam-client",
@@ -114,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "adam-axum"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -141,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "adam-build"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-definitions",
  "adam-discover",
@@ -151,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "adam-catalog"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "serde",
  "toml 0.8.23",
@@ -159,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-compiler",
  "adam-context",
@@ -186,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-auth"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-protocol",
@@ -215,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-chat"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-chat-adapter",
@@ -237,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-discord"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -266,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-eve"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -296,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-github"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-catalog",
  "adam-channel",
@@ -329,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-linear"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-catalog",
  "adam-channel",
@@ -361,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-linq"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -384,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-mcp"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -409,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-photon"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -435,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-slack"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-catalog",
  "adam-channel",
@@ -472,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-teams"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-catalog",
  "adam-channel",
@@ -506,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-telegram"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -533,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "adam-channel-twilio"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-catalog",
  "adam-channel",
@@ -567,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "adam-chat-adapter"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-definitions",
@@ -592,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "adam-chat-adapter-gitlab"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-chat",
@@ -620,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "adam-chat-adapter-imessage"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-chat-adapter",
@@ -654,8 +656,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-chat-adapter-linear"
+version = "0.1.20"
+dependencies = [
+ "adam-channel",
+ "adam-chat-adapter",
+ "async-trait",
+ "chrono",
+ "futures",
+ "hmac 0.12.1",
+ "http",
+ "parking_lot",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "tokio",
+ "url",
+ "wiremock",
+]
+
+[[package]]
 name = "adam-chat-adapter-linq"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-chat-adapter",
@@ -682,8 +706,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-chat-adapter-notion"
+version = "0.1.20"
+dependencies = [
+ "adam-channel",
+ "adam-chat-adapter",
+ "async-trait",
+ "chrono",
+ "futures",
+ "hmac 0.12.1",
+ "http",
+ "parking_lot",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "tokio",
+ "url",
+ "wiremock",
+]
+
+[[package]]
 name = "adam-chat-adapter-twitch"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-chat-adapter",
@@ -709,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "adam-cli"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-acp",
  "adam-catalog",
@@ -762,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "adam-client"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-protocol",
  "async-stream",
@@ -790,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "adam-compiler"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-definitions",
  "adam-discover",
@@ -810,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "adam-conformance-tests"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-protocol",
  "serde_json",
@@ -818,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "adam-connections"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-context",
@@ -854,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "adam-context"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-compiler",
  "adam-definitions",
@@ -878,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "adam-definitions"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-protocol",
  "base64 0.22.1",
@@ -894,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "adam-discover"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
@@ -913,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "adam-evals"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-client",
  "adam-definitions",
@@ -944,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "adam-extension"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -966,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "adam-harness"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-compiler",
@@ -999,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "adam-host"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -1044,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "adam-instrumentation"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -1063,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "adam-instrumentation-runtime"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-compiler",
@@ -1095,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "adam-macros"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1104,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "adam-memory"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -1128,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "adam-model"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-compiler",
  "adam-context",
@@ -1161,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "adam-oauth"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-catalog",
  "adam-context",
@@ -1190,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "adam-protocol"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1211,7 +1257,7 @@ dependencies = [
 
 [[package]]
 name = "adam-registry"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "async-trait",
  "futures",
@@ -1232,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "adam-runs"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "async-trait",
  "axum",
@@ -1260,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "adam-runtime"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-compiler",
@@ -1299,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "adam-sandbox"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -1307,6 +1353,9 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "bytes",
+ "cap-primitives",
+ "cap-std",
+ "ferralk-glob",
  "filetime",
  "fs4",
  "futures",
@@ -1327,7 +1376,7 @@ dependencies = [
 
 [[package]]
 name = "adam-sandbox-docker"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -1354,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "adam-sandbox-egress"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
@@ -1386,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "adam-sandbox-microvm"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -1411,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "adam-sandbox-prewarm-scenario"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam",
  "adam-build",
@@ -1427,13 +1476,14 @@ dependencies = [
 
 [[package]]
 name = "adam-sandbox-process"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-context",
  "adam-definitions",
  "adam-protocol",
  "adam-sandbox",
  "adam-sandbox-egress",
+ "base64 0.22.1",
  "bytes",
  "cap-std",
  "filetime",
@@ -1452,20 +1502,26 @@ dependencies = [
 
 [[package]]
 name = "adam-sandbox-shell"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
+ "adam-context",
  "adam-definitions",
  "adam-protocol",
  "adam-sandbox",
+ "base64 0.22.1",
  "brush-builtins",
  "brush-core",
+ "brush-parser",
  "bytes",
+ "cap-primitives",
  "cap-std",
  "clap",
+ "fancy-regex 0.17.0",
  "filetime",
  "futures",
  "hex",
  "inventory",
+ "libc",
  "parking_lot",
  "pretty_assertions",
  "regex",
@@ -1480,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "adam-self-modification"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-catalog",
  "adam-context",
@@ -1514,7 +1570,7 @@ dependencies = [
 
 [[package]]
 name = "adam-session"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -1557,7 +1613,7 @@ dependencies = [
 
 [[package]]
 name = "adam-setup"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-catalog",
  "adam-definitions",
@@ -1594,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "adam-source-change"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-definitions",
  "adam-discover",
@@ -1607,7 +1663,7 @@ dependencies = [
 
 [[package]]
 name = "adam-subagents"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-compiler",
@@ -1641,7 +1697,7 @@ dependencies = [
 
 [[package]]
 name = "adam-tasks"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-protocol",
  "hex",
@@ -1654,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "adam-test-runtime"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-channel",
  "adam-channel-auth",
@@ -1686,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "adam-tools"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-compiler",
  "adam-context",
@@ -1719,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "adam-tracing"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-context",
  "adam-definitions",
@@ -1750,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "adam-tui"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-catalog",
  "adam-client",
@@ -1785,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "adam-web"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-client",
  "adam-protocol",
@@ -1812,7 +1868,7 @@ dependencies = [
 
 [[package]]
 name = "adam-workflow"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
@@ -1835,7 +1891,7 @@ dependencies = [
 
 [[package]]
 name = "adam-workflow-program"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
@@ -4395,9 +4451,9 @@ dependencies = [
 
 [[package]]
 name = "ctutils"
-version = "0.4.2"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d5515a3834141de9eafb9717ad39eea8247b5674e6066c404e8c4b365d2a29e"
+checksum = "12218662ccac37d9714f2191252553d67585b97df8c839cbe49e0bde278dc865"
 dependencies = [
  "cmov",
  "subtle",
@@ -4737,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "docs-snippets"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam",
  "adam-catalog",
@@ -5123,6 +5179,15 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "ferralk-glob"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54de39b15f06b86ad258cb62f68d77c99aaffb7b1053635777ea81b6948b06ff"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "ff"
@@ -10992,9 +11057,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
-version = "1.53.1"
+version = "1.53.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
+checksum = "ce3335fa71841cda333a58d7615b03901380ecf09d59b3296d21f8bbac0dde4e"
 dependencies = [
  "bytes",
  "libc",
@@ -12449,7 +12514,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "adam-extension",
  "adam-workflow",

@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#20989",
+      "source_merge_commit": "f39733ba5f86d434cf00eae56cf4649c34b3d8b1",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "The complete immutable five-file delta and all full helpers were reviewed. Native managed-shell canonical paths are implemented: cap-only relative-chain resolution before parent traversal, missing suffixes, 64-link bound, strict UTF-8 rejection, exact raw relative readlink targets, marker/base64/newline framing, and consistent existing /workspace namespace roundtrips. Native ln -s preserves relative targets and explicitly rejects absolute targets under the existing capability representation. Full managed test/[ filesystem predicates use capability metadata and public no-follow access while preserving pure grammar, lazy Boolean evaluation and legacy ID/comparison behavior; previously unimplemented -N now uses cap timestamps. Actual upstream-derived REDs preceded implementation. Full owned all-target suite passes 96 tests and strict Clippy; exact successful-object/profile JSON/LCOV agrees on added368/374 and complete touched-function468/481 mapped lines, with no production entrypoint exclusions. Independent source/security and final fixture reviews cleared exact hashes. This completes the native canonical-path prerequisite only: the Pi remote-operations foundation and configured readable/writable-root policy across read/write/edit/list/find/grep remain applicable pending work. No missing-adapter exemption, whole-PR completion, release or consumer qualification is claimed.",
+        "evidence": [
+          "docs/reference/upstream-jailed-canonical-paths.md",
+          "crates/adam-sandbox-shell/src/jail.rs::Jail::canonicalize_from",
+          "crates/adam-sandbox-shell/src/jail.rs::logical_absolute_relative",
+          "crates/adam-sandbox-shell/src/coreutils/realpath.rs",
+          "crates/adam-sandbox-shell/src/coreutils/readlink.rs",
+          "crates/adam-sandbox-shell/src/coreutils/ln.rs",
+          "crates/adam-sandbox-shell/src/coreutils/base64.rs",
+          "crates/adam-sandbox-shell/src/coreutils/test.rs",
+          "crates/adam-sandbox-shell/src/coreutils/tr.rs::tests::upstream_path_frame_strips_actual_line_endings_not_base64_letters",
+          "crates/adam-sandbox-shell/tests/upstream_canonical_paths.rs::upstream_exact_marker_probe_preserves_trailing_newline_path",
+          "crates/adam-sandbox-shell/tests/upstream_canonical_paths.rs::upstream_existing_path_probe_uses_the_jail_for_logical_absolute_paths",
+          "crates/adam-sandbox-shell/tests/upstream_canonical_paths.rs::upstream_canonical_workspace_namespace_roundtrips_distinct_literal_names",
+          "crates/adam-sandbox-shell/tests/upstream_canonical_paths.rs::upstream_realpath_rejects_invalid_utf8_without_lossy_aliasing",
+          "crates/adam-sandbox-shell/tests/upstream_canonical_paths.rs::upstream_access_predicate_final_link_swaps_never_grant_outside_execute"
+        ],
+        "adam_commit": "930ffbeaf196d9a0dbb7ba56356013683d747735",
+        "release": null
+      }
+    }
+  ]
+}

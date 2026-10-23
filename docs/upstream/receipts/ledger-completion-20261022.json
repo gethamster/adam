@@ -1187,17 +1187,18 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Full three-file immutable PR reviewed. Native start_resume subscribes before the detached task, retains the reader, calls reader.dispose after run_resume on success/error/stale-turn return, then finishes the active turn. ReaderInner::Drop also ends and unregisters the subscription. No JS using declaration or well-known Symbol lookup participates. The actual settled replay fixture seeds session_1/index0, serves bounded events plus a held tail probe, awaits resume and asserts exact events and Ready; hydrated-cursor fixture asserts Resuming then Ready without Submitted/Streaming and correct startIndex. Successful qualified18 workspace log records these exact assertions passing; all owning source/test blobs equal qualified18 and PR222 base. This adapts the browser cleanup bug to owned Rust cleanup; no new browser runtime, consumer or release qualification is claimed.",
+        "reason": "Full three-file immutable PR reviewed. Native start_resume subscribes before the detached task, retains the reader, calls reader.dispose after run_resume on success/error/stale-turn return, then finishes the active turn. ReaderInner::Drop also ends and unregisters the subscription. No JS using declaration or well-known Symbol lookup participates. The actual settled replay fixture seeds session_1/index0, serves bounded events plus a held tail probe, awaits resume and asserts exact events and Ready; hydrated-cursor fixture asserts Resuming then Ready without Submitted/Streaming and correct startIndex. Successful qualified18 workspace log records these exact assertions passing; all owning source/test blobs equal qualified18 and PR222 base. This adapts the browser cleanup bug to owned Rust cleanup; no new browser runtime, consumer or release qualification is claimed. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/review-completion-20261022.md",
           "docs/upstream/review-completion-20261022.json",
           "crates/adam-client/src/eve_agent_store.rs",
           "crates/adam-client/src/session_event_stream.rs",
           "crates/adam-client/tests/eve_agent_store.rs",
-          "https://github.com/vercel/eve/commit/b333e7deace4831b58797639c4aed20649e4a0ae.diff"
+          "https://github.com/vercel/eve/commit/b333e7deace4831b58797639c4aed20649e4a0ae.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {
@@ -1206,7 +1207,7 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Full15-file immutable PR reviewed, including authored fixture, types, runner/context propagation and complete lifecycle scenario delta. Native run resolves/filter/lists before lifecycle, setup runs once before target acquisition, and Arc<dyn Any + Send + Sync> is cloned by reference through run_evals/execute_eval/execute_task into EvalContext::context<T>, then returned to teardown without serialization. Successful local acquisition releases its target before teardown; startup, eval, release and teardown failures retain nonzero outcomes and cleanup diagnostics; setup failure skips target startup and calls teardown(None) without masking the original failure. Rust callback types and explicit downcasts adapt TypeScript inference/nonfunction validation; local process ownership adapts the in-process sandbox registry. Actual native two-eval shared database fixture observes count3 in teardown, ordered acquisition/release fixture asserts setup/acquire/release/teardown, and source assertions cover list/exclusion, remote target, absent setup, setup+teardown error and shutdown failure. Corresponding actual qualified18 executions pass, with exact unchanged source/test blobs. No inferred live service, System consumer or release attachment.",
+        "reason": "Full15-file immutable PR reviewed, including authored fixture, types, runner/context propagation and complete lifecycle scenario delta. Native run resolves/filter/lists before lifecycle, setup runs once before target acquisition, and Arc<dyn Any + Send + Sync> is cloned by reference through run_evals/execute_eval/execute_task into EvalContext::context<T>, then returned to teardown without serialization. Successful local acquisition releases its target before teardown; startup, eval, release and teardown failures retain nonzero outcomes and cleanup diagnostics; setup failure skips target startup and calls teardown(None) without masking the original failure. Rust callback types and explicit downcasts adapt TypeScript inference/nonfunction validation; local process ownership adapts the in-process sandbox registry. Actual native two-eval shared database fixture observes count3 in teardown, ordered acquisition/release fixture asserts setup/acquire/release/teardown, and source assertions cover list/exclusion, remote target, absent setup, setup+teardown error and shutdown failure. Corresponding actual qualified18 executions pass, with exact unchanged source/test blobs. No inferred live service, System consumer or release attachment. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/review-completion-20261022.md",
           "docs/upstream/review-completion-20261022.json",
@@ -1217,10 +1218,11 @@
           "crates/adam-evals/src/runner/execute_eval.rs",
           "crates/adam-evals/src/runner/execute_task.rs",
           "crates/adam-macros/src/eval.rs",
-          "https://github.com/vercel/eve/commit/d88aedeef375c654a04da7e81bb06e7098478306.diff"
+          "https://github.com/vercel/eve/commit/d88aedeef375c654a04da7e81bb06e7098478306.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {
@@ -1229,17 +1231,18 @@
       "coverage": "complete",
       "review": {
         "status": "already_present",
-        "reason": "Read the complete immutable one-file8-added-line test-only PR. Its mocked init assertion prevents a second dispatcher-owned boot banner. Native main directly dispatches init::run without banner output; run_init owns one cli_banner print. The actual CLI subprocess regression runs init my-agent with a temporary project and local package fixture, requires success and asserts stdout.matches(\u2630eve).count()==1. The successful qualified18 workspace log records this real regression passing, and all dispatcher/init/test source blobs remain byte-identical at qualified18 and PR222 base. Whole source delta is covered; no interactive onboarding or other init behavior is inferred. Release attachment remains with the integration owner.",
+        "reason": "Read the complete immutable one-file8-added-line test-only PR. Its mocked init assertion prevents a second dispatcher-owned boot banner. Native main directly dispatches init::run without banner output; run_init owns one cli_banner print. The actual CLI subprocess regression runs init my-agent with a temporary project and local package fixture, requires success and asserts stdout.matches(\u2630eve).count()==1. The successful qualified18 workspace log records this real regression passing, and all dispatcher/init/test source blobs remain byte-identical at qualified18 and PR222 base. Whole source delta is covered; no interactive onboarding or other init behavior is inferred. Release attachment remains with the integration owner. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/review-completion-20261022.md",
           "docs/upstream/review-completion-20261022.json",
           "crates/adam-cli/src/main.rs",
           "crates/adam-cli/src/init.rs",
           "crates/adam-cli/tests/run.rs",
-          "https://github.com/vercel/eve/commit/b210e392cb0d4be30cb01a0882db1ab7d930ff58.diff"
+          "https://github.com/vercel/eve/commit/b210e392cb0d4be30cb01a0882db1ab7d930ff58.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {

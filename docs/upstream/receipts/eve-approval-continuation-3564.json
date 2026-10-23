@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/eve#3564",
+      "source_merge_commit": "e110eb2af4e4611bf12309960085b1eff79648a4",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Reviewed the complete immutable 67-file change and reconciled all five production deltas. Native partial answers survive while unrelated turns complete without extra calls; late siblings, independent/authorized batches, questions, stale responses, runtime results and session limits preserve owning-turn and responder authority. Actual baseline 9/11 failures precede implementation. Final 34 source-derived tests, full 976 normal package tests, strict Clippy and 936 instrumented library tests pass on exact committed code. Added executable lines 67/69(97.10%), complete touched-function lines 1398/1547(90.37%) and associated groups 68/83(81.93%); all thirteen added groups execute, with per-file limits retained. Native harness/session tests adapt the scripted fixture mechanics; HTTP/database/process-restart/live-provider/installed-consumer qualification and immutable release remain separate.",
+        "evidence": [
+          "docs/upstream/eve-approval-continuation-3564.md",
+          "docs/upstream/integration/eve-approval-continuation-3564-evidence.json",
+          "crates/adam-harness/src/approval_delivery_coordinator.rs",
+          "crates/adam-harness/src/input_requests.rs",
+          "crates/adam-harness/src/tool_loop.rs",
+          "crates/adam-harness/src/pending_input_batches.rs",
+          "crates/adam-harness/src/hitl/approval_input_requests.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scenarios.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/authorization.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/batches.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/questions.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/runtime.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/ordinary.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scheduling.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/settlements.rs"
+        ],
+        "adam_commit": "5f8ed126dff6b55b6b2d62f5556d6e8e0cf68524",
+        "release": null
+      }
+    }
+  ]
+}

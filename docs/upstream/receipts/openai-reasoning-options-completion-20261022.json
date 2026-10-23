@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#21418",
+      "source_merge_commit": "ca31b890a6a55f1f084bc807266bcdd2663a06e1",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Existing native OpenAI request/message controls are qualified through actual JSON/SSE bodies: schema validity is checked before unsupported-model policy, serialized system/continuation projection precedes request deduplication and adjacency checks, initial reasoning effort and caller history remain unchanged, and plain previousResponseId function call/output pairing is preserved. Main contextManagement projection/incompatibility and final compaction_trigger controls are qualified. Whole row remains pending: native Azure Responses factory/transport/deployment identity and azure-option precedence/fallback are absent. Broader baseline replay foundations also remain applicable: no-ID encrypted reasoning fallback, complete stored/provider-hosted conversation rules and namespace-aware replay. This batch does not certify the entire upstream input helper.",
+        "evidence": [
+          "docs/upstream/openai-reasoning-options-completion-20261022.md",
+          "docs/upstream/openai-reasoning-options-completion-20261022.json",
+          "https://github.com/vercel/ai/commit/ca31b890a6a55f1f084bc807266bcdd2663a06e1.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21421",
+      "source_merge_commit": "0fb3a2241334c3e9df9aa15c86cb26c1cee9ba3a",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Existing native OpenAI request/message controls are qualified through actual JSON/SSE bodies: schema validity is checked before unsupported-model policy, serialized system/continuation projection precedes request deduplication and adjacency checks, initial reasoning effort and caller history remain unchanged, and plain previousResponseId function call/output pairing is preserved. Read the complete v6 backport separately, including Azure exports/docs and its core mock normalization fixture; it has no main-only contextManagement/explicit-compaction delta. Whole row remains pending: native Azure Responses factory/transport/deployment identity and azure-option precedence/fallback are absent. Broader baseline replay foundations also remain applicable: no-ID encrypted reasoning fallback, complete stored/provider-hosted conversation rules and namespace-aware replay. This batch does not certify the entire upstream input helper.",
+        "evidence": [
+          "docs/upstream/openai-reasoning-options-completion-20261022.md",
+          "docs/upstream/openai-reasoning-options-completion-20261022.json",
+          "https://github.com/vercel/ai/commit/0fb3a2241334c3e9df9aa15c86cb26c1cee9ba3a.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21422",
+      "source_merge_commit": "f912d4ac1f533e13ce1638da2d9dd49e75228095",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Existing native OpenAI request/message controls are qualified through actual JSON/SSE bodies: schema validity is checked before unsupported-model policy, serialized system/continuation projection precedes request deduplication and adjacency checks, initial reasoning effort and caller history remain unchanged, and plain previousResponseId function call/output pairing is preserved. Read the complete v5 backport separately, including V2 core/warning consumers and Azure providerOptionsName selection; it has no main-only compaction/configurable-system/server-history delta. Native richer main behavior does not erase those source differences. Whole row remains pending: native Azure Responses factory/transport/deployment identity and azure-option precedence/fallback are absent. Broader baseline replay foundations also remain applicable: no-ID encrypted reasoning fallback, complete stored/provider-hosted conversation rules and namespace-aware replay. This batch does not certify the entire upstream input helper.",
+        "evidence": [
+          "docs/upstream/openai-reasoning-options-completion-20261022.md",
+          "docs/upstream/openai-reasoning-options-completion-20261022.json",
+          "https://github.com/vercel/ai/commit/f912d4ac1f533e13ce1638da2d9dd49e75228095.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21518",
+      "source_merge_commit": "94d5d6d3e607f5cdaf112ca8674a86f1da03f8b7",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full seven-file delta is adapted: none is accepted for Sol and Luna in request and positioned-message carriers; request prepend and matching-first-update deduplication preserve initial effort. JSON/SSE requests qualify none-to-low history, original-message immutability, Astra historical rejection before IO and valid unsupported request warning/omission with valid history retained. Actual RED established invalid minimal request acceptance; both request/message enums now reject minimal, null and wrong types before dispatch. Source API/type/schema/example/docs changes are represented by the native validated JSON authoring contract and local mock HTTP cases. This completes this OpenAI-only changed delta, without certifying the broader Azure/replay foundations of its earlier positioned-update prerequisites.",
+        "evidence": [
+          "docs/upstream/openai-reasoning-options-completion-20261022.md",
+          "docs/upstream/openai-reasoning-options-completion-20261022.json",
+          "https://github.com/vercel/ai/commit/94d5d6d3e607f5cdaf112ca8674a86f1da03f8b7.diff"
+        ],
+        "adam_commit": "200c5ae87a4521b8c25dbfbc645ff334670c7687",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#22304",
+      "source_merge_commit": "6c59fb1d65b0d39cf96acc991733642579e7749a",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "Full seven-file delta is adapted. Exact shared model capability boundaries retain sampling for Sol/Luna and GPT5.1-5.x at none; future6.1/Astra controls retain their restrictions. Six source request/positioned-update carriers run for both models on JSON/SSE, using the last serialized update while preserving initial effort. Authored logprobs bool/count projection, nullish include append, duplicate prevention, unrelated includes and unsupported empty-include omission are qualified. Legacy gpt5.1/o3/custom-force reasoners keep logprobs while temperature/top_p remain unsupported; pruning is gated by the source GPT6+ supported-effort set. Native Chat preserves source removal of top_logprobs even at none, while retaining supported temperature/top_p/logprobs. Raw native options and unrelated Gateway namespace remain controlled. No live provider or whole input-helper parity is inferred.",
+        "evidence": [
+          "docs/upstream/openai-reasoning-options-completion-20261022.md",
+          "docs/upstream/openai-reasoning-options-completion-20261022.json",
+          "https://github.com/vercel/ai/commit/6c59fb1d65b0d39cf96acc991733642579e7749a.diff"
+        ],
+        "adam_commit": "200c5ae87a4521b8c25dbfbc645ff334670c7687",
+        "release": null
+      }
+    }
+  ]
+}

@@ -30,6 +30,7 @@ pub mod lazy_backend;
 pub mod local_template_prune;
 pub mod logging_session;
 pub mod network_policy;
+pub mod pi_remote_ops;
 pub mod prewarm;
 pub mod recovery_lease;
 pub mod session_builder;
@@ -65,3 +66,11 @@ pub use template_prewarm_lock::{
     wait_for_sandbox_template_prewarm_lock, with_sandbox_template_prewarm_lock,
 };
 pub use workspace::seed_workspace;
+
+/// Explicit Unix-process Pi consumer; never a fallback from the native capability route.
+pub mod pi_remote_unix_ops;
+
+#[doc(hidden)]
+pub mod pi_search_glob;
+
+pub mod pi_paths;

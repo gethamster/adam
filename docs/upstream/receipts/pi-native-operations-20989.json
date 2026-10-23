@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#20989",
+      "source_merge_commit": "f39733ba5f86d434cf00eae56cf4649c34b3d8b1",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "The native Pi six-operation consumer is implemented over an optional typed filesystem capability, preserved through actual runtime/tool, logging and Built session wrappers. Approved roots retain no-follow directory capabilities; canonical root checks occur before effects and final I/O never reopens through the broader jail. Actual native read/write/edit/list/find/grep controls preserve raw UTF-8 names, chained symlinks, missing write suffixes and durable session identity while denying outside/read-only roots, invalid UTF-8, FIFOs, concurrent final-link substitutions and cancelled-turn effects. Native cancellation remains responsive on a current-thread executor; already-cancelled runtime run/spawn reject before backend admission. Named Node/BRE controls, global grep output caps, partial diagnostics capped at 8,192 bytes, callbacks, env and caller-owned lifecycle are qualified. Actual feature/security REDs preceded fixes; 340 affected-package tests passed, final-source shell 130 and strict three-package all-target Clippy passed. Four exact successful objects/profiles give added 1,065/1,132 and whole touched-function 1,079/1,149 mapped lines with JSON/LCOV agreement; no production entrypoint exclusions. Independent source/security review cleared this scoped native batch. The explicit remote-Unix consumer, host-mirror path mapper and unsupported portable pattern forms remain applicable owned implementation work; inherited managed-shell mid-exec termination is not claimed. This partial receipt neither closes the whole PR nor claims publication or System consumer qualification.",
+        "evidence": [
+          "docs/reference/upstream-pi-native-operations.md",
+          "docs/reference/upstream-jailed-canonical-paths.md",
+          "crates/adam-definitions/src/sandbox_filesystem.rs",
+          "crates/adam-sandbox/src/pi_remote_ops.rs",
+          "crates/adam-sandbox-shell/src/pi_filesystem/mod.rs",
+          "crates/adam-sandbox-shell/src/pi_filesystem/io.rs",
+          "crates/adam-sandbox-shell/src/pi_filesystem/search.rs",
+          "crates/adam-context/src/sandbox_filesystem_abort.rs",
+          "crates/adam-context/src/tool_context.rs::AbortBoundSandboxSession",
+          "crates/adam-sandbox-shell/tests/pi_ops/mod.rs::native_public_consumer_completes_six_operations_through_chained_paths",
+          "crates/adam-sandbox-shell/tests/pi_ops/mod.rs::native_policy_roots_are_canonical_capabilities_not_mutable_symlink_aliases",
+          "crates/adam-sandbox-shell/tests/pi_ops/runtime_context.rs::tool_cancellation_is_observed_while_a_native_file_read_is_in_progress",
+          "crates/adam-sandbox-shell/tests/pi_ops/runtime_context.rs::actual_tool_context_rejects_already_cancelled_exec_before_shell_admission",
+          "crates/adam-sandbox-shell/tests/pi_ops/safety.rs::final_link_substitution_cannot_read_or_modify_outside_policy_roots",
+          "crates/adam-sandbox-shell/tests/pi_ops/safety.rs::partial_grep_keeps_useful_matches_and_separately_caps_diagnostics"
+        ],
+        "adam_commit": "7b4587c7362fe457d82aabcf5fa7e45b8ad42c1e",
+        "release": null
+      }
+    }
+  ]
+}

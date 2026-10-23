@@ -37,6 +37,7 @@ pub(super) fn common(
     enabled: bool,
     key: &str,
 ) -> ModelResult<Vec<String>> {
+    let mut warnings = Vec::new();
     let mode = match body.remove("systemMessageMode") {
         None | Some(JsonValue::Null) => if enabled || reasoning::is_reasoning_model(id) {
             "developer"
@@ -53,7 +54,14 @@ pub(super) fn common(
     };
     if let Some(messages) = body.get_mut(key).and_then(JsonValue::as_array_mut) {
         if mode == "remove" {
-            messages.retain(|message| message["role"] != "system");
+            messages.retain(|message| {
+                if message["role"] == "system" {
+                    warnings.push("system messages are removed for this model.".into());
+                    false
+                } else {
+                    true
+                }
+            });
         } else {
             for message in messages {
                 if message["role"] == "system" {
@@ -62,7 +70,6 @@ pub(super) fn common(
             }
         }
     }
-    let mut warnings = Vec::new();
     if let Some(value) = body.remove("serviceTier")
         && !value.is_null()
     {
@@ -95,9 +102,57 @@ pub(super) fn common(
     }
     Ok(warnings)
 }
+
+/// Projects the SDK's authored boolean-or-count option into each endpoint's
+/// distinct wire contract. Existing raw top_logprobs is retained when absent.
+pub(super) fn logprobs(body: &mut JsonObject, responses: bool) -> ModelResult<()> {
+    let Some(value) = body.remove("logprobs") else {
+        return Ok(());
+    };
+    let count = match value {
+        JsonValue::Bool(false) => None,
+        JsonValue::Bool(true) => Some(json!(if responses { 20 } else { 0 })),
+        JsonValue::Number(ref number)
+            if number
+                .as_f64()
+                .is_some_and(|number| (1.0..=20.0).contains(&number)) =>
+        {
+            Some(value)
+        }
+        _ => {
+            return Err(ModelError::config(
+                "OpenAI logprobs must be a boolean or a number from 1 to 20.",
+            ));
+        }
+    };
+    body.remove("top_logprobs");
+    if let Some(count) = count {
+        body.insert("top_logprobs".into(), count);
+        if responses {
+            if body.get("include").is_some_and(JsonValue::is_null) {
+                body.remove("include");
+            }
+            let include = body.entry("include").or_insert_with(|| json!([]));
+            let include = include
+                .as_array_mut()
+                .ok_or_else(|| ModelError::config("OpenAI include must be an array."))?;
+            if !include
+                .iter()
+                .any(|value| value == "message.output_text.logprobs")
+            {
+                include.push(json!("message.output_text.logprobs"));
+            }
+        } else {
+            body.insert("logprobs".into(), json!(true));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn chat(id: &str, body: &mut JsonObject) -> ModelResult<Vec<String>> {
     let enabled = reasoning_enabled(id, body)?;
     let mut warnings = common(id, body, enabled, "messages")?;
+    logprobs(body, false)?;
     if let Some(value) = body.remove("reasoningEffort") {
         body.insert("reasoning_effort".into(), value);
     }

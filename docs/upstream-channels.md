@@ -305,3 +305,71 @@ receipts as historical evidence. See the committed
 Named live GitLab.com, Self-Managed, and Dedicated qualification is separate from
 these implementable native behaviors. No live account, paid model, cloud change,
 release, or assembled System qualification is claimed by this candidate section.
+
+## Comment and session ownership (#965, #974, #1038)
+
+This candidate follows every changed immutable source file in Chat merges
+`d7aa75b1d8b8fdc075a4241e7350813c01c85151` (#965),
+`2d2b933a412b5c3aacc6aa09700097517a2e872e` (#974), and
+`0fff9d1d264f26358b61ef9df400793584769618` (#1038). All three are ancestors of
+frozen Chat head `7c351d2f87377dd9e638c3cbdf71d31519775e84`. The fifteen changed
+files were extracted and checked against their Git blob hashes. Native GraphQL
+queries also follow the generated protocol in the pinned adapter's official
+`@linear/sdk` 76.0.0 dependency, whose published SHA-1 and SHA-512 package integrity
+were independently verified.
+
+The new [Linear Chat adapter](channels/linear-chat.md) supplies real comment and
+session history, posting, mutations, signed ingress, and native text streaming.
+It verifies comment issue ownership before reading children or authors, and
+session issue ownership before fetching the linked root or activities. Public
+comment mutations verify issue UUID/identifier and root/direct-child membership.
+Session activities remain append-only. The additive `linear_chat` facade leaves
+the existing `linear` API and feature unchanged.
+
+The new [Notion adapter](channels/notion.md) supplies the corresponding native
+comment foundation. Public mutation scopes require the actual page, discussion,
+and exact direct block where specified. Block ancestry comes from a fresh bounded
+provider walk that bypasses initial and intermediate memory/state caches and
+repairs visited mappings. A whole-block history extension must prove its current
+page before listing comments. Private streaming helpers accept only the anchor
+created by their own post; arbitrary public targets always pass ownership checks.
+
+`ScopedChatTools` binds trusted application configuration to an actual live Chat
+registration and fixed thread. Tool arguments cannot replace its runtime,
+adapter, credentials, channel, or thread. Opaque weak handles preserve runtime
+identity without an adapter/runtime ownership cycle. Serialized message metadata
+does not supply authority, and provider visibility or bot identity never grants
+per-user authorization.
+
+Independent review also exposed a missing generic self-message gate in native
+Chat. The frozen runtime skips `author.isMe` before subscription/state or callback
+work. The native equivalent now does the same; adapters derive self identity only
+from current provider credentials or their own fresh post responses. Other bots
+remain eligible. Review regressions also preserve provider-canonical session IDs,
+fresh block-history admission, and UTF-16 post bounds.
+
+Actual loopback HTTP reproduced missing history/mutation guards before production
+fixes. Eight further review regressions reproduced all five self-dispatch tiers,
+fresh and cold signed own hooks, foreign-block history, canonical session IDs, and
+astral text limits. Final qualification passes 114 core/adapter tests, two actual
+public-facade signed-webhook/HTTP E2E cases, strict all-target Clippy for four
+affected packages, and the actual current-worktree 700-line gate. A temporary
+701-line probe first made that same gate fail; it was removed before GREEN.
+
+Instrumented qualification passes the same 114 tests. Added executable lines
+measure 1517/1589 (95.47%); complete touched-function lines measure 1568/1640
+(95.61%), including associated async and closure regions. Touched function groups
+measure 224/251 (89.24%). Both adapters independently exceed 80%. LLVM JSON and
+LCOV line hits agree for all scoped files, and only the sixteen exact successful
+executables and their owned profiles enter the export. The facade reexports add
+no executable function; their native boundary is qualified by the separate real
+HTTP E2E without importing unmeasured hits.
+
+The implementation is committed as
+`bd1873a5dae708112c7243dfb99c254351aaf79a`. Independent source/security review
+clears the four findings and the receiving-runtime authority boundary. The unique
+ownership receipt marks the applicable three-PR contracts complete/adapted and
+preserves earlier partial receipts as historical evidence. See the
+[qualification record](upstream/integration/comment-ownership-evidence.json).
+Live provider accounts, paid models, cloud, publication, and assembled System
+qualification remain separate; this candidate makes no such qualification claim.

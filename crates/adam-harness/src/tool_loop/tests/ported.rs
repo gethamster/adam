@@ -17,6 +17,7 @@ mod background;
 mod compaction_accounting;
 mod compaction_context;
 mod dynamic_model;
+mod historical_approval_continuation;
 mod logging;
 mod manual_compaction;
 mod model_call_options;

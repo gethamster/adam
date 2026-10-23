@@ -21,6 +21,7 @@
 //! (documented per-module); this mirrors eve's own just-bash backend, which is explicitly a
 //! "simulated shell" rather than a byte-for-byte GNU coreutils reimplementation.
 
+mod base64;
 mod basename;
 mod bounded_grep;
 mod cat;
@@ -31,14 +32,18 @@ mod env;
 mod find;
 mod grep;
 mod head;
+mod ln;
 mod ls;
 mod mkdir;
 mod mv;
+mod readlink;
+mod realpath;
 mod rm;
 mod sed;
 mod sort;
 pub(crate) mod support;
 mod tail;
+mod test;
 mod touch;
 mod tr;
 mod uniq;
@@ -49,11 +54,23 @@ use brush_core::builtins::{self, Registration};
 
 pub use support::JAIL_ROOT_VAR;
 
-/// Registers every hand-rolled coreutil builtin, overriding nothing `brush-builtins` already
-/// provides (`cd`/`pwd`/`echo`/... stay untouched here; [`crate::interpreter`] separately
-/// overrides `cd` for jailing).
+/// Registers managed coreutils and replaces brush's `test`/`[` filesystem evaluation with
+/// capability-confined predicates. Pure test expressions retain brush's grammar/evaluator;
+/// [`crate::interpreter`] separately overrides `cd` for jailing.
 pub fn register<SE: ShellExtensions>(shell: &mut brush_core::Shell<SE>) {
-    let entries: [(&str, Registration<SE>); 21] = [
+    let entries: [(&str, Registration<SE>); 27] = [
+        ("test", builtins::builtin::<test::TestCommand, SE>()),
+        ("[", builtins::builtin::<test::TestCommand, SE>()),
+        (
+            "realpath",
+            builtins::builtin::<realpath::RealpathCommand, SE>(),
+        ),
+        (
+            "readlink",
+            builtins::builtin::<readlink::ReadlinkCommand, SE>(),
+        ),
+        ("ln", builtins::builtin::<ln::LnCommand, SE>()),
+        ("base64", builtins::builtin::<base64::Base64Command, SE>()),
         ("ls", builtins::builtin::<ls::LsCommand, SE>()),
         ("cat", builtins::builtin::<cat::CatCommand, SE>()),
         ("grep", builtins::builtin::<grep::GrepCommand, SE>()),
@@ -94,5 +111,6 @@ pub fn register<SE: ShellExtensions>(shell: &mut brush_core::Shell<SE>) {
 /// interpreter's advertised command surface.
 pub const COREUTIL_NAMES: &[&str] = &[
     "ls", "cat", "grep", "find", "sed", "head", "tail", "wc", "mkdir", "rm", "cp", "mv", "touch",
-    "sort", "uniq", "tr", "cut", "basename", "dirname", "env",
+    "sort", "uniq", "tr", "cut", "basename", "dirname", "env", "realpath", "readlink", "ln",
+    "base64", "test", "[",
 ];

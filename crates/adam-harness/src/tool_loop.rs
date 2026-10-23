@@ -90,7 +90,8 @@ use crate::input_extraction::{
 };
 use crate::input_requests::{
     consume_deferred_step_input, get_approved_tools, get_pending_input_request_ids,
-    has_deferred_step_input, has_pending_approval_batch, has_step_input, resolve_pending_input,
+    has_pending_approval_batch, has_runnable_deferred_step_input, has_step_input,
+    resolve_pending_input,
 };
 use crate::memory_state::{
     canonicalize_memory_records, clear_memory_session_state, should_canonicalize_memory,
@@ -1118,7 +1119,8 @@ impl<'a> StepExecution<'a> {
         let mut instruction_messages: Vec<ModelMessage> = Vec::new();
         let mut memory_commit: Option<adam_context::keys::PendingMemoryCommit> = None;
         if let Some(emit) = &emit
-            && has_step_input(input.as_ref())
+            && (has_step_input(effective_step_input.as_ref())
+                || has_step_input(coordinated.step_input.as_ref()))
         {
             if let Some(store) = &store {
                 let projected = prepare_history
@@ -3098,7 +3100,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
                 parked = set_harness_emission_state(&parked, &emission_state);
             }
         }
-        let next = if has_deferred_step_input(&parked) {
+        let next = if has_runnable_deferred_step_input(&parked)? {
             StepNext::Continue
         } else {
             StepNext::Park
@@ -3195,7 +3197,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             continuation_messages.last(),
             Some(ModelMessage::Tool { .. })
         ) || normalized.outcome_ends_response
-            || has_deferred_step_input(&next_session));
+            || has_runnable_deferred_step_input(&next_session)?);
     if continue_loop {
         if emit.is_some() {
             emission_state = advance_step(&emission_state);

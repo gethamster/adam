@@ -136,7 +136,10 @@ impl OpenAiChatModel {
         self.prepare_body(request).map(|(body, _)| body)
     }
 
-    fn prepare_body(&self, request: &ModelRequest) -> ModelResult<(JsonObject, Vec<String>)> {
+    pub(super) fn prepare_body(
+        &self,
+        request: &ModelRequest,
+    ) -> ModelResult<(JsonObject, Vec<String>)> {
         super::convert::reject_tagged_tool_files(&request.messages)?;
         let mut body = JsonObject::new();
         body.insert("model".into(), json!(self.model_id));
