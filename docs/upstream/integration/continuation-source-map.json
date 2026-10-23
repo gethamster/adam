@@ -1032,5 +1032,14 @@
       "state": "Source, scoped execution and numerical coverage independently qualified; two facade HTTP tests are normal-only and unmeasured; not released.",
       "independentExpandedCoverageReviewSha256": "4e0d4becf904afc3b94a9c4e8a54a22a538bc52d6bfd0be63f2d2193b881e12f"
     }
+  ],
+  "integrationCorrections": [
+    {
+      "path": "crates/adam-sandbox/src/pi_remote_unix_ops/process.rs",
+      "sourceWorkerCommit": "9d59df9bf508c46354c61a325d6dac06da426a79",
+      "reason": "Required CI uses Rust1.99.1, where AtomicUsize::fetch_update is deprecated under -D warnings. Use its renamed try_update API, available on the declared Rust1.98 minimum.",
+      "behavior": "Closure, checked addition, aggregate limit, AcqRel/Acquire ordering and error propagation are unchanged. Existing actual-process combined stdout/stderr admission regression is retained.",
+      "evidence": "crates/adam-sandbox-process/tests/pi_remote_unix/contracts.rs"
+    }
   ]
 }

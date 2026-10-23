@@ -91,7 +91,7 @@ async fn drain(
         let chunk = chunk.map_err(|e| e.to_string())?;
         if let Some(max) = combined {
             total
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                     used.checked_add(chunk.len()).filter(|size| *size <= max)
                 })
                 .map_err(|_| "remote combined output admission limit exceeded")?;
