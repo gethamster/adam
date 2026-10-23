@@ -41,6 +41,8 @@ pub(super) async fn collect_response(
         }
         let id = string(item, "id")?;
         match string(item, "type")? {
+            "shell_call" => parts.push(super::openai_shell::call(item, &request.tools)?),
+            "shell_call_output" => parts.push(super::openai_shell::result(item, &request.tools)?),
             "web_search_call" => {
                 string(item, "status")?;
                 let name = super::openai_web_search::custom_name(&request.tools);

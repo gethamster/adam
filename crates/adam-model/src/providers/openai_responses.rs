@@ -156,6 +156,9 @@ impl OpenAiResponsesModel {
                     {
                         Some(super::openai_web_search::prepare_tool(id, args))
                     }
+                    ToolSpec::Provider { id, args, .. } if id == "openai.shell" => {
+                        Some(super::openai_shell::prepare(args))
+                    }
                     ToolSpec::Provider { id, args, .. } => {
                         id.strip_prefix("openai.").map(|tool_type| {
                             let mut tool = json!({ "type": tool_type });
@@ -188,10 +191,12 @@ impl OpenAiResponsesModel {
                             }
                             _ => None,
                         });
-                        match hosted {
-                            Some(kind) => json!({ "type": kind }),
-                            None => json!({ "type": "function", "name": tool_name }),
-                        }
+                        super::openai_shell::choice(tool_name, &request.tools).unwrap_or_else(
+                            || match hosted {
+                                Some(kind) => json!({ "type": kind }),
+                                None => json!({ "type": "function", "name": tool_name }),
+                            },
+                        )
                     }
                 };
                 body.insert("tool_choice".into(), value);
@@ -378,6 +383,53 @@ pub(super) fn convert_input(
                                     warnings.push("Non-OpenAI reasoning parts are not supported. Skipping reasoning part.".into());
                                 }
                             }
+                            AssistantContentPart::ToolCall {
+                                tool_call_id,
+                                tool_name,
+                                input,
+                                provider_executed,
+                                provider_options,
+                            } if super::openai_shell::is_name(tool_name, &request.tools) => {
+                                let id =
+                                    provider_option(provider_options.as_ref(), "openai", "itemId")
+                                        .and_then(JsonValue::as_str);
+                                if conversation && id.is_some()
+                                    || previous_response && store && id.is_some()
+                                {
+                                    continue;
+                                }
+                                if store {
+                                    if let Some(id) = id {
+                                        out.push(json!({"type":"item_reference","id":id}));
+                                        continue;
+                                    }
+                                    if provider_executed.unwrap_or(false) {
+                                        continue;
+                                    }
+                                }
+                                out.push(super::openai_shell::replay_call(
+                                    tool_call_id,
+                                    id,
+                                    input,
+                                )?);
+                            }
+                            AssistantContentPart::ToolResult {
+                                tool_call_id,
+                                tool_name,
+                                output,
+                                ..
+                            } if super::openai_shell::is_name(tool_name, &request.tools) => {
+                                if matches!(output,adam_protocol::ToolResultOutput::Json{value} if value["type"]=="execution-denied")
+                                {
+                                    continue;
+                                }
+                                if !conversation
+                                    && let Some(item) =
+                                        super::openai_shell::replay_result(tool_call_id, output)?
+                                {
+                                    out.push(item);
+                                }
+                            }
                             AssistantContentPart::ToolResult {
                                 tool_call_id,
                                 tool_name,
@@ -444,6 +496,13 @@ pub(super) fn convert_input(
                         ..
                     } = part
                     {
+                        if super::openai_shell::is_name(tool_name, &request.tools)
+                            && let Some(item) =
+                                super::openai_shell::replay_result(tool_call_id, output)?
+                        {
+                            out.push(item);
+                            continue;
+                        }
                         out.push(json!({
                             "type": "function_call_output",
                             "call_id": tool_call_id,
@@ -788,6 +847,13 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                         provider_metadata: None,
                     });
                 }
+                "shell_call" => {
+                    // The modeled added frame has the same required schema as done.
+                    super::openai_shell::call(item, &state.tools)?;
+                }
+                "shell_call_output" => {
+                    super::openai_shell::result(item, &state.tools)?;
+                }
                 "web_search_call" => {
                     let name = super::openai_web_search::custom_name(&state.tools);
                     parts.extend(super::openai_web_search::call(&id, &name));
@@ -881,6 +947,14 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             // A terminal item is irreversible output even if a gateway omitted its added frame.
             state.output_started = true;
             let item = &value["item"];
+            if item["type"] == "shell_call" {
+                parts.push(super::openai_shell::call(item, &state.tools)?);
+                return Ok(parts);
+            }
+            if item["type"] == "shell_call_output" {
+                parts.push(super::openai_shell::result(item, &state.tools)?);
+                return Ok(parts);
+            }
             let id = item["id"].as_str().unwrap_or("");
             match state.items.remove(id) {
                 Some(Item::Message { text_id, open }) => {

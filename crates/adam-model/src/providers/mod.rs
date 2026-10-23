@@ -41,6 +41,7 @@ pub mod openai_responses;
 mod openai_responses_files;
 mod openai_responses_tools;
 mod openai_schema;
+mod openai_shell;
 pub(crate) mod openai_stream_error;
 mod openai_web_search;
 mod responses_completion;
