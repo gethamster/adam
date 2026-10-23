@@ -1,0 +1,92 @@
+{
+  "releaseId": 422249394,
+  "release": "https://github.com/gethamster/adam/releases/tag/v0.1.20",
+  "immutable": true,
+  "sourceCommit": "f347b6dd56a87dda5ce20811a76d3d0d484ead71",
+  "assets": {
+    "adam-v0.1.20-aarch64-apple-darwin.tar.gz": {
+      "id": 670210026,
+      "sha256": "af34a14bddff8f679fcb81c3bb56bcd482e2a47c8fe00a7726035f40be935dc1",
+      "bytes": 16972601
+    },
+    "adam-v0.1.20-aarch64-apple-darwin.tar.gz.sha256": {
+      "id": 670210030,
+      "sha256": "e201e7276391f182ef4ce87f4d4a5af9f452943af514af55e683c26d5478e23d",
+      "bytes": 107
+    },
+    "adam-v0.1.20-aarch64-unknown-linux-gnu.tar.gz": {
+      "id": 670210027,
+      "sha256": "d4537f4b0c7f798be4b97fcf549fafba5f4d95b21585aac23b46144de84d1dc2",
+      "bytes": 19877895
+    },
+    "adam-v0.1.20-aarch64-unknown-linux-gnu.tar.gz.sha256": {
+      "id": 670210056,
+      "sha256": "d764db99901b6a566301fba7b11f7740e9df056d62d7cc09c591376783998a9b",
+      "bytes": 112
+    },
+    "adam-v0.1.20-x86_64-apple-darwin.tar.gz": {
+      "id": 670210031,
+      "sha256": "eeb06c2a85e00eb69f808c7b780b1132681d6903bef753c52f8ddcff71e77016",
+      "bytes": 18022482
+    },
+    "adam-v0.1.20-x86_64-apple-darwin.tar.gz.sha256": {
+      "id": 670210080,
+      "sha256": "7cdcca77724f1fa87dce7394baf3c38e3f801ef8386b0e7f506bb458c30eb879",
+      "bytes": 106
+    },
+    "adam-v0.1.20-x86_64-unknown-linux-gnu.tar.gz": {
+      "id": 670210024,
+      "sha256": "471aee27a8815292c4c012cd628987e55c497805a75ff35ed97f0129487eb1ac",
+      "bytes": 19834185
+    },
+    "adam-v0.1.20-x86_64-unknown-linux-gnu.tar.gz.sha256": {
+      "id": 670210092,
+      "sha256": "a78d6dfb0dc17a9f9fe834198f6189fe067619e263e8eb2ef83c4fc298818fed",
+      "bytes": 111
+    },
+    "SHA256SUMS": {
+      "id": 670210097,
+      "sha256": "830c180b4c702154d620c9b069fdc1e020c1244fb4ca6e526ca3256f2c65b6c3",
+      "bytes": 436
+    }
+  },
+  "platforms": {
+    "aarch64-apple-darwin": {
+      "binarySha256": "b2b7881a0028fad42dc364a813da93e241f7b7e3dcf9687a9e9ecc34127db220",
+      "architectureVerified": true,
+      "readmeSourceVerified": true,
+      "nativeVersion": "0.1.20"
+    },
+    "x86_64-apple-darwin": {
+      "binarySha256": "05660568c9defcf826edc416387dba873c886407984dfd78868b542921c46c1a",
+      "architectureVerified": true,
+      "readmeSourceVerified": true
+    },
+    "aarch64-unknown-linux-gnu": {
+      "binarySha256": "b6789f25d9ca0bae39a4fdbdf5d3bc0847cdb2c8fe4eb02e6e6c25b8db4feb8d",
+      "architectureVerified": true,
+      "readmeSourceVerified": true,
+      "nativeVersion": "0.1.20",
+      "probeContainerImage": "sha256:dfb5cb2f43f78d3b70b97da8d44c742d4b3dbbee0011f2e91e70c757569445ea"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "binarySha256": "fa7700039c9b1e31e63395c5704afc5300242ca3638a93fa99b8975b345bf4e0",
+      "architectureVerified": true,
+      "readmeSourceVerified": true
+    }
+  },
+  "releaseAttestationVerified": true,
+  "verifiedReleaseSubjects": 10,
+  "tagObject": {
+    "sha": "f347b6dd56a87dda5ce20811a76d3d0d484ead71",
+    "type": "commit",
+    "url": "https://api.github.com/repos/gethamster/adam/git/commits/f347b6dd56a87dda5ce20811a76d3d0d484ead71"
+  },
+  "tagPeeledCommitVerified": true,
+  "assetAttestationsPending": false,
+  "assetAttestationsVerified": 9,
+  "assembledConsumerQualified": false,
+  "sourceTree": "62a88cf7802560610e9ae56b744437eb4d3102fe",
+  "verifierEvidenceSha256": "111786ed341edb4df482657a371efa2c5b68c6d3aa988c26beacbb29db72330f",
+  "scope": "Component publication only. All nine required protected-source CI groups passed. Assembled and installed System consumer qualification, the external MCP-to-Horde journey, historical catch-up completion and operational nightly upkeep remain separate."
+}

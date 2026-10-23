@@ -54,27 +54,14 @@ pub(super) fn options(request: &ModelRequest, api: AzureApi) -> ModelResult<Json
             "Azure Chat optional schema controls do not accept null.",
         ));
     }
-    if api == AzureApi::Responses {
-        if ["reasoningContext", "includeWebSearchSources"]
+    if api == AzureApi::Responses
+        && ["reasoningContext", "includeWebSearchSources"]
             .iter()
             .any(|key| value.get(*key).is_some_and(JsonValue::is_null))
-        {
-            return Err(ModelError::config(
-                "Azure Responses optional controls do not accept null.",
-            ));
-        }
-        // These source controls require separate native foundations. Reject them
-        // explicitly rather than forwarding internal SDK keys as service JSON.
-        if value.contains_key("allowedTools") {
-            return Err(ModelError::config(
-                "Azure Responses allowedTools is not supported.",
-            ));
-        }
-        if value.contains_key("passThroughUnsupportedFiles") {
-            return Err(ModelError::config(
-                "Azure Responses passThroughUnsupportedFiles is not supported.",
-            ));
-        }
+    {
+        return Err(ModelError::config(
+            "Azure Responses optional controls do not accept null.",
+        ));
     }
     for key in [
         "deploymentId",

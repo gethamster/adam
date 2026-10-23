@@ -7,14 +7,15 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Native Azure default/language-model/Responses/Chat/legacy-Completion factories separate deployment routing/request model from reported capability identity. Omitted, empty-object, nullish and explicit-empty settings survive native authoring/compiler/resolver and actual JSON/SSE HTTP. Endpoint modes, Azure and custom hosts, Foundry item types, auth/header precedence, per-request Entra source/refresh, privacy/cancellation and unchanged response model are qualified. A distinct additive completions wire API preserves existing variants and rejects unsupported provider/API fallbacks. Complete eleven-file delta and pinned factory/Chat/Responses/Completion helpers were read; native Rust descriptors retain credential environment names rather than values. This closes the changed factory contract, not inherited entire-provider parity; valid allowedTools/file-passthrough baselines remain explicitly unsupported and applicable pending work.",
+        "reason": "Native Azure default/language-model/Responses/Chat/legacy-Completion factories separate deployment routing/request model from reported capability identity. Omitted, empty-object, nullish and explicit-empty settings survive native authoring/compiler/resolver and actual JSON/SSE HTTP. Endpoint modes, Azure and custom hosts, Foundry item types, auth/header precedence, per-request Entra source/refresh, privacy/cancellation and unchanged response model are qualified. A distinct additive completions wire API preserves existing variants and rejects unsupported provider/API fallbacks. Complete eleven-file delta and pinned factory/Chat/Responses/Completion helpers were read; native Rust descriptors retain credential environment names rather than values. This closes the changed factory contract, not inherited entire-provider parity; valid allowedTools/file-passthrough baselines remain explicitly unsupported and applicable pending work. Component publication update: immutable Adam v0.1.20 at f347b6dd56a87dda5ce20811a76d3d0d484ead71 is verified with all nine assets and attestations, four architecture identities, and native macOS/Linux arm64 version probes. This supersedes the component publication hold; assembled and installed System consumer qualification remains separate.",
         "evidence": [
           "docs/upstream/azure-replay-completion-20261023.md",
           "docs/upstream/azure-replay-completion-20261023.json",
-          "https://github.com/vercel/ai/commit/acbc819380788fc71137fb9117a8a00084743205.diff"
+          "https://github.com/vercel/ai/commit/acbc819380788fc71137fb9117a8a00084743205.diff",
+          "docs/upstream/releases/v0.1.20.json"
         ],
         "adam_commit": "e4ab09e022e5e1c1dca4551104bf3bb6711d6163",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.20"
       }
     },
     {
@@ -23,14 +24,15 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The existing native OpenAI Chat reasoning-summary omission/warning is now reached through a genuine Azure Chat factory and resolver, using the reported underlying model identity and the frozen OpenAI option/metadata namespace. Actual Azure HTTP bodies omit reasoning_summary while the warning survives, across JSON/SSE and namespace controls. Complete three-file source delta and pinned Chat helper/options were read. Existing OpenAI behavior is reused without changing its serialized contract.",
+        "reason": "The existing native OpenAI Chat reasoning-summary omission/warning is now reached through a genuine Azure Chat factory and resolver, using the reported underlying model identity and the frozen OpenAI option/metadata namespace. Actual Azure HTTP bodies omit reasoning_summary while the warning survives, across JSON/SSE and namespace controls. Complete three-file source delta and pinned Chat helper/options were read. Existing OpenAI behavior is reused without changing its serialized contract. Component publication update: immutable Adam v0.1.20 at f347b6dd56a87dda5ce20811a76d3d0d484ead71 is verified with all nine assets and attestations, four architecture identities, and native macOS/Linux arm64 version probes. This supersedes the component publication hold; assembled and installed System consumer qualification remains separate.",
         "evidence": [
           "docs/upstream/azure-replay-completion-20261023.md",
           "docs/upstream/azure-replay-completion-20261023.json",
-          "https://github.com/vercel/ai/commit/5b8e63bad8209a8e86c1de8d352daaf3c14e2671.diff"
+          "https://github.com/vercel/ai/commit/5b8e63bad8209a8e86c1de8d352daaf3c14e2671.diff",
+          "docs/upstream/releases/v0.1.20.json"
         ],
         "adam_commit": "e4ab09e022e5e1c1dca4551104bf3bb6711d6163",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.20"
       }
     },
     {
@@ -39,14 +41,15 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Complete six-file source delta is qualified using existing OpenAI hosted web-search/page-action/source reconstruction plus native Azure namespace-aware replay. Both hosted variants and custom names preserve provider item identity; Azure part metadata selects Azure only. Actual JSON/SSE requests inspect stored references and stateless web-search reconstruction; existing nine OpenAI hosted-search regressions retain page actions, sources, failures, serialization and warnings. Conversations own stored hosted history while ordinary previous-response client function calls remain paired with outputs. No missing provider is excluded or full Responses helper parity inferred.",
+        "reason": "Complete six-file source delta is qualified using existing OpenAI hosted web-search/page-action/source reconstruction plus native Azure namespace-aware replay. Both hosted variants and custom names preserve provider item identity; Azure part metadata selects Azure only. Actual JSON/SSE requests inspect stored references and stateless web-search reconstruction; existing nine OpenAI hosted-search regressions retain page actions, sources, failures, serialization and warnings. Conversations own stored hosted history while ordinary previous-response client function calls remain paired with outputs. No missing provider is excluded or full Responses helper parity inferred. Component publication update: immutable Adam v0.1.20 at f347b6dd56a87dda5ce20811a76d3d0d484ead71 is verified with all nine assets and attestations, four architecture identities, and native macOS/Linux arm64 version probes. This supersedes the component publication hold; assembled and installed System consumer qualification remains separate.",
         "evidence": [
           "docs/upstream/azure-replay-completion-20261023.md",
           "docs/upstream/azure-replay-completion-20261023.json",
-          "https://github.com/vercel/ai/commit/b399a1d566cf3202c3390877a3d10158d3d5f64c.diff"
+          "https://github.com/vercel/ai/commit/b399a1d566cf3202c3390877a3d10158d3d5f64c.diff",
+          "docs/upstream/releases/v0.1.20.json"
         ],
         "adam_commit": "e4ab09e022e5e1c1dca4551104bf3bb6711d6163",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.20"
       }
     },
     {

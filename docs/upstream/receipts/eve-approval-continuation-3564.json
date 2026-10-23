@@ -7,7 +7,7 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Reviewed the complete immutable 67-file change and reconciled all five production deltas. Native partial answers survive while unrelated turns complete without extra calls; late siblings, independent/authorized batches, questions, stale responses, runtime results and session limits preserve owning-turn and responder authority. Actual baseline 9/11 failures precede implementation. Final 34 source-derived tests, full 976 normal package tests, strict Clippy and 936 instrumented library tests pass on exact committed code. Added executable lines 67/69(97.10%), complete touched-function lines 1398/1547(90.37%) and associated groups 68/83(81.93%); all thirteen added groups execute, with per-file limits retained. Native harness/session tests adapt the scripted fixture mechanics; HTTP/database/process-restart/live-provider/installed-consumer qualification and immutable release remain separate.",
+        "reason": "Reviewed the complete immutable 67-file change and reconciled all five production deltas. Native partial answers survive while unrelated turns complete without extra calls; late siblings, independent/authorized batches, questions, stale responses, runtime results and session limits preserve owning-turn and responder authority. Actual baseline 9/11 failures precede implementation. Final 34 source-derived tests, full 976 normal package tests, strict Clippy and 936 instrumented library tests pass on exact committed code. Added executable lines 67/69(97.10%), complete touched-function lines 1398/1547(90.37%) and associated groups 68/83(81.93%); all thirteen added groups execute, with per-file limits retained. Native harness/session tests adapt the scripted fixture mechanics; HTTP/database/process-restart/live-provider/installed-consumer qualification and immutable release remain separate. Component publication update: immutable Adam v0.1.20 at f347b6dd56a87dda5ce20811a76d3d0d484ead71 is verified with all nine assets and attestations, four architecture identities, and native macOS/Linux arm64 version probes. This supersedes the component publication hold; assembled and installed System consumer qualification remains separate.",
         "evidence": [
           "docs/upstream/eve-approval-continuation-3564.md",
           "docs/upstream/integration/eve-approval-continuation-3564-evidence.json",
@@ -24,10 +24,11 @@
           "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/runtime.rs",
           "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/ordinary.rs",
           "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scheduling.rs",
-          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/settlements.rs"
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/settlements.rs",
+          "docs/upstream/releases/v0.1.20.json"
         ],
         "adam_commit": "5f8ed126dff6b55b6b2d62f5556d6e8e0cf68524",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.20"
       }
     }
   ]

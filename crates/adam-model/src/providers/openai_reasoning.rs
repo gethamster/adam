@@ -81,6 +81,7 @@ fn update_effort(value: &JsonValue) -> ModelResult<&str> {
 pub(super) fn input(
     id: &str,
     request: &ModelRequest,
+    files: super::openai_responses_files::Files,
 ) -> ModelResult<(Vec<JsonValue>, Vec<String>)> {
     let options = request.provider_namespace("openai");
     if let Some(effort) = options.and_then(|options| options.get("reasoningEffortUpdate")) {
@@ -117,6 +118,7 @@ pub(super) fn input(
                 std::slice::from_ref(message),
                 request,
                 reasoning_model,
+                files,
                 &mut warnings,
             )?);
         }

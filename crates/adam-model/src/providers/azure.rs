@@ -157,6 +157,7 @@ impl AzureOpenAiModel {
                 &self.model_id,
                 self.transport.auth(),
             )
+            .with_file_policy(super::openai_responses_files::FilePolicy::Azure)
             .prepare_body(&projected)?,
             AzureApi::Chat => {
                 super::openai_chat::OpenAiChatModel::new(&self.model_id, self.transport.auth())
@@ -179,6 +180,7 @@ impl AzureOpenAiModel {
             for item in input {
                 if let Some(item) = item.as_object_mut()
                     && item.contains_key("role")
+                    && !item.contains_key("type")
                 {
                     item.insert("type".into(), serde_json::json!("message"));
                 }

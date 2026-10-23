@@ -28,7 +28,7 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Full immutable three-file/80-line production, integration regression and changeset delta reviewed. Native source projection now selects only resolved extension mount declarations, preserving the original discovery diagnosis instead of failing finalize_bindings with an unused-binding error. Actual public-compiler regressions in both Eve and Rust grammars first reproduced the masked capability-epoch+1 and missing-package errors, then pass with the specific diagnosis in both the returned failure and written diagnostics artifact. A valid resolved extension still contributes its runtime binding and child node. Namespace extraction preserves both flat and directory mount forms; existing directory-mount compiler scenarios remain green. All 437 compiler/discovery tests, two existing bundled-artifact runtime consumer tests, strict all-target Clippy for both affected crates, format and diff checks pass. Independent source/security review clears the bounded implementation. This is source qualification; component release and installed consumer qualification remain separate.",
+        "reason": "Full immutable three-file/80-line production, integration regression and changeset delta reviewed. Native source projection now selects only resolved extension mount declarations, preserving the original discovery diagnosis instead of failing finalize_bindings with an unused-binding error. Actual public-compiler regressions in both Eve and Rust grammars first reproduced the masked capability-epoch+1 and missing-package errors, then pass with the specific diagnosis in both the returned failure and written diagnostics artifact. A valid resolved extension still contributes its runtime binding and child node. Namespace extraction preserves both flat and directory mount forms; existing directory-mount compiler scenarios remain green. All 437 compiler/discovery tests, two existing bundled-artifact runtime consumer tests, strict all-target Clippy for both affected crates, format and diff checks pass. Independent source/security review clears the bounded implementation. This is source qualification; component release and installed consumer qualification remain separate. Component publication update: immutable Adam v0.1.20 at f347b6dd56a87dda5ce20811a76d3d0d484ead71 is verified with all nine assets and attestations, four architecture identities, and native macOS/Linux arm64 version probes. This supersedes the component publication hold; assembled and installed System consumer qualification remains separate.",
         "evidence": [
           "https://github.com/vercel/eve/commit/0e6bc96efb5c06f2b25cddb9060c89d2239e4e7b",
           "crates/adam-compiler/src/project_sources.rs",
@@ -37,10 +37,11 @@
           "crates/adam-compiler/tests/discovery_diagnostics.rs::eve_unresolved_mount_preserves_missing_package_diagnostic",
           "crates/adam-compiler/tests/discovery_diagnostics.rs::rust_unresolved_mount_preserves_missing_package_diagnostic",
           "crates/adam-compiler/tests/compile_agent_scenario.rs",
-          "docs/PARITY.md"
+          "docs/PARITY.md",
+          "docs/upstream/releases/v0.1.20.json"
         ],
         "adam_commit": "c64c34b521687e85de5febf2a9cc583d7a36cdce",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.20"
       }
     }
   ]

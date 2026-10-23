@@ -25,6 +25,9 @@ pub(super) fn normalize_body(body: &mut JsonObject) -> ModelResult<Vec<String>> 
             } else if let Some(schema) = tool.get_mut("parameters") {
                 *schema = normalize(schema.clone(), true, 0, &mut removed)?;
             }
+            if let Some(schema) = tool.get_mut("output_schema") {
+                *schema = normalize(schema.clone(), true, 0, &mut removed)?;
+            }
         }
     }
     for (container, format) in [("text", "format"), ("response_format", "json_schema")] {

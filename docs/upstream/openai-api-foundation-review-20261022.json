@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "scope": "Four complete immutable source deltas read; all remain pending applicable native API/tool foundations.",
+  "scope": "Four complete immutable source deltas read. The complete portable #23291 contract is adapted and source-qualified; the other three remain pending applicable native API/tool foundations. Publication is tracked separately.",
   "source_records": [
     {
       "id": "vercel/ai#22192",
@@ -526,5 +526,574 @@
   "limits": "Qualified18 evidence applies only to bound unchanged native behavior. Current resolve.rs differs by subsequent Mistral dispatch; no new qualification of Azure or Decisions is inferred. No missing behavior is claimed to have executed or failed. No tests-name-only complete disposition.",
   "new_tests_executed": false,
   "frozen_identifiers_unchanged": true,
-  "watermarks_advanced": false
+  "watermarks_advanced": false,
+  "scoped_follow_ups": [
+    {
+      "date": "2026-10-23",
+      "id": "vercel/ai#23291",
+      "adam_code_commit": "b30d49c6aae2ae273ce2a27a8e8fe445001174f0",
+      "source_merge_commit": "fa98094401a7318eec5d4005d427579150f970aa",
+      "source_diff_sha256": "222f5cc5afcc808f7a5800113c4d2e890f473224afc6e24f87e7aa3c7f1947f2",
+      "whole_pr_coverage": "partial",
+      "whole_pr_status": "pending",
+      "completed_scope": [
+        "Native direct Responses serializes the ordinary function output followed immediately by a strictly validated additional_tools developer item; empty arrays emit no item and malformed/null/extra-key definitions fail before HTTP. Existing protocol per-part metadata carries it without a new wire variant.",
+        "omitFromRequestTools:true suppresses only the eager function declaration, preserves tools:[] when every function is omitted, rejects forced omitted functions unless allowedTools overrides choice, and retains the complete native execution registry and schema validation.",
+        "The shared allowedTools prerequisite consumes the internal option into tool_choice.allowed_tools, preserves eager tools and input order/duplicates, handles direct-name/canonical-alias collisions, unknown-name warning/function fallback, unsupported-entry warning/drop and all-dropped errors. This does not certify inherited hosted declaration argument schemas.",
+        "Azure request fallback and explicit-empty selection remain intact; result metadata is Azure-only while function omission is OpenAI-option-owned. Foundry preserves explicitly typed history items while adding message type only to ordinary untyped messages."
+      ],
+      "actual_regressions": {
+        "new_model_tests": 13,
+        "affected_model_controls": 54,
+        "model_library_units_instrumented": 238,
+        "native_harness_tests": 1,
+        "wire_paths": "Actual JSON/SSE HTTP across store false/true; serialized manual replay retains the original definition block.",
+        "execution_path": "Native model-step execution plus follow-up and recovered history across both storage modes; two valid invocations execute and invalid team input never executes. This uses seeded search history, not a complete discovery/prepareStep UI example journey.",
+        "reds": "Ten compiled behavioral RED tests plus the separate actual Foundry type-overwrite RED; an earlier ToolSpec fixture-casing setup failure is retained separately and excluded from behavioral RED evidence.",
+        "strict_clippy": "All-target adam-model and the affected adam-harness fixture pass on Rust1.98.0; test helper error size was repaired without lint suppression."
+      },
+      "coverage": {
+        "added_production": {
+          "covered": 246,
+          "mapped": 261,
+          "percent": 94.25287356321839
+        },
+        "complete_changed_functions": {
+          "covered": 616,
+          "mapped": 659,
+          "percent": 93.47496206373293,
+          "count": 15
+        },
+        "every_changed_function_at_least_80_percent": true,
+        "includes_deletion_only_azure_options_function": true,
+        "line_not_branch_or_whole_provider_coverage": true
+      },
+      "native_sources": [
+        {
+          "path": "crates/adam-model/src/providers/openai_responses_tools.rs",
+          "sha256": "cea1e59e533e1c439ed00e5a1a17cc257640acb9a6d26a11358aca67c3cb6031"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_responses.rs",
+          "sha256": "41e6733a90e2e940ba77349f8d8a3710cbb6e3e0a76e158b0fcdb6601cb58f1b"
+        },
+        {
+          "path": "crates/adam-model/src/providers/azure.rs",
+          "sha256": "4bfd7147c4d47e219a1e0943677957f643499613c4a30943193be5cd59d7d887"
+        },
+        {
+          "path": "crates/adam-model/src/providers/azure_projection.rs",
+          "sha256": "2175be05a4d8aae472c40e393b1bd721b5cf7b737bd08bb92cc241aa0440051c"
+        },
+        {
+          "path": "crates/adam-model/src/providers/mod.rs",
+          "sha256": "303a70ce373621501a1fb619e8d811711ccc2505dfe3d70ec70b921a05871ddf"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_additional_tools.rs",
+          "sha256": "8d8095b122ac40ab1d2c424434f1fb55291e0129c8210ffa1939d084112f7afb"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_allowed_tools.rs",
+          "sha256": "bda9555977b1078a06b31010507b947940b50622a485907c056a7a4079fd850e"
+        },
+        {
+          "path": "crates/adam-harness/tests/upstream_openai_additional_tools.rs",
+          "sha256": "118a018a9c10bc0d212e589ffcb6ee844c65cd0d9f0cf58050e036a201cf5ab6"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_azure_options.rs",
+          "sha256": "d142c90bf001085aad5c59703fcd980d2ebe0ceaefe0d45cd7c4baa1ccfda4e3"
+        }
+      ],
+      "immutable_evidence": [
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/findings-and-next-batch.json",
+          "sha256": "07f6a890b79a119c07986714c994b3680e1b2710e61002527eb1c5b60b6ff155"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-actual-RED.json",
+          "sha256": "9e34a4ba0e250ceca5e33502a0a4c02f6931507d44b82fab4e7388c7afa4d459"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-Foundry-actual-RED.json",
+          "sha256": "4b8db234b46a29f71c4e936ef14e32af4f30ff294696503f968d32dd0b99b5e9"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-normal-qualification.json",
+          "sha256": "8a5e20bef3a7c4aabd7ff60cdc915930ac8ece83251a97c91c9f5b2a4a395267"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-qualified-source-binding.json",
+          "sha256": "e35dff332e47d3cea6640ae80fde26879cf10bae8aedea02e802b6dbb60bd838"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-coverage-bindings.json",
+          "sha256": "28934037b70be0ac131ddea5ae4d8bbed40d704e6aa9fa91aaa09aaf8baa63a8"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-coverage-scope-summary.json",
+          "sha256": "9079266cd9307a0bd7e5ea6e2723afbab41d6a08c2f04053a625edd990d335a5"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-final-qualification-independent-annex.json",
+          "sha256": "81b91db1b8f6b535b5bbb40eeecfe558c995c671b472b6c929743a42354eda61"
+        }
+      ],
+      "remaining_portable_obligations": [
+        "Pinned prepare-tools source records outputSchema tool names before omission. Native output-schema-aware result encoding and the inherited function declaration/hosted argument projection baselines remain unqualified; omitted tool output-schema behavior must not be inferred from the basic JSON-output execution witness.",
+        "Explicitly qualify two distinct definition insertion points under repeated history extension, and a search-execution/prepare-history discovery journey corresponding to the source example, before whole-PR disposition. Existing tests prove one stable seeded definition block and local executable retention."
+      ],
+      "boundaries": {
+        "published_release": null,
+        "consumer_qualified": false,
+        "watermarks_advanced": false,
+        "other_row_statuses_changed": false,
+        "positioned_rows_completed": false,
+        "file_or_shell_foundations_completed": false
+      }
+    },
+    {
+      "date": "2026-10-23",
+      "id": "Responses user-file projection prerequisite",
+      "adam_code_commit": "695771ec931de5091eb437d00c8dc8551169a477",
+      "source_snapshot_commit": "acbc819380788fc71137fb9117a8a00084743205",
+      "whole_pr_coverage": "partial prerequisite only",
+      "whole_pr_status": "pending",
+      "related_pending_items": [
+        "vercel/ai#21418",
+        "vercel/ai#21421",
+        "vercel/ai#21422"
+      ],
+      "completed_scope": [
+        "Responses user-file conversion consumes and validates optional passThroughUnsupportedFiles before HTTP. Inline non-PDF data requires true; URLs and explicit provider references follow their separate source branches. Internal camelCase controls never reach service JSON.",
+        "Explicit OpenAI/Azure identity selects reference namespace and soft-deprecated file-/assistant- prefixes. Empty reference IDs follow source; missing or malformed selected mappings fail safely without leaking references. Existing serialized FileData forms and the tool-result-file rejection fence remain unchanged.",
+        "Actual JSON/SSE HTTP covers file_url versus inline file_data, indexed default filenames, source signature/ID3-bounded media detection, selected imageDetail/promptCacheBreakpoint metadata, Azure fallback versus explicit-empty option selection, provider reference replay and caller immutability. Prefix decoding follows pinned atob handling of whitespace, URL-safe alphabet, omitted padding and unused bits while rejecting malformed existing padding; exact encoded wire payload remains unchanged."
+      ],
+      "actual_regressions": {
+        "new_model_tests": 15,
+        "affected_model_controls": 102,
+        "model_library_units": 238,
+        "normal_and_instrumented_tests_passed": 355,
+        "strict_clippy": "All-target adam-model on Rust1.98.0 passes without suppression.",
+        "actual_reds": "Initial compiled 12 failures with one safety control passing; separate compiled trailing-bit and malformed-existing-padding failures retained. The earlier fixture compile setup failure is excluded from behavioral RED evidence."
+      },
+      "coverage": {
+        "added_production": {
+          "covered": 206,
+          "mapped": 211,
+          "percent": 97.6303317535545
+        },
+        "complete_changed_functions": {
+          "covered": 639,
+          "mapped": 671,
+          "percent": 95.23099850968704,
+          "count": 18
+        },
+        "every_changed_function_at_least_80_percent": true,
+        "line_not_branch_or_whole_provider_coverage": true,
+        "lcov_json_boolean_line_crosscheck": {
+          "mapped_lines": 1901,
+          "mismatches": 0
+        }
+      },
+      "native_sources": [
+        {
+          "path": "crates/adam-model/src/providers/openai_responses_files.rs",
+          "sha256": "c99a5ffb0c8d0f3d2970bab0e1fa5ee9932519f44790ceff8aea7d650a9a2748"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_responses.rs",
+          "sha256": "93af701ddd07cdc82742568e366c078ab300ca78183045ef80ea11a24703dcad"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_reasoning.rs",
+          "sha256": "40549ba3d8df2e68bc5df35582b4d781974497826e748f21f9576721ea5017ee"
+        },
+        {
+          "path": "crates/adam-model/src/providers/azure.rs",
+          "sha256": "a962270dfb812259b85fc6bbed591bad997398362d04eeb9c1ab687099acd3b1"
+        },
+        {
+          "path": "crates/adam-model/src/providers/azure_projection.rs",
+          "sha256": "455c1031826c709fe079fd1472315e80d25a50e6499f078110f3b38b85635cb0"
+        },
+        {
+          "path": "crates/adam-model/src/providers/mod.rs",
+          "sha256": "5c052e46a42dcfd693a8eb007a733d6f1ef4f7445e4a6aa928fd1cbf6f687a11"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_files.rs",
+          "sha256": "b09522150d73a78911ca5f24465251656b54c97ab05d222bef0f937233649aa9"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_azure_options.rs",
+          "sha256": "609b985b32ea39e56e9bac800518d4adb025dcdf1437d0893b2effdaaf1536e0"
+        }
+      ],
+      "source_evidence": [
+        {
+          "path": "B2-openai-provider-source.ts",
+          "sha256": "49701273cc13a1a5f854f4f5cabf75394c9b1d00d0286891b17b2e5936852694"
+        },
+        {
+          "path": "B2-provider-reference-source.ts",
+          "sha256": "f43b8560e46e83942394ec996712c8570d4765ac7c286989732df75d8307b516"
+        },
+        {
+          "path": "B2-resolve-media-source.ts",
+          "sha256": "40787a01eecc8de60bfdc088a2713faac051aef211be398777fc5d48eb1c6329"
+        },
+        {
+          "path": "B2-detect-media-source.ts",
+          "sha256": "3a4865d57f12209c5c2d2db41dbc591f87a209b01201e9fbf2ccae4b0e99e8b1"
+        },
+        {
+          "path": "B2-base64-source.ts",
+          "sha256": "53bd2a8755cd97983205ba07cfab3d01c1781096236a772882d05a12cf10c4b6"
+        },
+        {
+          "path": "independent-responses-input-source.ts",
+          "sha256": "86a4a6d32b0758c3239d3e5a982469783d5e1a28847a0c575e31565c0a83f0a4"
+        },
+        {
+          "path": "independent-responses-options-source.ts",
+          "sha256": "abe304c9684df2cb594d53732a87c030382c6772d22a4672402c04f452b2cbd2"
+        }
+      ],
+      "immutable_evidence": [
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-readonly-admission-plan.json",
+          "sha256": "b6004f78821461e8862440e7f91c70160c4cc3337ab044224efc0d0a94863063"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-actual-RED.json",
+          "sha256": "04a216eb52ba7bd2262f12e11f8402a8278cd95dc4858ae2281d17b310bd745d"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-base64-source-actual-RED.json",
+          "sha256": "b23a42e7d1543399c4c232888d00049c499d20b6d2282badb8d9a12baac461d1"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-malformed-padding-actual-RED.json",
+          "sha256": "1bd3d1ea10bfc3f5c508f0f0a463204d7b8415c97c233d64215020ad957791c6"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-padding-repaired-source-binding.json",
+          "sha256": "46b6c3e430cb5ba0cba4a64b4821d1e54b44637587486ea14d1905a7a905b57a"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-padding-normal-qualification.json",
+          "sha256": "779652099536ac10a90612481777d8d07726e5e4b1ea71a63c6b86120b05841a"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-coverage-bindings.json",
+          "sha256": "ac991abb6e0fb4542409830d0237fab836731387af6e0dd929ced55b3a38bdba"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-coverage-scope-summary.json",
+          "sha256": "942727339e7ddbe4a151264f3f8966b559dd70ebad8d2e5ae9a7fa7f6b3032a4"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B2-independent-source-security-review.json",
+          "sha256": "395460ccf3044822169690bc16564ed6755f2632bcdc426799e968e1e6519015"
+        }
+      ],
+      "remaining_limits": [
+        "This is a user-file prerequisite, not whole #21418/#21421/#21422, whole converter, hosted declaration or API-helper parity. Existing pending dispositions, release fields and watermarks remain unchanged.",
+        "Legacy native Image parts without mediaType retain the existing image/png default; normalized File parts use the pinned source resolver.",
+        "No file-upload API, tool-result file support, hosted shell, native terminal execution, MCP/Horde networking, live-cloud qualification, publication or consumer-adoption claim."
+      ]
+    },
+    {
+      "date": "2026-10-23",
+      "id": "vercel/ai#23441",
+      "adam_code_commit": "49e0574cf299f0af455ad9bd9d0db4889499cfa2",
+      "source_merge_commit": "3cb1dae6af24966f23a0de1447db9f81220b0530",
+      "source_diff_sha256": "2fee83062197f63dfb121e78e6fd9a433f23d8ebcbcd3f94e0695b653ca4736e",
+      "whole_pr_coverage": "partial pending final full-source reconciliation and delivery",
+      "whole_pr_status": "pending",
+      "completed_scope": [
+        "Native hosted Responses shell declarations validate and project containerAuto/containerReference/local environments, file IDs, memory/network policy and skill references/inline skills. Unknown fields are stripped; invalid declarations fail before HTTP with generic errors. This only serializes provider vocabulary and never executes shell commands locally.",
+        "Actual JSON and SSE added/done-only call/output paths preserve custom tool names, call/item identity, optional timeoutMs/maxOutputLength and output stdout/stderr/exitCode/timeout mapping. Null wire controls are omitted; native optional-null history controls reject. Both modeled added and done items validate source status/identity; provider execution follows the first shell declaration environment.",
+        "Source-known OpenAI aliases use last-known mapping and ignore unknown provider IDs. Shell-related forced choices preserve the pinned function{name:shell} fallback, distinct from allowed_tools shell-kind; unrelated unsupported hosted branches retain their baseline.",
+        "Serialized assistant and tool-role history preserve full shell_call_output independently of the call item ID under both store modes. Stored identified calls use references; conversation and previousResponseId filters follow source without breaking plain function pairs. Generated shell output survives serialization and a second actual JSON/SSE request. Assistant execution-denied JSON is skipped in its source branch while invalid tool-role JSON is rejected."
+      ],
+      "actual_regressions": {
+        "new_model_tests": 12,
+        "affected_model_controls": 117,
+        "model_library_units": 238,
+        "normal_and_instrumented_tests_passed": 367,
+        "actual_reds": "Seven compiled initial failures, followed by distinct compiled execution-denied branch, modeled wire-schema, alias-mapping and forced-choice failures; exact logs/executables retained.",
+        "strict_clippy": "All-target adam-model on Rust1.98.0 passes without suppression.",
+        "mock_transport_failure": "One initial affected-gate loopback send error is retained with its exact executable. The same compiled test passed standalone; moving six mock-server lifetimes outside matrix loops and resetting between cases preserved every assertion. Final affected gate passes without retries; the listener/pool diagnosis remains an inference."
+      },
+      "coverage": {
+        "added_production": {
+          "covered": 346,
+          "mapped": 355,
+          "percent": 97.46478873239437
+        },
+        "complete_changed_functions": {
+          "covered": 946,
+          "mapped": 987,
+          "percent": 95.84599797365755,
+          "count": 27
+        },
+        "every_changed_function_at_least_80_percent": true,
+        "includes_complete_prepare_body_convert_input_handle_event_collect_response": true,
+        "line_not_branch_or_whole_provider_coverage": true,
+        "lcov_json_boolean_line_crosscheck": {
+          "mapped_lines": 1472,
+          "mismatches": 0
+        }
+      },
+      "native_sources": [
+        {
+          "path": "crates/adam-model/src/providers/openai_shell.rs",
+          "sha256": "06cbd08e742e11e5b6c8dff321a0599ba484bc85a24f197fe11f14316b2a545d"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_responses.rs",
+          "sha256": "1b06b0fd0131c5cfabeb7a8fc30725946ec19e51415fd5155fdb8746a29725b8"
+        },
+        {
+          "path": "crates/adam-model/src/providers/responses_completion.rs",
+          "sha256": "4441381908e6493cac17cf57c75ced19fb373daa522d0956817ea964f5345822"
+        },
+        {
+          "path": "crates/adam-model/src/providers/mod.rs",
+          "sha256": "4a2b3b2159fd855cf7718b47cb92729116cfcbe692d369666869b40d8f1e5e6a"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_shell.rs",
+          "sha256": "d09361ad09c0485918b0a129a540e1ab39637bfe5c8fb1210016713685b5b88e"
+        }
+      ],
+      "source_evidence": [
+        {
+          "snapshot": "23441-model-source.ts",
+          "sha256": "5cdf0758ff0b5c52e62a2019d173ddd164a7db1c4f2f01ac1c5b55c3afc59295",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-language-model.ts",
+          "git_blob": "880c43ec4615642e4421f393dee1194d54db6ed0"
+        },
+        {
+          "snapshot": "23441-input-source.ts",
+          "sha256": "143d3ceba9e227c40dbfad161ac6c3259b1d5771edf57c1191be4fd34246c4bd",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "git_blob": "20af9530c240376ff64cf3fee572663bdbdb6bdd"
+        },
+        {
+          "snapshot": "23441-shell-source.ts",
+          "sha256": "7d679b9aad7bc29ec6d9b76c95980ac3bb993801d20d3896bff82918f31df362",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/tool/shell.ts",
+          "git_blob": "6b3e7a3c3248e2232da2ab24f9d5856b64658534"
+        },
+        {
+          "snapshot": "tool-preparation-source.ts",
+          "sha256": "cdd92836a63713071323ee07e1d7088a1d94766c3b76107c79ee17492ec6bfc5",
+          "source_url": "https://github.com/vercel/ai/blob/acbc819380788fc71137fb9117a8a00084743205/packages/openai/src/responses/openai-responses-prepare-tools.ts",
+          "git_blob": "8ed1034ad2235b21aee00b8556f3fa776467457c"
+        },
+        {
+          "snapshot": "tool-name-mapping-source.ts",
+          "sha256": "b3ce4a268bebad7e7396fbf483180c59955e54ae778c47c0cf5ea275dcee8b85",
+          "source_url": "https://github.com/vercel/ai/blob/acbc819380788fc71137fb9117a8a00084743205/packages/provider-utils/src/create-tool-name-mapping.ts",
+          "git_blob": "7835454f15e968e4f3cf1caff888098b4abba3a4"
+        },
+        {
+          "snapshot": "23441-api-source.ts",
+          "sha256": "0c8e12ddfa564e8fdb90fedb06b18ae357e0ead684eea7faa1f3f378ec62236f",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-api.ts",
+          "git_blob": "30427db4574dceb600f9d0d291d3839c54ed558a",
+          "anchors": [
+            "1057-1092 JSON schema",
+            "1295-1330 added item schema",
+            "1739-1774 done item schema"
+          ]
+        }
+      ],
+      "immutable_evidence": [
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-actual-RED.json",
+          "sha256": "5ecae0e3770c0b39381f6eb277f025db2ba9e4654c7e5b2498497635782f5d89"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-denied-branch-actual-RED.json",
+          "sha256": "d7ed613ffe7517d60be3040c7e67391a03270ebd5f3c3e62c56868eb953c7daa"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-wire-schema-actual-RED.json",
+          "sha256": "65cfc3a6f749a4cf2d3bc0d333e5ead895f9d7cb556ad190a939f99e38e5eea0"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-alias-mapping-actual-RED.json",
+          "sha256": "466b7db9693fbfb6b9434ec4018ef1644ba2f4594c4d0ce837541580cbba3507"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-forced-choice-actual-RED.json",
+          "sha256": "d027cc5b311ce5a3857f31c56cdef67e3df5b7fed481e5d23f0fa847fd700edc"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-isolated-source-binding.json",
+          "sha256": "f5583bfec727e7632d94ee9abb032f56535acd4cd88a4bc09ca84f36269a0c6b"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-normal-qualification.json",
+          "sha256": "f9f9a2db1e636ebc19f77b6e24ab4a56f0ba4addd944526e015f8f7172960fc2"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-coverage-bindings.json",
+          "sha256": "af5c2a5525072e53b4fdbdbc5e50d448e2b9baa5a58c1850b83980eea57ac717"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-coverage-scope-summary.json",
+          "sha256": "f097011d85c75cb36984c9630820bd035cca78693b1c7d81ea7b6781d6de177f"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-independent-source-security-review.json",
+          "sha256": "19a46a6caed74bc5904fcebbbd269670e72b3b1c77700fb30a3daaff6c4af463"
+        }
+      ],
+      "remaining_limits": [
+        "Whole #23441 stays partial/pending until the final full immutable eight-file change is reconciled with this scoped port and Root completes protected integration/release qualification. No remaining source defect is known within this reviewed scope.",
+        "This does not complete positioned-update #21418/#21421/#21422, all provider-hosted taxonomy, function output-schema/declaration baselines or whole helper parity.",
+        "No core protocol variant, native terminal/Horde/MCP execution, live provider qualification, publication, consumer-adoption claim or watermark advancement."
+      ]
+    },
+    {
+      "date": "2026-10-23",
+      "id": "vercel/ai#23291",
+      "adam_code_commit": "756dd39e9948d7c47b1d49314d2a8e749818be58",
+      "depends_on_code_commit": "b30d49c6aae2ae273ce2a27a8e8fe445001174f0",
+      "source_merge_commit": "fa98094401a7318eec5d4005d427579150f970aa",
+      "source_diff_sha256": "222f5cc5afcc808f7a5800113c4d2e890f473224afc6e24f87e7aa3c7f1947f2",
+      "immutable_pr_paths_reconciled": 13,
+      "whole_pr_coverage": "complete portable behavioral contract adapted and source-qualified",
+      "whole_pr_status": "adapted; protected integration and immutable publication pending",
+      "completed_scope": [
+        "The complete function registry registers non-null OpenAI outputSchema options before eager omission. Declared output_schema uses the existing native schema normalizer; omitted declarations skip normalization while their scalar results remain schema-aware. Authored schemas and local validation stay unchanged; the existing ToolSpec.strict true/false/omitted field now follows source in Responses.",
+        "Function result text and execution-denied scalar values become valid JSON string literals when their tool has an output schema, including omitted history-loaded tools. Existing error wrapping is reused. Scalar cache metadata follows the selected result namespace; function outputSchema options remain OpenAI-owned for direct and Azure Responses. The tagged tool-result-file fence remains intact.",
+        "A native model-step journey starts with actual connection_search execution, derives additionalTools from the real tool result using the source example prepareStep-style new-message projection, executes the discovered local function, manually serializes/restores history and reuses it without searching. A second actual search discovers a different definition at its own position; both definition blocks retain their original prefix/order with no duplication under both store modes.",
+        "Independent review reconciled all thirteen immutable changed paths with the combined B1/B4 native feature. Prior output-schema, explicit two-insertion-point and search-execution/prepare-history witness gaps are closed for the portable feature. The native witnesses adapt the example behavior; they do not certify product UI/database persistence, live cloud execution or all inherited helper features."
+      ],
+      "actual_regressions": {
+        "new_model_tests": 7,
+        "affected_model_controls": 145,
+        "model_library_units": 238,
+        "native_harness_journeys": 2,
+        "new_native_harness_journeys": 1,
+        "normal_and_instrumented_tests_passed": 392,
+        "actual_reds": "Five compiled behavioral RED failures plus two passing safety/ownership controls on the previous production source; no setup failures.",
+        "strict_clippy": "All-target adam-model and the affected adam-harness fixture pass on Rust1.98.0 without suppression.",
+        "actual_native_effects_per_storage_mode": {
+          "connection_search": 2,
+          "list_issues": 2,
+          "get_issue": 1
+        },
+        "journey_limit": "Native model-step execution and manual JSON history restore; no product database/UI-session persistence or live provider qualification."
+      },
+      "coverage": {
+        "added_production": {
+          "covered": 43,
+          "mapped": 44,
+          "percent": 97.72727272727273
+        },
+        "complete_changed_functions": {
+          "covered": 421,
+          "mapped": 433,
+          "percent": 97.22863741339492,
+          "count": 5
+        },
+        "every_changed_function_at_least_80_percent": true,
+        "line_not_branch_or_whole_provider_coverage": true,
+        "added_line_method": "Canonical git diff --unified=0 new-line coordinates against exact base; newly untracked source file all lines. Full changed-function/deletion-anchor scope unchanged.",
+        "lcov_json_boolean_line_crosscheck": {
+          "mapped_lines": 1122,
+          "mismatches": 0
+        },
+        "numerical_correction": "Canonical Git-added coordinates count43/44; an initial conservative SequenceMatcher42/44 matched an identical preexisting closing brace instead. Both original artifacts are retained; complete-function421/433 and all source/tests/objects/profiles are unchanged."
+      },
+      "native_sources": [
+        {
+          "path": "crates/adam-model/src/providers/openai_function_output.rs",
+          "sha256": "f72c869c42fad4ae94bd934cf8e7d81d77310ad30496f4b43df4b729c624c9ba"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_responses.rs",
+          "sha256": "3323cb359c48292ddbddc20229cfeb3ea1d66479574c43f8f0a7cca0ecb30caa"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_schema.rs",
+          "sha256": "c0d80d8131a5f5378c3468633d749924fe56f843185b10a20115052b3ea257e9"
+        },
+        {
+          "path": "crates/adam-model/src/providers/mod.rs",
+          "sha256": "b3dd705b53272a1be11c51d4e6d6ec1f0f545ffc559cc143830e0d6624a1eae6"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_output_schema.rs",
+          "sha256": "bc72312dd175cf52c5a961231ce5e40639a94a677f19f2d6754f6ce9dd6be8dc"
+        },
+        {
+          "path": "crates/adam-harness/tests/upstream_openai_additional_tools.rs",
+          "sha256": "2ec165a5457c98bb4a6f339a5852fd762365f31670375d928ebca517a5a57fcd"
+        }
+      ],
+      "source_evidence": [
+        {
+          "snapshot": "tool-preparation-source.ts",
+          "sha256": "cdd92836a63713071323ee07e1d7088a1d94766c3b76107c79ee17492ec6bfc5",
+          "source_url": "https://github.com/vercel/ai/blob/acbc819380788fc71137fb9117a8a00084743205/packages/openai/src/responses/openai-responses-prepare-tools.ts",
+          "git_blob": "8ed1034ad2235b21aee00b8556f3fa776467457c"
+        },
+        {
+          "snapshot": "23441-input-source.ts",
+          "sha256": "143d3ceba9e227c40dbfad161ac6c3259b1d5771edf57c1191be4fd34246c4bd",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "git_blob": "20af9530c240376ff64cf3fee572663bdbdb6bdd"
+        },
+        {
+          "snapshot": "B4-normalize-schema-source.ts",
+          "sha256": "d5664a20317e1177f390ccfee206ddfed2b96a1afe7452fae9c134b2a5f5e769",
+          "source_url": "https://github.com/vercel/ai/blob/acbc819380788fc71137fb9117a8a00084743205/packages/openai/src/normalize-openai-json-schema.ts",
+          "git_blob": "285c53eb8f0397ae917b43cd40b7c1e9f0398b44"
+        }
+      ],
+      "immutable_evidence": [
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-actual-RED.json",
+          "sha256": "4edb870cd90dca3c7c82a4caaf03eaaec0e76c00b762e1ffbad025ca66802333"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-review-source-binding.json",
+          "sha256": "fcea5c4473f9849146247053bd5e8afdf65037d4d51a9ca89849a04a5dac83d9"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-normal-qualification.json",
+          "sha256": "6aba67964c9c4be865f6a4c00b499039e5868d29cb2f9b5c0c18a4b797125956"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-coverage-bindings.json",
+          "sha256": "50513779887f0d31fbf56d280d71d552bc805a49ec92cffcbbbdcd1547cecc37"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-coverage-scope-summary.json",
+          "sha256": "0e1acf503ecd66d93882468173e744a70fda2251986881b39e0860cadf58bbba"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B4-independent-source-security-review.json",
+          "sha256": "e5c8d10caa6092f8d3a97df9fe21e325fba60879252a02f366c1d24adc6fb3b4"
+        }
+      ],
+      "adaptations": [
+        "Reuse the existing native ToolSpec/provider_options and ModelMessage representation rather than TypeScript factories/exports or Next.js packaging. The strict ordered definition schema and executable registry behavior are covered natively.",
+        "Reuse the existing native schema warning deduplication policy and retain current legacy content-result handling; this is not whole function-result/helper parity."
+      ],
+      "remaining_limits": [
+        "The complete portable contract has an adapted disposition bound to implementation commit 756dd39e9948d7c47b1d49314d2a8e749818be58. Release remains null until protected integration and immutable publication; collection and shipping watermarks remain unchanged, and no consumer qualification is claimed.",
+        "Other positioned-update PRs, inherited hosted/function-helper taxonomy and tagged tool-result files remain separate applicable backlog work."
+      ]
+    }
+  ]
 }

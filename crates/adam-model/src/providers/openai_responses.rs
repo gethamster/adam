@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use adam_definitions::BoxFuture;
 use adam_protocol::{
     AssistantContentPart, AssistantMessageContent, JsonObject, JsonValue, ModelMessage,
-    ToolContentPart, UserContentPart, UserMessageContent,
+    ToolContentPart, UserMessageContent,
 };
 use futures::StreamExt;
 use serde_json::json;
@@ -14,10 +14,7 @@ use crate::error::{ModelError, ModelResult};
 use crate::http;
 use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
-use crate::providers::convert::{
-    file_data_url, openai_reasoning_effort, openai_tool_result_text, parse_tool_input,
-    provider_option,
-};
+use crate::providers::convert::{openai_reasoning_effort, parse_tool_input, provider_option};
 use crate::providers::openai_chat::OPENAI_DEFAULT_BASE_URL;
 use crate::sse::{SseEvent, sse_events};
 use crate::types::{
@@ -36,6 +33,7 @@ pub struct OpenAiResponsesModel {
     auth: ModelAuth,
     base_url: String,
     headers: BTreeMap<String, String>,
+    file_policy: super::openai_responses_files::FilePolicy,
 }
 
 impl std::fmt::Debug for OpenAiResponsesModel {
@@ -72,7 +70,15 @@ impl OpenAiResponsesModel {
             auth: api_key.into(),
             base_url: OPENAI_DEFAULT_BASE_URL.to_string(),
             headers: BTreeMap::new(),
+            file_policy: Default::default(),
         }
+    }
+    pub(super) fn with_file_policy(
+        mut self,
+        policy: super::openai_responses_files::FilePolicy,
+    ) -> Self {
+        self.file_policy = policy;
+        self
     }
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
@@ -93,8 +99,10 @@ impl OpenAiResponsesModel {
         request: &ModelRequest,
     ) -> ModelResult<(JsonObject, Vec<String>)> {
         super::convert::reject_tagged_tool_files(&request.messages)?;
+        super::openai_responses_tools::validate_choice(request)?;
         let mut body = JsonObject::new();
-        let (input, mut warnings) = super::openai_reasoning::input(&self.model_id, request)?;
+        let files = super::openai_responses_files::Files::new(self.file_policy, request)?;
+        let (input, mut warnings) = super::openai_reasoning::input(&self.model_id, request, files)?;
         body.insert("model".into(), json!(self.model_id));
         if !request.system.is_empty() {
             let instructions: Vec<&str> =
@@ -106,20 +114,25 @@ impl OpenAiResponsesModel {
             let tools: Vec<JsonValue> = request
                 .tools
                 .iter()
+                .filter(|tool| !super::openai_responses_tools::omitted(tool))
                 .filter_map(|tool| match tool {
                     ToolSpec::Function {
                         name,
                         description,
                         input_schema,
                         provider_options,
+                        strict,
                         ..
                     } => {
                         let mut function = json!({
                             "type": "function",
                             "name": name,
                             "parameters": input_schema,
-                            "strict": false,
+                            "strict": strict.unwrap_or(false),
                         });
+                        if let Some(schema) = super::openai_function_output::schema(tool) {
+                            function["output_schema"] = schema.clone();
+                        }
                         if let Some(description) = description {
                             function["description"] = json!(description);
                         }
@@ -145,6 +158,9 @@ impl OpenAiResponsesModel {
                     {
                         Some(super::openai_web_search::prepare_tool(id, args))
                     }
+                    ToolSpec::Provider { id, args, .. } if id == "openai.shell" => {
+                        Some(super::openai_shell::prepare(args))
+                    }
                     ToolSpec::Provider { id, args, .. } => {
                         id.strip_prefix("openai.").map(|tool_type| {
                             let mut tool = json!({ "type": tool_type });
@@ -156,9 +172,7 @@ impl OpenAiResponsesModel {
                     }
                 })
                 .collect::<ModelResult<Vec<_>>>()?;
-            if !tools.is_empty() {
-                body.insert("tools".into(), JsonValue::Array(tools));
-            }
+            body.insert("tools".into(), JsonValue::Array(tools));
             if let Some(choice) = &request.tool_choice {
                 let value = match choice {
                     ToolChoice::Auto => json!("auto"),
@@ -179,10 +193,12 @@ impl OpenAiResponsesModel {
                             }
                             _ => None,
                         });
-                        match hosted {
-                            Some(kind) => json!({ "type": kind }),
-                            None => json!({ "type": "function", "name": tool_name }),
-                        }
+                        super::openai_shell::choice(tool_name, &request.tools).unwrap_or_else(
+                            || match hosted {
+                                Some(kind) => json!({ "type": kind }),
+                                None => json!({ "type": "function", "name": tool_name }),
+                            },
+                        )
                     }
                 };
                 body.insert("tool_choice".into(), value);
@@ -219,9 +235,12 @@ impl OpenAiResponsesModel {
         body.insert("stream".into(), json!(true));
         if let Some(options) = request.provider_namespace("openai") {
             for (key, value) in options {
-                body.insert(key.clone(), value.clone());
+                if !matches!(key.as_str(), "allowedTools" | "passThroughUnsupportedFiles") {
+                    body.insert(key.clone(), value.clone());
+                }
             }
         }
+        super::openai_responses_tools::apply_choice(&mut body, request, &mut warnings)?;
         super::openai_web_search::include_sources(&mut body, &request.tools)?;
         warnings.extend(super::openai_reasoning::normalize(
             &self.model_id,
@@ -236,6 +255,7 @@ pub(super) fn convert_input(
     messages: &[ModelMessage],
     request: &ModelRequest,
     reasoning_model: bool,
+    files: super::openai_responses_files::Files,
     warnings: &mut Vec<String>,
 ) -> ModelResult<Vec<JsonValue>> {
     let options = request.provider_namespace("openai");
@@ -267,7 +287,8 @@ pub(super) fn convert_input(
                     UserMessageContent::Parts(parts) => JsonValue::Array(
                         parts
                             .iter()
-                            .map(convert_user_part)
+                            .enumerate()
+                            .map(|(index, part)| files.part(part, index))
                             .collect::<ModelResult<Vec<_>>>()?,
                     ),
                 };
@@ -364,6 +385,53 @@ pub(super) fn convert_input(
                                     warnings.push("Non-OpenAI reasoning parts are not supported. Skipping reasoning part.".into());
                                 }
                             }
+                            AssistantContentPart::ToolCall {
+                                tool_call_id,
+                                tool_name,
+                                input,
+                                provider_executed,
+                                provider_options,
+                            } if super::openai_shell::is_name(tool_name, &request.tools) => {
+                                let id =
+                                    provider_option(provider_options.as_ref(), "openai", "itemId")
+                                        .and_then(JsonValue::as_str);
+                                if conversation && id.is_some()
+                                    || previous_response && store && id.is_some()
+                                {
+                                    continue;
+                                }
+                                if store {
+                                    if let Some(id) = id {
+                                        out.push(json!({"type":"item_reference","id":id}));
+                                        continue;
+                                    }
+                                    if provider_executed.unwrap_or(false) {
+                                        continue;
+                                    }
+                                }
+                                out.push(super::openai_shell::replay_call(
+                                    tool_call_id,
+                                    id,
+                                    input,
+                                )?);
+                            }
+                            AssistantContentPart::ToolResult {
+                                tool_call_id,
+                                tool_name,
+                                output,
+                                ..
+                            } if super::openai_shell::is_name(tool_name, &request.tools) => {
+                                if matches!(output,adam_protocol::ToolResultOutput::Json{value} if value["type"]=="execution-denied")
+                                {
+                                    continue;
+                                }
+                                if !conversation
+                                    && let Some(item) =
+                                        super::openai_shell::replay_result(tool_call_id, output)?
+                                {
+                                    out.push(item);
+                                }
+                            }
                             AssistantContentPart::ToolResult {
                                 tool_call_id,
                                 tool_name,
@@ -424,15 +492,31 @@ pub(super) fn convert_input(
                 for part in content {
                     if let ToolContentPart::ToolResult {
                         tool_call_id,
+                        tool_name,
                         output,
+                        provider_options,
                         ..
                     } = part
                     {
+                        if super::openai_shell::is_name(tool_name, &request.tools)
+                            && let Some(item) =
+                                super::openai_shell::replay_result(tool_call_id, output)?
+                        {
+                            out.push(item);
+                            continue;
+                        }
                         out.push(json!({
                             "type": "function_call_output",
                             "call_id": tool_call_id,
-                            "output": openai_tool_result_text(output),
+                            "output": super::openai_function_output::output(output,tool_name,&request.tools,provider_options.as_ref()),
                         }));
+                        super::openai_responses_tools::append_definitions(
+                            &mut out,
+                            provider_options.as_ref(),
+                            tool_name,
+                            &request.tools,
+                            output,
+                        )?;
                     }
                 }
             }
@@ -483,36 +567,6 @@ fn assistant_text(text: &str, provider_options: Option<&JsonObject>) -> JsonValu
         value["phase"] = json!(phase);
     }
     value
-}
-
-fn convert_user_part(part: &UserContentPart) -> ModelResult<JsonValue> {
-    Ok(match part {
-        UserContentPart::Text { text, .. } => json!({ "type": "input_text", "text": text }),
-        UserContentPart::Image {
-            image, media_type, ..
-        } => {
-            let media_type = media_type.as_deref().unwrap_or("image/png");
-            let url = file_data_url(image, media_type).ok_or_else(unsupported_file)?;
-            json!({ "type": "input_image", "image_url": url })
-        }
-        UserContentPart::File {
-            data,
-            media_type,
-            filename,
-            ..
-        } => {
-            let url = file_data_url(data, media_type).ok_or_else(unsupported_file)?;
-            json!({
-                "type": "input_file",
-                "filename": filename.clone().unwrap_or_else(|| "file".to_string()),
-                "file_data": url,
-            })
-        }
-    })
-}
-
-fn unsupported_file() -> ModelError {
-    ModelError::Config("file references must be materialized before the model call".into())
 }
 
 impl LanguageModel for OpenAiResponsesModel {
@@ -795,6 +849,13 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
                         provider_metadata: None,
                     });
                 }
+                "shell_call" => {
+                    // The modeled added frame has the same required schema as done.
+                    super::openai_shell::call(item, &state.tools)?;
+                }
+                "shell_call_output" => {
+                    super::openai_shell::result(item, &state.tools)?;
+                }
                 "web_search_call" => {
                     let name = super::openai_web_search::custom_name(&state.tools);
                     parts.extend(super::openai_web_search::call(&id, &name));
@@ -888,6 +949,14 @@ fn handle_event(state: &mut ResponsesState, event: &SseEvent) -> ModelResult<Vec
             // A terminal item is irreversible output even if a gateway omitted its added frame.
             state.output_started = true;
             let item = &value["item"];
+            if item["type"] == "shell_call" {
+                parts.push(super::openai_shell::call(item, &state.tools)?);
+                return Ok(parts);
+            }
+            if item["type"] == "shell_call_output" {
+                parts.push(super::openai_shell::result(item, &state.tools)?);
+                return Ok(parts);
+            }
             let id = item["id"].as_str().unwrap_or("");
             match state.items.remove(id) {
                 Some(Item::Message { text_id, open }) => {
