@@ -17,7 +17,7 @@
           "crates/adam-chat-adapter-linear/tests/history_http.rs",
           "crates/adam-chat-adapter-linear/tests/authors_http.rs"
         ],
-        "adam_commit": "bd1873a5dae708112c7243dfb99c254351aaf79a",
+        "adam_commit": "f3b04ae08a8e1df1096a3e65f5d4e4b4e1e14e52",
         "release": null
       }
     },
@@ -36,7 +36,7 @@
           "crates/adam-chat-adapter-linear/tests/history_http.rs",
           "crates/adam-chat-adapter-linear/tests/ownership_http.rs"
         ],
-        "adam_commit": "bd1873a5dae708112c7243dfb99c254351aaf79a",
+        "adam_commit": "f3b04ae08a8e1df1096a3e65f5d4e4b4e1e14e52",
         "release": null
       }
     },
@@ -64,7 +64,7 @@
           "crates/adam-chat-adapter-linear/tests/native_chat.rs",
           "crates/adam-chat-adapter-notion/tests/native_chat.rs"
         ],
-        "adam_commit": "bd1873a5dae708112c7243dfb99c254351aaf79a",
+        "adam_commit": "f3b04ae08a8e1df1096a3e65f5d4e4b4e1e14e52",
         "release": null
       }
     }

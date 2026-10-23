@@ -26,7 +26,7 @@
           "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/scheduling.rs",
           "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/settlements.rs"
         ],
-        "adam_commit": "4fc6b31fca62a1d7f6ee48fca3f9770488d4c20b",
+        "adam_commit": "5f8ed126dff6b55b6b2d62f5556d6e8e0cf68524",
         "release": null
       }
     }

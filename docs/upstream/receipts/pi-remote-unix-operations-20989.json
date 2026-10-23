@@ -22,7 +22,7 @@
           "crates/adam-sandbox-process/tests/pi_remote_unix/cancellation.rs",
           "crates/adam-sandbox-process/tests/pi_remote_unix/contracts.rs::grep_diagnostics_without_matches_remain_errors_for_otherwise_accepted_statuses"
         ],
-        "adam_commit": "1e515e2f4113117a77c104f1fa30e54781a48d72",
+        "adam_commit": "ecd44fe62975394113fe15d3c488d2ad41998ebd",
         "release": null
       }
     }

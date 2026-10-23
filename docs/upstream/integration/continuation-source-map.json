@@ -1040,6 +1040,59 @@
       "reason": "Required CI uses Rust1.99.1, where AtomicUsize::fetch_update is deprecated under -D warnings. Use its renamed try_update API, available on the declared Rust1.98 minimum.",
       "behavior": "Closure, checked addition, aggregate limit, AcqRel/Acquire ordering and error propagation are unchanged. Existing actual-process combined stdout/stderr admission regression is retained.",
       "evidence": "crates/adam-sandbox-process/tests/pi_remote_unix/contracts.rs"
+    },
+    {
+      "path": "Cargo.lock",
+      "reason": "Required CI RustSec gate detected RUSTSEC-2026-0385 and RUSTSEC-2026-0386; update only ctutils0.4.2 to0.4.4 and Tokio1.53.1 to1.53.3. All1040 unrelated package blocks remain byte-identical; no advisory waiver.",
+      "officialAdvisories": [
+        "https://rustsec.org/advisories/RUSTSEC-2026-0385.html",
+        "https://rustsec.org/advisories/RUSTSEC-2026-0386.html"
+      ],
+      "qualificationSha256": "933e14101dbbdabd7e78fdae8bd79228cf07c14bd97af6601fc702d47949ae5a",
+      "independentReviewSha256": "a64afeb5d5546ac970e339d41378dd0bd199355a37e14026b93edfb09e12deb3",
+      "validation": "Locked resolver and full cargo-deny pass;29 actual remote process tests,8 SSH consumer tests and strict affected all-target Clippy pass on minimum Rust1.98."
+    }
+  ],
+  "canonicalReceiptReferences": [
+    {
+      "receipt": "vercel/ai#23463",
+      "worker": "1063cdb9b4ba7311c8c05b55b7474b9dd3a4408f",
+      "canonical": "e4ab09e022e5e1c1dca4551104bf3bb6711d6163"
+    },
+    {
+      "receipt": "vercel/ai#21178",
+      "worker": "1063cdb9b4ba7311c8c05b55b7474b9dd3a4408f",
+      "canonical": "e4ab09e022e5e1c1dca4551104bf3bb6711d6163"
+    },
+    {
+      "receipt": "vercel/ai#22475",
+      "worker": "1063cdb9b4ba7311c8c05b55b7474b9dd3a4408f",
+      "canonical": "e4ab09e022e5e1c1dca4551104bf3bb6711d6163"
+    },
+    {
+      "receipt": "vercel/ai#20989",
+      "worker": "1e515e2f4113117a77c104f1fa30e54781a48d72",
+      "canonical": "ecd44fe62975394113fe15d3c488d2ad41998ebd"
+    },
+    {
+      "receipt": "vercel/eve#3564",
+      "worker": "4fc6b31fca62a1d7f6ee48fca3f9770488d4c20b",
+      "canonical": "5f8ed126dff6b55b6b2d62f5556d6e8e0cf68524"
+    },
+    {
+      "receipt": "vercel/chat#965",
+      "worker": "bd1873a5dae708112c7243dfb99c254351aaf79a",
+      "canonical": "f3b04ae08a8e1df1096a3e65f5d4e4b4e1e14e52"
+    },
+    {
+      "receipt": "vercel/chat#974",
+      "worker": "bd1873a5dae708112c7243dfb99c254351aaf79a",
+      "canonical": "f3b04ae08a8e1df1096a3e65f5d4e4b4e1e14e52"
+    },
+    {
+      "receipt": "vercel/chat#1038",
+      "worker": "bd1873a5dae708112c7243dfb99c254351aaf79a",
+      "canonical": "f3b04ae08a8e1df1096a3e65f5d4e4b4e1e14e52"
     }
   ]
 }
