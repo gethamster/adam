@@ -237,6 +237,17 @@ pub(super) fn convert_input(
     request: &ModelRequest,
     warnings: &mut Vec<String>,
 ) -> ModelResult<Vec<JsonValue>> {
+    let options = request.provider_namespace("openai");
+    let conversation = options
+        .and_then(|options| options.get("conversation"))
+        .is_some_and(|value| !value.is_null());
+    let previous_response = options
+        .and_then(|options| {
+            options
+                .get("previousResponseId")
+                .or_else(|| options.get("previous_response_id"))
+        })
+        .is_some_and(|value| !value.is_null());
     let mut out = Vec::new();
     for message in messages {
         match message {
@@ -270,12 +281,25 @@ pub(super) fn convert_input(
                                 provider_options,
                             } if !text.is_empty() => {
                                 flush_reasoning_group(&mut reasoning_group, &mut out);
-                                out.push(assistant_text(text, provider_options.as_ref()));
+                                if !conversation
+                                    || provider_option(
+                                        provider_options.as_ref(),
+                                        "openai",
+                                        "itemId",
+                                    )
+                                    .is_none_or(JsonValue::is_null)
+                                {
+                                    out.push(assistant_text(text, provider_options.as_ref()));
+                                }
                             }
                             AssistantContentPart::Reasoning {
                                 text,
                                 provider_options,
                             } => {
+                                if conversation || previous_response {
+                                    flush_reasoning_group(&mut reasoning_group, &mut out);
+                                    continue;
+                                }
                                 let Some(item_id) =
                                     provider_option(provider_options.as_ref(), "openai", "itemId")
                                         .and_then(JsonValue::as_str)
@@ -343,9 +367,20 @@ pub(super) fn convert_input(
                                 tool_name,
                                 input,
                                 provider_executed,
+                                provider_options,
                                 ..
                             } if !provider_executed.unwrap_or(false) => {
                                 flush_reasoning_group(&mut reasoning_group, &mut out);
+                                if conversation
+                                    && provider_option(
+                                        provider_options.as_ref(),
+                                        "openai",
+                                        "itemId",
+                                    )
+                                    .is_some_and(|value| !value.is_null())
+                                {
+                                    continue;
+                                }
                                 out.push(json!({
                                     "type": "function_call",
                                     "call_id": tool_call_id,
