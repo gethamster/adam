@@ -206,3 +206,22 @@ The final coverage report SHA-256 is
 `93dc7e9083e9132d172bdf30425782cfec3930d5d1f762a214099c040a1145ba`;
 its source/object/profile/export binding SHA-256 is
 `83ea129b7705fe72dc30e2ff06456cb27abb789189dc4e0e59c5a36d0b76c199`.
+
+
+The workspace's 700-production-line gate required a mechanical split of the
+matcher after the first combined CI attempt. Numeric brace-range functions now
+live in `crates/adam-sandbox/src/pi_search_glob/ranges.rs`; their bodies are
+unchanged, with only the parent-facing function given `pub(super)` visibility.
+The actual existing structural check passed alongside the same 358 normal
+and 358 instrumented tests, strict affected all-target Clippy and formatting.
+The complete two-file coverage scope preserves all 51 original function/closure
+source envelopes and every physical line's JSON/LCOV hit status. Production
+coverage remains 569/589 (96.60%), added mapped coverage is 519/539 (96.29%), and
+each complete mapped function/closure envelope remains at least 87.5%. The new
+range module is included in full; only the parent's trailing test module is
+outside production denominators. Twelve exact successful instrumented objects
+and thirteen fresh profiles bind the two-file qualification. Its coverage report
+SHA-256 is `6be46c2ee902cd85c0b1dedaef99e429e0646c866d5e8cffe5b03f19add8736f`;
+its source/object/profile/export binding SHA-256 is
+`7bc5f243f54b60e10e0f810590a63a0227f80066d73e3bdacaf74411988c06e7`.
+This extraction changes neither supported patterns nor the remaining #20989 gaps.
