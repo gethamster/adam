@@ -32,7 +32,6 @@ cap-std = "4"
 cap-primitives = "4"
 
 [dev-dependencies]
-adam-sandbox-process.workspace = true
 pretty_assertions.workspace = true
 tempfile = "3"
 indexmap.workspace = true
