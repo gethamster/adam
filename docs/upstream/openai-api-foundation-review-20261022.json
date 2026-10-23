@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "scope": "Four complete immutable source deltas read; all remain pending applicable native API/tool foundations.",
+  "scope": "Four complete immutable source deltas read. The complete portable #23291 contract is adapted and source-qualified; the other three remain pending applicable native API/tool foundations. Publication is tracked separately.",
   "source_records": [
     {
       "id": "vercel/ai#22192",
@@ -969,8 +969,8 @@
       "source_merge_commit": "fa98094401a7318eec5d4005d427579150f970aa",
       "source_diff_sha256": "222f5cc5afcc808f7a5800113c4d2e890f473224afc6e24f87e7aa3c7f1947f2",
       "immutable_pr_paths_reconciled": 13,
-      "whole_pr_coverage": "portable behavioral contract adapted and source-qualified",
-      "whole_pr_status": "pending protected integration and publication",
+      "whole_pr_coverage": "complete portable behavioral contract adapted and source-qualified",
+      "whole_pr_status": "adapted; protected integration and immutable publication pending",
       "completed_scope": [
         "The complete function registry registers non-null OpenAI outputSchema options before eager omission. Declared output_schema uses the existing native schema normalizer; omitted declarations skip normalization while their scalar results remain schema-aware. Authored schemas and local validation stay unchanged; the existing ToolSpec.strict true/false/omitted field now follows source in Responses.",
         "Function result text and execution-denied scalar values become valid JSON string literals when their tool has an output schema, including omitted history-loaded tools. Existing error wrapping is reused. Scalar cache metadata follows the selected result namespace; function outputSchema options remain OpenAI-owned for direct and Azure Responses. The tagged tool-result-file fence remains intact.",
@@ -1091,7 +1091,7 @@
         "Reuse the existing native schema warning deduplication policy and retain current legacy content-result handling; this is not whole function-result/helper parity."
       ],
       "remaining_limits": [
-        "Review remains pending and release remains null until Root protected integration and immutable publication; no watermark/counter advances or consumer qualification are claimed.",
+        "The complete portable contract has an adapted disposition bound to implementation commit 756dd39e9948d7c47b1d49314d2a8e749818be58. Release remains null until protected integration and immutable publication; collection and shipping watermarks remain unchanged, and no consumer qualification is claimed.",
         "Other positioned-update PRs, inherited hosted/function-helper taxonomy and tagged tool-result files remain separate applicable backlog work."
       ]
     }

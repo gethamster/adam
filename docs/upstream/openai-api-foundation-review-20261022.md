@@ -158,6 +158,7 @@ Canonical added-line coverage is 43/44 (97.73%); complete changed-function cover
 is 421/433 (97.23%), with all five functions above 80%. A conservative initial
 brace alignment counted 42/44; its original evidence is retained and the full
 function result is unchanged. Exact objects, fresh profiles, source and review
-bindings appear in the JSON follow-up. The receipt stays pending with no release
-until protected integration and publication; the earlier #23291 implementation
-blockers are resolved, and no watermark advances.
+bindings appear in the JSON follow-up. The complete portable contract now has an adapted receipt bound to implementation
+commit `756dd39e9948d7c47b1d49314d2a8e749818be58`. Its release remains null until
+protected integration and publication; the earlier #23291 implementation blockers
+are resolved, and collection and shipping watermarks remain unchanged.

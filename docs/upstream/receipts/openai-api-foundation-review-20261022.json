@@ -20,16 +20,16 @@
     {
       "id": "vercel/ai#23291",
       "source_merge_commit": "fa98094401a7318eec5d4005d427579150f970aa",
-      "coverage": "partial",
+      "coverage": "complete",
       "review": {
-        "status": "pending",
-        "reason": "Combined native follow-ups b30d49c6aae2ae273ce2a27a8e8fe445001174f0 and 756dd39e9948d7c47b1d49314d2a8e749818be58 adapt and source-qualify the complete portable #23291 feature across all 13 immutable paths: strict ordered additional_tools, eager-only omission with the full executable registry, forced/allowed restrictions, OpenAI/Azure namespace ownership, and outputSchema registration-before-omission with schema-aware scalar result encoding and normalized declarations. Actual JSON/SSE provider tests and native model-step journeys cover both store modes, real search execution and source prepareStep-style history transformation, local discovered-tool execution, manual serialized restore/reuse without searching, two distinct stable definition positions and invalid arguments never executing. The former output-schema/search/two-position implementation blockers are closed. All 392 normal and 392 instrumented tests and strict affected model/harness Clippy pass; canonical added 43/44 (97.73%) and full changed-function 421/433 (97.23%), all 5 functions at or above 80%, are independently verified. Exact source/log/executable/profile/review bindings and the retained conservative numerical correction are in the existing report scoped_follow_ups. Keep review pending and release null until protected integration and immutable publication. This is native model-step/manual-history qualification, not UI/database persistence, live cloud execution or whole inherited helper parity. Other positioned/hosted/file baseline rows remain separate; no watermark or consumer-release claim.",
+        "status": "adapted",
+        "reason": "Combined native follow-ups b30d49c6aae2ae273ce2a27a8e8fe445001174f0 and 756dd39e9948d7c47b1d49314d2a8e749818be58 adapt and source-qualify the complete portable #23291 feature across all 13 immutable paths: strict ordered additional_tools, eager-only omission with the full executable registry, forced/allowed restrictions, OpenAI/Azure namespace ownership, and outputSchema registration-before-omission with schema-aware scalar result encoding and normalized declarations. Actual JSON/SSE provider tests and native model-step journeys cover both store modes, real search execution and source prepareStep-style history transformation, local discovered-tool execution, manual serialized restore/reuse without searching, two distinct stable definition positions and invalid arguments never executing. The former output-schema/search/two-position implementation blockers are closed. All 392 normal and 392 instrumented tests and strict affected model/harness Clippy pass; canonical added 43/44 (97.73%) and full changed-function 421/433 (97.23%), all 5 functions at or above 80%, are independently verified. Exact source/log/executable/profile/review bindings and the retained conservative numerical correction are in the existing report scoped_follow_ups. The complete portable behavioral contract is adapted and source-qualified at the bound B4 implementation commit; immutable release remains null until protected integration and publication. This is native model-step/manual-history qualification, not UI/database persistence, live cloud execution or whole inherited helper parity. Other positioned/hosted/file baseline rows remain separate; no watermark or consumer-release claim.",
         "evidence": [
           "docs/upstream/openai-api-foundation-review-20261022.md",
           "docs/upstream/openai-api-foundation-review-20261022.json",
           "https://github.com/vercel/ai/commit/fa98094401a7318eec5d4005d427579150f970aa.diff"
         ],
-        "adam_commit": null,
+        "adam_commit": "756dd39e9948d7c47b1d49314d2a8e749818be58",
         "release": null
       }
     },
