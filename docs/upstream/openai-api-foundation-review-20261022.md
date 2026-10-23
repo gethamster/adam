@@ -110,3 +110,26 @@ source, 15 archived objects, fresh profiles and review. This completes the
 user-file prerequisite only. Whole positioned-update PRs, hosted declaration
 baselines, file uploads, tool-result file conversion and hosted shell remain
 pending; no release, consumer adoption or watermark advancement is claimed.
+
+The hosted shell follow-up at `49e0574cf299f0af455ad9bd9d0db4889499cfa2`
+implements the bounded #23441 provider foundation. Native declarations validate
+and project the source environments, network/skill settings and references.
+Actual JSON/SSE requests and responses preserve call/item/custom-name identity,
+provider execution origin, timeout/output-length controls and output outcomes.
+Stored and stateless history keep shell outputs separate from call-item
+references, including generated output serialized into a second actual request.
+Known aliases follow the pinned last-known mapping; forced shell choice retains
+the source function-name fallback, separately from allowed-tools shell kinds.
+This serializes hosted shell vocabulary without adding native command execution.
+
+Twelve new regressions, 117 affected controls and 238 model unit tests pass
+normally and under instrumentation; strict all-target model Clippy passes.
+Independent review verified 97.46% added mapped lines (346/355) and 95.85% complete
+changed-function lines (946/987), with all 27 functions above 80%, including the
+full request, history, SSE-event and JSON-completion dispatch functions. An early
+mock transport failure is retained; a test-only server-lifetime repair preserves
+the assertions and the final gate passes without retries. The JSON follow-up
+binds all REDs, exact objects/profiles and review. The #23441 receipt remains
+partial/pending for final full-source reconciliation and protected delivery.
+Other positioned-update and hosted-tool baselines, publication and consumer
+qualification remain separate unfinished work; no watermark advances.

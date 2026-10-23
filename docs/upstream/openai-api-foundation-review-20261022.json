@@ -804,6 +804,162 @@
         "Legacy native Image parts without mediaType retain the existing image/png default; normalized File parts use the pinned source resolver.",
         "No file-upload API, tool-result file support, hosted shell, native terminal execution, MCP/Horde networking, live-cloud qualification, publication or consumer-adoption claim."
       ]
+    },
+    {
+      "date": "2026-10-23",
+      "id": "vercel/ai#23441",
+      "adam_code_commit": "49e0574cf299f0af455ad9bd9d0db4889499cfa2",
+      "source_merge_commit": "3cb1dae6af24966f23a0de1447db9f81220b0530",
+      "source_diff_sha256": "2fee83062197f63dfb121e78e6fd9a433f23d8ebcbcd3f94e0695b653ca4736e",
+      "whole_pr_coverage": "partial pending final full-source reconciliation and delivery",
+      "whole_pr_status": "pending",
+      "completed_scope": [
+        "Native hosted Responses shell declarations validate and project containerAuto/containerReference/local environments, file IDs, memory/network policy and skill references/inline skills. Unknown fields are stripped; invalid declarations fail before HTTP with generic errors. This only serializes provider vocabulary and never executes shell commands locally.",
+        "Actual JSON and SSE added/done-only call/output paths preserve custom tool names, call/item identity, optional timeoutMs/maxOutputLength and output stdout/stderr/exitCode/timeout mapping. Null wire controls are omitted; native optional-null history controls reject. Both modeled added and done items validate source status/identity; provider execution follows the first shell declaration environment.",
+        "Source-known OpenAI aliases use last-known mapping and ignore unknown provider IDs. Shell-related forced choices preserve the pinned function{name:shell} fallback, distinct from allowed_tools shell-kind; unrelated unsupported hosted branches retain their baseline.",
+        "Serialized assistant and tool-role history preserve full shell_call_output independently of the call item ID under both store modes. Stored identified calls use references; conversation and previousResponseId filters follow source without breaking plain function pairs. Generated shell output survives serialization and a second actual JSON/SSE request. Assistant execution-denied JSON is skipped in its source branch while invalid tool-role JSON is rejected."
+      ],
+      "actual_regressions": {
+        "new_model_tests": 12,
+        "affected_model_controls": 117,
+        "model_library_units": 238,
+        "normal_and_instrumented_tests_passed": 367,
+        "actual_reds": "Seven compiled initial failures, followed by distinct compiled execution-denied branch, modeled wire-schema, alias-mapping and forced-choice failures; exact logs/executables retained.",
+        "strict_clippy": "All-target adam-model on Rust1.98.0 passes without suppression.",
+        "mock_transport_failure": "One initial affected-gate loopback send error is retained with its exact executable. The same compiled test passed standalone; moving six mock-server lifetimes outside matrix loops and resetting between cases preserved every assertion. Final affected gate passes without retries; the listener/pool diagnosis remains an inference."
+      },
+      "coverage": {
+        "added_production": {
+          "covered": 346,
+          "mapped": 355,
+          "percent": 97.46478873239437
+        },
+        "complete_changed_functions": {
+          "covered": 946,
+          "mapped": 987,
+          "percent": 95.84599797365755,
+          "count": 27
+        },
+        "every_changed_function_at_least_80_percent": true,
+        "includes_complete_prepare_body_convert_input_handle_event_collect_response": true,
+        "line_not_branch_or_whole_provider_coverage": true,
+        "lcov_json_boolean_line_crosscheck": {
+          "mapped_lines": 1472,
+          "mismatches": 0
+        }
+      },
+      "native_sources": [
+        {
+          "path": "crates/adam-model/src/providers/openai_shell.rs",
+          "sha256": "06cbd08e742e11e5b6c8dff321a0599ba484bc85a24f197fe11f14316b2a545d"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_responses.rs",
+          "sha256": "1b06b0fd0131c5cfabeb7a8fc30725946ec19e51415fd5155fdb8746a29725b8"
+        },
+        {
+          "path": "crates/adam-model/src/providers/responses_completion.rs",
+          "sha256": "4441381908e6493cac17cf57c75ced19fb373daa522d0956817ea964f5345822"
+        },
+        {
+          "path": "crates/adam-model/src/providers/mod.rs",
+          "sha256": "4a2b3b2159fd855cf7718b47cb92729116cfcbe692d369666869b40d8f1e5e6a"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_shell.rs",
+          "sha256": "d09361ad09c0485918b0a129a540e1ab39637bfe5c8fb1210016713685b5b88e"
+        }
+      ],
+      "source_evidence": [
+        {
+          "snapshot": "23441-model-source.ts",
+          "sha256": "5cdf0758ff0b5c52e62a2019d173ddd164a7db1c4f2f01ac1c5b55c3afc59295",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-language-model.ts",
+          "git_blob": "880c43ec4615642e4421f393dee1194d54db6ed0"
+        },
+        {
+          "snapshot": "23441-input-source.ts",
+          "sha256": "143d3ceba9e227c40dbfad161ac6c3259b1d5771edf57c1191be4fd34246c4bd",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "git_blob": "20af9530c240376ff64cf3fee572663bdbdb6bdd"
+        },
+        {
+          "snapshot": "23441-shell-source.ts",
+          "sha256": "7d679b9aad7bc29ec6d9b76c95980ac3bb993801d20d3896bff82918f31df362",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/tool/shell.ts",
+          "git_blob": "6b3e7a3c3248e2232da2ab24f9d5856b64658534"
+        },
+        {
+          "snapshot": "tool-preparation-source.ts",
+          "sha256": "cdd92836a63713071323ee07e1d7088a1d94766c3b76107c79ee17492ec6bfc5",
+          "source_url": "https://github.com/vercel/ai/blob/acbc819380788fc71137fb9117a8a00084743205/packages/openai/src/responses/openai-responses-prepare-tools.ts",
+          "git_blob": "8ed1034ad2235b21aee00b8556f3fa776467457c"
+        },
+        {
+          "snapshot": "tool-name-mapping-source.ts",
+          "sha256": "b3ce4a268bebad7e7396fbf483180c59955e54ae778c47c0cf5ea275dcee8b85",
+          "source_url": "https://github.com/vercel/ai/blob/acbc819380788fc71137fb9117a8a00084743205/packages/provider-utils/src/create-tool-name-mapping.ts",
+          "git_blob": "7835454f15e968e4f3cf1caff888098b4abba3a4"
+        },
+        {
+          "snapshot": "23441-api-source.ts",
+          "sha256": "0c8e12ddfa564e8fdb90fedb06b18ae357e0ead684eea7faa1f3f378ec62236f",
+          "source_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-api.ts",
+          "git_blob": "30427db4574dceb600f9d0d291d3839c54ed558a",
+          "anchors": [
+            "1057-1092 JSON schema",
+            "1295-1330 added item schema",
+            "1739-1774 done item schema"
+          ]
+        }
+      ],
+      "immutable_evidence": [
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-actual-RED.json",
+          "sha256": "5ecae0e3770c0b39381f6eb277f025db2ba9e4654c7e5b2498497635782f5d89"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-denied-branch-actual-RED.json",
+          "sha256": "d7ed613ffe7517d60be3040c7e67391a03270ebd5f3c3e62c56868eb953c7daa"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-wire-schema-actual-RED.json",
+          "sha256": "65cfc3a6f749a4cf2d3bc0d333e5ead895f9d7cb556ad190a939f99e38e5eea0"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-alias-mapping-actual-RED.json",
+          "sha256": "466b7db9693fbfb6b9434ec4018ef1644ba2f4594c4d0ce837541580cbba3507"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-forced-choice-actual-RED.json",
+          "sha256": "d027cc5b311ce5a3857f31c56cdef67e3df5b7fed481e5d23f0fa847fd700edc"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-isolated-source-binding.json",
+          "sha256": "f5583bfec727e7632d94ee9abb032f56535acd4cd88a4bc09ca84f36269a0c6b"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-normal-qualification.json",
+          "sha256": "f9f9a2db1e636ebc19f77b6e24ab4a56f0ba4addd944526e015f8f7172960fc2"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-coverage-bindings.json",
+          "sha256": "af5c2a5525072e53b4fdbdbc5e50d448e2b9baa5a58c1850b83980eea57ac717"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-coverage-scope-summary.json",
+          "sha256": "f097011d85c75cb36984c9630820bd035cca78693b1c7d81ea7b6781d6de177f"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B3-independent-source-security-review.json",
+          "sha256": "19a46a6caed74bc5904fcebbbd269670e72b3b1c77700fb30a3daaff6c4af463"
+        }
+      ],
+      "remaining_limits": [
+        "Whole #23441 stays partial/pending until the final full immutable eight-file change is reconciled with this scoped port and Root completes protected integration/release qualification. No remaining source defect is known within this reviewed scope.",
+        "This does not complete positioned-update #21418/#21421/#21422, all provider-hosted taxonomy, function output-schema/declaration baselines or whole helper parity.",
+        "No core protocol variant, native terminal/Horde/MCP execution, live provider qualification, publication, consumer-adoption claim or watermark advancement."
+      ]
     }
   ]
 }
