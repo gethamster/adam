@@ -30,7 +30,7 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "Full immutable setup-panel production and changeset delta reviewed. Searchable railed pickers retain the active-row cursor and stop appending an implicit Enter badge. Explicit cursor badges such as the provider change action remain on the selected row only. Actual rendered-row regressions at narrow and wide widths first failed on the redundant badge, then pass; two existing real model-picker integration snapshots change only that removed badge. The existing rendering component is reused without extra UI copy. Final affected package validation passes 1270 library tests, 13 runner tests and 59 integration scenarios, strict all-target Clippy, formatting and diff checks. Independent source/security review clears the exact code and snapshot changes. This is source qualification only; no component release or installed consumer claim is made.",
+        "reason": "Full immutable setup-panel production and changeset delta reviewed. Searchable railed pickers retain the active-row cursor and stop appending an implicit Enter badge. Explicit cursor badges such as the provider change action remain on the selected row only. Actual rendered-row regressions at narrow and wide widths first failed on the redundant badge, then pass; two existing real model-picker integration snapshots change only that removed badge. The existing rendering component is reused without extra UI copy. Final affected package validation passes 1270 library tests, 13 runner tests and 59 integration scenarios, strict all-target Clippy, formatting and diff checks. Independent source/security review clears the exact code and snapshot changes. This is source qualification only; no component release or installed consumer claim is made. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "https://github.com/vercel/eve/commit/b174a62f6435411fa59bcfa66953b218cea75c0b",
           "crates/adam-tui/src/stream_format.rs",
@@ -41,10 +41,11 @@
           "crates/adam-tui/src/setup_panel/eve_tests.rs::upstream_terminal_editing_search_picker_has_no_implicit_enter_badge",
           "crates/adam-tui/src/terminal_renderer/eve_tests.rs::upstream_terminal_editing_prompt_deletes_previous_word",
           "crates/adam-tui/tests/scenarios.rs",
-          "docs/PARITY.md"
+          "docs/PARITY.md",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "359f26390033f37dcbc95c37fabb47b5026f0fc3",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     }
   ]

@@ -7,16 +7,17 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The full nine-file source delta adds GPT-6.1 Sol IDs to OpenAI Chat/Responses/Gateway type catalogs, documents its feature/capability set, adds JSON/stream examples and asserts the full existing capability object. Native open String model IDs preserve catalog identity. Actual native fixtures cover gpt-6.1-sol: only low/medium/high/xhigh/max efforts are forwarded, none/minimal warn and are omitted; developer system roles; flex/priority service tiers; async tool flags and positioned configuration_update on the actual Responses endpoint in JSON and stream modes; unsupported sampling is omitted with warnings. Actual HTTP fixtures preserve openai/gpt-6.1-sol Gateway model identity and exercise image input, JSON-schema output and function-tool advertisement through both OpenAI APIs. All relevant source/assertions were read and qualified95fde blobs/successful executions are bound in the report. Native request/stream APIs adapt the source examples; compiler-only autocomplete types need no Rust union. The whole source delta is adapted independently per version, not closed through a duplicate shortcut. No live-model capability, missing audio/API foundation, assembled consumer or release is certified.",
+        "reason": "The full nine-file source delta adds GPT-6.1 Sol IDs to OpenAI Chat/Responses/Gateway type catalogs, documents its feature/capability set, adds JSON/stream examples and asserts the full existing capability object. Native open String model IDs preserve catalog identity. Actual native fixtures cover gpt-6.1-sol: only low/medium/high/xhigh/max efforts are forwarded, none/minimal warn and are omitted; developer system roles; flex/priority service tiers; async tool flags and positioned configuration_update on the actual Responses endpoint in JSON and stream modes; unsupported sampling is omitted with warnings. Actual HTTP fixtures preserve openai/gpt-6.1-sol Gateway model identity and exercise image input, JSON-schema output and function-tool advertisement through both OpenAI APIs. All relevant source/assertions were read and qualified95fde blobs/successful executions are bound in the report. Native request/stream APIs adapt the source examples; compiler-only autocomplete types need no Rust union. The whole source delta is adapted independently per version, not closed through a duplicate shortcut. No live-model capability, missing audio/API foundation, assembled consumer or release is certified. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/openai-model-family-review-20261022.md",
           "docs/upstream/openai-model-family-review-20261022.json",
           "crates/adam-model/tests/upstream_openai_capabilities.rs",
           "crates/adam-model/tests/upstream_chat_audio.rs",
-          "https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480.diff"
+          "https://github.com/vercel/ai/commit/040033b608900c065c9f7ce02e3fc42eb2a71480.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {
@@ -25,16 +26,17 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The full nine-file source delta adds GPT-6.1 Sol IDs to OpenAI Chat/Responses/Gateway type catalogs, documents its feature/capability set, adds JSON/stream examples and asserts the full existing capability object. Native open String model IDs preserve catalog identity. Actual native fixtures cover gpt-6.1-sol: only low/medium/high/xhigh/max efforts are forwarded, none/minimal warn and are omitted; developer system roles; flex/priority service tiers; async tool flags and positioned configuration_update on the actual Responses endpoint in JSON and stream modes; unsupported sampling is omitted with warnings. Actual HTTP fixtures preserve openai/gpt-6.1-sol Gateway model identity and exercise image input, JSON-schema output and function-tool advertisement through both OpenAI APIs. All relevant source/assertions were read and qualified95fde blobs/successful executions are bound in the report. Native request/stream APIs adapt the source examples; compiler-only autocomplete types need no Rust union. The whole source delta is adapted independently per version, not closed through a duplicate shortcut. No live-model capability, missing audio/API foundation, assembled consumer or release is certified.",
+        "reason": "The full nine-file source delta adds GPT-6.1 Sol IDs to OpenAI Chat/Responses/Gateway type catalogs, documents its feature/capability set, adds JSON/stream examples and asserts the full existing capability object. Native open String model IDs preserve catalog identity. Actual native fixtures cover gpt-6.1-sol: only low/medium/high/xhigh/max efforts are forwarded, none/minimal warn and are omitted; developer system roles; flex/priority service tiers; async tool flags and positioned configuration_update on the actual Responses endpoint in JSON and stream modes; unsupported sampling is omitted with warnings. Actual HTTP fixtures preserve openai/gpt-6.1-sol Gateway model identity and exercise image input, JSON-schema output and function-tool advertisement through both OpenAI APIs. All relevant source/assertions were read and qualified95fde blobs/successful executions are bound in the report. Native request/stream APIs adapt the source examples; compiler-only autocomplete types need no Rust union. The whole source delta is adapted independently per version, not closed through a duplicate shortcut. No live-model capability, missing audio/API foundation, assembled consumer or release is certified. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/openai-model-family-review-20261022.md",
           "docs/upstream/openai-model-family-review-20261022.json",
           "crates/adam-model/tests/upstream_openai_capabilities.rs",
           "crates/adam-model/tests/upstream_chat_audio.rs",
-          "https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9.diff"
+          "https://github.com/vercel/ai/commit/07e394b34d09bd1edff61531b9a19c1d5d7e16e9.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {
@@ -43,16 +45,17 @@
       "coverage": "complete",
       "review": {
         "status": "adapted",
-        "reason": "The full nine-file source delta adds GPT-6.1 Sol IDs to OpenAI Chat/Responses/Gateway type catalogs, documents its feature/capability set, adds JSON/stream examples and asserts the full existing capability object. Native open String model IDs preserve catalog identity. Actual native fixtures cover gpt-6.1-sol: only low/medium/high/xhigh/max efforts are forwarded, none/minimal warn and are omitted; developer system roles; flex/priority service tiers; async tool flags and positioned configuration_update on the actual Responses endpoint in JSON and stream modes; unsupported sampling is omitted with warnings. Actual HTTP fixtures preserve openai/gpt-6.1-sol Gateway model identity and exercise image input, JSON-schema output and function-tool advertisement through both OpenAI APIs. All relevant source/assertions were read and qualified95fde blobs/successful executions are bound in the report. Native request/stream APIs adapt the source examples; compiler-only autocomplete types need no Rust union. The whole source delta is adapted independently per version, not closed through a duplicate shortcut. No live-model capability, missing audio/API foundation, assembled consumer or release is certified.",
+        "reason": "The full nine-file source delta adds GPT-6.1 Sol IDs to OpenAI Chat/Responses/Gateway type catalogs, documents its feature/capability set, adds JSON/stream examples and asserts the full existing capability object. Native open String model IDs preserve catalog identity. Actual native fixtures cover gpt-6.1-sol: only low/medium/high/xhigh/max efforts are forwarded, none/minimal warn and are omitted; developer system roles; flex/priority service tiers; async tool flags and positioned configuration_update on the actual Responses endpoint in JSON and stream modes; unsupported sampling is omitted with warnings. Actual HTTP fixtures preserve openai/gpt-6.1-sol Gateway model identity and exercise image input, JSON-schema output and function-tool advertisement through both OpenAI APIs. All relevant source/assertions were read and qualified95fde blobs/successful executions are bound in the report. Native request/stream APIs adapt the source examples; compiler-only autocomplete types need no Rust union. The whole source delta is adapted independently per version, not closed through a duplicate shortcut. No live-model capability, missing audio/API foundation, assembled consumer or release is certified. Integration-owner publication update: v0.1.19 passed all nine required CI groups, including the full workspace and Linux terminal regression, and immutable source, all nine artifacts/attestations and four platform identities were verified. This supersedes the earlier local-only publication hold; assembled consumer and installed acceptance gates remain separate.",
         "evidence": [
           "docs/upstream/openai-model-family-review-20261022.md",
           "docs/upstream/openai-model-family-review-20261022.json",
           "crates/adam-model/tests/upstream_openai_capabilities.rs",
           "crates/adam-model/tests/upstream_chat_audio.rs",
-          "https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062.diff"
+          "https://github.com/vercel/ai/commit/4972874a2c416f08a92440beedd8e57e92dda062.diff",
+          "docs/upstream/releases/v0.1.19.json"
         ],
         "adam_commit": "95fde1aedb94ae28360b797cb08ec44f8d270bb5",
-        "release": null
+        "release": "https://github.com/gethamster/adam/releases/tag/v0.1.19"
       }
     },
     {
