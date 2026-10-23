@@ -1,6 +1,6 @@
 {
   "baselineCandidate": "e25b155cfe94bb01d5e043687d306fb925091048",
-  "purpose": "Reviewed source assembly for the next cohesive catch-up batch on published v0.1.19. No release version is reserved; final combined CI, remaining owned work, consumer qualification and immutable publication remain outstanding.",
+  "purpose": "Reviewed source assembly for Adam v0.1.20 on published v0.1.19. Combined candidate CI, protected merge, consumer qualification and immutable publication remain outstanding.",
   "mapping": [
     {
       "reviewedWorkerCommit": "1225557370f253f8f155fca1547a1d8a67c4870e",
@@ -579,7 +579,7 @@
         "crates/adam/src/models/azure.rs",
         "crates/adam/tests/upstream_azure_authoring.rs"
       ],
-      "qualification": "Final scoped source/security review, execution and worker documentation are complete: 60 normal integration tests; 238 instrumented model-library tests and 58 instrumented integration tests (the four Azure unit controls are a subset of the 238). Added mapped production lines are 1,144/1,281 (89.31%); complete touched-function lines are 1,422/1,727 (82.34%). Source/security review SHA256 0a17df70fd3480c4d3bb56bc620ed40976b1cac1c01c9cb282d8670f031f3ed1; final coverage binding SHA256 1dc9c116a799d92075dbb1d43ca80c30a6badb4944543ce3e927382db004b707. Independent review of the expanded numerical evidence remains pending. Two authored-facade HTTP journeys passed normally but remain unmeasured by LLVM; no combined candidate or release qualification claim."
+      "qualification": "Final scoped source/security review, execution and worker documentation are complete: 60 normal integration tests; 238 instrumented model-library tests and 58 instrumented integration tests (the four Azure unit controls are a subset of the 238). Added mapped production lines are 1,144/1,281 (89.31%); complete touched-function lines are 1,422/1,727 (82.34%). Source/security review SHA256 0a17df70fd3480c4d3bb56bc620ed40976b1cac1c01c9cb282d8670f031f3ed1; final coverage binding SHA256 1dc9c116a799d92075dbb1d43ca80c30a6badb4944543ce3e927382db004b707. Independent expanded numerical review is clear (SHA256 4e0d4becf904afc3b94a9c4e8a54a22a538bc52d6bfd0be63f2d2193b881e12f). Two authored-facade HTTP journeys passed normally but remain unmeasured by LLVM; no combined candidate or release qualification claim."
     },
     {
       "reviewedWorkerCommit": "9d59df9bf508c46354c61a325d6dac06da426a79",
@@ -931,7 +931,6 @@
   ],
   "remainingOwnedWork": [
     "Execute combined candidate checks, protected merge, immutable publication and System consumer qualification.",
-    "Complete independent review of the expanded Azure numerical coverage evidence; scoped source/security review, execution and final worker documentation are complete.",
     "Applicable allowedTools and passThroughUnsupportedFiles foundations, portable Node pattern forms rejected by the bounded glob adapter, and managed-shell mid-execution termination remain open in their owning upstream ledger rows; existing rejection is not behavior parity."
   ],
   "qualification": "Scoped worker execution and independent reviews are evidence for these changes, not combined candidate CI or publication. Exact source patch and parsed lock-delta comparisons are recorded separately.",
@@ -1029,8 +1028,9 @@
         },
         "jsonLcovSegmentHitsAgree": true
       },
-      "expandedNumericalCoverageIndependentReview": "pending",
-      "state": "Scoped source/security and execution qualified; expanded numerical evidence awaits independent review; not combined-candidate-qualified or released."
+      "expandedNumericalCoverageIndependentReview": "clear: independently reconstructed archived profiles/objects and byte-exact JSON/LCOV exports; exact per-line counters and scoped totals agree",
+      "state": "Source, scoped execution and numerical coverage independently qualified; two facade HTTP tests are normal-only and unmeasured; not released.",
+      "independentExpandedCoverageReviewSha256": "4e0d4becf904afc3b94a9c4e8a54a22a538bc52d6bfd0be63f2d2193b881e12f"
     }
   ]
 }
