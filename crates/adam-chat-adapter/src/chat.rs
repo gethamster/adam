@@ -309,6 +309,9 @@ impl Chat {
         mut message: Message,
         _options: &WebhookOptions,
     ) -> Result<(), BoxError> {
+        if message.author.is_me {
+            return Ok(());
+        }
         let has_mention = self.set_mention_flags(&adapter, &mut message);
         let is_subscribed = self.inner.config.state.is_subscribed(thread_id).await?;
         let is_dm = adapter.is_dm(Some(thread_id));

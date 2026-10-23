@@ -1,0 +1,28 @@
+[package]
+name = "adam-chat-adapter-notion"
+description = "Native Notion comment Chat adapter with current ancestry validation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-chat-adapter.workspace = true
+adam-channel.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+sha2.workspace = true
+hmac = "0.12"
+http = "1"
+url = "2"
+
+[dev-dependencies]
+wiremock.workspace = true

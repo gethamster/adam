@@ -24,6 +24,7 @@ pub mod message_handle;
 pub mod postable;
 pub mod reaction;
 mod restoration;
+pub mod scoped_tools;
 pub mod state;
 pub mod streaming;
 pub mod test_adapter;
@@ -37,6 +38,7 @@ pub use message::*;
 pub use message_handle::*;
 pub use postable::*;
 pub use reaction::*;
+pub use scoped_tools::*;
 pub use state::*;
 pub use streaming::*;
 pub use test_adapter::*;
@@ -57,3 +59,6 @@ mod streaming_tests;
 
 #[cfg(test)]
 mod message_handle_tests;
+
+#[cfg(test)]
+mod scoped_tools_tests;

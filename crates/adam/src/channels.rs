@@ -83,6 +83,12 @@ pub use adam_channel_twilio as twilio;
 /// GitLab merge-request and issue discussions through the native Chat bridge.
 #[cfg(feature = "channel-gitlab")]
 pub use adam_chat_adapter_gitlab as gitlab;
+/// Linear comment and agent-session Chat adapter. The Eve-native `linear` API remains separate.
+#[cfg(feature = "channel-linear-chat")]
+pub use adam_chat_adapter_linear as linear_chat;
+/// Notion page and discussion comments through Chat.
+#[cfg(feature = "channel-notion")]
+pub use adam_chat_adapter_notion as notion;
 
 use adam_channel::define_channel::{ChannelDefinition, define_channel};
 use adam_channel::route_context::HomeRouteMetadata;
