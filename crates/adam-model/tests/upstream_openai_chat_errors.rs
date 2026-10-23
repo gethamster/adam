@@ -6,8 +6,21 @@ use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+async fn fixture_server() -> MockServer {
+    // Pooled Wiremock origins can inherit connections from another test runtime.
+    MockServer::builder().start().await
+}
+
+fn sse_response(body: String) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        // Fixture requests must not retain an exiting runtime's dispatch task.
+        .insert_header("connection", "close")
+        .set_body_string(body)
+}
+
 async fn failure(prefix: Vec<Value>, error: Value, compatible: bool) -> ModelError {
-    let server = MockServer::start().await;
+    let server = fixture_server().await;
     let body = prefix
         .into_iter()
         .chain([json!({"error":error})])
@@ -15,24 +28,25 @@ async fn failure(prefix: Vec<Value>, error: Value, compatible: bool) -> ModelErr
         .collect::<String>();
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(body),
-        )
+        .respond_with(sse_response(body))
         .expect(1)
         .mount(&server)
         .await;
+    model_error(&server, compatible, None).await
+}
+
+async fn model_error(server: &MockServer, compatible: bool, stage: Option<&str>) -> ModelError {
     let mut model = OpenAiChatModel::new("fixture", "synthetic-key").with_base_url(server.uri());
     if compatible {
         model = model.with_provider("tuara.chat", "tuara");
     }
-    model
-        .generate(ModelRequest::new(vec![ModelMessage::user_text(
-            "synthetic prompt",
-        )]))
-        .await
-        .unwrap_err()
+    let mut request = ModelRequest::new(vec![ModelMessage::user_text("synthetic prompt")]);
+    if let Some(stage) = stage {
+        request
+            .headers
+            .insert("x-fixture-stage".into(), stage.into());
+    }
+    model.generate(request).await.unwrap_err()
 }
 
 #[tokio::test]
@@ -97,9 +111,102 @@ async fn content_tools_and_annotations_are_native_output_boundaries_in_every_cho
                 false,
             )
             .await;
-            assert!(matches!(error, ModelError::Other(ref message) if message=="late failure"));
+            assert!(
+                matches!(error, ModelError::Other(ref message) if message=="late failure"),
+                "expected late native error after output; first={first}; delta={delta}; actual={error:?}"
+            );
             assert!(!error.is_retryable());
         }
+    }
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)] // Bounded synthetic HTTP/runtime-lifetime fixture.
+fn native_error_fixture_does_not_retain_an_exiting_test_runtime() {
+    let first_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = first_runtime.block_on(fixture_server());
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"late failure\",\"code\":500}}\n\n"
+    )
+    .to_string();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let stop = std::sync::Mutex::new(Some(stop));
+    let (exited, dropped) = std::sync::mpsc::sync_channel(1);
+    let dropped = std::sync::Mutex::new(dropped);
+    first_runtime.block_on(async {
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(sse_response(body.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(wiremock::matchers::header("x-fixture-stage", "second"))
+            .respond_with(move |_: &wiremock::Request| {
+                if let Some(stop) = stop.lock().unwrap().take() {
+                    stop.send(()).unwrap();
+                }
+                dropped
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("first runtime did not acknowledge destruction");
+                sse_response(body.clone())
+            })
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = model_error(&server, false, None).await;
+        assert!(
+            matches!(error,ModelError::Other(ref message) if message=="late failure"),
+            "prime: {error:?}"
+        );
+        tokio::task::yield_now().await;
+    });
+    let (ready, started) = std::sync::mpsc::sync_channel(1);
+    let (shutdown, teardown) = tokio::sync::oneshot::channel();
+    let owner = std::thread::spawn(move || {
+        first_runtime.block_on(async {
+            ready.send(()).unwrap();
+            tokio::select! { result=stopped => result.unwrap(), _=teardown=>{} }
+        });
+        drop(first_runtime);
+        let _ = exited.send(());
+    });
+    started
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let second_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let error = second_runtime.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            model_error(&server, false, Some("second")),
+        )
+        .await
+    });
+    let _ = shutdown.send(());
+    owner.join().unwrap();
+    let error = error.expect("second runtime request stalled");
+    assert!(
+        matches!(error,ModelError::Other(ref message) if message=="late failure"),
+        "actual native error: {error:?}"
+    );
+    let requests = second_runtime.block_on(server.received_requests()).unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url.path(), "/chat/completions");
+        assert_eq!(
+            request.body_json::<Value>().unwrap()["messages"][0]["content"],
+            "synthetic prompt"
+        );
     }
 }
 
