@@ -25,7 +25,7 @@
           "crates/adam-sandbox-shell/tests/pi_ops/safety.rs::final_link_substitution_cannot_read_or_modify_outside_policy_roots",
           "crates/adam-sandbox-shell/tests/pi_ops/safety.rs::partial_grep_keeps_useful_matches_and_separately_caps_diagnostics"
         ],
-        "adam_commit": "b2ca8513291fc3ab049f683be1b8cee68ec43e89",
+        "adam_commit": "7b4587c7362fe457d82aabcf5fa7e45b8ad42c1e",
         "release": null
       }
     }

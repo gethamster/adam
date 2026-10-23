@@ -24,7 +24,7 @@
           "crates/adam-sandbox-shell/tests/upstream_canonical_paths.rs::upstream_realpath_rejects_invalid_utf8_without_lossy_aliasing",
           "crates/adam-sandbox-shell/tests/upstream_canonical_paths.rs::upstream_access_predicate_final_link_swaps_never_grant_outside_execute"
         ],
-        "adam_commit": "1225557370f253f8f155fca1547a1d8a67c4870e",
+        "adam_commit": "930ffbeaf196d9a0dbb7ba56356013683d747735",
         "release": null
       }
     }

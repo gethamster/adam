@@ -322,7 +322,7 @@
     }
   ],
   "native_base": "a466a26608eceea93e733656462515b95613c6b0",
-  "native_code_commit": "fff496f7db4fccd041eee66804a961653b27daa0",
+  "native_code_commit": "200c5ae87a4521b8c25dbfbc645ff334670c7687",
   "native_bindings": {
     "crates/adam-model/src/providers/openai_reasoning.rs": "a35b682aea393120018f2cda823ad2831f680d199850e8d70f863de3919e045f",
     "crates/adam-model/src/providers/openai_capabilities.rs": "76c8f17836584f4ea0fa9025b5baa3faa58b60b9dde5f656b77aafcfdf7de177",

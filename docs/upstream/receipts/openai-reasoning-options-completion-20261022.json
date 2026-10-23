@@ -61,7 +61,7 @@
           "docs/upstream/openai-reasoning-options-completion-20261022.json",
           "https://github.com/vercel/ai/commit/94d5d6d3e607f5cdaf112ca8674a86f1da03f8b7.diff"
         ],
-        "adam_commit": "fff496f7db4fccd041eee66804a961653b27daa0",
+        "adam_commit": "200c5ae87a4521b8c25dbfbc645ff334670c7687",
         "release": null
       }
     },
@@ -77,7 +77,7 @@
           "docs/upstream/openai-reasoning-options-completion-20261022.json",
           "https://github.com/vercel/ai/commit/6c59fb1d65b0d39cf96acc991733642579e7749a.diff"
         ],
-        "adam_commit": "fff496f7db4fccd041eee66804a961653b27daa0",
+        "adam_commit": "200c5ae87a4521b8c25dbfbc645ff334670c7687",
         "release": null
       }
     }

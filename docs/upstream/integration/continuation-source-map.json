@@ -1,0 +1,264 @@
+{
+  "baselineCandidate": "e25b155cfe94bb01d5e043687d306fb925091048",
+  "purpose": "Reviewed source assembly for the next cohesive catch-up batch. No release version is reserved; final required CI, integration of remaining owned work, consumer qualification and immutable publication remain outstanding. Existing v0.1.19 candidate is separate.",
+  "mapping": [
+    {
+      "reviewedWorkerCommit": "1225557370f253f8f155fca1547a1d8a67c4870e",
+      "integratedCommit": "930ffbeaf196d9a0dbb7ba56356013683d747735",
+      "reviewedPatchSha256": "5b8462fa680444d1c19db45ecdb5b512d6011bea0f4e3b04c8a582dbbbdf8500",
+      "integratedPatchSha256": "08c9d729ab60f39fea257538ad2f351be8fcfd8e8a10f28273d0bde2ddd5a388",
+      "exactPatchBytesMatch": false,
+      "paths": [
+        "Cargo.lock",
+        "crates/adam-sandbox-shell/Cargo.toml",
+        "crates/adam-sandbox-shell/src/coreutils/base64.rs",
+        "crates/adam-sandbox-shell/src/coreutils/ln.rs",
+        "crates/adam-sandbox-shell/src/coreutils/mod.rs",
+        "crates/adam-sandbox-shell/src/coreutils/readlink.rs",
+        "crates/adam-sandbox-shell/src/coreutils/realpath.rs",
+        "crates/adam-sandbox-shell/src/coreutils/support.rs",
+        "crates/adam-sandbox-shell/src/coreutils/test.rs",
+        "crates/adam-sandbox-shell/src/coreutils/tr.rs",
+        "crates/adam-sandbox-shell/src/jail.rs",
+        "crates/adam-sandbox-shell/tests/upstream_canonical_paths.rs"
+      ],
+      "sourcePatchExcludingLockExact": true,
+      "sourcePatchExcludingLockSha256": "19ac11f0e65d7456944991a045b0467e0e93551743a7fcc730029a854ff71d0c",
+      "lockSemanticDelta": [
+        {
+          "name": "adam-sandbox-shell",
+          "changes": {
+            "dependencies": {
+              "before": [
+                "adam-definitions",
+                "adam-protocol",
+                "adam-sandbox",
+                "brush-builtins",
+                "brush-core",
+                "bytes",
+                "cap-std",
+                "clap",
+                "filetime",
+                "futures",
+                "hex",
+                "inventory",
+                "parking_lot",
+                "pretty_assertions",
+                "regex",
+                "serde",
+                "serde_json",
+                "tempfile",
+                "thiserror 2.0.20",
+                "tokio",
+                "tokio-util",
+                "tracing"
+              ],
+              "after": [
+                "adam-definitions",
+                "adam-protocol",
+                "adam-sandbox",
+                "base64 0.22.1",
+                "brush-builtins",
+                "brush-core",
+                "brush-parser",
+                "bytes",
+                "cap-primitives",
+                "cap-std",
+                "clap",
+                "filetime",
+                "futures",
+                "hex",
+                "inventory",
+                "libc",
+                "parking_lot",
+                "pretty_assertions",
+                "regex",
+                "serde",
+                "serde_json",
+                "tempfile",
+                "thiserror 2.0.20",
+                "tokio",
+                "tokio-util",
+                "tracing"
+              ]
+            }
+          }
+        }
+      ],
+      "resolution": "Only lock hunk context/blob identity changes against the integrated v0.1.19 baseline. Parsed dependency/package delta matches worker exactly; source patch excluding lock is byte-identical."
+    },
+    {
+      "reviewedWorkerCommit": "497dfeac461c23ed6745808c6546a3e96fadef09",
+      "integratedCommit": "e08a9067dd8a2ba83f53212a3a08627274fe65cf",
+      "reviewedPatchSha256": "4a1353d41542d1b4aa5db369ce4047d6585d2f47df4772e9bcd3339428234993",
+      "integratedPatchSha256": "4a1353d41542d1b4aa5db369ce4047d6585d2f47df4772e9bcd3339428234993",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/reference/upstream-jailed-canonical-paths.md",
+        "docs/upstream/receipts/jailed-canonical-paths-20989.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "b2ca8513291fc3ab049f683be1b8cee68ec43e89",
+      "integratedCommit": "7b4587c7362fe457d82aabcf5fa7e45b8ad42c1e",
+      "reviewedPatchSha256": "84b19fd4896feee6dd39e8de3203458238d2f59a931d10e97790baf414394b29",
+      "integratedPatchSha256": "3241073ec6469f03fcf0ca9a9c7f1951194e0ba5e33cdab616880fda1ebf39d3",
+      "exactPatchBytesMatch": false,
+      "paths": [
+        "Cargo.lock",
+        "crates/adam-context/src/callback_context.rs",
+        "crates/adam-context/src/lib.rs",
+        "crates/adam-context/src/sandbox_filesystem_abort.rs",
+        "crates/adam-context/src/tool_context.rs",
+        "crates/adam-definitions/src/lib.rs",
+        "crates/adam-definitions/src/sandbox.rs",
+        "crates/adam-definitions/src/sandbox_filesystem.rs",
+        "crates/adam-sandbox-shell/Cargo.toml",
+        "crates/adam-sandbox-shell/src/backend.rs",
+        "crates/adam-sandbox-shell/src/lib.rs",
+        "crates/adam-sandbox-shell/src/pi_filesystem/files.rs",
+        "crates/adam-sandbox-shell/src/pi_filesystem/globs.rs",
+        "crates/adam-sandbox-shell/src/pi_filesystem/io.rs",
+        "crates/adam-sandbox-shell/src/pi_filesystem/mod.rs",
+        "crates/adam-sandbox-shell/src/pi_filesystem/patterns.rs",
+        "crates/adam-sandbox-shell/src/pi_filesystem/search.rs",
+        "crates/adam-sandbox-shell/tests/pi_ops/contracts.rs",
+        "crates/adam-sandbox-shell/tests/pi_ops/mod.rs",
+        "crates/adam-sandbox-shell/tests/pi_ops/runtime_context.rs",
+        "crates/adam-sandbox-shell/tests/pi_ops/safety.rs",
+        "crates/adam-sandbox-shell/tests/upstream_pi_ops.rs",
+        "crates/adam-sandbox/src/lib.rs",
+        "crates/adam-sandbox/src/logging_session.rs",
+        "crates/adam-sandbox/src/pi_remote_ops.rs",
+        "crates/adam-sandbox/src/pi_remote_ops/logging.rs",
+        "crates/adam-sandbox/src/session_builder.rs"
+      ],
+      "sourcePatchExcludingLockExact": true,
+      "sourcePatchExcludingLockSha256": "31bcf06f43befcbce13f2c1a2e7a35e3e5397f63a1b6a0df2034f44e42bcbd9d",
+      "lockSemanticDelta": [
+        {
+          "name": "adam-sandbox-shell",
+          "changes": {
+            "dependencies": {
+              "before": [
+                "adam-definitions",
+                "adam-protocol",
+                "adam-sandbox",
+                "base64 0.22.1",
+                "brush-builtins",
+                "brush-core",
+                "brush-parser",
+                "bytes",
+                "cap-primitives",
+                "cap-std",
+                "clap",
+                "filetime",
+                "futures",
+                "hex",
+                "inventory",
+                "libc",
+                "parking_lot",
+                "pretty_assertions",
+                "regex",
+                "serde",
+                "serde_json",
+                "tempfile",
+                "thiserror 2.0.20",
+                "tokio",
+                "tokio-util",
+                "tracing"
+              ],
+              "after": [
+                "adam-context",
+                "adam-definitions",
+                "adam-protocol",
+                "adam-sandbox",
+                "base64 0.22.1",
+                "brush-builtins",
+                "brush-core",
+                "brush-parser",
+                "bytes",
+                "cap-primitives",
+                "cap-std",
+                "clap",
+                "fancy-regex 0.17.0",
+                "ferralk-glob",
+                "filetime",
+                "futures",
+                "hex",
+                "inventory",
+                "libc",
+                "parking_lot",
+                "pretty_assertions",
+                "regex",
+                "serde",
+                "serde_json",
+                "tempfile",
+                "thiserror 2.0.20",
+                "tokio",
+                "tokio-util",
+                "tracing"
+              ]
+            }
+          }
+        },
+        {
+          "kind": "added",
+          "package": {
+            "name": "ferralk-glob",
+            "version": "1.1.0",
+            "source": "registry+https://github.com/rust-lang/crates.io-index",
+            "checksum": "54de39b15f06b86ad258cb62f68d77c99aaffb7b1053635777ea81b6948b06ff",
+            "dependencies": [
+              "memchr"
+            ]
+          }
+        }
+      ],
+      "resolution": "Only lock hunk context/blob identity changes against the integrated v0.1.19 baseline. Parsed dependency/package delta matches worker exactly; source patch excluding lock is byte-identical."
+    },
+    {
+      "reviewedWorkerCommit": "06eff0e14facfc1d44e50d221ea12009533f3e92",
+      "integratedCommit": "210c170881ae998e84fae86680f79f880f087545",
+      "reviewedPatchSha256": "8c689c3885754b881017085f70eefd78b87a4865d8266ff6102bc75e93716f1e",
+      "integratedPatchSha256": "8c689c3885754b881017085f70eefd78b87a4865d8266ff6102bc75e93716f1e",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/reference/upstream-pi-native-operations.md",
+        "docs/upstream/receipts/pi-native-operations-20989.json"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "fff496f7db4fccd041eee66804a961653b27daa0",
+      "integratedCommit": "200c5ae87a4521b8c25dbfbc645ff334670c7687",
+      "reviewedPatchSha256": "d0564901833675b49684c1d9004a0e8204d6bf03c5f24e8d0049bafb5ca3403f",
+      "integratedPatchSha256": "d0564901833675b49684c1d9004a0e8204d6bf03c5f24e8d0049bafb5ca3403f",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "crates/adam-model/src/providers/openai_capabilities.rs",
+        "crates/adam-model/src/providers/openai_reasoning.rs",
+        "crates/adam-model/src/providers/openai_responses.rs",
+        "crates/adam-model/tests/upstream_openai_reasoning_options.rs"
+      ]
+    },
+    {
+      "reviewedWorkerCommit": "1f1a6244630447b630ba51d0b51ab2e7337be883",
+      "integratedCommit": "1e2069643236298fb709e362e8a3a8aa541bb7b8",
+      "reviewedPatchSha256": "5bb0a591ab05c8958188f5b66e7ebfd4dd16e96aea43f66f19daa52d21e81c80",
+      "integratedPatchSha256": "5bb0a591ab05c8958188f5b66e7ebfd4dd16e96aea43f66f19daa52d21e81c80",
+      "exactPatchBytesMatch": true,
+      "paths": [
+        "docs/upstream/openai-reasoning-options-completion-20261022.json",
+        "docs/upstream/openai-reasoning-options-completion-20261022.md",
+        "docs/upstream/receipts/openai-reasoning-options-completion-20261022.json"
+      ]
+    }
+  ],
+  "remainingOwnedWork": [
+    "Remote Unix and portable Pi path/search behavior; whole AI20989 remains pending.",
+    "Azure factory/transport and complete provider replay prerequisites; partial receipts remain pending.",
+    "Linear/Notion comment and session ownership foundation.",
+    "Eve approval continuation and preserved-session recovery."
+  ],
+  "qualification": "Scoped worker execution and independent reviews are evidence for these changes, not combined candidate CI or publication. Exact source patch and parsed lock-delta comparisons are recorded separately."
+}
