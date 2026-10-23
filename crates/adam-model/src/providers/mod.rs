@@ -38,6 +38,7 @@ pub mod openai_chat;
 mod openai_chat_stream;
 mod openai_reasoning;
 pub mod openai_responses;
+mod openai_responses_tools;
 mod openai_schema;
 pub(crate) mod openai_stream_error;
 mod openai_web_search;

@@ -261,7 +261,6 @@ async fn azure_responses_optional_and_unimplemented_controls_fail_before_http() 
     for (control, value) in [
         ("reasoningContext", Value::Null),
         ("includeWebSearchSources", Value::Null),
-        ("allowedTools", json!({"toolNames":["lookup"]})),
         ("allowedTools", Value::Null),
         ("passThroughUnsupportedFiles", json!(true)),
         ("passThroughUnsupportedFiles", json!(false)),

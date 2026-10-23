@@ -93,6 +93,7 @@ impl OpenAiResponsesModel {
         request: &ModelRequest,
     ) -> ModelResult<(JsonObject, Vec<String>)> {
         super::convert::reject_tagged_tool_files(&request.messages)?;
+        super::openai_responses_tools::validate_choice(request)?;
         let mut body = JsonObject::new();
         let (input, mut warnings) = super::openai_reasoning::input(&self.model_id, request)?;
         body.insert("model".into(), json!(self.model_id));
@@ -106,6 +107,7 @@ impl OpenAiResponsesModel {
             let tools: Vec<JsonValue> = request
                 .tools
                 .iter()
+                .filter(|tool| !super::openai_responses_tools::omitted(tool))
                 .filter_map(|tool| match tool {
                     ToolSpec::Function {
                         name,
@@ -156,9 +158,7 @@ impl OpenAiResponsesModel {
                     }
                 })
                 .collect::<ModelResult<Vec<_>>>()?;
-            if !tools.is_empty() {
-                body.insert("tools".into(), JsonValue::Array(tools));
-            }
+            body.insert("tools".into(), JsonValue::Array(tools));
             if let Some(choice) = &request.tool_choice {
                 let value = match choice {
                     ToolChoice::Auto => json!("auto"),
@@ -219,9 +219,12 @@ impl OpenAiResponsesModel {
         body.insert("stream".into(), json!(true));
         if let Some(options) = request.provider_namespace("openai") {
             for (key, value) in options {
-                body.insert(key.clone(), value.clone());
+                if key != "allowedTools" {
+                    body.insert(key.clone(), value.clone());
+                }
             }
         }
+        super::openai_responses_tools::apply_choice(&mut body, request, &mut warnings)?;
         super::openai_web_search::include_sources(&mut body, &request.tools)?;
         warnings.extend(super::openai_reasoning::normalize(
             &self.model_id,
@@ -424,7 +427,9 @@ pub(super) fn convert_input(
                 for part in content {
                     if let ToolContentPart::ToolResult {
                         tool_call_id,
+                        tool_name,
                         output,
+                        provider_options,
                         ..
                     } = part
                     {
@@ -433,6 +438,13 @@ pub(super) fn convert_input(
                             "call_id": tool_call_id,
                             "output": openai_tool_result_text(output),
                         }));
+                        super::openai_responses_tools::append_definitions(
+                            &mut out,
+                            provider_options.as_ref(),
+                            tool_name,
+                            &request.tools,
+                            output,
+                        )?;
                     }
                 }
             }

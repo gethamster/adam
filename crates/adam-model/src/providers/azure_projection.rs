@@ -65,11 +65,6 @@ pub(super) fn options(request: &ModelRequest, api: AzureApi) -> ModelResult<Json
         }
         // These source controls require separate native foundations. Reject them
         // explicitly rather than forwarding internal SDK keys as service JSON.
-        if value.contains_key("allowedTools") {
-            return Err(ModelError::config(
-                "Azure Responses allowedTools is not supported.",
-            ));
-        }
         if value.contains_key("passThroughUnsupportedFiles") {
             return Err(ModelError::config(
                 "Azure Responses passThroughUnsupportedFiles is not supported.",
