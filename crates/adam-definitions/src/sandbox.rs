@@ -209,6 +209,11 @@ pub struct SandboxRemovePathOptions {
 /// Public sandbox session exposed to authored lifecycle hooks and tools. Relative paths resolve
 /// from `/workspace`; absolute paths pass through.
 pub trait SandboxSession: Send + Sync {
+    /// Optional typed filesystem capability; existing providers remain compatible.
+    fn filesystem(&self) -> Option<Arc<dyn crate::sandbox_filesystem::SandboxFileSystem>> {
+        None
+    }
+
     /// Stable identifier for the backend session this handle wraps.
     fn id(&self) -> &str;
     /// Anchors a sandbox-relative path to `/workspace`.
@@ -253,6 +258,11 @@ pub trait RuntimeSandboxSession: SandboxSession {
 
 /// What a backend implements; the public surface is built on top of these primitives.
 pub trait InternalSandboxSession: Send + Sync {
+    /// Optional provider-owned typed filesystem capability.
+    fn filesystem(&self) -> Option<Arc<dyn crate::sandbox_filesystem::SandboxFileSystem>> {
+        None
+    }
+
     fn id(&self) -> &str;
     fn resolve_path(&self, path: &str) -> String;
     fn spawn(

@@ -1454,6 +1454,7 @@ dependencies = [
 name = "adam-sandbox-shell"
 version = "0.1.19"
 dependencies = [
+ "adam-context",
  "adam-definitions",
  "adam-protocol",
  "adam-sandbox",
@@ -1465,6 +1466,8 @@ dependencies = [
  "cap-primitives",
  "cap-std",
  "clap",
+ "fancy-regex 0.17.0",
+ "ferralk-glob",
  "filetime",
  "futures",
  "hex",
@@ -5159,6 +5162,15 @@ name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
+
+[[package]]
+name = "ferralk-glob"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54de39b15f06b86ad258cb62f68d77c99aaffb7b1053635777ea81b6948b06ff"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "filetime"

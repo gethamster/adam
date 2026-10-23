@@ -31,6 +31,12 @@ struct BuiltSandboxSession {
 }
 
 impl SandboxSession for BuiltSandboxSession {
+    fn filesystem(
+        &self,
+    ) -> Option<Arc<dyn adam_definitions::sandbox_filesystem::SandboxFileSystem>> {
+        self.primitives.filesystem()
+    }
+
     fn id(&self) -> &str {
         self.primitives.id()
     }

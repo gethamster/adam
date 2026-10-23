@@ -285,6 +285,14 @@ struct ShellInternalSession {
 }
 
 impl InternalSandboxSession for ShellInternalSession {
+    fn filesystem(
+        &self,
+    ) -> Option<Arc<dyn adam_definitions::sandbox_filesystem::SandboxFileSystem>> {
+        Some(Arc::new(crate::pi_filesystem::ShellFileSystem::new(
+            self.interpreter.jail().clone(),
+        )))
+    }
+
     fn id(&self) -> &str {
         &self.id
     }

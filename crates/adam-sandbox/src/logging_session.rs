@@ -45,6 +45,14 @@ impl LoggingSandboxSession {
 }
 
 impl SandboxSession for LoggingSandboxSession {
+    fn filesystem(
+        &self,
+    ) -> Option<Arc<dyn adam_definitions::sandbox_filesystem::SandboxFileSystem>> {
+        self.session
+            .filesystem()
+            .map(|inner| crate::pi_remote_ops::logging::wrap(inner, self.log.clone()))
+    }
+
     fn id(&self) -> &str {
         self.session.id()
     }
@@ -177,7 +185,7 @@ fn format_network_policy(policy: &SandboxNetworkPolicy) -> String {
     truncate_one_line(&json)
 }
 
-fn truncate_one_line(value: &str) -> String {
+pub(crate) fn truncate_one_line(value: &str) -> String {
     let single_line: String = value.split_whitespace().collect::<Vec<_>>().join(" ");
     if single_line.chars().count() <= MAX_LOG_VALUE_LENGTH {
         return single_line;

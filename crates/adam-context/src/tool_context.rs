@@ -142,6 +142,17 @@ impl AbortBoundSandboxSession {
 }
 
 impl SandboxSession for AbortBoundSandboxSession {
+    fn filesystem(
+        &self,
+    ) -> Option<Arc<dyn adam_definitions::sandbox_filesystem::SandboxFileSystem>> {
+        self.sandbox.filesystem().map(|inner| {
+            Arc::new(crate::sandbox_filesystem_abort::AbortBoundFileSystem {
+                inner,
+                abort: self.abort.clone(),
+            }) as Arc<dyn adam_definitions::sandbox_filesystem::SandboxFileSystem>
+        })
+    }
+
     fn id(&self) -> &str {
         self.sandbox.id()
     }
@@ -152,15 +163,23 @@ impl SandboxSession for AbortBoundSandboxSession {
         &self,
         mut options: SandboxRunOptions,
     ) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
-        options.abort = Some(self.bind(options.abort.take()));
-        self.sandbox.run(options)
+        let abort = self.bind(options.abort.take());
+        options.abort = Some(abort.clone());
+        Box::pin(async move {
+            crate::sandbox_filesystem_abort::ensure_active(&abort)?;
+            self.sandbox.run(options).await
+        })
     }
     fn spawn(
         &self,
         mut options: SandboxSpawnOptions,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
-        options.abort = Some(self.bind(options.abort.take()));
-        self.sandbox.spawn(options)
+        let abort = self.bind(options.abort.take());
+        options.abort = Some(abort.clone());
+        Box::pin(async move {
+            crate::sandbox_filesystem_abort::ensure_active(&abort)?;
+            self.sandbox.spawn(options).await
+        })
     }
     fn read_file(
         &self,

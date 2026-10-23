@@ -64,6 +64,7 @@ pub mod coreutils;
 pub mod interpreter;
 pub mod jail;
 mod jailed_cd;
+mod pi_filesystem;
 pub mod registration;
 pub mod shell_quote;
 pub mod truncate_output;
