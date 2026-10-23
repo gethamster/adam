@@ -73,14 +73,16 @@ factory aliases and URL/config validation. Strict all-target Clippy
 passes for the four affected packages. Independent source/security review
 verified all 19 source hashes, seven archived normal executables and the repaired
 findings. Earlier actual failures remain bound separately from setup failures.
-The final instrumented runs pass 58 model integration tests and those four
-library controls. Seven exact successful executables and seven fresh owned
-profiles are archived. Independent LLVM JSON segment and LCOV extraction agree
+The final instrumented runs pass 58 model integration tests and all 238 existing
+model-library tests, including the four Azure controls. The full library used
+its already-built archived executable; no production or test source changed.
+Seven exact successful executables and eight fresh owned profiles are archived. Independent LLVM JSON segment and LCOV extraction agree
 on physical line hits for all ten instrumented source files. Added mapped
-production lines are 1,143/1,281 (89.23%). Complete touched functions, including
-legacy resolver and compiler branches, are 1,371/1,727 (79.39%); every scope,
+production lines are 1,144/1,281 (89.31%). Complete touched functions, including
+legacy resolver and compiler branches, are 1,422/1,727 (82.34%); every scope,
 closure group and uncovered line is retained in the report. These are distinct
-measures. Some narrow projection/error helpers are lower or unexecuted; the
+measures. The initial narrower run and its lower coverage remain recorded
+separately. Some narrow projection/error helpers are lower or unexecuted; the
 public authored facade has its actual normal HTTP tests but no numerical LLVM
 measurement. No branch, whole-provider, whole-workspace, live Azure, assembled
 consumer, release or collection-watermark claim is made here.

@@ -239,7 +239,8 @@
       "final-all-control-review-red.json": "a1cac0d979c7fd837ec0963144cfd94f5b76cd97295bcb7ce316ef8bb851f065",
       "final-context-review-red.json": "0b88e299bdd14bb1762ac36125a8ed5824ccad27874ac7e79906387f0e5e5c85"
     },
-    "current_instrumented_library_controls": 4
+    "current_instrumented_library_controls": 4,
+    "current_instrumented_full_model_library_tests": 238
   },
   "adaptations": [
     "Native serde ModelApi adds completions without renaming existing kebab-case identifiers.",
@@ -326,6 +327,7 @@
         }
       ],
       "source_commit": "1063cdb9b4ba7311c8c05b55b7474b9dd3a4408f",
+      "evidence_head": "195df32ff4888a01adaba9164d38e799bd9be99e",
       "scopes": [
         {
           "path": "crates/adam-model/src/providers/azure.rs",
@@ -386,7 +388,7 @@
             },
             {
               "name": "_RNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB4_8AzureApi4path",
-              "executions": 38,
+              "executions": 76,
               "first_region": [
                 59,
                 5,
@@ -421,7 +423,7 @@
             },
             {
               "name": "_RNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB4_8AzureApi8provider",
-              "executions": 3,
+              "executions": 6,
               "first_region": [
                 66,
                 5,
@@ -456,7 +458,7 @@
             },
             {
               "name": "_RNvMs0_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB5_19AzureOpenAiProvider3new",
-              "executions": 1,
+              "executions": 2,
               "first_region": [
                 80,
                 5,
@@ -491,7 +493,7 @@
             },
             {
               "name": "_RNvMs0_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB5_19AzureOpenAiProvider5model",
-              "executions": 1,
+              "executions": 2,
               "first_region": [
                 85,
                 5,
@@ -526,7 +528,7 @@
             },
             {
               "name": "_RNvMs0_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB5_19AzureOpenAiProvider14language_model",
-              "executions": 1,
+              "executions": 2,
               "first_region": [
                 92,
                 5,
@@ -561,7 +563,7 @@
             },
             {
               "name": "_RNvMs0_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB5_19AzureOpenAiProvider9responses",
-              "executions": 3,
+              "executions": 6,
               "first_region": [
                 99,
                 5,
@@ -596,7 +598,7 @@
             },
             {
               "name": "_RNvMs0_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB5_19AzureOpenAiProvider4chat",
-              "executions": 1,
+              "executions": 2,
               "first_region": [
                 106,
                 5,
@@ -631,7 +633,7 @@
             },
             {
               "name": "_RNvMs0_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB5_19AzureOpenAiProvider10completion",
-              "executions": 1,
+              "executions": 2,
               "first_region": [
                 113,
                 5,
@@ -676,7 +678,7 @@
             },
             {
               "name": "_RNCNvMs0_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB7_19AzureOpenAiProvider6creates_0Bb_",
-              "executions": 3,
+              "executions": 6,
               "first_region": [
                 136,
                 36,
@@ -686,7 +688,7 @@
             },
             {
               "name": "_RNvMs0_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB5_19AzureOpenAiProvider6create",
-              "executions": 8,
+              "executions": 16,
               "first_region": [
                 120,
                 5,
@@ -879,7 +881,7 @@
             },
             {
               "name": "_RNvXs2_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB5_16AzureOpenAiModelNtNtB9_5model13LanguageModel8provider",
-              "executions": 3,
+              "executions": 6,
               "first_region": [
                 234,
                 5,
@@ -914,7 +916,7 @@
             },
             {
               "name": "_RNvXs2_NtNtCs6m8Vue2IDXJ_10adam_model9providers5azureNtB5_16AzureOpenAiModelNtNtB9_5model13LanguageModel8model_id",
-              "executions": 5,
+              "executions": 10,
               "first_region": [
                 237,
                 5,
@@ -3170,7 +3172,7 @@
             },
             {
               "name": "_RNCNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transportNtB6_14AzureTransport3new0Ba_",
-              "executions": 1,
+              "executions": 2,
               "first_region": [
                 33,
                 42,
@@ -3180,7 +3182,7 @@
             },
             {
               "name": "_RNCNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transportNtB6_14AzureTransport3news0_0Ba_",
-              "executions": 19,
+              "executions": 38,
               "first_region": [
                 63,
                 23,
@@ -3190,7 +3192,7 @@
             },
             {
               "name": "_RNCNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transportNtB6_14AzureTransport3news_0Ba_",
-              "executions": 1,
+              "executions": 2,
               "first_region": [
                 35,
                 72,
@@ -3200,7 +3202,7 @@
             },
             {
               "name": "_RNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transportNtB4_14AzureTransport3new",
-              "executions": 15,
+              "executions": 30,
               "first_region": [
                 28,
                 5,
@@ -3235,7 +3237,7 @@
             },
             {
               "name": "_RNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transportNtB4_14AzureTransport26explicit_message_item_type",
-              "executions": 6,
+              "executions": 12,
               "first_region": [
                 78,
                 5,
@@ -3365,7 +3367,7 @@
             },
             {
               "name": "_RNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transportNtB4_14AzureTransport3url",
-              "executions": 20,
+              "executions": 40,
               "first_region": [
                 88,
                 5,
@@ -3527,7 +3529,7 @@
             },
             {
               "name": "_RNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transport13hostname_part0B7_",
-              "executions": 94,
+              "executions": 188,
               "first_region": [
                 179,
                 33,
@@ -3537,7 +3539,7 @@
             },
             {
               "name": "_RNvNtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transport13hostname_part",
-              "executions": 13,
+              "executions": 26,
               "first_region": [
                 176,
                 1,
@@ -3602,7 +3604,7 @@
             },
             {
               "name": "_RNCNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transport7headers00B9_",
-              "executions": 1,
+              "executions": 2,
               "first_region": [
                 195,
                 34,
@@ -3612,7 +3614,7 @@
             },
             {
               "name": "_RNCNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transport7headers0s_0B9_",
-              "executions": 1,
+              "executions": 2,
               "first_region": [
                 197,
                 34,
@@ -3622,7 +3624,7 @@
             },
             {
               "name": "_RNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transport7headers0B7_",
-              "executions": 2,
+              "executions": 4,
               "first_region": [
                 192,
                 30,
@@ -3632,7 +3634,7 @@
             },
             {
               "name": "_RNvNtNtCs6m8Vue2IDXJ_10adam_model9providers15azure_transport7headers",
-              "executions": 12,
+              "executions": 24,
               "first_region": [
                 189,
                 1,
@@ -3828,7 +3830,7 @@
             },
             {
               "name": "_RNCNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_responses13convert_inputs0_00B9_",
-              "executions": 0,
+              "executions": 15,
               "first_region": [
                 249,
                 29,
@@ -3838,7 +3840,7 @@
             },
             {
               "name": "_RNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_responses13convert_input0B7_",
-              "executions": 0,
+              "executions": 15,
               "first_region": [
                 243,
                 29,
@@ -3848,7 +3850,7 @@
             },
             {
               "name": "_RNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_responses13convert_inputs0_0B7_",
-              "executions": 0,
+              "executions": 15,
               "first_region": [
                 246,
                 29,
@@ -3858,7 +3860,7 @@
             },
             {
               "name": "_RNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_responses13convert_inputs1_0B7_",
-              "executions": 0,
+              "executions": 1,
               "first_region": [
                 251,
                 31,
@@ -3868,7 +3870,7 @@
             },
             {
               "name": "_RNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_responses13convert_inputs2_0B7_",
-              "executions": 0,
+              "executions": 15,
               "first_region": [
                 253,
                 29,
@@ -3888,7 +3890,7 @@
             },
             {
               "name": "_RNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_responses13convert_inputs4_0B7_",
-              "executions": 0,
+              "executions": 19,
               "first_region": [
                 444,
                 25,
@@ -3918,7 +3920,7 @@
             },
             {
               "name": "_RNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_responses13convert_input",
-              "executions": 0,
+              "executions": 30,
               "first_region": [
                 235,
                 1,
@@ -3953,7 +3955,7 @@
             },
             {
               "name": "_RNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_responses14reasoning_item",
-              "executions": 0,
+              "executions": 2,
               "first_region": [
                 458,
                 1,
@@ -4024,7 +4026,7 @@
             },
             {
               "name": "_RNCNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_reasoning5input0B7_",
-              "executions": 0,
+              "executions": 12,
               "first_region": [
                 86,
                 54,
@@ -4054,7 +4056,7 @@
             },
             {
               "name": "_RNvNtNtCs6m8Vue2IDXJ_10adam_model9providers16openai_reasoning5input",
-              "executions": 0,
+              "executions": 25,
               "first_region": [
                 81,
                 1,
@@ -4073,21 +4075,10 @@
             253
           ],
           "mapped_lines": 98,
-          "covered_lines": 55,
-          "percent": 56.12244897959184,
+          "covered_lines": 75,
+          "percent": 76.53061224489795,
           "uncovered_lines": [
-            151,
-            152,
-            153,
-            154,
-            156,
-            157,
-            158,
-            161,
-            162,
             163,
-            164,
-            165,
             167,
             169,
             170,
@@ -4096,12 +4087,6 @@
             173,
             174,
             175,
-            177,
-            178,
-            179,
-            180,
-            181,
-            182,
             183,
             184,
             185,
@@ -4109,14 +4094,11 @@
             187,
             188,
             191,
-            192,
             195,
-            201,
             215,
             222,
             223,
             224,
-            233,
             235,
             238
           ],
@@ -4183,7 +4165,7 @@
             },
             {
               "name": "_RNCNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers11openai_chatNtB6_15OpenAiChatModel12prepare_body0Ba_",
-              "executions": 0,
+              "executions": 1,
               "first_region": [
                 154,
                 42,
@@ -4213,7 +4195,7 @@
             },
             {
               "name": "_RNvMs_NtNtCs6m8Vue2IDXJ_10adam_model9providers11openai_chatNtB4_15OpenAiChatModel12prepare_body",
-              "executions": 0,
+              "executions": 1,
               "first_region": [
                 139,
                 5,
@@ -4501,23 +4483,18 @@
             565
           ],
           "mapped_lines": 149,
-          "covered_lines": 20,
-          "percent": 13.422818791946309,
+          "covered_lines": 51,
+          "percent": 34.22818791946309,
           "uncovered_lines": [
             384,
             385,
             386,
             387,
-            390,
             391,
             392,
             393,
             394,
             395,
-            396,
-            397,
-            398,
-            400,
             409,
             410,
             411,
@@ -4526,30 +4503,14 @@
             414,
             415,
             416,
-            426,
-            427,
-            428,
-            429,
-            431,
-            432,
-            433,
-            436,
-            437,
-            438,
-            439,
-            441,
-            442,
             443,
-            446,
             447,
             448,
             450,
             451,
             452,
-            454,
             455,
             459,
-            460,
             461,
             462,
             464,
@@ -4560,39 +4521,29 @@
             470,
             471,
             472,
-            474,
             475,
             476,
             477,
             478,
             479,
             480,
-            482,
             483,
             484,
             485,
             486,
             487,
             488,
-            490,
             491,
             492,
             493,
             494,
             495,
-            497,
-            498,
-            499,
             501,
             502,
             503,
             504,
             505,
-            508,
-            509,
             510,
-            511,
-            512,
             516,
             517,
             518,
@@ -4817,7 +4768,7 @@
             },
             {
               "name": "_RNCNvMs0_NtCs6m8Vue2IDXJ_10adam_model7resolveNtB7_20DefaultModelResolver16resolve_instance0B9_",
-              "executions": 0,
+              "executions": 2,
               "first_region": [
                 389,
                 65,
@@ -4837,7 +4788,7 @@
             },
             {
               "name": "_RNCNvMs0_NtCs6m8Vue2IDXJ_10adam_model7resolveNtB7_20DefaultModelResolver16resolve_instances1_0B9_",
-              "executions": 0,
+              "executions": 1,
               "first_region": [
                 432,
                 69,
@@ -4947,7 +4898,7 @@
             },
             {
               "name": "_RNvMs0_NtCs6m8Vue2IDXJ_10adam_model7resolveNtB5_20DefaultModelResolver16resolve_instance",
-              "executions": 0,
+              "executions": 4,
               "first_region": [
                 382,
                 5,
@@ -10000,7 +9951,8 @@
             422,
             423,
             424,
-            425
+            425,
+            426
           ],
           "uncovered": [
             345,
@@ -10015,8 +9967,7 @@
             360,
             361,
             362,
-            377,
-            426
+            377
           ],
           "unmapped": [
             28,
@@ -10302,9 +10253,9 @@
         }
       },
       "aggregate_measured_added": {
-        "covered": 1143,
+        "covered": 1144,
         "mapped": 1281,
-        "percent": 89.22716627634661
+        "percent": 89.30523028883684
       },
       "full_file_summaries": {
         "crates/adam-model/src/providers/azure.rs": {
@@ -10456,18 +10407,18 @@
           },
           "functions": {
             "count": 67,
-            "covered": 41,
-            "percent": 61.19402985074627
+            "covered": 53,
+            "percent": 79.1044776119403
           },
           "instantiations": {
             "count": 163,
-            "covered": 50,
-            "percent": 30.67484662576687
+            "covered": 105,
+            "percent": 64.41717791411043
           },
           "lines": {
             "count": 908,
-            "covered": 538,
-            "percent": 59.25110132158591
+            "covered": 740,
+            "percent": 81.4977973568282
           },
           "mcdc": {
             "count": 0,
@@ -10477,9 +10428,9 @@
           },
           "regions": {
             "count": 1427,
-            "covered": 861,
-            "notcovered": 566,
-            "percent": 60.33637000700771
+            "covered": 1122,
+            "notcovered": 305,
+            "percent": 78.62648913805185
           }
         },
         "crates/adam-model/src/providers/openai_reasoning.rs": {
@@ -10496,8 +10447,8 @@
           },
           "instantiations": {
             "count": 92,
-            "covered": 44,
-            "percent": 47.82608695652174
+            "covered": 66,
+            "percent": 71.73913043478261
           },
           "lines": {
             "count": 307,
@@ -10526,18 +10477,18 @@
           },
           "functions": {
             "count": 36,
-            "covered": 15,
-            "percent": 41.66666666666667
+            "covered": 21,
+            "percent": 58.333333333333336
           },
           "instantiations": {
             "count": 86,
-            "covered": 16,
-            "percent": 18.6046511627907
+            "covered": 31,
+            "percent": 36.04651162790697
           },
           "lines": {
             "count": 394,
-            "covered": 156,
-            "percent": 39.59390862944163
+            "covered": 219,
+            "percent": 55.58375634517766
           },
           "mcdc": {
             "count": 0,
@@ -10547,9 +10498,9 @@
           },
           "regions": {
             "count": 669,
-            "covered": 241,
-            "notcovered": 428,
-            "percent": 36.02391629297459
+            "covered": 342,
+            "notcovered": 327,
+            "percent": 51.12107623318386
           }
         },
         "crates/adam-model/src/resolve.rs": {
@@ -10561,18 +10512,18 @@
           },
           "functions": {
             "count": 70,
-            "covered": 14,
-            "percent": 20
+            "covered": 40,
+            "percent": 57.14285714285714
           },
           "instantiations": {
             "count": 131,
-            "covered": 14,
-            "percent": 10.687022900763358
+            "covered": 45,
+            "percent": 34.35114503816794
           },
           "lines": {
             "count": 569,
-            "covered": 91,
-            "percent": 15.992970123022848
+            "covered": 332,
+            "percent": 58.34797891036907
           },
           "mcdc": {
             "count": 0,
@@ -10582,9 +10533,9 @@
           },
           "regions": {
             "count": 913,
-            "covered": 126,
-            "notcovered": 787,
-            "percent": 13.800657174151151
+            "covered": 488,
+            "notcovered": 425,
+            "percent": 53.45016429353778
           }
         },
         "crates/adam-compiler/src/normalize_agent_config.rs": {
@@ -10631,18 +10582,18 @@
           },
           "functions": {
             "count": 27,
-            "covered": 0,
-            "percent": 0
+            "covered": 1,
+            "percent": 3.7037037037037033
           },
           "instantiations": {
             "count": 29,
-            "covered": 0,
-            "percent": 0
+            "covered": 1,
+            "percent": 3.4482758620689653
           },
           "lines": {
             "count": 210,
-            "covered": 0,
-            "percent": 0
+            "covered": 4,
+            "percent": 1.9047619047619049
           },
           "mcdc": {
             "count": 0,
@@ -10652,9 +10603,9 @@
           },
           "regions": {
             "count": 233,
-            "covered": 0,
-            "notcovered": 233,
-            "percent": 0
+            "covered": 4,
+            "notcovered": 229,
+            "percent": 1.7167381974248928
           }
         }
       },
@@ -10698,6 +10649,7 @@
       },
       "profiles": {
         "coverage-azure-units-final-59954-10536626350257663483_0.profraw": "9c199f8ebd8cc0568a10704f48ea7dd2ead2f883cee2eefc117b42148ea0220b",
+        "coverage-library-all-final-67176-10536626350257663483_0.profraw": "ea7d2758657e986f382cd99b3a154d9ebd5879b3a131c1b48f4b60cc48f4e8ce",
         "coverage-model-final-57145-17602180939718155795_0.profraw": "f6ea5b45b10eeb56f17589b433b839cbb19d8388ba7d327c992d5ab4376a512d",
         "coverage-model-final-57146-17279923658073005629_0.profraw": "e2321159d0ea8fdcfea79293833f6090b7d39f67a1cd6c599268d8a51feaf2f8",
         "coverage-model-final-57147-11309182134512802058_0.profraw": "1d22fb9fa233b2d7e6ec3c79ec75b2e0c8242cfa7c4c0a89e25db9a4b26b282e",
@@ -10706,32 +10658,52 @@
         "coverage-model-final-57150-9769869707374606281_0.profraw": "d93615f1db9926be7399e2f779e5217d219f0056077f1fd1cac95310215f30bc"
       },
       "artifacts": {
-        "combined-final.profdata": "3085cc36e47c35b49677734b412dcd00f5c2f4fb3e454888d062e52f05ce1bbe",
-        "coverage-final.json": "5e44c65b700526afa74c96b0e0a090d7f170148ea2166ebeda8bde716c9d75ce",
-        "coverage-final.lcov": "6cf0b054fd00f963eef49c30f9bc3bf410d419d0c880b40bc17b878c7c6701cf",
-        "coverage-final-scope-summary.json": "c44437235ac329b39942617be22da55b539c5b546f7f7e52a1e5ebe1d0fe2747"
+        "combined-expanded-final.profdata": "d97020d4a2f6ee4f9137c761e6a6ab6fc0078cd33567c99aac2313e940ee488e",
+        "coverage-expanded-final.json": "43536883479843f2e189cfe5173b9f8c1a3a32f1ea36154c5bbfcf3517ac8f08",
+        "coverage-expanded-final.lcov": "a7ef51b99bc441fb2d254c49288c57f96730c65d8dead59515e0b04bd75ede65",
+        "coverage-expanded-final-scope-summary.json": "3dfddcfbfb74421097692cfff5d8d19964e6363165868eda4d404a6f35225b03"
       },
       "profiles_from_successful_owning_runs_only": true,
       "supported_entrypoints_verified": true,
       "tests": {
         "model_integration": 58,
-        "azure_library": 4,
+        "azure_library_initial_subset": 4,
+        "full_model_library": 238,
+        "azure_units_are_subset_of_full_library": true,
         "facade_normal_only": 2
       },
       "minimum_free_floor_bytes": 21474836480,
       "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)"
     },
-    "binding_sha256": "af18d63a478d8355bdd4366098fad83b4068238a86b83c64571c5688adf0baac",
+    "binding_sha256": "1dc9c116a799d92075dbb1d43ca80c30a6badb4944543ce3e927382db004b707",
     "profile_runs": {
       "coverage-model-final.json": "bf158439a4874c062a81c768b4da5e65a34e5d062f8b35c64b9f44c43a89b964",
-      "coverage-azure-units-final.json": "ba5650f0a67448ac6f8c52e8abb078b2b1a96b63f389426ab08e0255cf05915a"
+      "coverage-azure-units-final.json": "ba5650f0a67448ac6f8c52e8abb078b2b1a96b63f389426ab08e0255cf05915a",
+      "coverage-library-all-final.json": "b6d8baca9a4db5ea55d97e08ae99b8c58895425006c529dc301613ea5fd472ae"
     },
     "whole_touched_measured_function_lines": {
-      "covered": 1371,
+      "covered": 1422,
       "mapped": 1727,
-      "percent": 79.38621887666474
+      "percent": 82.33931673422119
     },
-    "review_status": "Owning instrumented measurement and independent JSON/LCOV extraction complete; release integration owner reviews the evidence. Independent source/security review covers the frozen code and normal qualification, not a separate numerical coverage audit."
+    "initial_narrower_scope": {
+      "binding_sha256": "af18d63a478d8355bdd4366098fad83b4068238a86b83c64571c5688adf0baac",
+      "instrumented_model_integration_tests": 58,
+      "instrumented_azure_unit_subset": 4,
+      "added_mapped_production_lines": {
+        "covered": 1143,
+        "mapped": 1281,
+        "percent": 89.22716627634661
+      },
+      "whole_touched_measured_function_lines": {
+        "covered": 1371,
+        "mapped": 1727,
+        "percent": 79.38621887666474
+      },
+      "preserved_separately": true
+    },
+    "review_status": "Owning instrumented measurement and independent JSON/LCOV extraction complete; release integration owner reviews the evidence. Independent source/security review covers the frozen code and normal qualification, not a separate numerical coverage audit.",
+    "qualification_note": "The already-built, archived and source-bound instrumented model-library unit executable was run without filtering. Its 238 existing tests include the four earlier Azure unit controls; they are not counted twice. No production or test source changed to cross the coverage threshold."
   },
   "independent_review": {
     "path": "independent-final-review-azure-replay-cleared.json",
