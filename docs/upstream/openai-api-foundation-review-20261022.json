@@ -526,5 +526,132 @@
   "limits": "Qualified18 evidence applies only to bound unchanged native behavior. Current resolve.rs differs by subsequent Mistral dispatch; no new qualification of Azure or Decisions is inferred. No missing behavior is claimed to have executed or failed. No tests-name-only complete disposition.",
   "new_tests_executed": false,
   "frozen_identifiers_unchanged": true,
-  "watermarks_advanced": false
+  "watermarks_advanced": false,
+  "scoped_follow_ups": [
+    {
+      "date": "2026-10-23",
+      "id": "vercel/ai#23291",
+      "adam_code_commit": "b30d49c6aae2ae273ce2a27a8e8fe445001174f0",
+      "source_merge_commit": "fa98094401a7318eec5d4005d427579150f970aa",
+      "source_diff_sha256": "222f5cc5afcc808f7a5800113c4d2e890f473224afc6e24f87e7aa3c7f1947f2",
+      "whole_pr_coverage": "partial",
+      "whole_pr_status": "pending",
+      "completed_scope": [
+        "Native direct Responses serializes the ordinary function output followed immediately by a strictly validated additional_tools developer item; empty arrays emit no item and malformed/null/extra-key definitions fail before HTTP. Existing protocol per-part metadata carries it without a new wire variant.",
+        "omitFromRequestTools:true suppresses only the eager function declaration, preserves tools:[] when every function is omitted, rejects forced omitted functions unless allowedTools overrides choice, and retains the complete native execution registry and schema validation.",
+        "The shared allowedTools prerequisite consumes the internal option into tool_choice.allowed_tools, preserves eager tools and input order/duplicates, handles direct-name/canonical-alias collisions, unknown-name warning/function fallback, unsupported-entry warning/drop and all-dropped errors. This does not certify inherited hosted declaration argument schemas.",
+        "Azure request fallback and explicit-empty selection remain intact; result metadata is Azure-only while function omission is OpenAI-option-owned. Foundry preserves explicitly typed history items while adding message type only to ordinary untyped messages."
+      ],
+      "actual_regressions": {
+        "new_model_tests": 13,
+        "affected_model_controls": 54,
+        "model_library_units_instrumented": 238,
+        "native_harness_tests": 1,
+        "wire_paths": "Actual JSON/SSE HTTP across store false/true; serialized manual replay retains the original definition block.",
+        "execution_path": "Native model-step execution plus follow-up and recovered history across both storage modes; two valid invocations execute and invalid team input never executes. This uses seeded search history, not a complete discovery/prepareStep UI example journey.",
+        "reds": "Ten compiled behavioral RED tests plus the separate actual Foundry type-overwrite RED; an earlier ToolSpec fixture-casing setup failure is retained separately and excluded from behavioral RED evidence.",
+        "strict_clippy": "All-target adam-model and the affected adam-harness fixture pass on Rust1.98.0; test helper error size was repaired without lint suppression."
+      },
+      "coverage": {
+        "added_production": {
+          "covered": 246,
+          "mapped": 261,
+          "percent": 94.25287356321839
+        },
+        "complete_changed_functions": {
+          "covered": 616,
+          "mapped": 659,
+          "percent": 93.47496206373293,
+          "count": 15
+        },
+        "every_changed_function_at_least_80_percent": true,
+        "includes_deletion_only_azure_options_function": true,
+        "line_not_branch_or_whole_provider_coverage": true
+      },
+      "native_sources": [
+        {
+          "path": "crates/adam-model/src/providers/openai_responses_tools.rs",
+          "sha256": "cea1e59e533e1c439ed00e5a1a17cc257640acb9a6d26a11358aca67c3cb6031"
+        },
+        {
+          "path": "crates/adam-model/src/providers/openai_responses.rs",
+          "sha256": "41e6733a90e2e940ba77349f8d8a3710cbb6e3e0a76e158b0fcdb6601cb58f1b"
+        },
+        {
+          "path": "crates/adam-model/src/providers/azure.rs",
+          "sha256": "4bfd7147c4d47e219a1e0943677957f643499613c4a30943193be5cd59d7d887"
+        },
+        {
+          "path": "crates/adam-model/src/providers/azure_projection.rs",
+          "sha256": "2175be05a4d8aae472c40e393b1bd721b5cf7b737bd08bb92cc241aa0440051c"
+        },
+        {
+          "path": "crates/adam-model/src/providers/mod.rs",
+          "sha256": "303a70ce373621501a1fb619e8d811711ccc2505dfe3d70ec70b921a05871ddf"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_additional_tools.rs",
+          "sha256": "8d8095b122ac40ab1d2c424434f1fb55291e0129c8210ffa1939d084112f7afb"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_openai_allowed_tools.rs",
+          "sha256": "bda9555977b1078a06b31010507b947940b50622a485907c056a7a4079fd850e"
+        },
+        {
+          "path": "crates/adam-harness/tests/upstream_openai_additional_tools.rs",
+          "sha256": "118a018a9c10bc0d212e589ffcb6ee844c65cd0d9f0cf58050e036a201cf5ab6"
+        },
+        {
+          "path": "crates/adam-model/tests/upstream_azure_options.rs",
+          "sha256": "d142c90bf001085aad5c59703fcd980d2ebe0ceaefe0d45cd7c4baa1ccfda4e3"
+        }
+      ],
+      "immutable_evidence": [
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/findings-and-next-batch.json",
+          "sha256": "07f6a890b79a119c07986714c994b3680e1b2710e61002527eb1c5b60b6ff155"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-actual-RED.json",
+          "sha256": "9e34a4ba0e250ceca5e33502a0a4c02f6931507d44b82fab4e7388c7afa4d459"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-Foundry-actual-RED.json",
+          "sha256": "4b8db234b46a29f71c4e936ef14e32af4f30ff294696503f968d32dd0b99b5e9"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-normal-qualification.json",
+          "sha256": "8a5e20bef3a7c4aabd7ff60cdc915930ac8ece83251a97c91c9f5b2a4a395267"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-qualified-source-binding.json",
+          "sha256": "e35dff332e47d3cea6640ae80fde26879cf10bae8aedea02e802b6dbb60bd838"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-coverage-bindings.json",
+          "sha256": "28934037b70be0ac131ddea5ae4d8bbed40d704e6aa9fa91aaa09aaf8baa63a8"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-coverage-scope-summary.json",
+          "sha256": "9079266cd9307a0bd7e5ea6e2723afbab41d6a08c2f04053a625edd990d335a5"
+        },
+        {
+          "artifact": "source-reviews/openai-completion-20261022/remaining-foundation-20261023/B1-final-qualification-independent-annex.json",
+          "sha256": "81b91db1b8f6b535b5bbb40eeecfe558c995c671b472b6c929743a42354eda61"
+        }
+      ],
+      "remaining_portable_obligations": [
+        "Pinned prepare-tools source records outputSchema tool names before omission. Native output-schema-aware result encoding and the inherited function declaration/hosted argument projection baselines remain unqualified; omitted tool output-schema behavior must not be inferred from the basic JSON-output execution witness.",
+        "Explicitly qualify two distinct definition insertion points under repeated history extension, and a search-execution/prepare-history discovery journey corresponding to the source example, before whole-PR disposition. Existing tests prove one stable seeded definition block and local executable retention."
+      ],
+      "boundaries": {
+        "published_release": null,
+        "consumer_qualified": false,
+        "watermarks_advanced": false,
+        "other_row_statuses_changed": false,
+        "positioned_rows_completed": false,
+        "file_or_shell_foundations_completed": false
+      }
+    }
+  ]
 }

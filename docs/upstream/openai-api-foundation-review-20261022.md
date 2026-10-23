@@ -35,6 +35,29 @@ retaining local lookup/schema validation. Forced and allowed tool choices need
 the source restrictions. Do not delete a history-loaded tool from the harness
 registry merely because it is absent from the eager wire list.
 
+The October 23 follow-up at `b30d49c6aae2ae273ce2a27a8e8fe445001174f0`
+implements that bounded history/omission scope and the shared `allowedTools`
+selection prerequisite. Actual JSON/SSE requests cover both storage modes;
+serialized replay preserves the definition block, Azure keeps the selected part
+namespace, and Foundry preserves typed history items. The native model-step
+journey executes two valid history-loaded calls across continuation and recovery,
+then refuses invalid arguments without another effect. Thirteen new model
+regressions, 54 affected controls, 238 instrumented model unit tests and the native
+harness journey pass, as do the affected strict Clippy checks. Independent review
+verified 94.25% added-line and 93.47% complete changed-function line coverage;
+all 15 changed functions individually exceed 80%, including deletion-only Azure
+option handling. Exact source, executable/profile and validation hashes are in the
+JSON report's `scoped_follow_ups` entry.
+
+The #23291 receipt stays partial/pending. The pinned helper registers an omitted
+function's `outputSchema` before omission; native output-schema result encoding
+and inherited hosted declaration schemas still need qualification. The explicit
+two-insertion-point regression and the example's search-execution/prepare-history
+journey also remain to be demonstrated. The completed seeded-history journey
+supports the bounded implementation claim. It does not certify those remaining
+contracts, the positioned-update rows, file passthrough, hosted shell, publication
+or consumer adoption.
+
 The shell change carries optional timeout/output-length controls through JSON,
 SSE and replay, with camelCase/native wire-name mapping, null omission and
 provider execution/item/call identity. Native generic provider preparation can
