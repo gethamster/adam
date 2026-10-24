@@ -15,7 +15,7 @@ use crate::{
 pub const MISTRAL_DEFAULT_BASE_URL: &str = "https://api.mistral.ai/v1";
 
 #[path = "mistral_media.rs"]
-mod media;
+pub(super) mod media;
 #[path = "mistral_request.rs"]
 mod request;
 #[path = "mistral_response.rs"]

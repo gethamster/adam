@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/eve#3626",
+      "source_merge_commit": "f2b8792b1ff1c9dd93442acad2277e5dd5e75e42",
+      "coverage": "complete",
+      "review": {
+        "status": "inapplicable",
+        "reason": "Full immutable four-file delta and sole source commit reviewed. This PR adds only esbuild:true to pnpm allowBuilds beside sharp:false, inserts only missing policy names at the owning pnpm workspace, preserves explicit esbuild/sharp overrides, comments and unrelated release-age settings, and updates the corresponding init/scaffold assertions plus changeset. No package/lock dependency, import, runtime, provider, adapter or portable agent contract changes. Adam source 8913183f3aac1e5a48abc82bd810730c7d8d82ce has Cargo-only package-manager/workspace configuration, cargo install adam-cli --locked, and Rust/WASM Web Chat scaffold templates without pnpm, esbuild or Vercel CLI installation. Exclude only this package-manager-specific script approval delta; inherited workspace ownership, user-configuration preservation, general registry installation and broader Web Chat behavior remain separately governed and are not waived or newly certified. Independent source review confirms exact four source/merge blobs and ten owning native source files. This is source-bound inapplicability; no new test, implementation, consumer or publication claim.",
+        "evidence": [
+          "docs/upstream-packaging.md#eve-3626-pnpm-esbuild-install-script-policy",
+          "https://github.com/vercel/eve/commit/f2b8792b1ff1c9dd93442acad2277e5dd5e75e42",
+          "https://github.com/vercel/eve/commit/89f52bb11044965dfb6c414f270d6ab8b0865541",
+          "https://github.com/vercel/eve/blob/f2b8792b1ff1c9dd93442acad2277e5dd5e75e42/.changeset/quiet-builds-approve.md",
+          "https://github.com/vercel/eve/blob/f2b8792b1ff1c9dd93442acad2277e5dd5e75e42/packages/eve/src/cli/commands/init.integration.test.ts",
+          "https://github.com/vercel/eve/blob/f2b8792b1ff1c9dd93442acad2277e5dd5e75e42/packages/eve/src/setup/primitives/pm/pnpm.ts",
+          "https://github.com/vercel/eve/blob/f2b8792b1ff1c9dd93442acad2277e5dd5e75e42/packages/eve/src/setup/scaffold/index.integration.test.ts",
+          "crates/adam-setup/src/package_manager.rs",
+          "crates/adam-setup/src/primitives/cargo.rs",
+          "crates/adam-setup/src/scaffold/create/add_to_project.rs",
+          "crates/adam-setup/src/scaffold/create/web_template.rs",
+          "crates/adam-setup/src/flows/install_cli.rs",
+          "crates/adam-setup/templates/scaffold/create/web/Cargo.toml.jinja",
+          "crates/adam-setup/templates/scaffold/create/web/lib.rs.jinja",
+          "crates/adam-setup/templates/scaffold/create/web/index.html.jinja",
+          "docs/guides/deployment/overview.md",
+          "docs/guides/frontend/overview.md",
+          "Full first-parent merge diff SHA256 02550396317ad274dfe84003ecbb41956a3a4e2bc9c27ad0af7e93d5fead84bc; exact four changed paths and identical source/merge file blobs; no package or lock manifest change."
+        ],
+        "adam_commit": "8913183f3aac1e5a48abc82bd810730c7d8d82ce",
+        "release": null
+      }
+    }
+  ]
+}

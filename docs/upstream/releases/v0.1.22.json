@@ -1,0 +1,85 @@
+{
+  "releaseId": 422426783,
+  "release": "https://github.com/gethamster/adam/releases/tag/v0.1.22",
+  "immutable": true,
+  "sourceCommit": "a7e9234aad39a1829ae95cfb1d7ba33643c36c8d",
+  "assets": {
+    "adam-v0.1.22-aarch64-apple-darwin.tar.gz": {
+      "id": 670847254,
+      "sha256": "c3b8fad18c575fdb15363ac3a92927d50073fd4083000adf6edd3afc0f668fdc",
+      "bytes": 16965466
+    },
+    "adam-v0.1.22-aarch64-apple-darwin.tar.gz.sha256": {
+      "id": 670847255,
+      "sha256": "6e8d4531fc9e47ebce919b98427691af590f5628b84fa06b8b1164db0a9ed313",
+      "bytes": 107
+    },
+    "adam-v0.1.22-aarch64-unknown-linux-gnu.tar.gz": {
+      "id": 670847253,
+      "sha256": "5c14b9d98c1d5d2e1d2dde77a47f087295a3912be86307bbf65a00842beceebd",
+      "bytes": 19878804
+    },
+    "adam-v0.1.22-aarch64-unknown-linux-gnu.tar.gz.sha256": {
+      "id": 670847268,
+      "sha256": "71b92aedfd30e6770854bc2bb057145805ffcbadac8880f9d382278587bec778",
+      "bytes": 112
+    },
+    "adam-v0.1.22-x86_64-apple-darwin.tar.gz": {
+      "id": 670847256,
+      "sha256": "1c342dd6a7869593dce15b65f6c7b7ec9375b020f5b54d42ce5a54b042eb6d02",
+      "bytes": 18024487
+    },
+    "adam-v0.1.22-x86_64-apple-darwin.tar.gz.sha256": {
+      "id": 670847289,
+      "sha256": "443039bef21e4b023a9beb45ec3935c346e01c302dc41b0b7718c4c499c40bcc",
+      "bytes": 106
+    },
+    "adam-v0.1.22-x86_64-unknown-linux-gnu.tar.gz": {
+      "id": 670847258,
+      "sha256": "643ebe872be63f01bdad83aad0c3356931dfc48081029af66f3c7f4fbb95f594",
+      "bytes": 19833001
+    },
+    "adam-v0.1.22-x86_64-unknown-linux-gnu.tar.gz.sha256": {
+      "id": 670847314,
+      "sha256": "26a196cc0755712b693f490f5ce55a6ab4dff92d6865f9357388ede3ea94d212",
+      "bytes": 111
+    },
+    "SHA256SUMS": {
+      "id": 670847315,
+      "sha256": "8e31a5606d9dbca858e39154ae4b9b1b4bcadc2a78ad6b633b3548a19c3c8dc2",
+      "bytes": 436
+    }
+  },
+  "platforms": {
+    "aarch64-apple-darwin": {
+      "binarySha256": "3d4eb80f72b2ed23dcc8528d4e03594afe5999ea3466040fc44c94f9288cb790",
+      "architectureVerified": true,
+      "readmeSourceVerified": true,
+      "nativeVersion": "0.1.22"
+    },
+    "x86_64-apple-darwin": {
+      "binarySha256": "d5e2ae6e1ae821a82165ce1d1596c4e854b82fa2808e343371929d99ee9c372c",
+      "architectureVerified": true,
+      "readmeSourceVerified": true
+    },
+    "aarch64-unknown-linux-gnu": {
+      "binarySha256": "fcfb819a118a9e27ea25cdd4edf9cae44d1c9d8b881064df232d4c0ad8437d6d",
+      "architectureVerified": true,
+      "readmeSourceVerified": true,
+      "nativeVersion": "0.1.22",
+      "probeContainerImage": "sha256:dfb5cb2f43f78d3b70b97da8d44c742d4b3dbbee0011f2e91e70c757569445ea"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "binarySha256": "450405041e0acb7c8f8acd3a3d4aa2604a11298765eb34bf3435278b2cfa879c",
+      "architectureVerified": true,
+      "readmeSourceVerified": true
+    }
+  },
+  "releaseAttestationVerified": true,
+  "assetAttestationsPending": false,
+  "assetAttestationsVerified": 9,
+  "assembledConsumerQualified": false,
+  "sourceTree": "70bb9b934a83454164806986b821aff32afdc49e",
+  "verifierEvidenceSha256": "5a1909d3b15307cb386eb00d1aa22c699cd0a54da12a72ff03c973687e241d28",
+  "scope": "Component publication only. All9required source CI groups passed; all9 immutable assets/checksums and attestations verified,4architectureheaders and nativeDarwin/LinuxARM64 versions22 executed. Separate private exact SDK22 Systemconsumer compiled all7agents without diagnostics (4ec6e64d21a3a57db9c56ffbf7b43540d4d0190e602339f443f6dc985b00ea3c); installed System0.1.4 remains SDK20. WholeAI20989 remains partial/pending for uncompleted portable behavior; this release does not qualify a nightly occurrence, automatic shipping or external MCP-to-Horde journey."
+}

@@ -1258,11 +1258,13 @@ mod tests {
                         value: vec![
                             ToolResultContentPart::Text {
                                 text: "Chart summary: revenue up.".into(),
+                                provider_options: None,
                             },
                             ToolResultContentPart::FileData {
                                 data: base64,
                                 filename: Some("chart.png".into()),
                                 media_type: "image/png".into(),
+                                provider_options: None,
                             },
                         ],
                     },
@@ -1295,9 +1297,11 @@ mod tests {
                 value: vec![
                     ToolResultContentPart::Text {
                         text: "Chart summary: revenue up.".into(),
+                        provider_options: None
                     },
                     ToolResultContentPart::Text {
                         text: "Attached file chart.png (image/png)".into(),
+                        provider_options: None
                     },
                 ],
             }
@@ -1326,11 +1330,15 @@ mod tests {
                     tool_name: "render_chart".into(),
                     output: ToolResultOutput::Content {
                         value: vec![
-                            ToolResultContentPart::Text { text: long_text },
+                            ToolResultContentPart::Text {
+                                text: long_text,
+                                provider_options: None,
+                            },
                             ToolResultContentPart::FileData {
                                 data: "iVBORw0KGgo".repeat(500),
                                 filename: None,
                                 media_type: "image/png".into(),
+                                provider_options: None,
                             },
                         ],
                     },

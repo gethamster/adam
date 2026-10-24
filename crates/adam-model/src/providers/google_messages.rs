@@ -351,7 +351,7 @@ fn result(
                         "Legacy Google tool results do not support tagged files.",
                     ));
                 }
-                ToolResultContentPart::Text { text } => {
+                ToolResultContentPart::Text { text, .. } => {
                     parts.extend(result(
                         id,
                         name,
@@ -362,7 +362,9 @@ fn result(
                         modern,
                     )?);
                 }
-                ToolResultContentPart::Media { data, media_type }
+                ToolResultContentPart::Media {
+                    data, media_type, ..
+                }
                 | ToolResultContentPart::FileData {
                     data, media_type, ..
                 } if !data.starts_with("gs://")
@@ -388,11 +390,13 @@ fn result(
         let mut files = Vec::new();
         for part in value {
             match part {
-                ToolResultContentPart::Text { text: value } => text.push(value.clone()),
+                ToolResultContentPart::Text { text: value, .. } => text.push(value.clone()),
                 ToolResultContentPart::File {
                     data, media_type, ..
                 } => files.push(file(data, media_type, vertex)?),
-                ToolResultContentPart::Media { data, media_type }
+                ToolResultContentPart::Media {
+                    data, media_type, ..
+                }
                 | ToolResultContentPart::FileData {
                     data, media_type, ..
                 } => {

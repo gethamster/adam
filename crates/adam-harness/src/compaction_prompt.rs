@@ -241,7 +241,7 @@ fn render_tool_result_output(output: &ToolResultOutput, limit: usize) -> String 
             let rendered = value
                 .iter()
                 .map(|part| match part {
-                    ToolResultContentPart::Text { text } => text.clone(),
+                    ToolResultContentPart::Text { text, .. } => text.clone(),
                     ToolResultContentPart::Media { media_type, .. } => {
                         render_attached_file_stub(None, media_type)
                     }
@@ -282,6 +282,7 @@ pub fn stub_content_output_file_parts(output: &ToolResultOutput) -> ToolResultOu
                 changed = true;
                 ToolResultContentPart::Text {
                     text: render_attached_file_stub(None, media_type),
+                    provider_options: None,
                 }
             }
             ToolResultContentPart::File {
@@ -297,6 +298,7 @@ pub fn stub_content_output_file_parts(output: &ToolResultOutput) -> ToolResultOu
                 changed = true;
                 ToolResultContentPart::Text {
                     text: render_attached_file_stub(filename.as_deref(), media_type),
+                    provider_options: None,
                 }
             }
         })
@@ -463,11 +465,13 @@ mod tests {
                 value: vec![
                     ToolResultContentPart::Text {
                         text: "Rendered pixel for smoke-test:".into(),
+                        provider_options: None,
                     },
                     ToolResultContentPart::FileData {
                         data: base64,
                         filename: Some("pixel.png".into()),
                         media_type: "image/png".into(),
+                        provider_options: None,
                     },
                 ],
             },
@@ -490,6 +494,7 @@ mod tests {
                 }),
                 media_type: "application/pdf".into(),
                 filename: Some("report.pdf".into()),
+                provider_options: None,
             }],
         };
         let messages = vec![tool_result("report", output.clone())];
@@ -500,7 +505,8 @@ mod tests {
             stub_content_output_file_parts(&output),
             ToolResultOutput::Content {
                 value: vec![ToolResultContentPart::Text {
-                    text: "Attached file report.pdf (application/pdf)".into()
+                    text: "Attached file report.pdf (application/pdf)".into(),
+                    provider_options: None
                 }]
             }
         );
@@ -520,6 +526,7 @@ mod tests {
                     data: "aGVsbG8=".into(),
                     filename: None,
                     media_type: "image/jpeg".into(),
+                    provider_options: None,
                 }],
             },
         )];

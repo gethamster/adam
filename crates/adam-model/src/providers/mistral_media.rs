@@ -93,34 +93,36 @@ fn detect(encoded: &str, top: &str) -> Option<&'static str> {
     };
     match top {
         "application" => bytes.starts_with(b"%PDF").then_some("application/pdf"),
-        "image" => {
-            for (signature, mime) in [
-                (b"GIF87a".as_slice(), "image/gif"),
-                (b"GIF89a".as_slice(), "image/gif"),
-                (b"\x89PNG".as_slice(), "image/png"),
-                (b"\xff\xd8".as_slice(), "image/jpeg"),
-                (b"II*\0".as_slice(), "image/tiff"),
-                (b"MM\0*".as_slice(), "image/tiff"),
-            ] {
-                if bytes.starts_with(signature) {
-                    return Some(mime);
-                }
-            }
-            if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-                return Some("image/webp");
-            }
-            if bytes.starts_with(b"BM") && bytes.get(6..10) == Some(b"\0\0\0\0") {
-                return Some("image/bmp");
-            }
-            if bytes.starts_with(b"\0\0\0") {
-                match bytes.get(4..12) {
-                    Some(b"ftypavif") => return Some("image/avif"),
-                    Some(b"ftypheic") => return Some("image/heic"),
-                    _ => {}
-                }
-            }
-            None
-        }
+        "image" => detect_image(&bytes),
         _ => None,
     }
+}
+
+pub(crate) fn detect_image(bytes: &[u8]) -> Option<&'static str> {
+    for (signature, mime) in [
+        (b"GIF87a".as_slice(), "image/gif"),
+        (b"GIF89a".as_slice(), "image/gif"),
+        (b"\x89PNG".as_slice(), "image/png"),
+        (b"\xff\xd8".as_slice(), "image/jpeg"),
+        (b"II*\0".as_slice(), "image/tiff"),
+        (b"MM\0*".as_slice(), "image/tiff"),
+    ] {
+        if bytes.starts_with(signature) {
+            return Some(mime);
+        }
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"BM") && bytes.get(6..10) == Some(b"\0\0\0\0") {
+        return Some("image/bmp");
+    }
+    if bytes.starts_with(b"\0\0\0") {
+        match bytes.get(4..12) {
+            Some(b"ftypavif") => return Some("image/avif"),
+            Some(b"ftypheic") => return Some("image/heic"),
+            _ => {}
+        }
+    }
+    None
 }

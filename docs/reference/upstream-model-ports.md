@@ -788,7 +788,7 @@ activation change from its later removal. Broader raw usage/error metadata and
 provider/media/options foundations remain unfinished; no database, live-model,
 assembled-consumer or immutable-publication qualification is inferred.
 
-### Reviewed DeepSeek tool-image work remains pending
+### Historical DeepSeek tool-image work deferred from this batch
 
 The entire 379-line [#21177 diff](https://github.com/vercel/ai/commit/7bed0ef10a0ec27d9be7e2ade5ca1660ef7de456)
 was reviewed, including its converter, API type, regression and changeset. Inline,
@@ -796,12 +796,13 @@ URL and own-provider referenced images in content tool results must become order
 text/image_url/file_id parts. Non-image content must remain JSON text. The source
 shares user-image MIME/URL validation and preserves per-file imageDetail.
 
-This behavior is unimplemented. Tagged files are still rejected by the generic
-Chat guard, and legacy tool media still becomes string output. File parts lack a
-per-part provider-options slot needed by the exact source regression. The
-integration owner deferred shared protocol expansion from this frozen batch.
-The new pending receipt records these concrete dependencies; no provider absence
-is treated as an exclusion, and no image regression or canary is claimed.
+At that frozen revision, tagged files were rejected by the generic Chat guard,
+and legacy tool media became string output. File parts lacked the per-part
+provider-options slot needed by the exact source regression. The integration
+owner deferred shared protocol expansion from this historical batch; its pending
+receipt recorded those dependencies. The later
+[Multipart tool results](#multipart-tool-results-deepseek-and-compatible-chat)
+section qualifies the implemented behavior and its explicit native adaptations.
 
 ### Frozen next integration handoff
 
@@ -1368,3 +1369,107 @@ per-call stream state and executed-tool metadata. Chat completion does not certi
 those requirements or the package-wide lazy-schema change #23665. Full product
 harness, database/process recovery, real-provider journeys, required integration
 CI, assembled consumers and immutable publication remain separate gates.
+
+## Multipart tool results: DeepSeek and compatible Chat
+
+The changed contracts are pinned separately to AI
+[#21177](https://github.com/vercel/ai/commit/7bed0ef10a0ec27d9be7e2ade5ca1660ef7de456)
+(four changed files) and
+[#21857](https://github.com/vercel/ai/commit/04be48fbf36816b272948e8af785a4d8899321ae)
+(nine changed files). Their complete file deltas, documentation, constructor
+plumbing, API types and regression scenarios were reconciled against the frozen
+AI head `4022ccf683bbfd7795f79fc7e4aa0716d83f80dc`. This is a port of the changed
+tool-content contracts; it does not certify every inherited provider feature.
+
+DeepSeek automatically emits an ordered structured result when an image file
+selects the image-aware branch. Text, inline images, URL images and DeepSeek
+provider references retain their order. Non-image content arrays become complete
+JSON text. In the image branch, unsupported file parts are omitted with warnings.
+GIF/JPEG/PNG/WebP are admitted; image/jpg inline data becomes image/jpeg. Detail
+options belong to deepseek (azure for the existing Azure deployment adapter),
+while reference maps select only deepseek. Reference projection precedes image
+MIME/options validation. Adam retains its existing nonempty reference-ID admission
+and legacy direct-string compatibility: the
+[pinned resolver](https://github.com/vercel/ai/blob/7bed0ef10a0ec27d9be7e2ade5ca1660ef7de456/packages/provider-utils/src/resolve-provider-reference.ts)
+accepts the map `{deepseek: ""}`, while native Adam rejects that empty ID, consistent with the
+authored-output normalizer and existing Anthropic/Google boundaries. This is an
+explicit native adaptation rather than an upstream rejection rule. A null
+namespace means no options; supplied null detail or fileData fields remain invalid. Tool-image fileData:true retains image_url,
+matching the tool branch rather than borrowing the separate user-file mode.
+Image URLs have the source 8192-UTF-16-unit limit and are never fetched.
+
+Compatible Chat defaults to complete ordered JSON text. Direct Rust construction
+opts in with `with_compatible_tool_content(true)`. Authored instances opt in via
+`providerOptions.<provider>.supportsMultiPartToolContent: true`; the resolver
+validates this factory setting as a boolean and limits it to Chat. Request options
+cannot activate, deactivate or forward the capability. Model names confer no
+capability. Native OpenAI, Responses, Groq, Gateway and Mistral retain their
+existing tool-result behavior and reference fences.
+
+Opt-in compatible content supports text, image/video URLs or inline data,
+inline WAV/MP3 audio, inline PDF (default filename document.pdf), and text files.
+Provider references and tagged text-file sources remain unsupported at this
+pinned revision; later compatible reference work in #22466 remains separate.
+The pinned converter passes image/video URLs without resolving incomplete MIME;
+inline incomplete MIME resolves through the source signature tables. Complete
+MIME strings are retained. Audio/PDF URLs fail before HTTP. Base64 text decoding
+follows the [pinned base64 helper](https://github.com/vercel/ai/blob/04be48fbf36816b272948e8af785a4d8899321ae/packages/provider-utils/src/uint8-utils.ts)
+and atob's URL-safe alphabet, whitespace, padding and trailing-bit behavior;
+UTF-8 decoding replaces malformed bytes and strips one leading BOM. Content-part
+and tool-result metadata read only openaiCompatible and spread after projected
+fields, retaining the upstream precedence. Ordinary text/JSON/error/denied output
+keeps Adam's established formatting.
+
+The durable protocol adds optional providerOptions without renaming existing
+text/file/media/file-data tags. Old metadata-free history still roundtrips.
+The authored-output normalizer now preserves metadata and valid URL sources,
+while retaining raw-binary, malformed-reference and tagged-text rejection. Legacy
+media/file-data aliases project to source-shaped file/data objects at the provider
+boundary; their stored tags, payloads, filenames and metadata remain intact.
+Mistral's existing image signature matcher is extracted unchanged for reuse.
+No dependency, downloader, upload service or credential path is added.
+
+Source-backed regressions live in upstream_tool_content_metadata,
+upstream_tool_content_normalization, upstream_deepseek_tool_content and
+upstream_compatible_tool_content. The owning adam-session journey executes the
+real authored tool callback and normalizer, checkpoints through SQLite, closes
+and reopens the store, hydrates through the session API, and verifies the second
+actual local HTTP request for opt-in and default policies. Its old-history control
+retains metadata-free legacy tags. `upstream_tool_content_admission_controls`
+also preserves inherited native attachment projections, Mistral's bounded ID3
+scan, Chat's existing owned provider-tool projection, and fixture-only resolver
+admission. Its base64url text control verifies the actual local HTTP body; the
+resolver cases construct clients using static fake credentials and send no
+requests. Compaction tests preserve text metadata while removing attachment
+payloads and metadata from file stubs.
+
+Compiled regressions before implementation exposed protocol metadata loss,
+authored URL rejection, DeepSeek image-file rejection and compatible multipart
+flattening. Test-setup and compile-only failures were kept separate. A prior full
+normal command passed 1,817 tests; a later 19-case compatible target replaced its
+18-case version, with two SQLite restore tests run separately. After removing an
+unreachable `Vec<Value>` serialization error closure through wire-equivalent
+compact `Value::Array` serialization, 59 focused regressions and both restore
+tests passed on the final source. Four-package all-target strict Clippy, rustfmt
+and diff checks passed. These focused runs do not imply a new full-suite run.
+
+Fresh instrumented execution passed 1,445 tests across 18 objects plus the two
+restore tests in a nineteenth object. All 19 profiles come from those successful
+test executables; an independent profile merge reproduces both exports exactly.
+All 104 complete touched function and closure groups were called and reached at
+least 80% mapped line coverage. Added production lines cover 555/559 (99.28%);
+complete touched functions cover 1104/1129 unique physical lines (97.79%). Whole
+production coverage across the 14 affected files is 2428/2889 (84.04%). Nested
+group envelopes are not added to that physical-line union. LLVM JSON and LCOV
+agree on every mapped line's hit state. Only actual cfg(test) ranges are removed;
+no uncalled closure, inherited error path or low-coverage group is excluded.
+These are line and call measurements, with no branch-coverage claim. Code commit
+`602c733b3327f20742658eeca7e7c374e9ed517a` contains the exact tested production and
+regressions, followed by this documentation commit. Source-derived primary
+contracts, explicit native adaptations and regression expectations are recorded
+above; this does not infer parity from test names.
+
+The SQLite fixture does not qualify PostgreSQL, process-crash recovery or paid
+providers. Required integration CI, native consumers and immutable publication
+remain the integration owner's gates. This qualification does not close the
+later compatible reference work or inherited provider features.

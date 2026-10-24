@@ -307,3 +307,35 @@ Fourteen exact source commits announced or consumed by the first release rows pr
 ### Follow-up validation
 
 Validation checks exact receipt IDs against the 120-row selection, disjointness from the original packaging receipt, immutable merge SHAs, full raw-diff hashes, complete changed-path equality, package/lock semantic changes and all consumed-changeset provenance. The existing deterministic upstream checker validates schema/source binding and keeps partial rows pending. No collection watermark or ledger row was rewritten. The wider CI/build/dependency and portable-behavior backlog described in the first batch remains separately tracked.
+
+## Eve #3626: pnpm esbuild install-script policy
+
+[Eve #3626](https://github.com/vercel/eve/pull/3626) is excluded only for its pnpm-specific script-approval delta. The frozen merge is `f2b8792b1ff1c9dd93442acad2277e5dd5e75e42` (parent `b174a62f6435411fa59bcfa66953b218cea75c0b`); its sole source commit is `89f52bb11044965dfb6c414f270d6ab8b0865541` (parent `2fe27bd5e13a9266f487b72f9858c072802cb84d`). Both commits change exactly the same four paths and produce identical blobs for those paths. No dependency manifest, lockfile or import changes.
+
+The production change adds `esbuild: true` alongside `sharp: false` in new pnpm `allowBuilds` policy. Existing workspaces receive only missing policy names, preserving explicit esbuild/sharp values, comments and release-age settings. The three other paths are the changeset and existing init/scaffold test assertions for that YAML change. This avoids a separate `pnpm approve-builds` step when registry operations install the Vercel CLI.
+
+| Exact upstream path | Git blob at source and merge | SHA-256 |
+| --- | --- | --- |
+| [.changeset/quiet-builds-approve.md](https://github.com/vercel/eve/blob/f2b8792b1ff1c9dd93442acad2277e5dd5e75e42/.changeset/quiet-builds-approve.md) | `49c004ff23f4f806cf512e0f2fbba68d7a77d27c` | `182402f8980adf1ae831d95e3d5c2b307b24149f45f04d8c17c41f70c2836e64` |
+| [packages/eve/src/cli/commands/init.integration.test.ts](https://github.com/vercel/eve/blob/f2b8792b1ff1c9dd93442acad2277e5dd5e75e42/packages/eve/src/cli/commands/init.integration.test.ts) | `62962ed5f72918dee6d7741deb32155a052e48c7` | `afbc262b8ea45be73b70b670850588b4e0cb62734b174d574b5c556236e6f77e` |
+| [packages/eve/src/setup/primitives/pm/pnpm.ts](https://github.com/vercel/eve/blob/f2b8792b1ff1c9dd93442acad2277e5dd5e75e42/packages/eve/src/setup/primitives/pm/pnpm.ts) | `29373e26828ba9317e71ae36a23b0185b6476195` | `e7ff645906d0bb1b4a2210c1ea3891ec23704362265273c43f117b5036959af3` |
+| [packages/eve/src/setup/scaffold/index.integration.test.ts](https://github.com/vercel/eve/blob/f2b8792b1ff1c9dd93442acad2277e5dd5e75e42/packages/eve/src/setup/scaffold/index.integration.test.ts) | `3906a148bdf7d58881bddefa1e4a21230075c662` | `9334db4149f7548674e9916665a00e69d4f0b642dd5bd115a54b522b1bb9cc56` |
+
+The native boundary is bound to immutable Adam `8913183f3aac1e5a48abc82bd810730c7d8d82ce`. Its package-manager strategy owns Cargo manifests and ancestor workspace membership; CLI installation runs `cargo install adam-cli --locked` and reprobes the result. Its Web Chat scaffold emits Rust/WASM `Cargo.toml`, `lib.rs` and `index.html`, with no pnpm/esbuild/Vercel CLI installation graph. The ten owning source files below were also byte-identical at reconciliation snapshot `fc8adad5c3c58933acbe424a3f250cfeb241e0b3`.
+
+| Native owning source | Git blob at the immutable Adam commit | SHA-256 |
+| --- | --- | --- |
+| [crates/adam-setup/src/package_manager.rs](../crates/adam-setup/src/package_manager.rs) | `964e3a7afe2a3dad19045d34603081000a9725fa` | `712d03cac473a9b09b0e22a6314d71edc0e5f489903db9a11bba23b39c78dca3` |
+| [crates/adam-setup/src/primitives/cargo.rs](../crates/adam-setup/src/primitives/cargo.rs) | `eda8cbcd369011f6bb03cfcb5c06301d8c0f0a60` | `9cb4a58326bc523f0c2184f8d0f097f7e2f9bc6bd27570960d74c649bef439d7` |
+| [crates/adam-setup/src/scaffold/create/add_to_project.rs](../crates/adam-setup/src/scaffold/create/add_to_project.rs) | `779946a51326e9144dddad46bb9022499889bac7` | `e4a9e67a076b0a35af689fc5baa859ab8fa4809bc56fe7805d32f946a3612c3c` |
+| [crates/adam-setup/src/scaffold/create/web_template.rs](../crates/adam-setup/src/scaffold/create/web_template.rs) | `ebdb87487b76bb1c6c1f724bc78884d5eb0c2e81` | `b5d4a1b81d4a3596e9f9253c596bb6eb4ad5af3df00ad4b07f67a46405a11437` |
+| [crates/adam-setup/src/flows/install_cli.rs](../crates/adam-setup/src/flows/install_cli.rs) | `57f2b63e9fa8d7cec0be1d5509e4a5e61964c91a` | `df376eb7b94e436b2101aaef8e1c809d4f9ec3945f6ac3629c1c6763ef8b590a` |
+| [crates/adam-setup/templates/scaffold/create/web/Cargo.toml.jinja](../crates/adam-setup/templates/scaffold/create/web/Cargo.toml.jinja) | `ad756b48f2295e511b25c65547616e193fc0fdc5` | `6c502551172af783f21e0449b105ae4ebc21b45589402a8be734a04395e761d7` |
+| [crates/adam-setup/templates/scaffold/create/web/lib.rs.jinja](../crates/adam-setup/templates/scaffold/create/web/lib.rs.jinja) | `935f56192e93bb65fe1fd671bb8c62fa0ca982e1` | `d2628fbe9e98babfc4272790a927497205bac64154ded486a0e0663670f7f743` |
+| [crates/adam-setup/templates/scaffold/create/web/index.html.jinja](../crates/adam-setup/templates/scaffold/create/web/index.html.jinja) | `73f169835e7038972afd238a7b23210c72902454` | `a05fe7495ee3c4b48bcb64b792786bdd7c997022e609a36db6dc3f3108c11c40` |
+| [docs/guides/deployment/overview.md](../docs/guides/deployment/overview.md) | `daea764dc22ca6f81b8d85e0a470fa7d090aba38` | `aec60271b804468925f6627671ab8dc1a5754ffaa4e5e1326e9048ad6a16cfe4` |
+| [docs/guides/frontend/overview.md](../docs/guides/frontend/overview.md) | `7284920d632599054fef37264c3bef8e7c2056ee` | `b3355cdf54ae9801b85b39c5382a0504ffb2e13329a4488b0c24e1604f2e394e` |
+
+These observations exclude this specific pnpm install-script permission change. They do not exclude inherited workspace ownership, preservation of user configuration, general registry installation, portable sandbox/provider behavior or broader Web Chat obligations. The minimal Rust/WASM scaffold is not full Web Chat parity.
+
+The complete receipt records `inapplicable`, the immutable native evidence commit, and a null release. Source review found no changed portable contract requiring a Rust implementation in this PR. No new tests were executed and no component release, consumer adoption or installed behavior is claimed. Collection, review and release watermarks remain unchanged.

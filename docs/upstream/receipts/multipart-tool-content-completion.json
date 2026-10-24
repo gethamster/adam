@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/ai#21177",
+      "source_merge_commit": "7bed0ef10a0ec27d9be7e2ade5ca1660ef7de456",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "All four immutable changed files are reconciled. Native DeepSeek automatically projects image-bearing tool content into ordered text/image_url/file_id parts, preserves full JSON text without images, validates shared MIME/image options/UTF16 URL length, preserves per-file metadata and reports unsupported mixed parts as source warnings. Reference lookup retains source deepseek ownership and precedes options/MIME validation; Azure deployment options retain their own namespace. Adam deliberately retains nonempty reference IDs and legacy direct-string compatibility; the pinned source map resolver accepts empty strings, so native empty-ID rejection is an explicit adaptation. Additive optional protocol metadata and actual authored-output normalization preserve existing durable tags and old histories. API-type/test/changeset differences are accounted by native types and executable regressions. This completes the changed contract without certifying all inherited DeepSeek/user-file foundations. Source commit 602c733b3327f20742658eeca7e7c374e9ed517a is integrated byte-identically for its 22 changed source/test paths at 79f2a8de; a prior full normal command passed 1817 tests, with subsequent targeted replacement and owning SQLite recovery controls recorded separately. Final wire-equivalent serialization repair passed 59 focused normal tests and two restore tests, strict four-package all-target Clippy and formatting. Fresh final instrumentation passed 1447 tests through 19 successful objects and 19 test profiles; independent remerge reproduces both exports. All 104 complete touched function/closure groups are called and at least80%; added555/559 and unique complete touched1104/1129 mapped lines. JSON/LCOV agree. Qualification e564b1a0dbb28ed8d6bb52ef36d73afdb4ddd2bb7d35bf6922ccc86f63b6804c and metrics e645e534acbffd73728ec8567ac6a4f0696ba8798719471340a5681c496f2516 are independently audited by 8fb32b4fe8cadf2e7a33fe2b365e27bfa4112aaa0d08026e7716c7fa4f58a79b. No fresh full-normal-suite, branch-coverage, PostgreSQL, process-crash, paid-provider, installed consumer or publication claim. Release remains null until exact immutable artifacts are verified.",
+        "evidence": [
+          "https://github.com/vercel/ai/commit/7bed0ef10a0ec27d9be7e2ade5ca1660ef7de456",
+          "docs/reference/upstream-model-ports.md#multipart-tool-results-deepseek-and-compatible-chat",
+          "crates/adam-protocol/src/model_message.rs",
+          "crates/adam-harness/src/tool_model_output.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/chat_tool_content.rs",
+          "crates/adam-model/src/providers/tool_content_media.rs",
+          "crates/adam-protocol/tests/upstream_tool_content_metadata.rs",
+          "crates/adam-harness/tests/upstream_tool_content_normalization.rs",
+          "crates/adam-model/tests/upstream_tool_content_admission_controls.rs",
+          "crates/adam-session/tests/upstream_compatible_tool_content_journey.rs",
+          "crates/adam-model/src/providers/deepseek_tool_content.rs",
+          "crates/adam-model/tests/upstream_deepseek_tool_content.rs"
+        ],
+        "adam_commit": "79f2a8de7e08b4101c9bd87db32ee44b7286eca0",
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/ai#21857",
+      "source_merge_commit": "04be48fbf36816b272948e8af785a4d8899321ae",
+      "coverage": "complete",
+      "review": {
+        "status": "adapted",
+        "reason": "All nine immutable changed files are reconciled. Compatible Chat factory capability defaults false; both missing/false retain lossless ordered JSON serialization of the complete content array. A typed Rust builder and validated instance-owned boolean opt into text, image/video URLs or data, inline WAV/MP3/MPEG, inline PDF/default filename and text-file projection, with source MIME/signature/base64/UTF8/BOM behavior, metadata precedence and unsupported-kind/URL errors. Request options and model names cannot activate or forward the capability; legacy completion/Responses/OpenAI/Gateway/Groq/Mistral retain their owning policies. Native API/configuration seams adapt source constructor/types/docs/examples, without dependencies, downloads or credential changes. Later uploaded provider-reference extension #22466 remains pending; the opt-in multipart converter rejects compatible references at this revision; default-off preserves complete JSON serialization. Source commit 602c733b3327f20742658eeca7e7c374e9ed517a is integrated byte-identically for its 22 changed source/test paths at 79f2a8de; a prior full normal command passed 1817 tests, with subsequent targeted replacement and owning SQLite recovery controls recorded separately. Final wire-equivalent serialization repair passed 59 focused normal tests and two restore tests, strict four-package all-target Clippy and formatting. Fresh final instrumentation passed 1447 tests through 19 successful objects and 19 test profiles; independent remerge reproduces both exports. All 104 complete touched function/closure groups are called and at least80%; added555/559 and unique complete touched1104/1129 mapped lines. JSON/LCOV agree. Qualification e564b1a0dbb28ed8d6bb52ef36d73afdb4ddd2bb7d35bf6922ccc86f63b6804c and metrics e645e534acbffd73728ec8567ac6a4f0696ba8798719471340a5681c496f2516 are independently audited by 8fb32b4fe8cadf2e7a33fe2b365e27bfa4112aaa0d08026e7716c7fa4f58a79b. No fresh full-normal-suite, branch-coverage, PostgreSQL, process-crash, paid-provider, installed consumer or publication claim. Release remains null until exact immutable artifacts are verified.",
+        "evidence": [
+          "https://github.com/vercel/ai/commit/04be48fbf36816b272948e8af785a4d8899321ae",
+          "docs/reference/upstream-model-ports.md#multipart-tool-results-deepseek-and-compatible-chat",
+          "crates/adam-protocol/src/model_message.rs",
+          "crates/adam-harness/src/tool_model_output.rs",
+          "crates/adam-model/src/providers/openai_chat.rs",
+          "crates/adam-model/src/providers/chat_tool_content.rs",
+          "crates/adam-model/src/providers/tool_content_media.rs",
+          "crates/adam-protocol/tests/upstream_tool_content_metadata.rs",
+          "crates/adam-harness/tests/upstream_tool_content_normalization.rs",
+          "crates/adam-model/tests/upstream_tool_content_admission_controls.rs",
+          "crates/adam-session/tests/upstream_compatible_tool_content_journey.rs",
+          "crates/adam-model/src/resolve.rs",
+          "crates/adam-model/tests/upstream_compatible_tool_content.rs"
+        ],
+        "adam_commit": "79f2a8de7e08b4101c9bd87db32ee44b7286eca0",
+        "release": null
+      }
+    }
+  ]
+}
