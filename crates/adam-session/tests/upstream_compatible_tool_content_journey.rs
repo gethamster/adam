@@ -1,4 +1,4 @@
-//! AI #21857: real tool normalization, owning checkpoint storage/recovery, then HTTP.
+//! AI #21857/#22466: tool normalization, checkpoint recovery, then preuploaded-reference HTTP.
 //! SQLite is closed/reopened across Engine instances using the existing checkpoint API;
 //! this fixture does not claim PostgreSQL, process-crash or live-model qualification.
 use std::collections::BTreeMap;
@@ -69,7 +69,8 @@ fn authored_output() -> Value {
     json!({"type":"content","value":[
         {"type":"text","text":"Screenshot captured.","providerOptions":{"openaiCompatible":{"trace":"text"},"openai":{"trace":"wrong"}}},
         {"type":"file","mediaType":"image/png","filename":"screen.png","data":{"type":"data","data":"AAECAw=="},"providerOptions":{"openaiCompatible":{"trace":"inline"}}},
-        {"type":"file","mediaType":"image/webp","data":{"type":"url","url":"https://example.invalid/restored.webp"},"providerOptions":{"openaiCompatible":{"trace":"url","image_url":{"url":"https://example.invalid/restored.webp","detail":"low"}},"fixture":{"trace":"wrong"}}}
+        {"type":"file","mediaType":"image/webp","data":{"type":"url","url":"https://example.invalid/restored.webp"},"providerOptions":{"openaiCompatible":{"trace":"url","image_url":{"url":"https://example.invalid/restored.webp","detail":"low"}},"fixture":{"trace":"wrong"}}},
+        {"type":"file","mediaType":"application/pdf","filename":"uploaded.pdf","data":{"type":"reference","reference":{"fixture":"file-restored","openai":"wrong-provider-id"}},"providerOptions":{"openaiCompatible":{"trace":"reference"},"fixture":{"trace":"wrong"}}}
     ]})
 }
 
@@ -86,7 +87,8 @@ fn structured_content() -> Value {
     json!([
         {"type":"text","text":"Screenshot captured.","trace":"text"},
         {"type":"image_url","image_url":{"url":"data:image/png;base64,AAECAw=="},"trace":"inline"},
-        {"type":"image_url","image_url":{"url":"https://example.invalid/restored.webp","detail":"low"},"trace":"url"}
+        {"type":"image_url","image_url":{"url":"https://example.invalid/restored.webp","detail":"low"},"trace":"url"},
+        {"type":"file","file":{"file_id":"file-restored"},"trace":"reference"}
     ])
 }
 
