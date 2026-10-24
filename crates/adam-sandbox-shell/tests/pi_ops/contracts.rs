@@ -443,17 +443,11 @@ async fn find_glob_named_node_controls_cover_separators_globstar_negation_and_un
 }
 
 #[tokio::test]
-async fn unsupported_and_excessive_glob_forms_are_explicit_errors_not_false_no_matches() {
+async fn excessive_glob_forms_are_explicit_errors_not_false_no_matches() {
     let fixture = Fixture::new().await;
     fixture.seed("repo/a.ts", b"inside");
     let ops = fixture.ops().await;
-    for pattern in [
-        "@(a|@(b)).ts",
-        "a{1..3}.ts",
-        "./*.ts",
-        r"a\?.ts",
-        "{a,b,c,d,e,f,g}.ts",
-    ] {
+    for pattern in ["{a,b,c,d,e,f,g}.ts"] {
         assert!(
             ops.find_files(pattern, ".", 1000).await.is_err(),
             "{pattern}"
@@ -538,4 +532,70 @@ async fn native_source_object_consumes_explicit_host_mirror_paths_through_all_si
         std::fs::read(mirror.join("docs/file")).unwrap(),
         b"mirror decoy"
     );
+}
+
+#[tokio::test]
+async fn find_compatibility_uses_pinned_node_patterns_on_actual_files() {
+    let fixture = Fixture::new().await;
+    let names: Vec<String>=serde_json::from_str(r###"["a.ts", "b.ts", "ab.ts", "a?.ts", "a\\z.ts", "a{b}.ts", "a{c}.ts", "a1.ts", "a2.ts", "a3.ts", "a4.ts", "a01.ts", "a03.ts", "a05.ts", ".hidden.ts", "nested/a.ts", "nested/.hidden.ts", "é.ts", "éa.ts", "é😀.ts", "😀a.ts", "a.tsx", "[a.ts", "{a.ts", "}a.ts", "aa.ts", "ba.ts", "{b.ts", "}b.ts", "a\\?.ts", "a/z.ts", "a/?.ts", "a/.ts", "nested/nested/a.ts"]"###).unwrap();
+    for name in &names {
+        fixture.seed(&format!("repo/{name}"), b"inside");
+    }
+    let ops = fixture.ops().await;
+    let cases: serde_json::Value=serde_json::from_str(r###"[{"pattern": "a{b}.ts", "matches": ["a{b}.ts"]}, {"pattern": "a{{b,c}}.ts", "matches": ["a{b}.ts", "a{c}.ts"]}, {"pattern": "a{1..3}.ts", "matches": ["a1.ts", "a2.ts", "a3.ts"]}, {"pattern": "a{01..05..2}.ts", "matches": ["a01.ts", "a03.ts", "a05.ts"]}, {"pattern": "./*.ts", "matches": []}, {"pattern": "a\\?.ts", "matches": ["a/?.ts", "a/z.ts"]}, {"pattern": "@(a|@(b)).ts", "matches": ["a.ts", "b.ts"]}, {"pattern": "{!,x}(a).ts", "matches": ["[a.ts", "a01.ts", "a03.ts", "a05.ts", "a1.ts", "a2.ts", "a3.ts", "a4.ts", "a?.ts", "a\\?.ts", "a\\z.ts", "aa.ts", "ab.ts", "a{b}.ts", "a{c}.ts", "b.ts", "ba.ts", "{a.ts", "{b.ts", "}a.ts", "}b.ts", "é.ts", "éa.ts", "é😀.ts", "😀a.ts"]}, {"pattern": "@({@,x}(a)).ts", "matches": ["a.ts"]}, {"pattern": "[{a,b}]a.ts", "matches": ["aa.ts", "ba.ts"]}, {"pattern": "*.{ts,tsx}", "matches": ["[a.ts", "a.ts", "a.tsx", "a01.ts", "a03.ts", "a05.ts", "a1.ts", "a2.ts", "a3.ts", "a4.ts", "a?.ts", "a\\?.ts", "a\\z.ts", "aa.ts", "ab.ts", "a{b}.ts", "a{c}.ts", "b.ts", "ba.ts", "{a.ts", "{b.ts", "}a.ts", "}b.ts", "é.ts", "éa.ts", "é😀.ts", "😀a.ts"]}, {"pattern": "**/*.ts", "matches": ["[a.ts", "a.ts", "a/?.ts", "a/z.ts", "a01.ts", "a03.ts", "a05.ts", "a1.ts", "a2.ts", "a3.ts", "a4.ts", "a?.ts", "a\\?.ts", "a\\z.ts", "aa.ts", "ab.ts", "a{b}.ts", "a{c}.ts", "b.ts", "ba.ts", "nested/a.ts", "nested/nested/a.ts", "{a.ts", "{b.ts", "}a.ts", "}b.ts", "é.ts", "éa.ts", "é😀.ts", "😀a.ts"]}, {"pattern": "@(a|b).ts", "matches": ["a.ts", "b.ts"]}, {"pattern": "!(a).ts", "matches": ["[a.ts", "a01.ts", "a03.ts", "a05.ts", "a1.ts", "a2.ts", "a3.ts", "a4.ts", "a?.ts", "a\\?.ts", "a\\z.ts", "aa.ts", "ab.ts", "a{b}.ts", "a{c}.ts", "b.ts", "ba.ts", "{a.ts", "{b.ts", "}a.ts", "}b.ts", "é.ts", "éa.ts", "é😀.ts", "😀a.ts"]}, {"pattern": "?.ts", "matches": ["a.ts", "b.ts", "é.ts"]}, {"pattern": "??.ts", "matches": ["[a.ts", "a1.ts", "a2.ts", "a3.ts", "a4.ts", "a?.ts", "aa.ts", "ab.ts", "ba.ts", "{a.ts", "{b.ts", "}a.ts", "}b.ts", "éa.ts"]}, {"pattern": "*.ts", "matches": ["[a.ts", "a.ts", "a01.ts", "a03.ts", "a05.ts", "a1.ts", "a2.ts", "a3.ts", "a4.ts", "a?.ts", "a\\?.ts", "a\\z.ts", "aa.ts", "ab.ts", "a{b}.ts", "a{c}.ts", "b.ts", "ba.ts", "{a.ts", "{b.ts", "}a.ts", "}b.ts", "é.ts", "éa.ts", "é😀.ts", "😀a.ts"]}]"###).unwrap();
+    let mut failures = Vec::new();
+    for case in cases.as_array().unwrap() {
+        let pattern = case["pattern"].as_str().unwrap();
+        let expected: Vec<String> = serde_json::from_value(case["matches"].clone()).unwrap();
+        let found = ops.find_files(pattern, ".", 1000).await;
+        if !found.as_ref().is_ok_and(|found| found == &expected) {
+            failures.push(format!("{pattern}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[tokio::test]
+async fn find_grouped_stars_and_class_boundaries_preserve_public_path_results() {
+    let fixture = Fixture::new().await;
+    for name in [
+        "x.ts", "x(a).ts", "a/x.ts", "a/b/x.ts", "].ts", "@.ts", "(.ts", "a.ts", "|.ts", "b.ts",
+        ").ts",
+    ] {
+        fixture.seed(&format!("repo/{name}"), b"inside");
+    }
+    let ops = fixture.ops().await;
+    for (pattern, mut expected) in [
+        ("@(**)/x.ts", vec!["a/x.ts"]),
+        ("@(*)@(*)/x.ts", vec!["a/x.ts"]),
+        ("*@(*)/x.ts", vec!["a/x.ts"]),
+        ("@(*)*/x.ts", vec!["a/x.ts"]),
+        ("@(*|a)@(*|b)/x.ts", vec!["a/x.ts"]),
+        ("@({@,x}(a)).ts", vec!["a.ts", "x(a).ts"]),
+        ("**/@(**)/x.ts", vec!["a/x.ts", "a/b/x.ts"]),
+        (
+            "[]@(a|b)].ts",
+            vec!["].ts", "@.ts", "(.ts", "a.ts", "|.ts", "b.ts", ").ts"],
+        ),
+    ] {
+        expected.sort();
+        assert_eq!(
+            ops.find_files(pattern, ".", 100).await.unwrap(),
+            expected,
+            "{pattern}"
+        );
+    }
+    for pattern in [
+        "a{b{c,d}.ts",
+        "!(@(a|b)).ts",
+        "+(a|+(b)).ts",
+        "@(!|x)(a).ts",
+        "@(@)(a).ts",
+        "!@((a)).ts",
+    ] {
+        assert!(
+            ops.find_files(pattern, ".", 100).await.is_err(),
+            "{pattern}"
+        );
+    }
 }

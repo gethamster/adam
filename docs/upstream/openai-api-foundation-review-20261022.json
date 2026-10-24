@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "scope": "Four complete immutable source deltas read. The complete portable #23291 contract is adapted and source-qualified; the other three remain pending applicable native API/tool foundations. Publication is tracked separately.",
+  "scope": "Four complete immutable source deltas read. The complete portable #23291 and #23441 contracts are adapted and source-qualified; #22192 and #23463 remain pending applicable native API foundations. Publication is tracked separately.",
   "source_records": [
     {
       "id": "vercel/ai#22192",
@@ -1094,6 +1094,267 @@
         "The complete portable contract has an adapted disposition bound to implementation commit 756dd39e9948d7c47b1d49314d2a8e749818be58. Release remains null until protected integration and immutable publication; collection and shipping watermarks remain unchanged, and no consumer qualification is claimed.",
         "Other positioned-update PRs, inherited hosted/function-helper taxonomy and tagged tool-result files remain separate applicable backlog work."
       ]
+    },
+    {
+      "date": "2026-10-23",
+      "id": "vercel/ai#23441",
+      "review_kind": "whole immutable eight-file reconciliation after bounded B3 port",
+      "source_merge_commit": "3cb1dae6af24966f23a0de1447db9f81220b0530",
+      "source_commits": [
+        "d9220c9e4893b4fa857fa15404eed9f1c6902787",
+        "6a84e9df93072bd47223dd43f8cdf2a455c5a3fc"
+      ],
+      "adam_code_commit": "49e0574cf299f0af455ad9bd9d0db4889499cfa2",
+      "protected_integration_commit": "8913183f3aac1e5a48abc82bd810730c7d8d82ce",
+      "protected_integration_tree": "d97dfcd8c85686569935b934c26ee09cba77b49c",
+      "whole_pr_coverage": "complete",
+      "whole_pr_status": "adapted; component publication is tracked independently by the owning receipt",
+      "primary_files": [
+        {
+          "path": ".changeset/openai-shell-call-execution-controls.md",
+          "immutable_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/.changeset/openai-shell-call-execution-controls.md",
+          "git_blob": "3a46220b306a6dfc61d3056ac804d9d2075e370e",
+          "full_file_sha256": "d99b5067be79269e972ae7107f226e1d372b8b67a2ade7b3a0c187e4d355cfc3",
+          "patch_sha256": "52e25ba902af78363ac6c14022c685401ffdbf5ddc3f1f26b46609166e1a184b"
+        },
+        {
+          "path": "packages/openai/src/responses/__snapshots__/openai-responses-language-model.test.ts.snap",
+          "immutable_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/__snapshots__/openai-responses-language-model.test.ts.snap",
+          "git_blob": "64fb346eddddf5e1f3c745c29fd10fb9cc8bfaff",
+          "full_file_sha256": "e23a8387e30acc373b7fde894f22cafa032fc16df1fcf6ef0f7d981e8b45b151",
+          "patch_sha256": "f9207d0e4ead3565d91c07ad148353390bbe3d8263ff2db522ee40b73129f2fb"
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.test.ts",
+          "immutable_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.test.ts",
+          "git_blob": "8602a1488ab815bd1dec17567aea5dcd70c53b80",
+          "full_file_sha256": "13ed47736d7bbb0c4bdec618caecabd32de1fafd50f05d672dbe4d869b6493b3",
+          "patch_sha256": "203828728f27eaf7325dbc656cb96c0dbd8e49cd7351bcf6b6a0d0e149ed6a40"
+        },
+        {
+          "path": "packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "immutable_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.ts",
+          "git_blob": "20af9530c240376ff64cf3fee572663bdbdb6bdd",
+          "full_file_sha256": "143d3ceba9e227c40dbfad161ac6c3259b1d5771edf57c1191be4fd34246c4bd",
+          "patch_sha256": "004e33783833dd458703a45713b8db13105bd4655d57afa9d2ad39ef45cf89c7"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-api.ts",
+          "immutable_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-api.ts",
+          "git_blob": "30427db4574dceb600f9d0d291d3839c54ed558a",
+          "full_file_sha256": "85a4be50228849806d4ab6202628928574d17a30b0c3d51d6746df17616427bc",
+          "patch_sha256": "18211efb42a605fd3ca811a4defeb66c76702dba88c6c07239f91abd38a836ef"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "immutable_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-language-model.test.ts",
+          "git_blob": "e57b51b2db6b87a907d068d0fa640b0a1eebc181",
+          "full_file_sha256": "ab1f7d5756c51833c7a5b5423d830f7e9d0b120bafc35c864d2ad05b6a25928e",
+          "patch_sha256": "b465973a82cd5e8c58b79b794db964298503a07fbb81b6072ffcf790674fd222"
+        },
+        {
+          "path": "packages/openai/src/responses/openai-responses-language-model.ts",
+          "immutable_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-language-model.ts",
+          "git_blob": "880c43ec4615642e4421f393dee1194d54db6ed0",
+          "full_file_sha256": "5cdf0758ff0b5c52e62a2019d173ddd164a7db1c4f2f01ac1c5b55c3afc59295",
+          "patch_sha256": "da7e666e315ac99aca30bfba8eb017f7a4da6d3ee960e7c16becaa2df0124609"
+        },
+        {
+          "path": "packages/openai/src/tool/shell.ts",
+          "immutable_url": "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/tool/shell.ts",
+          "git_blob": "6b3e7a3c3248e2232da2ab24f9d5856b64658534",
+          "full_file_sha256": "7d679b9aad7bc29ec6d9b76c95980ac3bb993801d20d3896bff82918f31df362",
+          "patch_sha256": "b50668eb04d7405c613669c090d77eafcb8e3bdbaed8cc3701c128498e447b86"
+        }
+      ],
+      "behavioral_evidence": [
+        {
+          "behavior": "JSON and SSE added/done schemas retain optional numeric controls and output maximum. Wire null/missing omits the native field; native-history optional null rejects.",
+          "upstream_urls": [
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-api.ts#L1057-L1092",
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-api.ts#L1295-L1330",
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-api.ts#L1739-L1774"
+          ],
+          "rust_control_flow": {
+            "url": "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_shell.rs#L23-L39",
+            "functions": [
+              "optional_number",
+              "action",
+              "output",
+              "identity"
+            ],
+            "facts": "if-let inserts only present numbers; nullable wire values are skipped; history uses nullable=false. action and output map snake/camel keys using the same converter in both directions."
+          },
+          "actual_assertions": {
+            "url": "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/tests/upstream_openai_shell.rs#L60-L178",
+            "values": "Complete generated call input equals action.commands=[pwd,echo done], timeoutMs=750.5,maxOutputLength=2048. Null wire controls yield exactly commands-only input; output lacks maxOutputLength. Invalid numeric/status/identity inputs return errors."
+          }
+        },
+        {
+          "behavior": "Both generate/JSON and SSE done-only responses expose normalized shell input/result, custom names, distinct call/item identity and provider-executed origin.",
+          "upstream_urls": [
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-language-model.ts#L1045-L1086",
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/openai-responses-language-model.ts#L2535-L2578"
+          ],
+          "rust_control_flow": {
+            "urls": [
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/responses_completion.rs#L10-L46",
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_responses.rs#L852-L858",
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_responses.rs#L947-L960",
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_shell.rs#L281-L314"
+            ],
+            "facts": "JSON and SSE done use the same call/result helpers; added frames validate without emitting duplicate parts."
+          },
+          "actual_assertions": {
+            "url": "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/tests/upstream_openai_shell.rs#L60-L132",
+            "values": "JSON/SSE and added=false/true matrices require exactly two parts, toolCallId=call-shell, custom toolName=remote_terminal, providerMetadata.openai.itemId=sc-original, provider execution true only for containerAuto/reference. Complete result equals maxOutputLength2048 with stdout/stderr and exitCode0/timeout outcomes."
+          }
+        },
+        {
+          "behavior": "Assistant-result and tool-role replay preserve output maximum separately from call-item references under both store modes.",
+          "upstream_urls": [
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.ts#L1210-L1248",
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/convert-to-openai-responses-input.ts#L1560-L1594"
+          ],
+          "rust_control_flow": {
+            "urls": [
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_responses.rs#L388-L434",
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_responses.rs#L490-L507",
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_shell.rs#L316-L338"
+            ],
+            "facts": "Both role branches call replay_result before generic function output; reconstructed shell_call_output uses call_id and its own full output rather than the call item reference."
+          },
+          "actual_assertions": {
+            "urls": [
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/tests/upstream_openai_shell.rs#L259-L313",
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/tests/upstream_openai_shell.rs#L385-L446"
+            ],
+            "values": "Actual second HTTP request matrix covers assistant/tool roles, store=false/true, provider flags and identified/unidentified calls. Last input item equals shell_call_output with call_id=call-shell,max_output_length=64 and exact stdout/stderr/exit_code. Generated JSON/SSE results survive JSON serialization and a second actual request; stored call uses sc-original reference while the full separate output is retained."
+          }
+        },
+        {
+          "behavior": "Optional maximum is exposed and validated through native JSON output; captured-fixture maxima are retained.",
+          "upstream_urls": [
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/tool/shell.ts#L9-L36",
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/tool/shell.ts#L180-L195",
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/__snapshots__/openai-responses-language-model.test.ts.snap#L827-L834",
+            "https://github.com/vercel/ai/blob/3cb1dae6af24966f23a0de1447db9f81220b0530/packages/openai/src/responses/__snapshots__/openai-responses-language-model.test.ts.snap#L9068-L9075"
+          ],
+          "rust_control_flow": {
+            "url": "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_shell.rs#L248-L279",
+            "facts": "Existing GeneratedPart::ToolResult JSON and ToolResultOutput::Json retain maxOutputLength; output validates it without a TypeScript factory/type or new protocol variant."
+          },
+          "actual_assertions": {
+            "urls": [
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/tests/upstream_openai_shell.rs#L60-L132",
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/tests/upstream_openai_shell.rs#L357-L382"
+            ],
+            "values": "Full value assertions preserve distinct nondefault2048 and fractional750.5; explicit native-history null timeout/max/output controls fail. This covers the snapshot behavior whose original recorded maxima 9907/8912 were previously dropped."
+          }
+        },
+        {
+          "behavior": "Omitted maximum is preserved as absence; no new executor or timeout-enforcement guarantee is introduced.",
+          "rust_control_flow": {
+            "urls": [
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_shell.rs#L23-L39",
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-model/src/providers/openai_shell.rs#L248-L279",
+              "https://github.com/gethamster/adam/blob/8913183f3aac1e5a48abc82bd810730c7d8d82ce/crates/adam-harness/src/model_call.rs#L833-L973"
+            ],
+            "facts": "output starts with only output, and optional_number inserts max_output_length only when present. Existing non-provider-executed dispatch forwards normalized input to a configured ModelTool callback; provider-executed calls bypass local callbacks."
+          },
+          "witness_limit": "There is no dedicated existing tool-role missing-max HTTP assertion. Its exact omission is source-qualified through the shared converter; the opposite-direction nullable-wire omission assertion corroborates that converter. No shell command/callback or live provider execution is newly qualified."
+        }
+      ],
+      "actual_prior_execution_bindings": {
+        "focused_gate": {
+          "argv": [
+            "/Users/andrew/.cargo/bin/cargo",
+            "+1.98.0",
+            "test",
+            "--locked",
+            "--offline",
+            "-p",
+            "adam-model",
+            "--test",
+            "upstream_openai_shell"
+          ],
+          "exitCode": 0,
+          "seconds": 10.176,
+          "logSha256": "93ffa522a1d61502a9b8cab7ddc3f37e4c1673c37156bd2a238ef4dd4e88aed8"
+        },
+        "B3_normal_tests_passed": 367,
+        "B3_instrumented_tests_passed": 367,
+        "B3_focused_shell_tests_passed": 12,
+        "B3_strict_all_target_model_clippy_passed": true,
+        "B3_added_mapped_lines": "346/355 (97.46%)",
+        "B3_complete_changed_function_mapped_lines": "946/987 (95.85%); 27 functions individually >=80%",
+        "B3_independent_source_and_coverage_review_sha256": "19a46a6caed74bc5904fcebbbd269670e72b3b1c77700fb30a3daaff6c4af463",
+        "B4_final_model_log_sha256": "d5acdf5017276e91c61eed31a1f034b28b8d09268be7cd764b1569be16592af7",
+        "B4_final_shell_subset": "12 passed, 0 failed; exact shell fixture bytes unchanged",
+        "B4_archived_shell_executable_sha256": "811414793b20846a23173f3ec5b83721a231e6835d26a826fa720d898127c1d0",
+        "B4_final_all_tests_normal_and_instrumented": 392,
+        "source_transfer": "The protected shell helper,JSON collector and fixture are byte-identical to B3. Protected Responses matches final qualified B4 source; B4 changes only generic function output-schema/strict/result paths, preserving all shell guards.",
+        "native_sources": [
+          {
+            "path": "crates/adam-model/src/providers/openai_shell.rs",
+            "protectedCommit": "8913183f3aac1e5a48abc82bd810730c7d8d82ce",
+            "sha256": "06cbd08e742e11e5b6c8dff321a0599ba484bc85a24f197fe11f14316b2a545d",
+            "gitBlob": "a34c23d457698c3d9a476f54260f7d89c48b4df0",
+            "identicalToB3Code": true
+          },
+          {
+            "path": "crates/adam-model/src/providers/openai_responses.rs",
+            "protectedCommit": "8913183f3aac1e5a48abc82bd810730c7d8d82ce",
+            "sha256": "3323cb359c48292ddbddc20229cfeb3ea1d66479574c43f8f0a7cca0ecb30caa",
+            "gitBlob": "46f2d1f5209b64b0aa64b374582e1f2f896ab1c8",
+            "identicalToB3Code": false
+          },
+          {
+            "path": "crates/adam-model/src/providers/responses_completion.rs",
+            "protectedCommit": "8913183f3aac1e5a48abc82bd810730c7d8d82ce",
+            "sha256": "4441381908e6493cac17cf57c75ced19fb373daa522d0956817ea964f5345822",
+            "gitBlob": "271a4cb4de0e2bb085edc51256fe4b9da2a51e28",
+            "identicalToB3Code": true
+          },
+          {
+            "path": "crates/adam-model/src/providers/mod.rs",
+            "protectedCommit": "8913183f3aac1e5a48abc82bd810730c7d8d82ce",
+            "sha256": "b3dd705b53272a1be11c51d4e6d6ec1f0f545ffc559cc143830e0d6624a1eae6",
+            "gitBlob": "dcd6884e90c40fdccef14230ff885df958883f60",
+            "identicalToB3Code": false
+          },
+          {
+            "path": "crates/adam-model/tests/upstream_openai_shell.rs",
+            "protectedCommit": "8913183f3aac1e5a48abc82bd810730c7d8d82ce",
+            "sha256": "d09361ad09c0485918b0a129a540e1ab39637bfe5c8fb1210016713685b5b88e",
+            "gitBlob": "5671dfbcec8db78639f4cfffdc442fb5ba2c4574",
+            "identicalToB3Code": true
+          }
+        ]
+      },
+      "whole_pr_reviews": [
+        {
+          "artifact": "source-reviews/next-after-adam21/whole-23441-review/whole-pr-review.json",
+          "sha256": "a42da0e80575bab0423423087f769d3de2822da57c1593343a0138b4a1ebc908"
+        },
+        {
+          "artifact": "source-reviews/next-after-adam21/whole-23441-review/independent-whole-pr-disposition-review.json",
+          "sha256": "c78e45277748aa38ab0e9a44ad35f25d1aa1b4cebeb61e311d15630be15ce0f3"
+        }
+      ],
+      "dependency_backport_reversion_reconciliation": {
+        "frozen_ai_head": "4022ccf683bbfd7795f79fc7e4aa0716d83f80dc",
+        "result": "The shell execution-control behavior persists at the frozen default head. Later lazy-schema construction changes do not alter it. The frozen inventory has no duplicate row with these source commits or explicit reversion of these changed paths.",
+        "release_note_back_reference": "https://github.com/vercel/ai/commit/0a5c786ef65bcd835328fb543685f6d8ef233dae",
+        "back_reference_scope": "#23572 changes openai CHANGELOG.md/package.json and cites 3cb1dae; it is version metadata, not another implementation.",
+        "prerequisites": "Existing provider ToolSpec/JSON tool results and native ModelTool callback dispatch are reused; B3 ports the missing hosted shell wire/declaration/history behavior. No missing adapter was classified inapplicable."
+      },
+      "limits": [
+        "The tool-role missing-max HTTP case remains an explicit source-only witness, not an executed new regression.",
+        "No new shell executor, automatic timeout enforcement, local command/callback execution, live model, whole-provider/helper parity or System adoption claim.",
+        "This source-only disposition does not infer publication; the owning receipt gains a release binding only from actual immutable component qualification. Other positioned-update/hosted-family baseline items and all watermarks remain unchanged."
+      ],
+      "source_review_release_claim": null
     }
   ]
 }

@@ -133,18 +133,43 @@ async fn partial_grep_keeps_useful_matches_and_separately_caps_diagnostics() {
 }
 
 #[tokio::test]
-async fn glob_expansion_cannot_bypass_branch_and_negative_extglob_admission() {
+async fn glob_expansion_preserves_qualified_forms_and_enforces_real_work_bounds() {
     let fixture = Fixture::new().await;
-    fixture.seed("repo/a.ts", b"inside");
+    for name in ["a.ts", "b.ts", "ab.ts", "a{b}.ts", "a{c}.ts"] {
+        fixture.seed(&format!("repo/{name}"), b"inside");
+    }
     let ops = fixture.ops().await;
-    for pattern in [
-        "[{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}]",
-        "{!,x}(a).ts",
-        "@({@,x}(a)).ts",
-        "a{b}.ts",
-        "a{{b,c}}.ts",
+    assert!(
+        ops.find_files("[{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}]", ".", 10)
+            .await
+            .is_err()
+    );
+    for (pattern, mut expected) in [
+        ("{!,x}(a).ts", vec!["b.ts", "ab.ts", "a{b}.ts", "a{c}.ts"]),
+        ("@({@,x}(a)).ts", vec!["a.ts"]),
+        ("a{b}.ts", vec!["a{b}.ts"]),
+        ("a{{b,c}}.ts", vec!["a{b}.ts", "a{c}.ts"]),
     ] {
+        expected.sort();
+        assert_eq!(
+            ops.find_files(pattern, ".", 10).await.unwrap(),
+            expected,
+            "{pattern}"
+        );
+    }
+    for pattern in ["+(a|+(b)).ts", "!(@(a|b)).ts", "a{1..999999999}.ts"] {
         assert!(ops.find_files(pattern, ".", 10).await.is_err(), "{pattern}");
+    }
+    fixture.seed(
+        &format!("repo/{}leaf.ts", format!("{}/", "a".repeat(48)).repeat(8)),
+        b"inside",
+    );
+    for pattern in ["{!,x}(a).ts", "!(a).ts"] {
+        let error = ops.find_files(pattern, ".", 10).await.unwrap_err();
+        assert!(
+            error.to_string().contains("work budget"),
+            "{pattern}: {error}"
+        );
     }
 }
 
