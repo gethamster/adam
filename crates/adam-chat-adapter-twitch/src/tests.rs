@@ -735,3 +735,85 @@ async fn signed_unknown_eventsub_kinds_are_acknowledged_without_dispatch_or_http
     );
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn upstream_twitch_rendering_reaches_the_actual_helix_message_body() {
+    use adam_chat_adapter::{Button, Card, CardChild};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token":"app-test","expires_in":3600})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/helix/chat/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data":[{"message_id":"rendered","is_sent":true}]})),
+        )
+        .expect(3)
+        .mount(&server)
+        .await;
+    let prefix = "x".repeat(499);
+    let cases = vec![
+        (
+            AdapterPostableMessage::Card(Card {
+                children: vec![
+                    CardChild::Text {
+                        content: "Inside".into(),
+                    },
+                    CardChild::Actions {
+                        children: vec![CardChild::Button {
+                            button: Button {
+                                id: "a".into(),
+                                label: "A".into(),
+                                style: None,
+                                value: None,
+                            },
+                        }],
+                    },
+                ],
+            }),
+            "Inside".to_string(),
+        ),
+        (
+            AdapterPostableMessage::markdown(format!("{prefix}{{{{emoji:fire}}}}")),
+            format!("{prefix}🔥"),
+        ),
+        (
+            AdapterPostableMessage::markdown(
+                "| Game | Votes |\n| --- | --- |\n| Celeste | 42 |\n| Hades | 17 |",
+            ),
+            "Game: Celeste, Votes: 42 · Game: Hades, Votes: 17".to_string(),
+        ),
+    ];
+    let adapter = adapter(&server);
+    for (message, _) in &cases {
+        assert_eq!(
+            adapter
+                .post_message("twitch:42", message.clone())
+                .await
+                .unwrap()
+                .id,
+            "rendered"
+        );
+    }
+    let requests = server.received_requests().await.unwrap();
+    let messages: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/helix/chat/messages")
+        .collect();
+    assert_eq!(messages.len(), cases.len());
+    for (request, (_, expected)) in messages.iter().zip(&cases) {
+        assert_eq!(
+            request.body_json::<serde_json::Value>().unwrap(),
+            json!({
+                "broadcaster_id":"42", "sender_id":"7", "message":expected,
+            })
+        );
+    }
+}
