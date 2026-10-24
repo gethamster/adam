@@ -2,7 +2,10 @@
 
 The full immutable patches for #21857, #22466, #23403, #23405, #23566 and
 #23568 have been read, including every changed test, snapshot, example and
-shared utility. All six remain pending. The
+shared utility. This historical review predates the completed #21857 multipart
+port; see the [current qualified contract](../reference/upstream-model-ports.md#multipart-tool-results-deepseek-and-compatible-chat)
+and its [completion receipt](receipts/multipart-tool-content-completion.json).
+The other five remain pending. The
 [source report](openai-compatible-review-20261022.json) binds every source
 path/patch hash to the frozen merge identities and records four concrete native
 implementation scopes. The [partial receipts](receipts/openai-compatible-review-20261022.json)
