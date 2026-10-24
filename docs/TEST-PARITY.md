@@ -58,6 +58,57 @@ behind it. Missing-case lists in `partial` rows are exact titles from the eve fi
    and pruned three `Cheapest next ports` entries that had since been ported. `hand-checked:` rows marked `ported`
    below 90% (consolidated tests such as `protocol/cancel-turn`, `shared/continuation-token`) were read and hold.
 
+## Eve #3478 task reporting follow-up
+
+This bounded follow-up uses the immutable [Eve #3478 merge](https://github.com/vercel/eve/commit/3be0b749e2ce276bda3eca0940819b5c01468e37).
+Its [partial receipt](upstream/receipts/eve-task-mode-3478.json) records the integrated Adam
+commit `c04b4867ed5affe71198f2c3817a73c41809afe2`. The six owning source/test files match
+the qualified worker commits `89201d86`, `f5c8eb6b` and `a32ce127`. These behavioral
+assertions supplement the historical name-matching table; its counts and collection
+watermarks are unchanged, and the whole PR remains **pending**.
+
+| Pinned source contract | Native implementation and observable regression |
+|---|---|
+| `execution/tasks/parent/tool-execution.ts` includes unfinished persisted workflow tasks in the pending probe. | `BackgroundToolExecutionScope::has_pending_tasks` retains the scheduled owner after A reports, so live B/C are not cancelled by premature finalization. `upstream_task_mode_pending.rs` exercises the real session, provider/scope and harness over journaled restored state and actual gated workflow runs. The original behavior failed before implementation. |
+| `channel/types.ts`, `execution/session/input-queue.ts`, `execution/session/turn-step.ts` and `tasks/delivery-context.ts` preserve source notification IDs and select the first ID for cohort context. | Optional `taskDeliveryIds` survives typed serialization, ordered nested/legacy batching and real terminal-view consumption. The turn retains singular-ID ownership classification, uses the first present list ID, and does not scan past an unknown first ID. A single explicit-empty list suppresses context; combining two explicit-empty lists produces absent metadata and falls back to the first singular ID, as the source does. Existing task/session/turn/history/hook IDs are unchanged. |
+| `route-child-delivery.test.ts`, `session/next-input.test.ts`, `tasks/delivery-context.test.ts` and `harness/tool-loop.test.ts` retain pending siblings and previously withheld results. | `upstream_task_delivery_ids.rs` closes actual SQLite pools, drops Engines, reopens the same databases in new Engines, and resumes the existing runs. Assertions preserve coalesced IDs after terminal views are consumed, prevent repeated committed effects/model calls/stream output, report A once, keep B silent, answer a real status delivery while C remains pending, and report B+C once after C completes. Only the model is scripted; production session/provider/scope/harness and native storage paths run. |
+
+The boolean pending probe adapts unreadable native registry state by retaining the owner.
+A real turn-step control independently checks that a corrupt restored registry produces its
+explicit error. An absent legacy registry remains empty, while an actual fresh dispatch's
+settled record keeps its owner pending before commit. The metadata is additive JSON in
+existing durable records; no SQL migration, replacement notification framework or new
+reported-output store was introduced. Source-derived metadata regressions failed before
+production edits. The scheduled fixture restores registered tasks with real gated runs;
+it does not certify an authored approval-gated launch or PostgreSQL/live-provider recovery.
+
+Qualification is recorded separately from publication:
+
+- The guard cohort passed 49 normal and instrumented cases, with complete guard/closure
+  mapped-line coverage at 100%. Its final normal/LLVM qualification digest is
+  `5899efdb1c99a1031bed9f16ad1f9326bd890dc45ffbee79d41d7fffbaf80e04`.
+- The identity cohort passed 350 normal and instrumented cases: 112 affected session
+  cases and 238 protocol/tasks cases. Its final normal qualification digest is
+  `28e9c461d4730148592a597cfce878b4183744e873c88e0a7850f1cd793c8157`.
+  These cohorts overlap; their counts are not added as distinct upstream cases.
+- LLVM qualification `96be4d14231e68c39e18e37ce5894ca3bedf5f2bfce5bdc7d12dc5c6e5c34576`
+  binds 18 successful binaries and 18 fresh test profiles to the frozen source. All eight
+  complete changed function/closure groups qualify: the entire `run_session_step` async
+  body reaches 83.96% over 555 mapped lines with 110 calls; the other seven groups reach
+  100%. The four earlier guard groups remain called at 100%. JSON and LCOV independently
+  agree on physical line hits and function call counts. These are mapped-line metrics,
+  not branch coverage.
+- Independent review `784934e54660d51c055f5b8034db5225f0f45af20c5967db880ab50a99bd0b73`
+  is clear. Strict all-target Clippy and formatting pass. The raw 38-group report retains
+  all 26 unchanged inherited groups, including diagnostic and authorization-resume gaps;
+  its all-raw-groups aggregate remains false. No source exclusions or artificial error
+  paths were used to make that aggregate green.
+
+Broader per-send HTTP validation, policy persistence/omission/receiver overrides, bridge/API
+compatibility, authored approval-gated task journeys and Chat dependency reconciliation
+remain unfinished whole-PR work. Protected integration checks, immutable component release
+and assembled System consumer qualification are separate gates; this receipt has no release.
+
 ## Summary
 
 The per-area totals live in [TEST-PARITY-SUMMARY.md](TEST-PARITY-SUMMARY.md), generated from the per-file map
