@@ -1408,8 +1408,9 @@ existing tool-result behavior and reference fences.
 
 Opt-in compatible content supports text, image/video URLs or inline data,
 inline WAV/MP3 audio, inline PDF (default filename document.pdf), and text files.
-Provider references and tagged text-file sources remain unsupported at this
-pinned revision; later compatible reference work in #22466 remains separate.
+At that pinned revision, provider references and tagged text-file sources were
+unsupported. The bounded #22466 reference extension is qualified below; tagged
+text-file sources remain unsupported.
 The pinned converter passes image/video URLs without resolving incomplete MIME;
 inline incomplete MIME resolves through the source signature tables. Complete
 MIME strings are retained. Audio/PDF URLs fail before HTTP. Base64 text decoding
@@ -1471,5 +1472,70 @@ above; this does not infer parity from test names.
 
 The SQLite fixture does not qualify PostgreSQL, process-crash recovery or paid
 providers. Required integration CI, native consumers and immutable publication
-remain the integration owner's gates. This qualification does not close the
-later compatible reference work or inherited provider features.
+remain the integration owner's gates. This historical qualification does not close inherited provider features; the
+bounded later reference qualification follows.
+
+### Compatible uploaded-file reference projection
+
+The bounded converter extension is pinned to AI
+[#22466](https://github.com/vercel/ai/commit/2c6996ec621b677e902038b1b834d8ffaa0b307d),
+including all nine changed files: converter and converter tests, Chat model and
+JSON/SSE tests, API types, provider documentation, two generate/stream examples,
+and changeset. The [converter](https://github.com/vercel/ai/blob/2c6996ec621b677e902038b1b834d8ffaa0b307d/packages/openai-compatible/src/chat/convert-to-openai-compatible-chat-messages.ts)
+and [Chat factory](https://github.com/vercel/ai/blob/2c6996ec621b677e902038b1b834d8ffaa0b307d/packages/openai-compatible/src/chat/openai-compatible-chat-language-model.ts)
+resolve the configured provider name independently from provider-option keys.
+The native implementation follows that identity boundary, preserving hyphens,
+using the first dot-separated provider component with surrounding whitespace
+trimmed. A request's camelCase options cannot select another provider's file ID.
+
+Compatible user files/images and opted-in multipart tool results now project
+preuploaded references as `{"type":"file","file":{"file_id":"..."}}` before
+MIME dispatch. Image, PDF and unknown MIME references therefore share that wire
+shape; filenames are omitted. Existing `openaiCompatible` part metadata spreads
+last, including replacement of generated file fields. Missing/wrong-provider IDs
+fail locally without exposing supplied IDs. Adam retains its existing nonempty-ID
+admission and legacy direct-string compatibility as explicit native adaptations:
+the pinned upstream resolver accepts an empty map-selected string. Existing
+history tags, durable reference payloads, inline/URL policy and provider wire IDs
+remain unchanged. Default-off tool content still serializes the complete original
+array, including references and metadata. Native OpenAI, Groq, Mistral, Gateway
+and DeepSeek continue through their existing owning routes.
+
+The [pinned converter assertions](https://github.com/vercel/ai/blob/2c6996ec621b677e902038b1b834d8ffaa0b307d/packages/openai-compatible/src/chat/convert-to-openai-compatible-chat-messages.test.ts)
+and [model assertions](https://github.com/vercel/ai/blob/2c6996ec621b677e902038b1b834d8ffaa0b307d/packages/openai-compatible/src/chat/openai-compatible-chat-language-model.test.ts)
+map to `upstream_compatible_file_references`: actual local JSON and SSE requests,
+user image/PDF/unknown-MIME references, ordered mixed tool parts, metadata
+precedence, configured dotted/hyphenated provider identity versus camelCase
+options, default/false capability controls and safe invalid-reference errors.
+The existing compatible rejection fixture now uses only a foreign provider key;
+its other invalid-source/media controls remain. The owning Session journey adds a
+reference to its real authored callback, normalization, SQLite close/reopen,
+restored session and subsequent HTTP body. Its old metadata-free checkpoint
+control remains byte-identical. No protocol migration or uploader is introduced.
+
+The compiled preimplementation run failed all six new positive contracts with
+the old unsupported-reference error and passed both negative/default controls.
+Final source `f5674088eab76f160970f124632f5a75aba4da6b` passed 365 model cases through its unit suite and
+13 complete selected integration targets, plus the two owning SQLite restore
+cases. Strict model/Session all-target Clippy, workspace formatting and diff
+checks passed. These are 367 distinct affected cases; the eight focused tests
+are already included. No unrelated full-workspace run is implied.
+
+Fresh instrumentation ran the same 367 cases through 15 successful objects and
+15 fresh profiles. All five complete changed functions and five changed closures
+were called and reached at least 80% mapped line coverage. `convert_messages`
+covers 101/107 mapped lines (94.39%); its changed user-part closure covers 4/5
+(80%); the other changed groups cover 100%. The unique complete changed physical
+line union covers 202/208 (97.12%), separately from overlapping nested envelopes;
+added mapped production lines cover 18/18. LLVM JSON and LCOV agree on every
+mapped line's hit state in both touched files. All 51 production groups remain
+in the inventory, including four inherited zero-call groups; this bounded
+qualification does not claim those inherited gaps are fixed. Exact successful
+objects are retained as lossless, decompression-verified archives alongside raw
+profiles, exports, logs and source hashes.
+
+Whole #22466 remains partial with release null. Its two source examples call the
+inherited `uploadFile`/Files API foundation; preuploaded references and the native
+local journeys do not qualify uploading. That portable foundation remains
+applicable pending work. PostgreSQL, process-crash recovery, live providers,
+branch coverage, consumer adoption and immutable publication are not claimed.
