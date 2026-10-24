@@ -233,7 +233,11 @@ pub async fn run_session_step(
     // `getBackgroundTaskDelivery(delivery)`: a child task waking this session.
     let background_task_delivery_id = delivery
         .as_ref()
-        .and_then(|delivery| delivery.task_delivery_id.clone());
+        .filter(|delivery| delivery.task_delivery_id.is_some())
+        .and_then(|delivery| match &delivery.task_delivery_ids {
+            Some(ids) => ids.first().cloned(),
+            None => delivery.task_delivery_id.clone(),
+        });
 
     let mut initial_session = hydrate(&durable_session, &effective_agent)?;
 

@@ -548,7 +548,19 @@ fn combine(entries: &[DeliverHookPayload]) -> SessionResult<DeliverHookPayload> 
     if entries.len() == 1 {
         return Ok(entries[0].clone());
     }
-    Ok(coalesce_deliveries(entries)?)
+    let task_delivery_ids: Vec<String> = entries
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .task_delivery_ids
+                .clone()
+                .unwrap_or_else(|| entry.task_delivery_id.clone().into_iter().collect())
+        })
+        .collect();
+    Ok(DeliverHookPayload {
+        task_delivery_ids: (!task_delivery_ids.is_empty()).then_some(task_delivery_ids),
+        ..coalesce_deliveries(entries)?
+    })
 }
 
 fn authorization_attempt_id(payload: &DeliverPayload) -> Option<String> {
