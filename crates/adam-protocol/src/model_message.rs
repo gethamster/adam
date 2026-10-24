@@ -333,14 +333,32 @@ pub enum ToolResultContentPart {
         media_type: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filename: Option<String>,
+        #[serde(
+            rename = "providerOptions",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        provider_options: Option<JsonObject>,
     },
     Text {
         text: String,
+        #[serde(
+            rename = "providerOptions",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        provider_options: Option<JsonObject>,
     },
     Media {
         data: String,
         #[serde(rename = "mediaType")]
         media_type: String,
+        #[serde(
+            rename = "providerOptions",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        provider_options: Option<JsonObject>,
     },
     FileData {
         data: String,
@@ -348,6 +366,12 @@ pub enum ToolResultContentPart {
         media_type: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filename: Option<String>,
+        #[serde(
+            rename = "providerOptions",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        provider_options: Option<JsonObject>,
     },
 }
 

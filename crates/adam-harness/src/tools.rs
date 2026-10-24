@@ -1109,12 +1109,14 @@ mod tests {
             ToolResultOutput::Content {
                 value: vec![
                     adam_protocol::ToolResultContentPart::Text {
-                        text: "Screenshot:".into()
+                        text: "Screenshot:".into(),
+                        provider_options: None
                     },
                     adam_protocol::ToolResultContentPart::FileData {
                         data: pixel.into(),
                         media_type: "image/png".into(),
                         filename: Some("pixel.png".into()),
+                        provider_options: None
                     },
                 ]
             }

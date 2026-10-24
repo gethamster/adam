@@ -541,7 +541,8 @@ impl DefaultModelResolver {
                 Arc::new(
                     OpenAiChatModel::new(&instance.model_id, "ollama")
                         .with_base_url(base_url)
-                        .with_provider("ollama.chat", "ollama"),
+                        .with_provider("ollama.chat", "ollama")
+                        .with_compatible_tool_content(compatible_tool_content(instance)?),
                 )
             }
             other => {
@@ -558,11 +559,35 @@ impl DefaultModelResolver {
                 Arc::new(
                     OpenAiChatModel::new(&instance.model_id, api_key)
                         .with_base_url(base_url)
-                        .with_provider(format!("{other}.chat"), other),
+                        .with_provider(format!("{other}.chat"), other)
+                        .with_compatible_tool_content(compatible_tool_content(instance)?),
                 )
             }
         })
     }
+}
+
+/// Instance-owned capability, never merged from per-request provider options.
+fn compatible_tool_content(instance: &ModelInstance) -> ModelResult<bool> {
+    let Some(value) = instance
+        .provider_options
+        .as_ref()
+        .and_then(|options| options.get(&instance.provider))
+        .and_then(|options| options.get("supportsMultiPartToolContent"))
+    else {
+        return Ok(false);
+    };
+    if instance
+        .api
+        .is_some_and(|api| api != ModelApi::ChatCompletions)
+    {
+        return Err(ModelError::config(
+            "Multipart tool content is a compatible Chat capability.",
+        ));
+    }
+    value.as_bool().ok_or_else(|| {
+        ModelError::config("supportsMultiPartToolContent must be a boolean factory setting.")
+    })
 }
 
 /// The deterministic stand-in for authored models under the test seam (`mock-model-adapter.ts`).

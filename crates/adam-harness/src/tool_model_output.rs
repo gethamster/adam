@@ -10,7 +10,7 @@ use crate::tool_output_serialization::{
 /// Content-part file payloads above this decoded size warn.
 const CONTENT_FILE_WARN_BYTES: usize = 3 * 1024 * 1024;
 /// File-data tags the AI SDK accepts but eve does not support yet.
-const UNSUPPORTED_FILE_DATA_TAGS: [&str; 2] = ["url", "text"];
+const UNSUPPORTED_FILE_DATA_TAGS: [&str; 1] = ["text"];
 
 /// Validates a tool output as JSON at a serialization boundary, normalizing `undefined` to
 /// `null`. JSON values always serialize, so only the boundary bookkeeping remains.
@@ -82,80 +82,99 @@ fn normalize_content_part(
 ) -> Result<ToolResultContentPart, String> {
     let object = part
         .as_object()
-        .ok_or_else(|| "Expected every content part to be an object.".to_string())?;
+        .ok_or("Expected every content part to be an object.")?;
+    let provider_options = match object.get("providerOptions") {
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::Object(value)) => Some(value.clone()),
+        Some(_) => return Err("Expected content part providerOptions to be an object.".into()),
+    };
     match object.get("type").and_then(JsonValue::as_str) {
-        Some("text") => {
-            let text = object
+        Some("text") => Ok(ToolResultContentPart::Text {
+            text: object
                 .get("text")
                 .and_then(JsonValue::as_str)
-                .ok_or_else(|| "Expected text part \"text\" to be a string.".to_string())?;
-            Ok(ToolResultContentPart::Text {
-                text: text.to_string(),
-            })
-        }
-        Some("file") => {
-            let data = object
-                .get("data")
-                .and_then(JsonValue::as_object)
-                .ok_or_else(|| "Expected file part \"data\" to be an object.".to_string())?;
-            if data.get("type").and_then(JsonValue::as_str) == Some("reference") {
-                let reference = data
-                    .get("reference")
-                    .ok_or("Expected provider reference.")?;
-                let valid = reference.as_str().is_some_and(|id| !id.is_empty())
-                    || reference.as_object().is_some_and(|map| {
-                        !map.is_empty()
-                            && map.iter().all(|(provider, id)| {
-                                !provider.is_empty() && id.as_str().is_some_and(|id| !id.is_empty())
-                            })
-                    });
-                if !valid {
-                    return Err("Expected a non-empty provider reference string or map of provider reference strings.".into());
-                }
-                let media_type = object
-                    .get("mediaType")
-                    .and_then(JsonValue::as_str)
-                    .filter(|mime| !mime.is_empty())
-                    .ok_or("Expected file part mediaType to be a non-empty string.")?;
-                return Ok(ToolResultContentPart::File {
-                    data: adam_protocol::FileData::Tagged(
-                        adam_protocol::TaggedFileData::Reference {
-                            reference: reference.clone(),
-                        },
-                    ),
-                    media_type: media_type.to_owned(),
-                    filename: object
-                        .get("filename")
-                        .and_then(JsonValue::as_str)
-                        .map(str::to_owned),
-                });
-            }
-            if data.get("type").and_then(JsonValue::as_str) != Some("data") {
-                return Err("Expected file part data type \"data\".".into());
-            }
-            let base64 = data
-                .get("data")
-                .and_then(JsonValue::as_str)
-                .ok_or_else(|| "Expected file part data to be a base64 string.".to_string())?;
-            let media_type = object
-                .get("mediaType")
-                .and_then(JsonValue::as_str)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    "Expected file part \"mediaType\" to be a non-empty string.".to_string()
-                })?;
-            let filename = object
-                .get("filename")
-                .and_then(JsonValue::as_str)
-                .map(str::to_string);
-            warn_oversized_file_payload(base64, media_type, tool_name);
-            Ok(ToolResultContentPart::FileData {
-                data: base64.to_string(),
-                media_type: media_type.to_string(),
-                filename,
-            })
-        }
+                .ok_or("Expected text part \"text\" to be a string.")?
+                .to_owned(),
+            provider_options,
+        }),
+        Some("file") => normalize_file_part(object, provider_options, tool_name),
         other => Err(format!("Unexpected content part type {other:?}.")),
+    }
+}
+
+fn normalize_file_part(
+    object: &adam_protocol::JsonObject,
+    provider_options: Option<adam_protocol::JsonObject>,
+    tool_name: &str,
+) -> Result<ToolResultContentPart, String> {
+    let data = object
+        .get("data")
+        .and_then(JsonValue::as_object)
+        .ok_or("Expected file part \"data\" to be an object.")?;
+    let media_type = object
+        .get("mediaType")
+        .and_then(JsonValue::as_str)
+        .filter(|mime| !mime.is_empty())
+        .ok_or("Expected file part mediaType to be a non-empty string.")?
+        .to_owned();
+    let filename = object
+        .get("filename")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    if data.get("type").and_then(JsonValue::as_str) == Some("data") {
+        let base64 = data
+            .get("data")
+            .and_then(JsonValue::as_str)
+            .ok_or("Expected file part data to be a base64 string.")?;
+        warn_oversized_file_payload(base64, &media_type, tool_name);
+        return Ok(ToolResultContentPart::FileData {
+            data: base64.to_owned(),
+            media_type,
+            filename,
+            provider_options,
+        });
+    }
+    Ok(ToolResultContentPart::File {
+        data: adam_protocol::FileData::Tagged(normalize_file_source(data)?),
+        media_type,
+        filename,
+        provider_options,
+    })
+}
+
+fn normalize_file_source(
+    data: &adam_protocol::JsonObject,
+) -> Result<adam_protocol::TaggedFileData, String> {
+    match data.get("type").and_then(JsonValue::as_str) {
+        Some("reference") => {
+            let reference = data
+                .get("reference")
+                .ok_or("Expected provider reference.")?;
+            let valid = reference.as_str().is_some_and(|id| !id.is_empty())
+                || reference.as_object().is_some_and(|map| {
+                    !map.is_empty()
+                        && map.iter().all(|(provider, id)| {
+                            !provider.is_empty() && id.as_str().is_some_and(|id| !id.is_empty())
+                        })
+                });
+            if !valid {
+                return Err("Expected a non-empty provider reference string or map of provider reference strings.".into());
+            }
+            Ok(adam_protocol::TaggedFileData::Reference {
+                reference: reference.clone(),
+            })
+        }
+        Some("url") => {
+            let url = data
+                .get("url")
+                .and_then(JsonValue::as_str)
+                .filter(|value| url::Url::parse(value).is_ok())
+                .ok_or("Expected file part URL to be a valid URL string.")?;
+            Ok(adam_protocol::TaggedFileData::Url {
+                url: url.to_owned(),
+            })
+        }
+        _ => Err("Expected file part data type data, url, or reference.".into()),
     }
 }
 
@@ -190,7 +209,7 @@ fn assert_supported_file_part_data(output: &JsonValue) -> Result<(), String> {
             && UNSUPPORTED_FILE_DATA_TAGS.contains(&tag)
         {
             return Err(format!(
-                "File content part data tag \"{tag}\" is not supported yet; only {{ type: \"data\" }} with a base64 string is accepted."
+                "File content part data tag \"{tag}\" is not supported yet; use data, url, or reference sources."
             ));
         }
     }
@@ -344,12 +363,14 @@ mod tests {
                 Ok(ToolResultOutput::Content {
                     value: vec![
                         ToolResultContentPart::Text {
-                            text: "Screenshot:".into()
+                            text: "Screenshot:".into(),
+                            provider_options: None
                         },
                         ToolResultContentPart::FileData {
                             data: PIXEL.into(),
                             media_type: "image/png".into(),
                             filename: Some("pixel.png".into()),
+                            provider_options: None
                         },
                     ]
                 })
@@ -385,12 +406,14 @@ mod tests {
                 Ok(ToolResultOutput::Content {
                     value: vec![
                         ToolResultContentPart::Text {
-                            text: "Screenshot:".into()
+                            text: "Screenshot:".into(),
+                            provider_options: None
                         },
                         ToolResultContentPart::FileData {
                             data: "aGVsbG8=".into(),
                             media_type: "image/png".into(),
                             filename: None,
+                            provider_options: None
                         },
                     ]
                 })
@@ -411,9 +434,9 @@ mod tests {
                     "base64 string, received raw bytes",
                 ),
                 (
-                    "url file-data tag",
-                    json!({ "type": "url", "url": "https://example.com/a.png" }),
-                    "\"url\" is not supported yet",
+                    "invalid URL file-data tag",
+                    json!({ "type": "url", "url": "not a URL" }),
+                    "Expected file part URL to be a valid URL string",
                 ),
                 (
                     "malformed reference file-data tag",

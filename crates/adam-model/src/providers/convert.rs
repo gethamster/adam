@@ -38,7 +38,7 @@ pub fn tool_result_text(output: &ToolResultOutput) -> String {
         ToolResultOutput::Content { value } => value
             .iter()
             .map(|part| match part {
-                ToolResultContentPart::Text { text } => text.clone(),
+                ToolResultContentPart::Text { text, .. } => text.clone(),
                 ToolResultContentPart::Media { media_type, .. }
                 | ToolResultContentPart::FileData { media_type, .. }
                 | ToolResultContentPart::File { media_type, .. } => {

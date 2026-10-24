@@ -14,9 +14,11 @@ mod azure_completion;
 mod azure_projection;
 mod azure_transport;
 mod chat_completion;
+mod chat_tool_content;
 mod chat_tool_tracker;
 pub mod convert;
 pub mod deepseek;
+mod deepseek_tool_content;
 mod deepseek_usage;
 pub mod gateway;
 pub mod gateway_evaluation;
@@ -46,6 +48,7 @@ mod openai_shell;
 pub(crate) mod openai_stream_error;
 mod openai_web_search;
 mod responses_completion;
+mod tool_content_media;
 
 pub use anthropic::AnthropicModel;
 pub use azure::{

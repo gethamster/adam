@@ -13,7 +13,7 @@ use crate::error::{ModelError, ModelResult};
 use crate::http;
 use crate::model::{LanguageModel, ModelStream};
 use crate::model_auth::transport::{ModelAuth, apply_bearer, send_authenticated};
-use crate::providers::convert::{file_data_url, openai_reasoning_effort, openai_tool_result_text};
+use crate::providers::convert::{file_data_url, openai_reasoning_effort};
 use crate::sse::sse_events;
 use crate::types::{
     ModelRequest, ModelStreamPart, ModelUsage, ResponseFormat, ToolChoice, ToolSpec,
@@ -33,6 +33,7 @@ pub struct OpenAiChatModel {
     headers: BTreeMap<String, String>,
     /// Provider-options namespace to read (`openai` or `gateway`).
     options_namespace: String,
+    compatible_tool_content: bool,
 }
 
 impl std::fmt::Debug for OpenAiChatModel {
@@ -54,6 +55,7 @@ impl OpenAiChatModel {
             base_url: OPENAI_DEFAULT_BASE_URL.to_string(),
             headers: BTreeMap::new(),
             options_namespace: "openai".to_string(),
+            compatible_tool_content: false,
         }
     }
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
@@ -68,6 +70,24 @@ impl OpenAiChatModel {
         self.provider = provider.into();
         self.options_namespace = namespace.into();
         self
+    }
+    /// Factory-level compatible Chat capability; request provider options cannot activate it.
+    pub fn with_compatible_tool_content(mut self, enabled: bool) -> Self {
+        self.compatible_tool_content = enabled;
+        self
+    }
+    fn content_mode(&self) -> super::chat_tool_content::Mode {
+        use super::chat_tool_content::Mode;
+        if super::deepseek::is_provider(&self.provider) {
+            Mode::DeepSeek
+        } else if matches!(
+            self.provider.as_str(),
+            "openai.chat" | "groq.chat" | "mistral.chat" | "gateway"
+        ) {
+            Mode::Native
+        } else {
+            Mode::Compatible(self.compatible_tool_content)
+        }
     }
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.insert(name.into(), value.into());
@@ -140,12 +160,23 @@ impl OpenAiChatModel {
         &self,
         request: &ModelRequest,
     ) -> ModelResult<(JsonObject, Vec<String>)> {
-        super::convert::reject_tagged_tool_files(&request.messages)?;
+        let mode = self.content_mode();
+        if matches!(mode, super::chat_tool_content::Mode::Native) {
+            super::convert::reject_tagged_tool_files(&request.messages)?;
+        }
+        let mut content_warnings = Vec::new();
         let mut body = JsonObject::new();
         body.insert("model".into(), json!(self.model_id));
         body.insert(
             "messages".into(),
-            JsonValue::Array(convert_messages(request, &self.provider, &self.model_id)?),
+            JsonValue::Array(convert_messages(
+                request,
+                &self.provider,
+                &self.model_id,
+                mode,
+                &self.options_namespace,
+                &mut content_warnings,
+            )?),
         );
         if !request.tools.is_empty() {
             let tools: Vec<JsonValue> = request
@@ -228,7 +259,9 @@ impl OpenAiChatModel {
         body.insert("stream_options".into(), json!({ "include_usage": true }));
         if let Some(options) = request.provider_namespace(&self.options_namespace) {
             for (key, value) in options {
-                body.insert(key.clone(), value.clone());
+                if key != "supportsMultiPartToolContent" {
+                    body.insert(key.clone(), value.clone());
+                }
             }
         }
         if self.provider == "moonshotai.chat" {
@@ -249,7 +282,8 @@ impl OpenAiChatModel {
         } else {
             Vec::new()
         };
-        Ok((body, warnings))
+        content_warnings.extend(warnings);
+        Ok((body, content_warnings))
     }
 }
 
@@ -257,6 +291,9 @@ fn convert_messages(
     request: &ModelRequest,
     provider: &str,
     model_id: &str,
+    mode: super::chat_tool_content::Mode,
+    namespace: &str,
+    warnings: &mut Vec<String>,
 ) -> ModelResult<Vec<JsonValue>> {
     let deepseek = super::deepseek::is_provider(provider);
     let current_deepseek = deepseek && super::deepseek::current_reasoning_protocol(model_id);
@@ -279,7 +316,13 @@ fn convert_messages(
                     UserMessageContent::Parts(parts) => JsonValue::Array(
                         parts
                             .iter()
-                            .map(convert_user_part)
+                            .map(|part| {
+                                if matches!(mode, super::chat_tool_content::Mode::Compatible(_)) {
+                                    super::chat_tool_content::user(part)
+                                } else {
+                                    convert_user_part(part)
+                                }
+                            })
                             .collect::<ModelResult<Vec<_>>>()?,
                     ),
                 };
@@ -353,14 +396,25 @@ fn convert_messages(
                     if let ToolContentPart::ToolResult {
                         tool_call_id,
                         output,
+                        provider_options,
                         ..
                     } = part
                     {
-                        out.push(json!({
+                        let message = json!({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
-                            "content": openai_tool_result_text(output),
-                        }));
+                            "content": super::chat_tool_content::output(mode, output, namespace, warnings)?,
+                        });
+                        out.push(
+                            if matches!(mode, super::chat_tool_content::Mode::Compatible(_)) {
+                                super::chat_tool_content::metadata(
+                                    message,
+                                    provider_options.as_ref(),
+                                )
+                            } else {
+                                message
+                            },
+                        );
                     }
                 }
             }

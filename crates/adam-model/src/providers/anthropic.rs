@@ -499,10 +499,12 @@ fn convert_tool_result(tool_call_id: &str, output: &ToolResultOutput) -> ModelRe
                         ToolResultContentPart::File {
                             data, media_type, ..
                         } => super::anthropic_files::tool_file(data, media_type)?,
-                        ToolResultContentPart::Text { text } => {
+                        ToolResultContentPart::Text { text, .. } => {
                             json!({ "type": "text", "text": text })
                         }
-                        ToolResultContentPart::Media { data, media_type }
+                        ToolResultContentPart::Media {
+                            data, media_type, ..
+                        }
                         | ToolResultContentPart::FileData {
                             data, media_type, ..
                         } => json!({
