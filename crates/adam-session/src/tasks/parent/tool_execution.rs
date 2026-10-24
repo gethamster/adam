@@ -47,7 +47,8 @@ use adam_protocol::{
     WorkflowToolExecution, WorkflowToolRunOwner,
 };
 use adam_tasks::workflow_tool_runs::{
-    BackgroundWorkflowToolRun, find_background_workflow_tool_run, register_workflow_tool_run,
+    BackgroundWorkflowToolRun, find_background_workflow_tool_run,
+    get_background_workflow_tool_runs, register_workflow_tool_run,
 };
 use adam_workflow::{StartOptions, WorkflowCtx};
 use parking_lot::Mutex;
@@ -902,11 +903,19 @@ pub fn read_retained_background_tool_result(
 
 impl BackgroundToolExecutor for BackgroundToolExecutionScope {
     fn has_pending_tasks(&self) -> bool {
-        self.inner
-            .lock()
-            .records
-            .iter()
-            .any(|record| record.settled && record.task.is_some())
+        // An unreadable registry cannot establish that a scheduled owner may finish.
+        let persisted_pending =
+            get_background_workflow_tool_runs(self.initial_session.state.as_ref())
+                .map_or(true, |entries| {
+                    entries.iter().any(|entry| entry.task.outcome.is_none())
+                });
+        persisted_pending
+            || self
+                .inner
+                .lock()
+                .records
+                .iter()
+                .any(|record| record.settled && record.task.is_some())
     }
 
     fn read_agent_views(
