@@ -542,6 +542,9 @@ pub struct DeliverHookPayload {
     pub request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_delivery_id: Option<String>,
+    /// Every source notification when the session queue combines task results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_delivery_ids: Option<Vec<String>>,
     #[serde(default)]
     pub kind: DeliverKind,
     pub payloads: Vec<DeliverPayload>,
@@ -568,6 +571,7 @@ impl From<SendCommand> for DeliverHookPayload {
             }),
             request_id: command.request_id,
             task_delivery_id: command.task_delivery_id,
+            task_delivery_ids: None,
             kind: DeliverKind,
             payloads: vec![command.payload],
             turn_policy: command.turn_policy,
