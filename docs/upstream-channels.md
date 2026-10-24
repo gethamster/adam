@@ -37,7 +37,7 @@ The first native batch passed `cargo test -q -p adam-chat-adapter -p adam-channe
 | [#998](https://github.com/vercel/chat/pull/998) | inapplicable | Source `a9d4b482979b6789519db1fce06af6ff4422ec6c`: Full one-file diff reviewed. Inapplicable: Vercel documentation homepage Gmail icon and supported-platform logo only. Missing direct Gmail runtime capability remains a separate audit gap and is not excluded by this site-only change. |
 | [#999](https://github.com/vercel/chat/pull/999) | adapted | Full source, two upstream regressions, docs and changeset reviewed (`f923b1ca10979f3ad50e2ceeb78208e493748a8e`). Optional native upload `blocks` reach `files.completeUploadExternal`; any simultaneous `initial_comment` fails before HTTP, including explicit empty values/file lists. RED missing field and accepted conflict → GREEN two HTTP regressions; 485 Slack tests plus all-target Clippy pass. |
 | [#1000](https://github.com/vercel/chat/pull/1000) | pending | Complete three-file diff reviewed (`8178fdb6cde2f6042313933c829f8ae7f6572f2d`). Native `SerializedThread`/`Thread::from_serialized` performs plain serde/Arc field construction without module-level host globals, so the JS VM startup crash has no native trigger. However native `Thread` has no caller-provided/default handler abort-signal API; that portable capability remains with the broader cancellation gap rather than being hidden by the absence of JavaScript. |
-| [#1005](https://github.com/vercel/chat/pull/1005) | pending | Native adam-chat-adapter-twitch implements signed EventSub routing/replay fences, Unicode-limited chat/whispers, replies, guarded delete, subscriptions, buffered streaming, OAuth refresh, encrypted durable token cache, fresh async user-token providers, authenticated profiles, explicit async bot-identity discovery and configuration defaults from a host-supplied environment map. Forty-two Twitch fixtures pass, including signed mention/copy handling, immediate reply parents, identity-bound subsequent sends, bounded grants and seed-bound recovery/CAS fences. Durable provider-history fallback, distributed refresh publication coordination, complete catalog/scaffolding and live Twitch qualification remain open. |
+| [#1005](https://github.com/vercel/chat/pull/1005) | pending | Native adam-chat-adapter-twitch implements signed EventSub routing/replay fences, Unicode-limited chat/whispers, replies, guarded delete, subscriptions, buffered streaming, OAuth refresh, encrypted durable token cache, fresh async user-token providers, authenticated profiles, explicit async bot-identity discovery and configuration defaults from a host-supplied environment map. Fifty Twitch fixtures pass, adding callback omission, literal card text, default emoji conversion before truncation and labeled table-body rendering to the signed mention/copy, reply, identity, grant and recovery controls. Durable provider-history fallback, distributed refresh publication coordination, complete catalog/scaffolding and live Twitch qualification remain open. |
 | [#1006](https://github.com/vercel/chat/pull/1006) | pending | Native adam-chat-adapter-gitlab implements authenticated public Note Hook routing, scoped discussions and writes, filtered paginated history, own-award reactions, multipart files, buffered streams and public user profiles. Thirteen fixtures pass, including signed reaction delivery, current-parent confidentiality and public-email/identity controls. Complete catalog/scaffolding, broader API parity and live GitLab qualification remain open. |
 | [#1008](https://github.com/vercel/chat/pull/1008) | pending | Source `a8aca3eee75ecf1fb0da749a35778fd03da29cb0`: Full one-file regression diff reviewed. The source waits for committed Telegram poll checkpoint offset and pending album admission after handler completion. Native Telegram currently has webhook handling without a getUpdates poller/checkpoint API. Portable polling, durable album admission and commit-observation regressions remain pending. |
 | [#1009](https://github.com/vercel/chat/pull/1009) | already present | Full six-file diff reviewed (`2f1cfa2e766f700d4dcac321e904f6b0509378db`): only TypeScript optional-getter assignability and its compiler fixtures change. Native `ChatAdapter::bot_user_id(&self) -> Option<&str>` already explicitly permits absent IDs through the object-safe trait; `TestAdapter` implements that exact signature. Existing generic adapter compilation/mention tests establish the native contract; no JS compiler setting is introduced. |
@@ -373,3 +373,33 @@ preserves earlier partial receipts as historical evidence. See the
 [qualification record](upstream/integration/comment-ownership-evidence.json).
 Live provider accounts, paid models, cloud, publication, and assembled System
 qualification remain separate; this candidate makes no such qualification claim.
+
+
+### Twitch outbound rendering follow-up
+
+The bounded rendering delta in Chat #1005 at
+`f635dbeed499112be4a7433028b1436e7d5c088c` now omits unsupported callback
+buttons and keeps supported native card text literal, separated by middle dots.
+All 102 pinned default emoji names resolve to their first Unicode values before
+scalar truncation. The placeholder prefix is case insensitive; captured names
+remain case sensitive. Unknown valid names lose the wrapper, malformed wrappers
+remain unchanged, and overlapping opening braces match the source regex behavior.
+Markdown tables omit the header row and empty values, label body cells with their
+headers and separate rows with middle dots. Inline links and surrounding text
+retain their existing rendering.
+
+Eight compiled regressions first failed on the missing behavior, including an
+actual mocked Helix send journey. Independent review found an overlapping-brace
+counterexample; its actual failing regression preceded the one-character scanner
+repair. All 50 package tests then passed, with the prior 42 assertions unchanged,
+as did strict all-target Clippy and formatting. Fresh instrumentation ran all 50
+tests; LLVM JSON and LCOV agree on every mapped physical line: 139/140 production
+lines (99.29%), all 19 complete function/closure groups called, minimum 94.44%.
+Only real cfg(test) ranges are omitted; no production group is excluded. Code
+`a601b11d2705807596cad759d6c336c15f29ba3d` is integrated byte-identically at
+`697fbd52`; independent source/security and qualification review is
+`45269f43dc34b041b4403e578be89f5170bf6e73dde148001f5b6d2fad4bfe0e`.
+Whole #1005 remains pending for broader Card/link-button support, configurable
+emoji resolution, history fallback, distributed refresh publication, catalog and
+scaffolding work, and live-provider qualification. No authentication, durable
+identity, dependency, token or wire-interface change is included here.
