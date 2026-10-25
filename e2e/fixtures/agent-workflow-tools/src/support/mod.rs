@@ -7,4 +7,5 @@
 pub mod fake_auth;
 pub mod fake_service;
 pub mod plan;
+pub mod subagent_hook_audit;
 pub mod webhook;

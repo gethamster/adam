@@ -32,6 +32,8 @@ adam::agent! {
 }
 
 fn workflow_model() -> adam::AgentModel {
+    // Register the authored state key while loading the definition, before restoring context.
+    let _ = crate::support::subagent_hook_audit::audit();
     adam::model::resolve::register_mock_model("workflow", respond_model());
     e2e_config::e2e_model("workflow")
 }
@@ -45,6 +47,46 @@ fn respond_model() -> adam::model::mock::MockModel {
 fn respond(request: adam::model::mock::MockModelRequest) -> adam::model::mock::MockModelResponse {
     use adam::model::mock::{MockModelResponse, MockModelToolCall};
 
+    if let Some(scenario) = request
+        .user_messages
+        .iter()
+        .find(|message| message.contains("SUBAGENT-HOOKS:"))
+    {
+        if request
+            .last_user_message
+            .as_ref()
+            .is_some_and(|message| message.contains("SUBAGENT-HOOKS:AUDIT"))
+        {
+            return match find_tool_result(&request, "read_subagent_hooks") {
+                None => tool_call("read_subagent_hooks", adam::serde_json::json!({})),
+                Some(result) => MockModelResponse::from(result.output.to_string()),
+            };
+        }
+        let tool = if scenario.contains("SUBAGENT-HOOKS:direct") {
+            "workflow-marker"
+        } else if scenario.contains("SUBAGENT-HOOKS:waiting") {
+            "blocking_agent"
+        } else {
+            "background_agent"
+        };
+        let Some(result) = find_tool_result(&request, tool) else {
+            let input = if tool == "workflow-marker" {
+                adam::serde_json::json!({"message":"Alice's hook audit"})
+            } else {
+                adam::serde_json::json!({"service":"hook-audit"})
+            };
+            return tool_call(tool, input);
+        };
+        let delivery = request.user_messages.iter().rev().find(|message| {
+            message.starts_with("[Task state]\n") || message.starts_with("Background task ")
+        });
+        return MockModelResponse::from(
+            delivery
+                .cloned()
+                .unwrap_or_else(|| output_text(&result.output)),
+        );
+    }
+
     let message = request
         .user_messages
         .iter()
@@ -55,21 +97,30 @@ fn respond(request: adam::model::mock::MockModelRequest) -> adam::model::mock::M
 
     if message.contains("private-catalog") {
         return match find_tool_result(&request, "connection_search") {
-            None => tool_call("connection_search", adam::serde_json::json!({ "connection": "private-catalog", "query": "items", "signIn": true })),
+            None => tool_call(
+                "connection_search",
+                adam::serde_json::json!({ "connection": "private-catalog", "query": "items", "signIn": true }),
+            ),
             Some(result) => MockModelResponse::from(output_text(&result.output)),
         };
     }
 
     if let Some(scenario) = step_auth_scenario(&message) {
         return match find_tool_result(&request, "authorize_service") {
-            None => tool_call("authorize_service", adam::serde_json::json!({ "service": scenario })),
+            None => tool_call(
+                "authorize_service",
+                adam::serde_json::json!({ "service": scenario }),
+            ),
             Some(result) => MockModelResponse::from(output_text(&result.output)),
         };
     }
 
     if let Some(kind) = probe_kind(&message) {
         return match find_tool_result(&request, "blocking_agent_probe") {
-            None => tool_call("blocking_agent_probe", adam::serde_json::json!({ "kind": kind })),
+            None => tool_call(
+                "blocking_agent_probe",
+                adam::serde_json::json!({ "kind": kind }),
+            ),
             Some(result) => MockModelResponse::from(format!(
                 "WORKFLOW-PROBE-RESULT {}",
                 output_text(&result.output)
@@ -81,7 +132,9 @@ fn respond(request: adam::model::mock::MockModelRequest) -> adam::model::mock::M
         let mixed_results = request
             .tool_results
             .iter()
-            .filter(|entry| entry.id == "blocking-agent-call" || entry.id == "background-agent-call")
+            .filter(|entry| {
+                entry.id == "blocking-agent-call" || entry.id == "background-agent-call"
+            })
             .count();
         if mixed_results < 2 {
             return MockModelResponse {
@@ -118,7 +171,12 @@ fn respond(request: adam::model::mock::MockModelRequest) -> adam::model::mock::M
         if !message.contains(directive) {
             continue;
         }
-        return match request.tool_results.iter().rev().find(|entry| entry.name == *tool) {
+        return match request
+            .tool_results
+            .iter()
+            .rev()
+            .find(|entry| entry.name == *tool)
+        {
             None => tool_call(tool, adam::serde_json::json!({ "service": "api" })),
             Some(result) => MockModelResponse::from(format!(
                 "{} {}",
