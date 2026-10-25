@@ -320,6 +320,24 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(SessionStateTransition::default()) })
     }
 
+    /// Publishes a background subagent completion. The installed subagent tier also hydrates
+    /// the parent context and invokes authored hooks; a session-only host retains raw delivery.
+    fn emit_background_subagent_completed<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        session_writable: &'a RunWritable,
+        event: adam_protocol::StreamEventBody,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async move {
+            let stamped = adam_protocol::stamp_message_stream_event(event, None);
+            session_writable
+                .write(adam_protocol::encode_message_stream_event(&stamped))
+                .await?;
+            Ok(SessionStateTransition::default())
+        })
+    }
+
     /// Dispatches the agent-delegation half of a coordination batch
     /// (`coordination-dispatch-step.ts`). Returns the results that settled synchronously.
     fn dispatch_agent_coordination<'a>(

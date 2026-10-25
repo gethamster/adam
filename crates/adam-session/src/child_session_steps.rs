@@ -577,6 +577,55 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         )
     }
 
+    fn emit_background_subagent_completed<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        session_writable: &'a RunWritable,
+        event: adam_protocol::StreamEventBody,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let writable = session_writable.clone();
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            // Preserve the original step identity/input. Completed pre-hook histories returned
+            // null: they have already published and must not replay or backfill hook effects.
+            let recorded = self
+                .ctx
+                .step(
+                    "emitSubagentCompleted",
+                    to_json(&event),
+                    move |_step, _input| {
+                        let (context, state, writable, inner, event) = (
+                            context.clone(),
+                            state.clone(),
+                            writable.clone(),
+                            inner.clone(),
+                            event.clone(),
+                        );
+                        async move {
+                            let output = match inner
+                                .emit_background_subagent_completed(
+                                    &context, &state, &writable, event,
+                                )
+                                .await
+                            {
+                                Ok(value) => serde_json::json!({"ok": value}),
+                                Err(error) => serde_json::json!({"error": encode_error(&error)}),
+                            };
+                            Ok(output)
+                        }
+                    },
+                )
+                .await?;
+            if recorded.is_null() {
+                Ok(SessionStateTransition::default())
+            } else {
+                decode_envelope(recorded)
+            }
+        })
+    }
+
     fn dispatch_agent_coordination<'a>(
         &'a self,
         serialized_context: &'a JsonObject,

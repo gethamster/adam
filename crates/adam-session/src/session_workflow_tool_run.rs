@@ -308,9 +308,15 @@ pub async fn record_terminal_task_view(
             output,
             subagent_name: entry.task.metadata.name.clone(),
         });
-        cursor
-            .emit_session_event_step("emitSubagentCompleted", event)
+        let emitted = children
+            .emit_background_subagent_completed(
+                cursor.serialized_context(),
+                cursor.session_state(),
+                cursor.session_writable(),
+                event,
+            )
             .await?;
+        cursor.apply(&emitted).await?;
     }
     Ok(Some(view))
 }
