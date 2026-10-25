@@ -171,12 +171,36 @@ LLVM `181a53b2a0af57b5d46714be7f4dd0ccc6dceb83c5bbbd47e0a5621ecfc65675`
 and raw `b296699fe303ae80f790a0e5f40f02be4d022b5b57df12ea391fd3f3a547b5e1`
 remain retained; they do not qualify the repaired source.
 
-The ten captured upstream deltas and four intermediate commits were reviewed. The complete
-called/completed subscription/failure matrix and all three authored delegation-mode audit
-journeys remain unqualified by this bounded slice. In particular, existing observer tuples
-do not prove the final upstream audit's exact hook call ID/output equality against the
-actual child completion. Protected CI retry, immutable publication and assembled System
-qualification remain pending. Whole #3565 stays partial/pending with no release receipt.
+The ten captured upstream deltas and four intermediate commits were reviewed. The final
+regression follow-through at `9ecae19c38a426cfdc08ef721134244f7991aeb2` adds tests and authored
+fixtures without changing the qualified production implementation. Two focused Rust tests
+pass: one table executes all 12 called/completed × typed/wildcard/both × success/failure
+cells, and the other retains the no-subscriber control. The table checks exact hook and
+wire payloads, restored null-auth context, returned adapter state, publication before
+callbacks and a successful subsequent append after handler failure. This is the native
+writer-lifecycle equivalent; it does not claim a JavaScript `stream.locked` assertion ran.
+Matrix qualification is `62d38c3aec38b050d09678c6bb6288e2c9f62109ccc8681870fd4c56a89c1604`.
+
+The existing authored `agent-workflow-tools` fixture now records hook observations with
+native durable state and reads them through `read_subagent_hooks` on a later parent turn.
+The real native mock-model/SQLite/process-server evals `subagent-hook-context/direct`,
+`subagent-hook-context/waiting` and `subagent-hook-context/background` pass all **24 gates**.
+Each checks exactly four observations, one per subscription and event, with the actual
+parent session, completion call ID and complete child output; the parent message must
+contain that full actual output. The reader completes once, exactly one called/completed
+stream event is recorded, and no action or session fails. The server and eval processes
+exit naturally with no listener left behind. Qualification
+`e9808f322e4defc6ae0ba909a4c24b8878f924ac7d3bb81f50cadda7cd6336ba` binds the raw report,
+source, actual built executables and process reconciliation. These use deterministic
+mock models and claim neither a real provider call nor a scheduled Horde occurrence.
+Strict all-target Clippy for Subagents and both authored packages and workspace formatting
+also pass.
+
+All nine required checks passed on the preceding repair head `b4e5738`; final follow-through
+head CI, protected integration, immutable publication and assembled System qualification
+remain pending. Whole #3565 stays partial/pending with no release receipt or ledger-count
+advance. The earlier production coverage remains bound to its unchanged implementation;
+the new fixture assertions do not inflate those metrics.
 
 ## Summary
 
