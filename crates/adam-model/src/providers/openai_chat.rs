@@ -295,6 +295,7 @@ fn convert_messages(
     namespace: &str,
     warnings: &mut Vec<String>,
 ) -> ModelResult<Vec<JsonValue>> {
+    let reference_provider = provider.split('.').next().unwrap_or(provider).trim();
     let deepseek = super::deepseek::is_provider(provider);
     let current_deepseek = deepseek && super::deepseek::current_reasoning_protocol(model_id);
     let last_user = request
@@ -318,7 +319,7 @@ fn convert_messages(
                             .iter()
                             .map(|part| {
                                 if matches!(mode, super::chat_tool_content::Mode::Compatible(_)) {
-                                    super::chat_tool_content::user(part)
+                                    super::chat_tool_content::user(part, reference_provider)
                                 } else {
                                     convert_user_part(part)
                                 }
@@ -403,7 +404,7 @@ fn convert_messages(
                         let message = json!({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
-                            "content": super::chat_tool_content::output(mode, output, namespace, warnings)?,
+                            "content": super::chat_tool_content::output(mode, output, namespace, reference_provider, warnings)?,
                         });
                         out.push(
                             if matches!(mode, super::chat_tool_content::Mode::Compatible(_)) {

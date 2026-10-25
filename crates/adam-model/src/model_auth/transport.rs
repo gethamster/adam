@@ -162,6 +162,38 @@ pub(crate) async fn send_authenticated_raw(
     unreachable!("the second authenticated response returns without further replay")
 }
 
+/// Resolves one credential and consumes one request factory. Owned upload streams
+/// cannot be cloned or replayed, including when a credential source retries 401s.
+pub(crate) async fn send_authenticated_once_raw(
+    provider: &str,
+    auth: &ModelAuth,
+    abort: Option<&CancelToken>,
+    build: impl FnOnce(&DevelopmentModelCredential) -> reqwest::RequestBuilder,
+) -> ModelResult<reqwest::Response> {
+    if abort.is_some_and(CancelToken::is_cancelled) {
+        return Err(ModelError::Aborted);
+    }
+    let credential = match abort {
+        Some(token) => tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(ModelError::Aborted),
+            credential = auth.resolve(None, abort) => credential?,
+        },
+        None => auth.resolve(None, abort).await?,
+    };
+    if credential.token.trim().is_empty() {
+        return Err(ModelError::config("Model credential must not be empty."));
+    }
+    if abort.is_some_and(CancelToken::is_cancelled) {
+        return Err(ModelError::Aborted);
+    }
+    let response = http::send_raw(provider, build(&credential), abort).await?;
+    if abort.is_some_and(CancelToken::is_cancelled) {
+        return Err(ModelError::Aborted);
+    }
+    Ok(response)
+}
+
 fn context(ctx: &Option<ModelAuthContext>) -> ModelAuthContext {
     ctx.clone().unwrap_or_else(ModelAuthContext::process)
 }

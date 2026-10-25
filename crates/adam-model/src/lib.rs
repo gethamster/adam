@@ -20,6 +20,7 @@ pub mod bootstrap;
 pub mod catalog;
 pub mod error;
 pub mod evaluate;
+pub mod files;
 pub mod gateway_models;
 pub mod http;
 pub mod mock;

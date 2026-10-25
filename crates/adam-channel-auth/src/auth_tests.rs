@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use base64::Engine;
 use http::Method;
 use jsonwebtoken::jwk::JwkSet;
+use p256::elliptic_curve::Generate;
 use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
 use serde_json::json;
 
@@ -175,8 +176,8 @@ fn install_mocked_vercel_issuer(slug: &str, global: bool) -> MockedVercelIssuer 
         format!("https://oidc.vercel.com/{team_slug}")
     };
     let key_id = format!("test-key-{team_slug}");
-    let signing = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
-    let point = signing.verifying_key().to_encoded_point(false);
+    let signing = p256::ecdsa::SigningKey::generate();
+    let point = signing.verifying_key().to_sec1_point(false);
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     let keys: JwkSet = serde_json::from_value(json!({
         "keys": [{
@@ -344,7 +345,7 @@ fn rejects_null_or_empty_tokens_without_throwing() {
 
 #[test]
 fn verifies_a_valid_ecdsa_jwt_and_returns_the_authenticated_principal() {
-    let signing = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+    let signing = p256::ecdsa::SigningKey::generate();
     let public_key = signing
         .verifying_key()
         .to_public_key_pem(p256::pkcs8::LineEnding::LF)

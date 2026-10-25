@@ -361,7 +361,7 @@ async fn unsupported_sources_and_media_fail_before_any_http_request() {
             "image/png",
         ),
         file(
-            json!({"type":"reference","reference":{"fixture":"id","deepseek":"other"}}),
+            json!({"type":"reference","reference":{"deepseek":"other"}}),
             "image/png",
         ),
         file(json!({"type":"text","text":"plain"}), "text/plain"),

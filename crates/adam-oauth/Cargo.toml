@@ -27,7 +27,7 @@ base64 = "0.22"
 url = "2"
 rand = "0.8"
 oauth2 = { version = "5", default-features = false, features = ["reqwest", "rustls-tls"] }
-openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
+openidconnect = { version = "4", path = "../../vendor/openidconnect", default-features = false, features = ["reqwest", "rustls-tls"] }
 chacha20poly1305 = "0.10"
 
 [dev-dependencies]

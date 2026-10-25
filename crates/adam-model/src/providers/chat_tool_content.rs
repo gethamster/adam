@@ -130,6 +130,7 @@ pub(super) fn output(
     mode: Mode,
     output: &ToolResultOutput,
     namespace: &str,
+    provider: &str,
     warnings: &mut Vec<String>,
 ) -> ModelResult<JsonValue> {
     let ToolResultOutput::Content { value } = output else {
@@ -140,7 +141,7 @@ pub(super) fn output(
         Mode::Compatible(false) => serialized(value),
         Mode::Compatible(true) => value
             .iter()
-            .map(|part| compatible(view(part)))
+            .map(|part| compatible(view(part), provider))
             .collect::<ModelResult<Vec<_>>>()
             .map(JsonValue::Array),
         Mode::DeepSeek => super::deepseek_tool_content::output(value, namespace, warnings),
@@ -160,7 +161,7 @@ pub(super) fn metadata(mut value: JsonValue, options: Option<&JsonObject>) -> Js
     value
 }
 
-pub(super) fn compatible(part: Part<'_>) -> ModelResult<JsonValue> {
+pub(super) fn compatible(part: Part<'_>, provider: &str) -> ModelResult<JsonValue> {
     let (value, options) = match part {
         Part::Text(text, options) => (json!({"type":"text","text":text}), options),
         Part::File {
@@ -168,7 +169,7 @@ pub(super) fn compatible(part: Part<'_>) -> ModelResult<JsonValue> {
             media,
             filename,
             options,
-        } => (compatible_file(source, media, filename)?, options),
+        } => (compatible_file(source, media, filename, provider)?, options),
     };
     Ok(metadata(value, options))
 }
@@ -177,11 +178,20 @@ fn compatible_file(
     source: Source<'_>,
     media: &str,
     filename: Option<&str>,
+    provider: &str,
 ) -> ModelResult<JsonValue> {
     let (data, is_url) = match source {
         Source::Inline(data) => (data, false),
         Source::Url(url) => (url, true),
-        Source::Reference(_) => return Err(unsupported("file parts with provider references")),
+        Source::Reference(reference) => {
+            // Direct strings and nonempty IDs retain native history admission.
+            let id = reference
+                .as_str()
+                .or_else(|| reference.get(provider).and_then(JsonValue::as_str))
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| unsupported("missing compatible provider reference"))?;
+            return Ok(json!({"type":"file","file":{"file_id":id}}));
+        }
         Source::Unsupported => return Err(unsupported("text or nested file parts")),
     };
     if is_url && url::Url::parse(&data).is_err() {
@@ -224,8 +234,8 @@ fn compatible_file(
     }
 }
 
-pub(super) fn user(part: &UserContentPart) -> ModelResult<JsonValue> {
-    compatible(match part {
+pub(super) fn user(part: &UserContentPart, provider: &str) -> ModelResult<JsonValue> {
+    let part = match part {
         UserContentPart::Text {
             text,
             provider_options,
@@ -251,5 +261,6 @@ pub(super) fn user(part: &UserContentPart) -> ModelResult<JsonValue> {
             filename: None,
             options: provider_options.as_ref(),
         },
-    })
+    };
+    compatible(part, provider)
 }

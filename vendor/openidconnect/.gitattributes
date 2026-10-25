@@ -1,0 +1,2 @@
+# Preserve published Markdown bytes without changing upstream source.
+UPGRADE.md whitespace=-blank-at-eol,blank-at-eof,space-before-tab
