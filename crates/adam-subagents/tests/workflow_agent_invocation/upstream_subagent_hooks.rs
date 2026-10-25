@@ -62,7 +62,11 @@ async fn settle_background(
     } else {
         adam_session::child_session_runtime::default_child_session_runtime().unwrap()
     };
-    let children = StepChildSessionRuntime::new(ctx.clone(), inner);
+    let children: Arc<dyn ChildSessionRuntime> = if input["rawRuntime"] == true {
+        inner
+    } else {
+        StepChildSessionRuntime::new(ctx.clone(), inner)
+    };
     let inbox = SessionInbox::new(ctx.clone(), OWNER_SESSION_ID);
     let mut cursor = SessionStateCursor::new(
         inbox,
@@ -475,6 +479,15 @@ async fn background_hook_hydration_fails_before_publication_and_subscriber_error
 
 #[tokio::test]
 async fn root_only_background_completion_keeps_raw_delivery_without_authored_context() {
+    root_only_background_completion(false).await;
+}
+
+#[tokio::test]
+async fn raw_default_runtime_background_completion_keeps_the_durable_cursor_boundary() {
+    root_only_background_completion(true).await;
+}
+
+async fn root_only_background_completion(raw_runtime: bool) {
     let _test_order = TEST_ORDER.lock().await;
     LIFECYCLE_HOOK_CALLS.lock().unwrap().clear();
     let engine = engine(Arc::new(MemoryStore::new()));
@@ -487,7 +500,8 @@ async fn root_only_background_completion_keeps_raw_delivery_without_authored_con
         .start(
             SETTLE,
             json!({
-                "state":registered_state(),"context":{},"view":view,"rootOnly":true,"park":true
+                "state":registered_state(),"context":{},"view":view,"rootOnly":true,"park":true,
+                "rawRuntime":raw_runtime
             }),
             Default::default(),
         )
@@ -498,6 +512,18 @@ async fn root_only_background_completion_keeps_raw_delivery_without_authored_con
     assert_eq!(before.len(), 1);
     assert_eq!(before[0].body, completed_event());
     assert!(LIFECYCLE_HOOK_CALLS.lock().unwrap().is_empty());
+    let steps = engine.store().list_steps(run.run_id()).await.unwrap();
+    let emitted: Vec<_> = steps
+        .iter()
+        .filter(|step| step.step_name == "emitSubagentCompleted")
+        .collect();
+    assert_eq!(emitted.len(), 1, "one owning durable completion boundary");
+    assert_eq!(emitted[0].status, adam_workflow::StepStatus::Completed);
+    assert_eq!(
+        emitted[0].input,
+        serde_json::to_value(completed_event()).unwrap(),
+        "retain the historical raw event input"
+    );
     engine.drive(run.run_id()).await.unwrap();
     engine
         .resume_hook("upstream3565:continue", JsonValue::Null)

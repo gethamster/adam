@@ -92,7 +92,7 @@ impl StepChildSessionRuntime {
     }
 }
 
-fn encode_error(error: &SessionError) -> JsonValue {
+pub(crate) fn encode_error(error: &SessionError) -> JsonValue {
     match error {
         SessionError::HookConflict {
             token,
@@ -155,7 +155,7 @@ fn blocking_workflow_tool_runs_to_cancel(
     .collect()
 }
 
-fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> SessionResult<T> {
+pub(crate) fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> SessionResult<T> {
     if let Some(error) = recorded.get("error") {
         return Err(decode_error(error));
     }
@@ -577,53 +577,21 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         )
     }
 
-    fn emit_background_subagent_completed<'a>(
-        &'a self,
-        serialized_context: &'a JsonObject,
-        session_state: &'a DurableSessionState,
-        session_writable: &'a RunWritable,
+    fn prepare_background_subagent_completed(
+        &self,
+        serialized_context: &JsonObject,
+        session_state: &DurableSessionState,
+        session_writable: &RunWritable,
         event: adam_protocol::StreamEventBody,
-    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
-        let (context, state) = (serialized_context.clone(), session_state.clone());
-        let writable = session_writable.clone();
-        let inner = Arc::clone(&self.inner);
-        Box::pin(async move {
-            // Preserve the original step identity/input. Completed pre-hook histories returned
-            // null: they have already published and must not replay or backfill hook effects.
-            let recorded = self
-                .ctx
-                .step(
-                    "emitSubagentCompleted",
-                    to_json(&event),
-                    move |_step, _input| {
-                        let (context, state, writable, inner, event) = (
-                            context.clone(),
-                            state.clone(),
-                            writable.clone(),
-                            inner.clone(),
-                            event.clone(),
-                        );
-                        async move {
-                            let output = match inner
-                                .emit_background_subagent_completed(
-                                    &context, &state, &writable, event,
-                                )
-                                .await
-                            {
-                                Ok(value) => serde_json::json!({"ok": value}),
-                                Err(error) => serde_json::json!({"error": encode_error(&error)}),
-                            };
-                            Ok(output)
-                        }
-                    },
-                )
-                .await?;
-            if recorded.is_null() {
-                Ok(SessionStateTransition::default())
-            } else {
-                decode_envelope(recorded)
-            }
-        })
+    ) -> crate::child_session_runtime::BackgroundSubagentCompletion {
+        // The cursor owns this operation's one durable boundary, even when this wrapper is
+        // absent. Preparing it must not register a second journal operation or perform I/O.
+        self.inner.prepare_background_subagent_completed(
+            serialized_context,
+            session_state,
+            session_writable,
+            event,
+        )
     }
 
     fn dispatch_agent_coordination<'a>(

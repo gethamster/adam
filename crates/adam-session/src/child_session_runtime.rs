@@ -34,6 +34,10 @@ pub struct SessionStateTransition {
     pub session_state: Option<DurableSessionState>,
 }
 
+/// One owned completion effect, prepared without I/O and invoked by the cursor's durable step.
+pub type BackgroundSubagentCompletion =
+    Arc<dyn Fn() -> BoxFuture<'static, SessionResult<SessionStateTransition>> + Send + Sync>;
+
 /// What routing a delivery to descendants left for the parent.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -320,21 +324,26 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(SessionStateTransition::default()) })
     }
 
-    /// Publishes a background subagent completion. The installed subagent tier also hydrates
-    /// the parent context and invokes authored hooks; a session-only host retains raw delivery.
-    fn emit_background_subagent_completed<'a>(
-        &'a self,
-        _serialized_context: &'a JsonObject,
-        _session_state: &'a DurableSessionState,
-        session_writable: &'a RunWritable,
+    /// Prepares a background completion without I/O. The cursor invokes the owned effect inside
+    /// its durable step, including for raw runtimes. The subagent tier also hydrates the parent
+    /// context and invokes authored hooks; a session-only host retains raw delivery.
+    fn prepare_background_subagent_completed(
+        &self,
+        _serialized_context: &JsonObject,
+        _session_state: &DurableSessionState,
+        session_writable: &RunWritable,
         event: adam_protocol::StreamEventBody,
-    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
-        Box::pin(async move {
-            let stamped = adam_protocol::stamp_message_stream_event(event, None);
-            session_writable
-                .write(adam_protocol::encode_message_stream_event(&stamped))
-                .await?;
-            Ok(SessionStateTransition::default())
+    ) -> BackgroundSubagentCompletion {
+        let writable = session_writable.clone();
+        Arc::new(move || {
+            let (writable, event) = (writable.clone(), event.clone());
+            Box::pin(async move {
+                let stamped = adam_protocol::stamp_message_stream_event(event, None);
+                writable
+                    .write(adam_protocol::encode_message_stream_event(&stamped))
+                    .await?;
+                Ok(SessionStateTransition::default())
+            })
         })
     }
 
