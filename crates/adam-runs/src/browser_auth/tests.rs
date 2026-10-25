@@ -26,7 +26,7 @@ async fn fixture(invited: bool) -> (tempfile::TempDir, BrowserAuth, jsonwebtoken
         .unwrap(),
     );
     let signing = SigningKey::from_slice(&[7; 32]).unwrap();
-    let point = signing.verifying_key().to_encoded_point(false);
+    let point = signing.verifying_key().to_sec1_point(false);
     authorizer.seed_key(serde_json::from_value(json!({"kty":"EC","crv":"P-256","kid":"test","alg":"ES256","x":URL_SAFE_NO_PAD.encode(point.x().unwrap()),"y":URL_SAFE_NO_PAD.encode(point.y().unwrap())})).unwrap()).await;
     let encoding =
         jsonwebtoken::EncodingKey::from_ec_der(signing.to_pkcs8_der().unwrap().as_bytes());

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["vendor/crossterm"]
+exclude = ["vendor/crossterm", "vendor/openidconnect"]
 members = [
     "crates/*",
     "xtask",
@@ -155,7 +155,7 @@ webpki-roots = "1"
 wiremock = "0.6"
 
 # github (adam-self-modification draft-PR publisher)
-octocrab = "0.54"
+octocrab = { version = "0.54", default-features = false, features = ["follow-redirect", "retry", "rustls", "timeout", "tracing", "default-client", "rustls-ring", "jwt-aws-lc-rs"] }
 
 # proc macros and source editing
 syn = { version = "2", features = ["full", "extra-traits", "visit", "visit-mut"] }
@@ -227,3 +227,4 @@ codegen-units = 4
 # Keep one terminal reader while filling the two source-required CSI-27 decoder gaps.
 [patch.crates-io]
 crossterm = { path = "vendor/crossterm" }
+openidconnect = { path = "vendor/openidconnect" }

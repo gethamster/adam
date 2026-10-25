@@ -225,7 +225,7 @@ pub fn verify_jwt(
             let signature_bytes = decode_segment(signature_segment)?;
             let signature = p521::ecdsa::Signature::from_slice(&signature_bytes)
                 .map_err(|_| JwtVerifyError::Signature)?;
-            use ecdsa::signature::Verifier;
+            use p521::ecdsa::signature::Verifier;
             let signing_input = format!("{header_segment}.{payload_segment}");
             verifying_key
                 .verify(signing_input.as_bytes(), &signature)
@@ -434,6 +434,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::*;
     use super::*;
+    use p256::elliptic_curve::Generate;
     use serde_json::json;
 
     fn strategy(secret: &str) -> ResolvedJwtHmacAuthStrategy {
@@ -543,7 +544,7 @@ mod tests {
     fn rejects_hs256_forgery_using_the_ecdsa_public_key_as_the_hmac_secret() {
         use p256::ecdsa::SigningKey;
         use p256::pkcs8::EncodePublicKey;
-        let signing = SigningKey::random(&mut rand_core::OsRng);
+        let signing = SigningKey::generate();
         let verifying = signing.verifying_key();
         let pem = verifying
             .to_public_key_pem(p256::pkcs8::LineEnding::LF)
@@ -572,12 +573,12 @@ mod tests {
     fn ecdsa_es256_tokens_verify_against_pem_and_jwk_keys() {
         use p256::ecdsa::SigningKey;
         use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
-        let signing = SigningKey::random(&mut rand_core::OsRng);
+        let signing = SigningKey::generate();
         let verifying = signing.verifying_key();
         let pem = verifying
             .to_public_key_pem(p256::pkcs8::LineEnding::LF)
             .unwrap();
-        let point = verifying.to_encoded_point(false);
+        let point = verifying.to_sec1_point(false);
         let jwk = json!({
             "kty": "EC", "crv": "P-256",
             "x": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(point.x().unwrap()),
@@ -622,10 +623,10 @@ mod tests {
 
     #[test]
     fn es512_tokens_verify_with_p521() {
-        use ecdsa::signature::Signer;
-        let signing = p521::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+        use p521::ecdsa::signature::Signer;
+        let signing = p521::ecdsa::SigningKey::generate();
         let verifying = p521::ecdsa::VerifyingKey::from(&signing);
-        let point = verifying.to_encoded_point(false);
+        let point = verifying.to_sec1_point(false);
         let jwk = json!({
             "kty": "EC", "crv": "P-521",
             "x": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(point.x().unwrap()),
