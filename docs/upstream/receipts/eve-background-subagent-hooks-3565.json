@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/eve#3565",
+      "source_merge_commit": "ffb12769fd439f5760d1fcb7237948bf2bdcfece",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Bounded generated-background completion gap is source-qualified: real installed runtime/Engine child result now reaches authored typed/wildcard parent hooks with current/initiator auth, ancestry and receiving turn; returned serialized context retains authored changes and excludes virtual Session. Existing emitSubagentCompleted step name/raw event input and task/call/session IDs remain unchanged; completed legacy null journals replay without publication or hook backfill. Actual SQLite pool close/reopen/new Engine resumes the same unfinished Run and preserves exact event identity; repeated terminal views in a new Run do nothing. Missing-auth/corrupt-checkpoint prepublication and existing post-publication subscriber-error ordering are tested; RootOnly publication remains raw with empty context. Actual preimplementation behavioral RED, 323 normal/instrumented cases, strict Session/Subagents all-target Clippy, formatting and source-security review are retained. LLVM181a53b2a0af57b5d46714be7f4dd0ccc6dceb83c5bbbd47e0a5621ecfc65675/rawb296699fe303ae80f790a0e5f40f02be4d022b5b57df12ea391fd3f3a547b5e1 includes all10logicalchangedgroups/all28emittedinstantiations, exact JSON/LCOV line/call agreement, min94.55% complete mapped lines/min85.19% code regions and139/142physical union;16zero-call test-double/default/feature instantiations remain visible, with no exclusions or all-instantiations/branch-coverage claim. Source-security review f55d32f432bfa9e81f718400b98dd0c9cda16be57559eb4aded4306ec9524770 and independent raw coverage review 0c5a4b07eaf77d72cb949bb76c887fd7b26301f90891ba0134a1c4e15cd83116 are clear. Remaining whole10-file source reconciliation, complete subscription/failure matrix and all authored delegation modes are not certified by this slice. Protected integration, immutable publication, System consumer qualification and whole-PR disposition remain pending; no general arbitrary-crash exactly-once authored external effect guarantee.",
+        "evidence": [
+          "docs/TEST-PARITY.md#eve-3565-background-completion-hooks",
+          "docs/upstream/review-completion-20261022.md",
+          "crates/adam-session/src/child_session_runtime.rs",
+          "crates/adam-session/src/child_session_steps.rs",
+          "crates/adam-session/src/session_workflow_tool_run.rs",
+          "crates/adam-subagents/src/runtime.rs",
+          "crates/adam-subagents/tests/workflow_agent_invocation.rs",
+          "crates/adam-subagents/tests/workflow_agent_invocation/upstream_subagent_hooks.rs",
+          "https://github.com/vercel/eve/commit/ffb12769fd439f5760d1fcb7237948bf2bdcfece",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/.changeset/tidy-subagent-hook-context.md",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/docs/guides/hooks.md",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/e2e/fixtures/agent-workflow-tools/agent/agent.ts",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/e2e/fixtures/agent-workflow-tools/agent/hooks/subagent-audit.ts",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/e2e/fixtures/agent-workflow-tools/agent/tools/read_subagent_hooks.ts",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/e2e/fixtures/agent-workflow-tools/evals/subagent-hook-context.eval.ts",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/e2e/fixtures/agent-workflow-tools/subagent-hook-audit.ts",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/packages/eve/src/context/providers/session.ts",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/packages/eve/src/execution/tools/subagent/emit-event-step.integration.test.ts",
+          "https://github.com/vercel/eve/blob/ffb12769fd439f5760d1fcb7237948bf2bdcfece/packages/eve/src/execution/tools/subagent/emit-event-step.ts",
+          "https://github.com/vercel/eve/commit/314529ca663a416449fba7076440ffaa5881f6de",
+          "https://github.com/vercel/eve/commit/a071b66391951ffc8e522b2f959bb63115b09cf2",
+          "https://github.com/vercel/eve/commit/0fd4286b57eaab3d8637fbe2f223067c043f7812",
+          "https://github.com/vercel/eve/commit/210914f1e8fb72e295925f0e0b262159d5f7e252"
+        ],
+        "adam_commit": "0f67d1a9e086c2c30202710698a94443f7cb773f",
+        "release": null
+      }
+    }
+  ]
+}

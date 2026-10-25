@@ -109,6 +109,61 @@ compatibility, authored approval-gated task journeys and Chat dependency reconci
 remain unfinished whole-PR work. Protected integration checks, immutable component release
 and assembled System consumer qualification are separate gates; this receipt has no release.
 
+
+## Eve #3565 background completion hooks
+
+This bounded port follows immutable [Eve #3565](https://github.com/vercel/eve/commit/ffb12769fd439f5760d1fcb7237948bf2bdcfece),
+parent `d88aedeef375c654a04da7e81bb06e7098478306`. The captured source commits are
+`314529ca663a416449fba7076440ffaa5881f6de`,
+`a071b66391951ffc8e522b2f959bb63115b09cf2`,
+`0fd4286b57eaab3d8637fbe2f223067c043f7812` and
+`210914f1e8fb72e295925f0e0b262159d5f7e252`. The
+[partial receipt](upstream/receipts/eve-background-subagent-hooks-3565.json)
+retains all ten captured paths. Whole-PR disposition and release remain **pending**;
+this section does not change the historical table or ledger counts.
+
+| Pinned source contract | Native behavior and observed regression |
+|---|---|
+| `context/providers/session.ts`, `execution/tools/subagent/emit-event-step.ts` and its integration test restore the parent session before subscribed callbacks. | `SubagentChildRuntime::emit_background_subagent_completed` rebuilds the virtual Session from durable seeds before calling the existing event sink. Typed and wildcard authored handlers observe the receiving parent's session, current/initiator auth, ancestry and turn. Their serialized context changes return through `SessionStateCursor`; virtual `eve.session` is absent from checkpoints. No reverse crate dependency or alternate hook dispatcher was added. |
+| `docs/guides/hooks.md` and the five `e2e/fixtures/agent-workflow-tools/` audit fixture files cover events arriving between parent turns. | `workflow_agent_invocation/upstream_subagent_hooks.rs` dispatches a real task-owned child through the installed subagent runtime and Engine, obtains its actual result, then settles the registered background task. Before the fix, the completion stream event existed but both authored completion records were absent. The same regression now observes called/completed records for both subscribers, one exact completion output and a retained authored title. Existing direct/workflow dispatch, continuation and child-step replay tests remain controls. Only the model is scripted. |
+| Background lifecycle delivery must retain its existing durable identity. | `StepChildSessionRuntime` keeps the `emitSubagentCompleted` step name and raw event input. A completed legacy JSON-null result means the event already published: replay returns no transition and neither republishes nor backfills hooks. The fixture generates the original cursor step sequence through owning APIs, closes the SQLite pool, opens a new Engine and resumes the same unfinished Run. New and legacy histories retain identical event identities; a repeated terminal delivery in a new Run is ignored. No SQL/history migration or task/call/session identifier change is needed. |
+
+Missing auth and a corrupt checkpoint fail before publication. Authored typed/wildcard
+subscriber errors retain the existing event sink's ordering: the stream write precedes
+subscriber invocation, and the durable error envelope prevents a completed step from
+repeating its effects during replay. This does not claim exactly-once external hook side
+effects across arbitrary handler crashes. A separate RootOnly runtime control needs no
+compiled/authored context, publishes one raw event, leaves context unchanged and suppresses
+replay through the same step boundary.
+
+Normal qualification passed **323 distinct cases**: 303 Subagents library cases, two child-step
+cases, seven workflow-agent cases and eleven affected Session cases. Strict all-target
+Clippy for Session/Subagents, formatting and diff checks passed. Compiler setup errors and
+two resource holds are retained separately from the actual behavioral RED and successful
+qualification; a held compile is not a failed regression.
+
+LLVM qualification `181a53b2a0af57b5d46714be7f4dd0ccc6dceb83c5bbbd47e0a5621ecfc65675`
+repeated those 323 cases through five exact successful objects and five fresh test profiles.
+Full raw JSON/LCOV evidence `b296699fe303ae80f790a0e5f40f02be4d022b5b57df12ea391fd3f3a547b5e1`
+retains all ten emitted logical source function/closure groups, including the async entry
+and coroutine body, and all 28 emitted instantiations. Every logical changed group was
+called and exceeds 80% over its complete mapped lines and source code regions: minimum
+94.55% lines and 85.19% regions; the physical union is 139/142 lines (97.89%). Exact line
+counts and function calls agree between JSON and LCOV. Sixteen unused test-double/default
+or duplicate-feature instantiations remain visible with zero calls; this does not claim
+every emitted instantiation or inherited whole-file function is covered. No exclusions,
+added-lines-only denominator or artificial corrupt-input path was used. These metrics do
+not establish branch coverage.
+
+Independent source/security review
+`f55d32f432bfa9e81f718400b98dd0c9cda16be57559eb4aded4306ec9524770` is clear;
+independent raw coverage review
+`0c5a4b07eaf77d72cb949bb76c887fd7b26301f90891ba0134a1c4e15cd83116` is clear.
+Whole-source reconciliation of all ten
+upstream deltas, the complete called/completed subscription/failure matrix and all three
+authored delegation modes remain separate from this background-completion slice. Protected
+integration checks, immutable publication and assembled System qualification are pending.
+
 ## Summary
 
 The per-area totals live in [TEST-PARITY-SUMMARY.md](TEST-PARITY-SUMMARY.md), generated from the per-file map
