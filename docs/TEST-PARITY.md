@@ -223,15 +223,24 @@ and independent raw review
 bind the actual events, source, built executables and process cleanup. Strict all-target
 Clippy passes for all five affected packages; formatting passes.
 
-The repeated sandbox failure still lacks a proven cause. Scoped CI diagnostics now retain
-only validated container/exec IDs and running/exit/PID scalars on a failed sandbox report;
-the fixture also reports its numeric exit. Polling, readiness, exit mapping, assertions,
-stdout JSON and goldens are unchanged. No Docker wait repair is inferred from a transient
-snapshot hypothesis. Diagnostic unit execution and new cancellation-function LLVM coverage
-remain pending after the local capacity guard stopped compilation. The earlier six-file
-coverage qualifies its unchanged implementation and does not cover this new cancellation
-repair. Final-head CI, protected integration, immutable publication and assembled System
-qualification remain pending. Whole #3565 stays partial/pending with no release receipt or ledger-count
+The next required CI run on `e39b014f` passed eight checks, including workspace tests,
+strict lint, PostgreSQL and five SQLite shards. All five cancellation tests and the existing
+sanitized-diagnostic unit passed remotely; the earlier local compiler capacity hold remains
+recorded. Only the sandbox CLI's actual tool-result matcher failed; its hook-stop control
+passed. The scripted final message is not evidence of the actual command result.
+
+The repeated sandbox failure still lacks a proven cause. Three sanitized Docker completion
+snapshots are retained, but cannot be correlated with the failed command. The CLI fixture
+now preserves bounded status and selected result fields for the exact greeting command in
+failed assertion metadata, while delegating the same matcher and verdict. Its four new
+helper controls await execution. No arbitrary context, environment or unrelated output is
+dumped. Polling, readiness, exit mapping, assertions, stdout report structure and goldens
+are unchanged; no Docker wait repair is inferred from an uncorrelated snapshot.
+
+New cancellation-function LLVM coverage remains disabled because measured space cannot fit
+the full reviewed phase. The earlier six-file coverage qualifies its unchanged implementation
+and does not cover this new cancellation repair. Final candidate CI, protected integration,
+immutable publication and assembled System qualification remain pending. Whole #3565 stays partial/pending with no release receipt or ledger-count
 advance. The earlier production coverage remains bound to its unchanged implementation;
 the new fixture assertions do not inflate those metrics.
 
