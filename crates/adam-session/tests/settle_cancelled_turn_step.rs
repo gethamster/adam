@@ -10,8 +10,8 @@ mod support;
 
 use std::sync::Arc;
 
-use adam_context::{ContextContainer, ContextReaderExt};
 use adam_context::emission_state::HarnessEmissionState;
+use adam_context::{ContextContainer, ContextReaderExt};
 use adam_harness::coordination::{
     PendingCoordinationEventMetadata, set_pending_coordination_batch,
 };
@@ -371,9 +371,32 @@ async fn cancellation_hook_artifacts(
         events: [(HookEventKey::Wildcard, handler)].into_iter().collect(),
     });
     let hook_id = "hooks/cancellation-context.rs";
+    let hook_binding = adam_compiler::source_graph::CompiledModuleBinding {
+        backing: adam_compiler::source_graph::AgentSourceBacking::Programmatic {
+            dependencies: None,
+            module_id: hook_id.into(),
+            parameters: None,
+            registry_id: "tests".into(),
+            revision: "1".into(),
+            semantic_revision: None,
+        },
+        logical_path: hook_id.into(),
+        owner: adam_compiler::source_graph::AgentSourceOwner::Application,
+        usage: adam_compiler::source_graph::CompiledModuleUsage {
+            compile: true,
+            runtime_entry: true,
+        },
+    };
     let manifest = CompiledAgentManifest {
         node: CompiledAgentNodeManifest {
             resources: CompiledAgentResources {
+                bindings: base
+                    .manifest
+                    .bindings
+                    .iter()
+                    .map(|(id, binding)| (id.clone(), binding.clone()))
+                    .chain([(hook_id.to_string(), hook_binding)])
+                    .collect(),
                 hooks: vec![CompiledHookDefinition {
                     event_names: vec!["*".into()],
                     export_name: None,
@@ -411,11 +434,30 @@ async fn cancellation_hook_artifacts(
             })
             .collect(),
     };
+    adam_compiler::validate_artifact::validate_compiled_agent_manifest(&manifest)
+        .expect("the scoped hook has a referenced compiled binding");
+    adam_compiler::validate_artifact::validate_compiled_module_map(&manifest, &module_map)
+        .expect("the scoped hook namespace matches the runtime binding");
     adam_runtime::runtime_session::BundledCompiledArtifacts {
         manifest: Arc::new(manifest),
         module_map: Arc::new(module_map),
         ..base
     }
+}
+
+async fn serialized_hook_context() -> JsonObject {
+    // The scoped artifacts are already installed: do not run the process fixture installer here.
+    let bundle =
+        get_compiled_runtime_agent_bundle(&RuntimeCompiledArtifactsSource::bundled(), None)
+            .await
+            .expect("the scoped hook bundle resolves");
+    let mut context = ContextContainer::new();
+    context.set(&BUNDLE_KEY, bundle);
+    context.set(
+        &CHANNEL_KEY,
+        adam_channel::adapter::ChannelAdapter::bare("http"),
+    );
+    adam_context::serialize_context(&context).expect("scoped context serializes")
 }
 
 /// A wildcard also observes cancellation boundaries. Its parent projection must be restored
@@ -452,7 +494,7 @@ async fn restores_cancelled_parent_context_before_wildcard_hooks() {
                     sequence: 8,
                 },
             };
-            let mut context = adam_context::deserialize_context(serialized_context().await)
+            let mut context = adam_context::deserialize_context(serialized_hook_context().await)
                 .await
                 .expect("context restores");
             context.set(&AUTH_KEY, Some(current.clone()));
@@ -542,7 +584,7 @@ async fn cancellation_hooks_reject_missing_auth_before_emission() {
         artifacts,
         Some("cancelled-parent-missing-auth"),
         async {
-            let mut context = adam_context::deserialize_context(serialized_context().await)
+            let mut context = adam_context::deserialize_context(serialized_hook_context().await)
                 .await
                 .unwrap();
             context.set(&SESSION_ID_KEY, PARENT_SESSION_ID.to_string());
