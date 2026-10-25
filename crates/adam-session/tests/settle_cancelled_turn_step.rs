@@ -10,7 +10,7 @@ mod support;
 
 use std::sync::Arc;
 
-use adam_context::ContextContainer;
+use adam_context::{ContextContainer, ContextReaderExt};
 use adam_context::emission_state::HarnessEmissionState;
 use adam_harness::coordination::{
     PendingCoordinationEventMetadata, set_pending_coordination_batch,
