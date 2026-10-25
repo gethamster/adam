@@ -598,7 +598,8 @@ async fn cancellation_hooks_reject_missing_auth_before_emission() {
                 .expect("missing auth must not be replaced with an anonymous principal");
             assert!(error.to_string().contains(AUTH_KEY.name()), "{error}");
             assert!(observations.lock().unwrap().is_empty());
-            assert_eq!(stream.tail_index().await.unwrap(), 0);
+            // The native empty stream has tail -1; its first published chunk would have index 0.
+            assert_eq!(stream.tail_index().await.unwrap(), -1);
         },
     )
     .await;
