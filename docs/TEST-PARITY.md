@@ -196,9 +196,42 @@ mock models and claim neither a real provider call nor a scheduled Horde occurre
 Strict all-target Clippy for Subagents and both authored packages and workspace formatting
 also pass.
 
-All nine required checks passed on the preceding repair head `b4e5738`; final follow-through
-head CI, protected integration, immutable publication and assembled System qualification
-remain pending. Whole #3565 stays partial/pending with no release receipt or ledger-count
+All nine required checks passed on the preceding repair head `b4e5738`. The next
+`1edaf365` run passed workspace tests, lint, PostgreSQL and four SQLite shards, but exposed
+a cancellation-context regression in the full authored fixture and repeated an unresolved
+Docker sandbox startup failure. Those failures remain recorded; no golden or allowlist was
+changed.
+
+The authored wildcard hook also receives cancellation boundaries. Cancellation settlement
+restored durable seeds but omitted virtual `eve.session`, so it emitted `turn.cancelled`
+then failed before `session.waiting`; a later message was rejected. The actual native
+SQLite failure and focused owning regression reproduced the missing key. The repair at
+`8edecebebd9c3624527b0c262c8e22b5d38c0933` restores the existing projection before either
+append only when a matching cancellation/waiting subscriber needs it. Five owning tests
+pass, including the three unchanged seedless no-hook controls, exact parent/auth/turn
+observations, and missing-auth rejection with no stream write. The negative control uses
+the native empty-stream tail `-1`; correcting its original `0` expectation changes no
+production behavior. Earlier import/artifact fixture setup failures remain separate from
+the actual missing-session RED.
+
+All **18** native mock-model/SQLite/process-server fixture evals now pass **106 gates**,
+including cancellation → waiting → a successful following turn and the three authored
+hook audit modes. Native processes exit cleanly. Qualification
+`549795a8299e279a5ebaec1da23082ee709d1f5d9fd6438c7674e7c566fca035`
+and independent raw review
+`aa48c98a4c3d0a89046ddaf7fe7c1c07afb65f14f34d04c3df120f3ba74bed2e`
+bind the actual events, source, built executables and process cleanup. Strict all-target
+Clippy passes for all five affected packages; formatting passes.
+
+The repeated sandbox failure still lacks a proven cause. Scoped CI diagnostics now retain
+only validated container/exec IDs and running/exit/PID scalars on a failed sandbox report;
+the fixture also reports its numeric exit. Polling, readiness, exit mapping, assertions,
+stdout JSON and goldens are unchanged. No Docker wait repair is inferred from a transient
+snapshot hypothesis. Diagnostic unit execution and new cancellation-function LLVM coverage
+remain pending after the local capacity guard stopped compilation. The earlier six-file
+coverage qualifies its unchanged implementation and does not cover this new cancellation
+repair. Final-head CI, protected integration, immutable publication and assembled System
+qualification remain pending. Whole #3565 stays partial/pending with no release receipt or ledger-count
 advance. The earlier production coverage remains bound to its unchanged implementation;
 the new fixture assertions do not inflate those metrics.
 
