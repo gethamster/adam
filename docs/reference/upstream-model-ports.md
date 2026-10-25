@@ -1534,8 +1534,97 @@ qualification does not claim those inherited gaps are fixed. Exact successful
 objects are retained as lossless, decompression-verified archives alongside raw
 profiles, exports, logs and source hashes.
 
-Whole #22466 remains partial with release null. Its two source examples call the
-inherited `uploadFile`/Files API foundation; preuploaded references and the native
-local journeys do not qualify uploading. That portable foundation remains
-applicable pending work. PostgreSQL, process-crash recovery, live providers,
-branch coverage, consumer adoption and immutable publication are not claimed.
+The upload foundation below completes the portable behavior of all nine changed
+files in #22466. The two source examples are qualified through public native
+upload and model APIs, actual JSON/SSE requests and ordered prompt composition;
+their Node filesystem/console wrappers need no separate Rust runtime surface.
+The npm changeset is platform-specific release bookkeeping. Optional Files
+metadata/download/delete and other providers' Files adapters were unchanged by
+this nine-file delta; they remain applicable earlier omissions, tracked
+separately. Whole-PR semantic coverage is complete with disposition adapted;
+verified release remains null until the owning publication and consumer gates.
+
+### Owned Files upload foundation
+
+The examples' inherited upload dependency is pinned to the same `2c6996ec`
+source: [generic upload](https://github.com/vercel/ai/blob/2c6996ec621b677e902038b1b834d8ffaa0b307d/packages/ai/src/upload-file/upload-file.ts),
+[Files contract](https://github.com/vercel/ai/blob/2c6996ec621b677e902038b1b834d8ffaa0b307d/packages/provider/src/files/v4/files-v4.ts)
+and [OpenAI Files](https://github.com/vercel/ai/blob/2c6996ec621b677e902038b1b834d8ffaa0b307d/packages/openai/src/files/openai-files.ts),
+including their upload tests, options, results and multipart helpers. Native
+`adam_model::files::upload_file` accepts an explicit `FilesApi` or optional
+`FilesProvider` capability. `UploadData` owns bytes, base64, text or a one-shot
+stream; streams and calls cannot be cloned or replayed. Source-ordered bounded
+signature detection and likely-text fallback infer buffered MIME; an explicit
+MIME is required for streams. Provider warnings retain structured JSON values.
+These upload inputs do not replace durable attachment wire types.
+
+`OpenAiFiles` resolves `ModelAuth` at request time and POSTs to `/files`. Its
+provider is `openai.files`, and returned references use the `openai` key, matching
+both source examples' explicit compatible provider name. Purpose defaults to
+`assistants`; arbitrary string purposes and finite numeric expiry options retain
+the source contract. Upload results preserve optional filename, size, timestamps
+and selected provider metadata with its source numeric timestamps. Native times
+have millisecond precision; timestamps
+outside JavaScript's TimeClip range are rejected because Rust has no Invalid
+Date value. This is an explicit native adaptation.
+
+Buffered Blob/FormData and streaming multipart paths retain their distinct
+source filename, MIME and scalar normalization rules. The generated boundary
+replaces caller/configured Content-Type values without duplicate headers; other
+per-call headers take precedence and Adam's existing User-Agent product remains.
+The one-shot authenticated transport never retries a 401 and uses the existing
+credential client with redirects disabled. Cancellation and future drop dispose
+owned stream sources during pending authentication, body writing and response
+reading; a separate disposal handle also releases a source retained inside a
+failed provider's wrapper and wakes a pending writer. Debug output redacts input
+content. No downloader, lifecycle operation or provider registry is added.
+
+`upstream_file_upload` covers public inputs, MIME/base64 behavior, capability
+admission, exact option/result forwarding and owned-source cleanup.
+`upstream_openai_file_upload` and its streaming cases inspect actual local HTTP
+multipart bodies, headers and response shapes, late authentication, 401
+non-replay, credential redirect fences, pending-auth cancellation/future drop,
+writer wakeup, source errors and early-response disposal. Its joined example
+journey takes the actual upload result into compatible JSON and SSE requests,
+asserting one upload and two model requests. Separate executed buffered-byte/PDF
+cases establish the filesystem-byte equivalent. Existing public user-part wire
+assertions and the shared pure ordered mapper establish leading text plus the
+uploaded file; enabled tool-result wire assertions independently verify mixed
+text/reference/image order. This is scenario composition, not a claim that one
+fixture reproduces every literal TypeScript statement. Native public `generate`
+collects the same public stream path.
+
+`upstream_uploaded_file_reference_journey` uploads inside the real authored tool
+output callback, checkpoints the normalized reference, closes and reopens SQLite,
+hydrates the session, and checks the subsequent actual HTTP request under both
+structured and default JSON policies. Upload, tool and projection each run once;
+existing session and continuation identities survive restoration.
+
+Compiled behavioral failures preceded implementation; later wire/header and
+pending-writer disposal defects each received failing public-API controls before
+their fixes. A historical broad normal run passed 690 model cases across 56
+targets, with three affected Session cases run separately. Final-source normal
+qualification passed eight core upload cases, 19 provider upload cases and the
+one new SQLite journey, plus strict model/Session all-target Clippy, workspace
+formatting and diff checks. The historical broad count is not a new full-suite
+run on the final source.
+
+Fresh final instrumentation passed 275 cases through five successful objects:
+239 model unit cases, eight core upload, 19 provider upload, eight compatible
+reference and one SQLite case. All 71 complete changed functions, methods and
+closures were called and reached at least 80% mapped line coverage; the lowest
+was 81.82%. The unique changed physical-line union covers 486/496 (97.98%). LLVM
+JSON and LCOV agree on every mapped line in all six changed production files.
+No dead/error closure or low-coverage group was excluded; exact successful
+objects and fresh profiles remain bound to the final source. The earlier
+367-case reference qualification above remains separate and its five code/test
+files are byte-identical. These counts overlap and must not be added together.
+
+Upload code `a5c0bd0cc14a6d23e74f005052b12f1b1a947a05` is integrated as
+`5d55346d8314d1261c8a97b955f4bdef79850027`. Independent source/security and
+qualification reviews cleared the final cohort. This closes #22466's semantic
+review, with its reference privacy/history adaptations retained above. It does
+not qualify optional Files metadata/download/delete, other Files adapters,
+PostgreSQL, process-crash recovery, live providers or branch coverage. Required
+integration CI, consumer adoption and verified immutable publication remain the
+integration owner's gates; release is null.
