@@ -141,6 +141,18 @@ pub async fn settle_cancelled_turn(
     let already_epilogued = is_harness_between_turns(&session)
         && has_proxy_input_requests(durable_session.state.as_ref());
     if !already_epilogued {
+        // The durable context omits this virtual projection. Restore it before either append
+        // when a callback needs it; seedless historical contexts without subscribers still settle.
+        if ["turn.cancelled", "session.waiting"]
+            .iter()
+            .any(|event| !bundle.hook_registry().subscribers(event).is_empty())
+        {
+            let projection =
+                adam_context::session_provider::derive_session(&ctx, session.state.as_ref())
+                    .map_err(SessionError::Other)?;
+            ctx.lock()
+                .set_virtual_context(&adam_context::keys::SESSION_KEY, projection);
+        }
         let sink = create_session_event_sink(SessionEventSinkInput {
             adapter,
             ctx: ctx.clone(),

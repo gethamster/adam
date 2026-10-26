@@ -30,6 +30,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use adam_context::ContextReaderExt;
+
 use adam_compiler::manifest::{
     CompiledAgentCompactionDefinition, CompiledAgentDefinition, CompiledRuntimeModelReference,
     CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
@@ -171,6 +173,23 @@ fn lifecycle_hook(label: &'static str) -> adam_definitions::hook::HookHandler {
                     .lock()
                     .unwrap()
                     .push((label.into(), event.event_type().into()));
+                let failure_target = guard
+                    .get(&adam_context::keys::SESSION_TITLE_KEY)
+                    .filter(|title| title.starts_with("fail-"))
+                    .cloned();
+                let fail = failure_target
+                    .as_ref()
+                    .is_some_and(|title| title == &format!("fail-{label}-{}", event.event_type()));
+                drop(guard);
+                if fail {
+                    return Err("authored subagent audit failed".into());
+                }
+                if failure_target.is_none() {
+                    ctx.lock().set(
+                        &adam_context::keys::SESSION_TITLE_KEY,
+                        format!("{label}:{}", event.event_type()),
+                    );
+                }
             }
             Ok(())
         })
@@ -1263,3 +1282,6 @@ fn a_dispatch_failure_round_trips_through_its_hook_payload() {
         ));
     }
 }
+
+#[path = "workflow_agent_invocation/upstream_subagent_hooks.rs"]
+mod upstream_subagent_hooks;

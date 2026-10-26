@@ -162,8 +162,8 @@ adam::export!(adam::SandboxDefinition::Own(adam::OwnSandboxDefinition {
                 .await?;
             if start.exit_code != 0 {
                 return Err(sandbox_error(format!(
-                    "Fanout server failed to start: {}",
-                    start.stderr
+                    "Fanout server failed to start (exit {}): {}",
+                    start.exit_code, start.stderr
                 )));
             }
             Ok(())
@@ -208,5 +208,7 @@ adam::export!(adam::SandboxDefinition::Own(adam::OwnSandboxDefinition {
             Ok(())
         })
     })),
-    revalidation_key: Some(Arc::new(|| Ok("agent-tools-sandbox-bootstrap-v3".to_string()))),
+    revalidation_key: Some(Arc::new(|| Ok(
+        "agent-tools-sandbox-bootstrap-v3".to_string()
+    ))),
 }));

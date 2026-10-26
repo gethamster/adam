@@ -7,7 +7,7 @@
 use adam_protocol::JsonObject;
 use adam_workflow::RunWritable;
 
-use crate::child_session_runtime::SessionStateTransition;
+use crate::child_session_runtime::{ChildSessionRuntime, SessionStateTransition};
 use crate::durable_session_store::DurableSessionState;
 use crate::error::SessionResult;
 use crate::session::hook_tokens::session_hook_tokens;
@@ -81,6 +81,44 @@ impl SessionStateCursor {
             })
             .await?;
         Ok(())
+    }
+
+    /// Owns background completion durability for both raw and step-wrapped child runtimes.
+    pub async fn emit_background_subagent_completed_step(
+        &self,
+        children: &dyn ChildSessionRuntime,
+        event: adam_protocol::StreamEventBody,
+    ) -> SessionResult<SessionStateTransition> {
+        let operation = children.prepare_background_subagent_completed(
+            self.serialized_context(),
+            self.session_state(),
+            self.session_writable(),
+            event.clone(),
+        );
+        let recorded = self
+            .workflow_ctx()
+            .step(
+                "emitSubagentCompleted",
+                serde_json::to_value(event)?,
+                move |_step, _input| {
+                    let operation = operation.clone();
+                    async move {
+                        Ok(match operation().await {
+                            Ok(value) => serde_json::json!({"ok": value}),
+                            Err(error) => serde_json::json!({
+                                "error": crate::child_session_steps::encode_error(&error)
+                            }),
+                        })
+                    }
+                },
+            )
+            .await?;
+        // Old completed histories already published. Never reemit or backfill their hooks.
+        if recorded.is_null() {
+            Ok(SessionStateTransition::default())
+        } else {
+            crate::child_session_steps::decode_envelope(recorded)
+        }
     }
 
     /// Applies a transition after claiming every continuation address it introduced.

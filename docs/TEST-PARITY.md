@@ -109,6 +109,85 @@ compatibility, authored approval-gated task journeys and Chat dependency reconci
 remain unfinished whole-PR work. Protected integration checks, immutable component release
 and assembled System consumer qualification are separate gates; this receipt has no release.
 
+
+## Eve #3565 background completion hooks
+
+This bounded port follows immutable [Eve #3565](https://github.com/vercel/eve/commit/ffb12769fd439f5760d1fcb7237948bf2bdcfece),
+parent `d88aedeef375c654a04da7e81bb06e7098478306`. The captured source commits are
+`314529ca663a416449fba7076440ffaa5881f6de`,
+`a071b66391951ffc8e522b2f959bb63115b09cf2`,
+`0fd4286b57eaab3d8637fbe2f223067c043f7812` and
+`210914f1e8fb72e295925f0e0b262159d5f7e252`. The
+[partial receipt](upstream/receipts/eve-background-subagent-hooks-3565.json)
+retains all ten captured paths. Whole-PR disposition and release remain **pending**;
+this section does not change the historical table or ledger counts.
+
+| Pinned source contract | Native behavior and observed regression |
+|---|---|
+| `context/providers/session.ts`, `execution/tools/subagent/emit-event-step.ts` and its integration test restore the parent session before subscribed callbacks. | `SubagentChildRuntime::prepare_background_subagent_completed` creates an owned callback without I/O. Inside the cursor-owned step, that callback rebuilds the virtual Session from durable seeds before calling the existing event sink. Typed and wildcard authored handlers observe the receiving parent's session, current/initiator auth, ancestry and turn. Their serialized context changes return through `SessionStateCursor`; virtual `eve.session` is absent from checkpoints. No reverse crate dependency or alternate hook dispatcher was added. |
+| `docs/guides/hooks.md` and the five `e2e/fixtures/agent-workflow-tools/` audit fixture files cover events arriving between parent turns. | `workflow_agent_invocation/upstream_subagent_hooks.rs` dispatches a real task-owned child through the installed subagent runtime and Engine, obtains its actual result, then settles the registered background task. Before the fix, the completion stream event existed but both authored completion records were absent. The same regression now observes called/completed records for both subscribers, one exact completion output and a retained authored title. Existing direct/workflow dispatch, continuation and child-step replay tests remain controls. Only the model is scripted. |
+| Background lifecycle delivery must retain its existing durable identity. | `SessionStateCursor` owns the `emitSubagentCompleted` step with its original raw event input for raw/default and wrapped runtimes. `StepChildSessionRuntime` delegates preparation without registering another step. A completed legacy JSON-null result means the event already published: replay returns no transition and neither republishes nor backfills hooks. The fixture generates the original cursor step sequence through owning APIs, closes the SQLite pool, opens a new Engine and resumes the same unfinished Run. New and legacy histories retain identical event identities; a repeated terminal delivery in a new Run is ignored. No SQL/history migration or task/call/session identifier change is needed. |
+
+The implementation also restores the virtual parent session before cancellation and
+waiting callbacks when a matching subscriber needs it. The focused native regression
+first reproduced `turn.cancelled` followed by `session.failed`; conditional hydration now
+allows `session.waiting` and a successful following turn. The three seedless/no-hook
+controls remain unchanged, and missing auth fails before a stream write.
+
+[Required CI run 40210197367](https://github.com/gethamster/adam/actions/runs/40210197367)
+passed all nine checks on candidate `7a1c22e0181b9cbdfbcf2835c30b2bc59a689554`.
+Recovered logs and reports bind the actual synthetic merge tree to that candidate tree;
+recovery receipt `6c5c4e821aba349b882c0272d2523a80de78f6ebace2cd65ca28c5372b646e88`
+records the native mock-model/SQLite/process-server journeys: **18 evals and 106 gates**.
+They cover direct, waiting and background delegation, full actual child output and call
+identity, durable parent observations, cancellation, and a successful following turn.
+All five cancellation tests and four exact-command diagnostic controls also passed.
+The subscription matrix consists of two Rust tests; one executes twelve cells. Those
+cells are not twelve separate tests. Mock journeys establish neither real-provider calls
+nor scheduled Horde execution.
+
+The earlier local normal, LLVM and raw-review receipts remain historical declarations in
+Git. Their private profiles, objects and raw reports were permanently deleted during
+cleanup; their hashes do not make those files available again. This includes background
+coverage `c31ed32b` and raw review `26849027`, plus cancellation coverage `76ceaa49`
+and raw review `cabe70b1`. The earlier 323-case evidence predates the cursor repair.
+Fresh 0.1.26 qualification now passes **340 tests through seven actual executables**.
+Full JSON and LCOV agree on all 1,360 selected emitted function entries, starts and call
+counts, every emitted physical line count, and all six file summaries. All thirteen
+complete background function/closure roots are called and exceed 80%: minimum 96% mapped
+lines and 89.87% source code regions, with a physical union of 150/152 mapped lines.
+All 48 emitted background instances remain visible, including twenty zero-call instances.
+Cancellation retains its separate async signature, complete body and new subscriber
+closure: the body covers 79/81 lines and 146/159 regions, and the new closure is fully
+covered. The complete cancellation union is 83/85 lines. Its thirteen groups and 39
+emitted instances retain 33 zero-call instances, including seven inherited uncalled
+logical closures. These inherited gaps are not excluded or substituted with signature
+coverage. All sixteen required changed groups pass their full line/region thresholds.
+
+Fresh analysis `35495e183b7854e1959893f995ecb1d7deed7011bc70eb47aa98ff8178596d51`
+and independent raw review
+`be38618226728e976643f01f2c9b14f48f06df53127832cb67855f6ad09d8edb`
+bind the actual source, tools, objects, fresh successful-test profiles and merged profile.
+The original export stopped at its private-output cap; that held attempt and partial
+file remain separate. A bounded report-only continuation exported both complete reports
+from those same inputs without repeating a build or test. These are complete logical
+group metrics, not branch coverage or a claim that every file or emitted instance is 80%
+covered. No historical percentage is presented as fresh coverage.
+
+Earlier required CI exposed raw/default writes outside the cursor-owned durable step,
+then cancellation's missing session projection. Those defects were reproduced and
+repaired without weakening assertions or changing goldens. Intermittent sandbox startup
+and tool-result failures remain unexplained. The final release candidate removes the
+temporary production Docker completion logger and its dedicated CI collector, restoring
+both files exactly to the released base. Exact greeting-command fixture diagnostics,
+four helper controls and numeric startup-exit reporting remain. No Docker execution fix
+or coverage of its unchanged `spawn_exec` function is claimed.
+
+The version and documentation batch still requires final-head CI, protected integration,
+immutable publication and exact System consumer qualification.
+Whole #3565 remains partial/pending with a null release and unchanged ledger counts.
+No arbitrary-crash exactly-once guarantee for authored external side effects is claimed.
+
 ## Summary
 
 The per-area totals live in [TEST-PARITY-SUMMARY.md](TEST-PARITY-SUMMARY.md), generated from the per-file map

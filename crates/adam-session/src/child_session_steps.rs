@@ -92,7 +92,7 @@ impl StepChildSessionRuntime {
     }
 }
 
-fn encode_error(error: &SessionError) -> JsonValue {
+pub(crate) fn encode_error(error: &SessionError) -> JsonValue {
     match error {
         SessionError::HookConflict {
             token,
@@ -155,7 +155,7 @@ fn blocking_workflow_tool_runs_to_cancel(
     .collect()
 }
 
-fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> SessionResult<T> {
+pub(crate) fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> SessionResult<T> {
     if let Some(error) = recorded.get("error") {
         return Err(decode_error(error));
     }
@@ -574,6 +574,23 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
                         .await
                 }
             }),
+        )
+    }
+
+    fn prepare_background_subagent_completed(
+        &self,
+        serialized_context: &JsonObject,
+        session_state: &DurableSessionState,
+        session_writable: &RunWritable,
+        event: adam_protocol::StreamEventBody,
+    ) -> crate::child_session_runtime::BackgroundSubagentCompletion {
+        // The cursor owns this operation's one durable boundary, even when this wrapper is
+        // absent. Preparing it must not register a second journal operation or perform I/O.
+        self.inner.prepare_background_subagent_completed(
+            serialized_context,
+            session_state,
+            session_writable,
+            event,
         )
     }
 

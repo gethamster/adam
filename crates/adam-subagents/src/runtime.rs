@@ -839,6 +839,43 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         })
     }
 
+    fn prepare_background_subagent_completed(
+        &self,
+        serialized_context: &JsonObject,
+        session_state: &DurableSessionState,
+        session_writable: &adam_workflow::RunWritable,
+        event: adam_protocol::StreamEventBody,
+    ) -> adam_session::child_session_runtime::BackgroundSubagentCompletion {
+        let (context, state, writable) = (
+            serialized_context.clone(),
+            session_state.clone(),
+            session_writable.clone(),
+        );
+        Arc::new(move || {
+            let (context, state, writable, event) = (
+                context.clone(),
+                state.clone(),
+                writable.clone(),
+                event.clone(),
+            );
+            Box::pin(async move {
+                let durable = read_durable_session(&state)?;
+                let container = deserialize_context(context.clone())
+                    .await
+                    .map_err(SessionError::from)?;
+                let container = hydrate_event_context(container, durable.state.as_ref())?;
+                let merged =
+                    emit_subagent_event(container, &context_session_id(&context), writable, event)
+                        .await
+                        .map_err(SessionError::message)?;
+                Ok(SessionStateTransition {
+                    serialized_context: Some(merged),
+                    session_state: None,
+                })
+            })
+        })
+    }
+
     fn accepts_subagent_result(
         &self,
         session_state: &DurableSessionState,

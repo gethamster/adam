@@ -73,13 +73,13 @@ mod tests {
     use adam_context::keys::{SESSION_KEY, SESSION_TITLE_KEY, Session};
     use adam_definitions::hook::{HookDefinition, HookEventKey, HookHandler};
     use adam_definitions::source_ref::ModuleSourceRef;
-    use adam_protocol::{JsonObject, SessionTurn, SubagentCompletedData};
+    use adam_protocol::{JsonObject, SessionTurn, SubagentCalledData, SubagentCompletedData};
     use adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle;
     use adam_runtime::graph::ResolvedRuntimeAgentNode;
     use adam_runtime::hook_registry::{RuntimeHookRegistry, create_runtime_hook_registry};
     use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY, CompiledBundle};
     use adam_runtime::types::ResolvedHookDefinition;
-    use adam_workflow::{MemoryStore, RunWritable};
+    use adam_workflow::{MemoryStore, RunWritable, WorldStore};
 
     use super::*;
 
@@ -111,17 +111,19 @@ mod tests {
     /// channel: records that it ran and patches its own state.
     struct RecordingAdapter {
         calls: Arc<Mutex<Vec<String>>>,
+        expected_event: StreamEventBody,
     }
 
     impl AdapterBehavior for RecordingAdapter {
         fn event_types(&self) -> Vec<&'static str> {
-            vec!["subagent.completed"]
+            vec!["subagent.called", "subagent.completed"]
         }
         fn on_event<'a>(
             &'a self,
-            _event: &'a StreamEventBody,
+            event: &'a StreamEventBody,
             ctx: &'a AdapterContext,
         ) -> BoxFuture<'a, Result<(), BoxError>> {
+            assert_eq!(event, &self.expected_event);
             self.calls
                 .lock()
                 .expect("not poisoned")
@@ -137,17 +139,14 @@ mod tests {
     fn session() -> Session {
         Session {
             auth: serde_json::from_value(serde_json::json!({
-                "current": {"principalId":"receiver", "principalType":"user", "authenticator":"test", "attributes":{}},
-                "initiator": {"principalId":"initiator", "principalType":"user", "authenticator":"test", "attributes":{}}
-            })).unwrap(),
-            parent: Some(adam_protocol::SessionParent {
-                call_id: "parent-call".into(), root_session_id: "root".into(),
-                session_id: "ancestor".into(), turn: SessionTurn { id: "ancestor-turn".into(), sequence: 3 },
-            }),
+                "current": null, "initiator": null
+            }))
+            .unwrap(),
+            parent: None,
             session_id: "parent".into(),
             turn: SessionTurn {
-                id: "receiver-turn".into(),
-                sequence: 7,
+                id: "turn".into(),
+                sequence: 0,
             },
         }
     }
@@ -158,12 +157,22 @@ mod tests {
         calls: Arc<Mutex<Vec<String>>>,
         label: &'static str,
         fails: bool,
+        expected_event: StreamEventBody,
+        writable: RunWritable,
     ) -> HookHandler {
         Arc::new(move |event, hook_ctx| {
             let calls = calls.clone();
+            let expected_event = expected_event.clone();
+            let writable = writable.clone();
             Box::pin(async move {
                 assert_eq!(hook_ctx.session.session().id, "parent");
-                assert_eq!(event.event_type(), "subagent.completed");
+                assert_eq!(hook_ctx.session.session().auth, session().auth);
+                assert_eq!(event.body, expected_event);
+                assert_eq!(
+                    writable.tail_index().await.unwrap(),
+                    0,
+                    "the event is durably appended before any subscriber runs"
+                );
                 let ctx = adam_context::load_context().expect("scoped hook context");
                 assert_eq!(ctx.lock().require(&SESSION_KEY).unwrap(), &session());
                 calls.lock().expect("not poisoned").push(label.to_string());
@@ -191,27 +200,64 @@ mod tests {
         })
     }
 
-    /// eve: "restores parent context for $event.type ($subscription, hook fails: $fails)",
-    /// collapsed onto one event type ("subagent.completed") the way eve's own counting rule
-    /// treats the whole `it.each` table as one case; the typed/wildcard/both × fails axes are
-    /// ported in full.
+    fn called_event() -> StreamEventBody {
+        StreamEventBody::SubagentCalled(SubagentCalledData {
+            agent_id: None,
+            call_id: "call".into(),
+            name: "research".into(),
+            tool_name: "research".into(),
+            session_id: "parent".into(),
+            child_session_id: "child".into(),
+            child_stream_path: "/child".into(),
+            workflow_id: "workflow".into(),
+            turn_id: "turn".into(),
+            sequence: 0,
+            remote: None,
+        })
+    }
+
+    /// The upstream called/completed × typed/wildcard/both × success/failure table.
+    /// Native RunWritable has no JS writer lock; a subsequent append proves it remains usable.
     #[tokio::test]
-    async fn restores_parent_context_for_subagent_completed() {
-        for subscription in ["typed", "wildcard", "both"] {
+    async fn restores_parent_context_for_subagent_events() {
+        for (event, subscription) in
+            [called_event(), completed_event()]
+                .into_iter()
+                .flat_map(|event| {
+                    ["typed", "wildcard", "both"].map(|subscription| (event.clone(), subscription))
+                })
+        {
             for fails in [false, true] {
-                let label = format!("subscription={subscription} fails={fails}");
+                let label = format!(
+                    "event={} subscription={subscription} fails={fails}",
+                    event.event_type()
+                );
                 let calls = Arc::new(Mutex::new(Vec::new()));
+                let store = Arc::new(MemoryStore::new());
+                let writable = RunWritable::new(store.clone(), "run-1".into(), None);
                 let mut events: BTreeMap<HookEventKey, HookHandler> = BTreeMap::new();
                 if subscription != "wildcard" {
                     events.insert(
-                        HookEventKey::Event("subagent.completed"),
-                        recording_hook(calls.clone(), "typed", fails),
+                        HookEventKey::Event(event.event_type()),
+                        recording_hook(
+                            calls.clone(),
+                            "typed",
+                            fails,
+                            event.clone(),
+                            writable.clone(),
+                        ),
                     );
                 }
                 if subscription != "typed" {
                     events.insert(
                         HookEventKey::Wildcard,
-                        recording_hook(calls.clone(), "wildcard", fails),
+                        recording_hook(
+                            calls.clone(),
+                            "wildcard",
+                            fails,
+                            event.clone(),
+                            writable.clone(),
+                        ),
                     );
                 }
                 let registry = create_runtime_hook_registry(&[ResolvedHookDefinition {
@@ -226,21 +272,18 @@ mod tests {
 
                 let mut container = ContextContainer::new();
                 // Rehydrate the transient projection after the durable context round trip.
-                container.set(&adam_context::keys::AUTH_KEY, session().auth.current);
+                container.set(&adam_context::keys::AUTH_KEY, None);
                 container.set(&adam_context::keys::SESSION_ID_KEY, "parent".to_string());
-                container.set(
-                    &adam_context::keys::INITIATOR_AUTH_KEY,
-                    session().auth.initiator,
-                );
-                container.set(
-                    &adam_context::keys::PARENT_SESSION_KEY,
-                    session().parent.unwrap(),
-                );
+                assert!(container.get(&SESSION_KEY).is_none());
                 let serialized = serialize_context(&container).unwrap();
+                assert_eq!(
+                    serialized.get(adam_context::keys::AUTH_KEY.name()),
+                    Some(&serde_json::Value::Null)
+                );
                 assert!(!serialized.contains_key(SESSION_KEY.name()));
                 let container = adam_context::deserialize_context(serialized).await.unwrap();
                 let state = serde_json::json!({ "eve.harness.emission": {
-                    "sessionStarted": true, "sequence": 7, "stepIndex": 2, "turnId": "receiver-turn"
+                    "sessionStarted": true, "sequence": 0, "stepIndex": 0, "turnId": "turn"
                 }})
                 .as_object()
                 .unwrap()
@@ -254,18 +297,28 @@ mod tests {
                         Some(JsonObject::new()),
                         Arc::new(RecordingAdapter {
                             calls: calls.clone(),
+                            expected_event: event.clone(),
                         }),
                     ),
                 );
                 container.set(&BUNDLE_KEY, bundle);
 
-                let writable = writable();
                 let before = writable.tail_index().await.expect("tail index");
                 let result =
-                    emit_subagent_event(container, "parent", writable.clone(), completed_event())
-                        .await;
+                    emit_subagent_event(container, "parent", writable.clone(), event.clone()).await;
                 let after = writable.tail_index().await.expect("tail index");
                 assert_eq!(after - before, 1, "{label}: exactly one chunk is written");
+                let chunks = store
+                    .stream_chunks("run-1", writable.name(), 0, 2)
+                    .await
+                    .unwrap();
+                assert_eq!(chunks.chunks.len(), 1, "{label}");
+                let published: adam_protocol::StreamEvent =
+                    serde_json::from_slice(&chunks.chunks[0]).unwrap();
+                assert_eq!(
+                    published.body, event,
+                    "{label}: exact event payload reaches the stream"
+                );
 
                 let first_handler = if subscription == "wildcard" {
                     "wildcard"
@@ -283,6 +336,17 @@ mod tests {
                         vec!["adapter".to_string(), first_handler.to_string()],
                         "{label}"
                     );
+                    let probe = b"after-hook-failure\n".to_vec();
+                    assert_eq!(writable.write(probe.clone()).await.unwrap(), 1, "{label}");
+                    let appended = store
+                        .stream_chunks("run-1", writable.name(), 1, 1)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        appended.chunks[0].as_ref(),
+                        probe.as_slice(),
+                        "{label}: native writer remains usable"
+                    );
                 } else {
                     let context = result.expect(&label);
                     assert!(
@@ -293,6 +357,13 @@ mod tests {
                         context.get(SESSION_TITLE_KEY.name()),
                         Some(&serde_json::json!("Research event received")),
                         "{label}"
+                    );
+                    assert_eq!(
+                        context.get(CHANNEL_KEY.name()),
+                        Some(&serde_json::json!({
+                            "kind":"test", "state":{"delivered":true}
+                        })),
+                        "{label}: adapter state survives the returned context"
                     );
                     let mut expected = vec!["adapter".to_string(), first_handler.to_string()];
                     if subscription == "both" {
