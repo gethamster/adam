@@ -128,121 +128,65 @@ this section does not change the historical table or ledger counts.
 | `docs/guides/hooks.md` and the five `e2e/fixtures/agent-workflow-tools/` audit fixture files cover events arriving between parent turns. | `workflow_agent_invocation/upstream_subagent_hooks.rs` dispatches a real task-owned child through the installed subagent runtime and Engine, obtains its actual result, then settles the registered background task. Before the fix, the completion stream event existed but both authored completion records were absent. The same regression now observes called/completed records for both subscribers, one exact completion output and a retained authored title. Existing direct/workflow dispatch, continuation and child-step replay tests remain controls. Only the model is scripted. |
 | Background lifecycle delivery must retain its existing durable identity. | `SessionStateCursor` owns the `emitSubagentCompleted` step with its original raw event input for raw/default and wrapped runtimes. `StepChildSessionRuntime` delegates preparation without registering another step. A completed legacy JSON-null result means the event already published: replay returns no transition and neither republishes nor backfills hooks. The fixture generates the original cursor step sequence through owning APIs, closes the SQLite pool, opens a new Engine and resumes the same unfinished Run. New and legacy histories retain identical event identities; a repeated terminal delivery in a new Run is ignored. No SQL/history migration or task/call/session identifier change is needed. |
 
-Missing auth and a corrupt checkpoint fail before publication. Authored typed/wildcard
-subscriber errors retain the existing event sink's ordering: the stream write precedes
-subscriber invocation, and the durable error envelope prevents a completed step from
-repeating its effects during replay. This does not claim exactly-once external hook side
-effects across arbitrary handler crashes. A separate RootOnly runtime control needs no
-compiled/authored context, publishes one raw event, leaves context unchanged and suppresses
-replay through the same step boundary.
+The implementation also restores the virtual parent session before cancellation and
+waiting callbacks when a matching subscriber needs it. The focused native regression
+first reproduced `turn.cancelled` followed by `session.failed`; conditional hydration now
+allows `session.waiting` and a successful following turn. The three seedless/no-hook
+controls remain unchanged, and missing auth fails before a stream write.
 
-Required workspace CI exposed a missing boundary in the initial implementation: nine
-existing Session cases called a raw/default child runtime, whose completion write ran
-outside `ctx.step`. Those nine cases and a new real-Engine raw/default regression first
-failed on the workflow body guard. The repair moves the single durable boundary to the
-cursor, while runtime preparation only clones owned values. The guard and existing failed
-fixtures remain unchanged. Raw/default and wrapped controls both assert one completion
-step with the historical name/input and no duplicate publication on replay.
+[Required CI run 40210197367](https://github.com/gethamster/adam/actions/runs/40210197367)
+passed all nine checks on candidate `7a1c22e0181b9cbdfbcf2835c30b2bc59a689554`.
+Recovered logs and reports bind the actual synthetic merge tree to that candidate tree;
+recovery receipt `6c5c4e821aba349b882c0272d2523a80de78f6ebace2cd65ca28c5372b646e88`
+records the native mock-model/SQLite/process-server journeys: **18 evals and 106 gates**.
+They cover direct, waiting and background delegation, full actual child output and call
+identity, durable parent observations, cancellation, and a successful following turn.
+All five cancellation tests and four exact-command diagnostic controls also passed.
+The subscription matrix consists of two Rust tests; one executes twelve cells. Those
+cells are not twelve separate tests. Mock journeys establish neither real-provider calls
+nor scheduled Horde execution.
 
-Current repair qualification passed **346 distinct normal cases**: 303 Subagents library
-cases, two child-step cases, eight workflow-agent cases and 33 affected Session cases.
-Strict Session/Subagents all-target Clippy with warnings denied, formatting and diff
-checks passed. Source/security review
-`d8702cf4462ebc86b54e9ebaa2c6ff2598dc7e51ea365aef58b8a85c9cf3795f` is clear.
-Setup failures and prior resource holds remain separate from actual behavioral REDs.
+The earlier local normal, LLVM and raw-review receipts remain historical declarations in
+Git. Their private profiles, objects and raw reports were permanently deleted during
+cleanup; their hashes do not make those files available again. This includes background
+coverage `c31ed32b` and raw review `26849027`, plus cancellation coverage `76ceaa49`
+and raw review `cabe70b1`. The earlier 323-case evidence predates the cursor repair.
+Fresh 0.1.26 qualification now passes **340 tests through seven actual executables**.
+Full JSON and LCOV agree on all 1,360 selected emitted function entries, starts and call
+counts, every emitted physical line count, and all six file summaries. All thirteen
+complete background function/closure roots are called and exceed 80%: minimum 96% mapped
+lines and 89.87% source code regions, with a physical union of 150/152 mapped lines.
+All 48 emitted background instances remain visible, including twenty zero-call instances.
+Cancellation retains its separate async signature, complete body and new subscriber
+closure: the body covers 79/81 lines and 146/159 regions, and the new closure is fully
+covered. The complete cancellation union is 83/85 lines. Its thirteen groups and 39
+emitted instances retain 33 zero-call instances, including seven inherited uncalled
+logical closures. These inherited gaps are not excluded or substituted with signature
+coverage. All sixteen required changed groups pass their full line/region thresholds.
 
-Current LLVM qualification
-`c31ed32bd236a6866bd002987fc3b9d2b3b3c273bb3f2339372ee9891baf17b3`
-ran the three formerly failing suites and the owning workflow-agent suite: **30 cases**
-through four exact successful objects and four fresh test profiles. Full five-file raw
-JSON/LCOV evidence
-`eeddb3fdd9ecd73ff7bf02d71f8d2091947171c9409fff866fbc2b4ccfedc3a7`
-retains all 13 changed logical function/closure groups and all 32 emitted instantiations.
-Each complete logical group was called and exceeds 80%: minimum 96% mapped lines and
-89.8734% source code regions; the physical union is 150/152 lines (98.6842%). All line
-counts and function calls agree between JSON and LCOV. Four zero-call instantiations and
-inherited whole-file gaps remain visible. There are no exclusions or added-line-only
-denominators; these metrics establish neither branch coverage nor calls to every emitted
-instantiation. Independent raw review
-`2684902775304a841ed24748c96743a3b85a76510d5da4dc92e2489bfd272bd5` is clear.
-
-The earlier 323-case qualification at implementation `0f67d1a9` is historical:
-LLVM `181a53b2a0af57b5d46714be7f4dd0ccc6dceb83c5bbbd47e0a5621ecfc65675`
-and raw `b296699fe303ae80f790a0e5f40f02be4d022b5b57df12ea391fd3f3a547b5e1`
-remain retained; they do not qualify the repaired source.
-
-The ten captured upstream deltas and four intermediate commits were reviewed. The final
-regression follow-through at `9ecae19c38a426cfdc08ef721134244f7991aeb2` adds tests and authored
-fixtures without changing the qualified production implementation. Two focused Rust tests
-pass: one table executes all 12 called/completed × typed/wildcard/both × success/failure
-cells, and the other retains the no-subscriber control. The table checks exact hook and
-wire payloads, restored null-auth context, returned adapter state, publication before
-callbacks and a successful subsequent append after handler failure. This is the native
-writer-lifecycle equivalent; it does not claim a JavaScript `stream.locked` assertion ran.
-Matrix qualification is `62d38c3aec38b050d09678c6bb6288e2c9f62109ccc8681870fd4c56a89c1604`.
-
-The existing authored `agent-workflow-tools` fixture now records hook observations with
-native durable state and reads them through `read_subagent_hooks` on a later parent turn.
-The real native mock-model/SQLite/process-server evals `subagent-hook-context/direct`,
-`subagent-hook-context/waiting` and `subagent-hook-context/background` pass all **24 gates**.
-Each checks exactly four observations, one per subscription and event, with the actual
-parent session, completion call ID and complete child output; the parent message must
-contain that full actual output. The reader completes once, exactly one called/completed
-stream event is recorded, and no action or session fails. The server and eval processes
-exit naturally with no listener left behind. Qualification
-`e9808f322e4defc6ae0ba909a4c24b8878f924ac7d3bb81f50cadda7cd6336ba` binds the raw report,
-source, actual built executables and process reconciliation. These use deterministic
-mock models and claim neither a real provider call nor a scheduled Horde occurrence.
-Strict all-target Clippy for Subagents and both authored packages and workspace formatting
-also pass.
-
-All nine required checks passed on the preceding repair head `b4e5738`. The next
-`1edaf365` run passed workspace tests, lint, PostgreSQL and four SQLite shards, but exposed
-a cancellation-context regression in the full authored fixture and repeated an unresolved
-Docker sandbox startup failure. Those failures remain recorded; no golden or allowlist was
-changed.
-
-The authored wildcard hook also receives cancellation boundaries. Cancellation settlement
-restored durable seeds but omitted virtual `eve.session`, so it emitted `turn.cancelled`
-then failed before `session.waiting`; a later message was rejected. The actual native
-SQLite failure and focused owning regression reproduced the missing key. The repair at
-`8edecebebd9c3624527b0c262c8e22b5d38c0933` restores the existing projection before either
-append only when a matching cancellation/waiting subscriber needs it. Five owning tests
-pass, including the three unchanged seedless no-hook controls, exact parent/auth/turn
-observations, and missing-auth rejection with no stream write. The negative control uses
-the native empty-stream tail `-1`; correcting its original `0` expectation changes no
-production behavior. Earlier import/artifact fixture setup failures remain separate from
-the actual missing-session RED.
-
-All **18** native mock-model/SQLite/process-server fixture evals now pass **106 gates**,
-including cancellation → waiting → a successful following turn and the three authored
-hook audit modes. Native processes exit cleanly. Qualification
-`549795a8299e279a5ebaec1da23082ee709d1f5d9fd6438c7674e7c566fca035`
+Fresh analysis `35495e183b7854e1959893f995ecb1d7deed7011bc70eb47aa98ff8178596d51`
 and independent raw review
-`aa48c98a4c3d0a89046ddaf7fe7c1c07afb65f14f34d04c3df120f3ba74bed2e`
-bind the actual events, source, built executables and process cleanup. Strict all-target
-Clippy passes for all five affected packages; formatting passes.
+`be38618226728e976643f01f2c9b14f48f06df53127832cb67855f6ad09d8edb`
+bind the actual source, tools, objects, fresh successful-test profiles and merged profile.
+The original export stopped at its private-output cap; that held attempt and partial
+file remain separate. A bounded report-only continuation exported both complete reports
+from those same inputs without repeating a build or test. These are complete logical
+group metrics, not branch coverage or a claim that every file or emitted instance is 80%
+covered. No historical percentage is presented as fresh coverage.
 
-The next required CI run on `e39b014f` passed eight checks, including workspace tests,
-strict lint, PostgreSQL and five SQLite shards. All five cancellation tests and the existing
-sanitized-diagnostic unit passed remotely; the earlier local compiler capacity hold remains
-recorded. Only the sandbox CLI's actual tool-result matcher failed; its hook-stop control
-passed. The scripted final message is not evidence of the actual command result.
+Earlier required CI exposed raw/default writes outside the cursor-owned durable step,
+then cancellation's missing session projection. Those defects were reproduced and
+repaired without weakening assertions or changing goldens. Intermittent sandbox startup
+and tool-result failures remain unexplained. The final release candidate removes the
+temporary production Docker completion logger and its dedicated CI collector, restoring
+both files exactly to the released base. Exact greeting-command fixture diagnostics,
+four helper controls and numeric startup-exit reporting remain. No Docker execution fix
+or coverage of its unchanged `spawn_exec` function is claimed.
 
-The repeated sandbox failure still lacks a proven cause. Three sanitized Docker completion
-snapshots are retained, but cannot be correlated with the failed command. The CLI fixture
-now preserves bounded status and selected result fields for the exact greeting command in
-failed assertion metadata, while delegating the same matcher and verdict. Its four new
-helper controls await execution. No arbitrary context, environment or unrelated output is
-dumped. Polling, readiness, exit mapping, assertions, stdout report structure and goldens
-are unchanged; no Docker wait repair is inferred from an uncorrelated snapshot.
-
-New cancellation-function LLVM coverage remains disabled because measured space cannot fit
-the full reviewed phase. The earlier six-file coverage qualifies its unchanged implementation
-and does not cover this new cancellation repair. Final candidate CI, protected integration,
-immutable publication and assembled System qualification remain pending. Whole #3565 stays partial/pending with no release receipt or ledger-count
-advance. The earlier production coverage remains bound to its unchanged implementation;
-the new fixture assertions do not inflate those metrics.
+The version and documentation batch still requires final-head CI, protected integration,
+immutable publication and exact System consumer qualification.
+Whole #3565 remains partial/pending with a null release and unchanged ledger counts.
+No arbitrary-crash exactly-once guarantee for authored external side effects is claimed.
 
 ## Summary
 

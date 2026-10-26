@@ -12,7 +12,7 @@
 //!   process that produced no JSON report) fails the run. A listed eval that now passes is
 //!   reported as `XPASS` so the entry can be deleted.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -28,101 +28,6 @@ const CARGO_TEST: &str = "cargo-test";
 
 /// The pseudo eval id that marks a fixture's evals process as known to print no JSON report.
 const EVALS_REPORT: &str = "evals-report";
-
-const SANDBOX_FIXTURE: &str = "agent-tools-sandbox";
-const SANDBOX_EXEC_DIAGNOSTIC: &str = "docker sandbox exec completion snapshot";
-
-/// Keep the native diagnostic on stderr: the eval's stdout remains its unchanged JSON report.
-fn run_sandbox_fixture_evals(
-    cargo: &str,
-    evals_package: &str,
-    world: &matrix::WorldEntry,
-    matrix: &matrix::Matrix,
-    model: &str,
-    scratch_dir: &Path,
-) -> Result<(std::process::ExitStatus, String, String)> {
-    let mut command = std::process::Command::new(cargo);
-    command.args(["run", "--quiet", "-p", evals_package, "--", "--json"]);
-    for (key, value) in crate::world_process_env(world, scratch_dir, SANDBOX_FIXTURE) {
-        command.env(key, value);
-    }
-    for (key, value) in crate::model_process_env(matrix, model) {
-        command.env(key, value);
-    }
-    command
-        .env("ADAM_EVALS_INHERIT_OUTPUT", "1")
-        .env("NO_COLOR", "1")
-        .env("RUST_LOG", "off,adam_sandbox_docker::exec=debug");
-    let output = command
-        .output()
-        .with_context(|| format!("running {evals_package} sandbox diagnostics"))?;
-    Ok((
-        output.status,
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    ))
-}
-
-/// Only the five-field native snapshot is retained; never dump arbitrary child stderr.
-fn sandbox_exec_diagnostics(stderr: &str) -> String {
-    let mut output = String::new();
-    for fields in stderr.lines().filter_map(|line| {
-        line.split_once(SANDBOX_EXEC_DIAGNOSTIC)
-            .map(|(_, fields)| fields)
-    }) {
-        // Reconstruct only bounded Docker IDs and Option<bool/i64> values; matching text alone
-        // must never cause arbitrary stderr fields or logger span context to be published.
-        let parts: Vec<_> = fields.split_whitespace().collect();
-        let Some(values) = parts
-            .iter()
-            .map(|part| part.split_once('='))
-            .collect::<Option<BTreeMap<_, _>>>()
-        else {
-            continue;
-        };
-        if parts.len() != 5
-            || !values.keys().copied().eq([
-                "container_id",
-                "exec_id",
-                "exit_code",
-                "pid",
-                "running",
-            ])
-        {
-            continue;
-        }
-        let option_integer = |value: &str| {
-            value == "None"
-                || value
-                    .strip_prefix("Some(")
-                    .and_then(|value| value.strip_suffix(')'))
-                    .and_then(|value| value.parse::<i64>().ok())
-                    .is_some()
-        };
-        if ["container_id", "exec_id"].iter().any(|key| {
-            values[key].len() != 64 || !values[key].bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) || !matches!(values["running"], "None" | "Some(false)" | "Some(true)")
-            || !option_integer(values["exit_code"])
-            || !option_integer(values["pid"])
-        {
-            continue;
-        }
-        let line = format!(
-            "{SANDBOX_EXEC_DIAGNOSTIC} container_id={} exec_id={} running={} exit_code={} pid={}",
-            values["container_id"],
-            values["exec_id"],
-            values["running"],
-            values["exit_code"],
-            values["pid"]
-        );
-        if output.len() + line.len() + 1 > 16 * 1024 {
-            break;
-        }
-        output.push_str(&line);
-        output.push('\n');
-    }
-    output
-}
 
 /// `(fixture dir, eval id)` pairs parsed from [`KNOWN_FAILURES`]: one `<fixture-dir> <eval-id>`
 /// per line, `#` starts a comment.
@@ -261,31 +166,20 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         println!("::group::xtask ci e2e: cargo run -p {evals_package} -- --json (sqlite, {model})");
         std::fs::remove_file(scratch_dir.join(format!("{}-{}.db", fixture.dir, world.name))).ok();
-        let (status, stdout, stderr) = if fixture.dir == SANDBOX_FIXTURE {
-            run_sandbox_fixture_evals(&cargo, evals_package, world, &matrix, &model, &scratch_dir)?
-        } else {
-            run_fixture_evals(
-                &cargo,
-                evals_package,
-                world,
-                &matrix,
-                &model,
-                &scratch_dir,
-                &fixture.dir,
-                &[],
-            )?
-        };
+        let (status, stdout, stderr) = run_fixture_evals(
+            &cargo,
+            evals_package,
+            world,
+            &matrix,
+            &model,
+            &scratch_dir,
+            &fixture.dir,
+            &[],
+        )?;
         print!("{stdout}");
         println!("::endgroup::");
         match parse_report(&stdout) {
             Some(results) => {
-                if fixture.dir == SANDBOX_FIXTURE
-                    && results.iter().any(|(_, verdict)| {
-                        !matches!(verdict.as_str(), "passed" | "scored" | "skipped")
-                    })
-                {
-                    eprint!("{}", sandbox_exec_diagnostics(&stderr));
-                }
                 // The report itself arrived: a listed `evals-report` entry reports XPASS.
                 classify(&fixture.dir, EVALS_REPORT, false);
                 for (id, verdict) in &results {
@@ -296,11 +190,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 }
             }
             None => {
-                if fixture.dir == SANDBOX_FIXTURE {
-                    eprint!("{}", sandbox_exec_diagnostics(&stderr));
-                } else {
-                    eprintln!("{stderr}");
-                }
+                eprintln!("{stderr}");
                 eprintln!("xtask ci e2e: {evals_package} exited with {status} and no report");
                 classify(&fixture.dir, EVALS_REPORT, true);
             }
@@ -348,23 +238,5 @@ mod tests {
             vec![("a/b".to_string(), "failed".to_string())]
         );
         assert!(parse_report("crashed").is_none());
-    }
-
-    #[test]
-    fn sandbox_diagnostics_keep_metadata_separate_from_the_json_report() {
-        let report = "{\"results\":[{\"id\":\"sandbox/hook-stop\",\"verdict\":\"failed\"}]}";
-        let snapshot = format!(
-            "{SANDBOX_EXEC_DIAGNOSTIC} container_id={} exec_id={} running=None exit_code=None pid=Some(7)",
-            "a".repeat(64),
-            "b".repeat(64)
-        );
-        let stderr = format!("unrelated environment or command output\nlogger-prefix {snapshot}\n");
-        assert_eq!(sandbox_exec_diagnostics(&stderr), format!("{snapshot}\n"));
-        assert_eq!(parse_report(report).unwrap()[0].1, "failed");
-        assert!(sandbox_exec_diagnostics("unrelated stderr").is_empty());
-        assert!(sandbox_exec_diagnostics(&format!("{snapshot} token=private")).is_empty());
-        assert!(sandbox_exec_diagnostics(&snapshot.replace("None", "private")).is_empty());
-        assert!(sandbox_exec_diagnostics(&snapshot.replace(&"a".repeat(64), "private")).is_empty());
-        assert!(sandbox_exec_diagnostics(&stderr.repeat(1000)).len() <= 16 * 1024);
     }
 }

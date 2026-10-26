@@ -201,16 +201,6 @@ pub async fn spawn_exec(
                 loop {
                     let inspect = docker.inspect_exec(&exec_id).await?;
                     if inspect.running != Some(true) {
-                        if inspect.running.is_none() || inspect.exit_code != Some(0) {
-                            tracing::debug!(
-                                %container_id,
-                                %exec_id,
-                                running = ?inspect.running,
-                                exit_code = ?inspect.exit_code,
-                                pid = ?inspect.pid,
-                                "docker sandbox exec completion snapshot"
-                            );
-                        }
                         return Ok::<i32, BoxError>(inspect.exit_code.unwrap_or(-1) as i32);
                     }
                     tokio::time::sleep(Duration::from_millis(25)).await;
