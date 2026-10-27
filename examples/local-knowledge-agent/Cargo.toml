@@ -1,0 +1,19 @@
+[package]
+name = "local-knowledge-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata.adam]
+
+[dependencies]
+adam = { path = "../../crates/adam", default-features = false }
+anyhow = "1"
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { workspace = true, features = ["fs"] }
+
+[build-dependencies]
+adam-build.workspace = true

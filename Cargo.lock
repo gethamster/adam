@@ -1457,6 +1457,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-sandbox-openshell"
+version = "0.1.28"
+dependencies = [
+ "adam-definitions",
+ "adam-sandbox",
+ "bytes",
+ "futures",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "adam-sandbox-prewarm-scenario"
 version = "0.1.28"
 dependencies = [
@@ -7013,6 +7030,20 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+
+[[package]]
+name = "local-knowledge-agent"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "anyhow",
+ "reqwest 0.12.28",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "lock_api"
