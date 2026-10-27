@@ -3,8 +3,8 @@
 
 use adam_context::ContextReaderExt;
 use adam_context::current_context;
-use adam_context::keys::ACTIVITY_ROOT_TURN_ID_KEY;
-use adam_protocol::{InputRequest, JsonValue, ModelMessage};
+use adam_context::keys::{ACTIVITY_ROOT_TURN_ID_KEY, AUTH_KEY, SESSION_KEY};
+use adam_protocol::{InputRequest, JsonValue, ModelMessage, SessionAuthContext};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HarnessError, HarnessResult};
@@ -36,6 +36,9 @@ pub struct PendingInputBatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_root_turn_id: Option<String>,
     pub requests: Vec<InputRequest>,
+    /// Narrow verified caller identity at the time this batch parked, never responder credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester: Option<SessionAuthContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_auth_required_request_ids: Option<Vec<String>>,
     pub response_messages: Vec<ModelMessage>,
@@ -230,9 +233,38 @@ fn new_pending_input_batch(
             current_context().and_then(|ctx| ctx.lock().get(&ACTIVITY_ROOT_TURN_ID_KEY).cloned())
         }),
         requests,
+        requester: current_requester(),
         response_auth_required_request_ids,
         response_messages,
     }
+}
+
+/// Anonymous callers share one synthetic identity and cannot be attributed to a requester.
+fn current_requester() -> Option<SessionAuthContext> {
+    let context = current_context()?;
+    let context = context.lock();
+    context
+        .get(&AUTH_KEY)
+        .cloned()
+        .flatten()
+        .or_else(|| {
+            context
+                .get(&SESSION_KEY)
+                .and_then(|session| session.auth.current.clone())
+        })
+        .filter(|auth| auth.principal_type != "anonymous")
+}
+
+/// Returns the original caller of the pending batch containing this request.
+/// Old batches without a captured requester remain unattributed.
+pub fn pending_input_requester(
+    state: Option<&SessionStateMap>,
+    request_id: &str,
+) -> Option<SessionAuthContext> {
+    get_pending_input_batches(state)
+        .into_iter()
+        .find(|batch| batch.request_ids().any(|id| id == request_id))
+        .and_then(|batch| batch.requester)
 }
 
 pub fn activity_root_turn_id_for_input_responses(

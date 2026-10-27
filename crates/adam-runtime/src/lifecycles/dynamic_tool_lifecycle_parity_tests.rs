@@ -458,6 +458,7 @@ fn response_context() -> ApprovalResponseContext {
         request: ApprovalRequest {
             call_id: "call_1".into(),
             request_id: "request_1".into(),
+            principal: None,
             tool_input: None,
             tool_name: "tool".into(),
         },

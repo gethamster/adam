@@ -322,6 +322,27 @@ fn resolve_approval_key_from_tools(
     }
 }
 
+/// Every park route retains the approvals whose current tool has a response authorizer.
+fn response_policy_request_ids(
+    config: &ToolLoopHarnessConfig,
+    requests: &[adam_protocol::InputRequest],
+) -> HarnessResult<Vec<String>> {
+    let tools = match current_context() {
+        Some(ctx) => build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?,
+        None => build_response_authorization_tools(&config.tools, None)?,
+    };
+    Ok(requests
+        .iter()
+        .filter(|request| {
+            tools
+                .get(&request.action.tool_name)
+                .and_then(|tool| tool.approval.as_ref())
+                .is_some_and(|approval| approval.response_policy().is_some())
+        })
+        .map(|request| request.request_id.clone())
+        .collect())
+}
+
 fn has_unanswered_tool_call(messages: &[ModelMessage]) -> bool {
     let mut call_ids = HashSet::new();
     let mut result_ids = HashSet::new();
@@ -3033,7 +3054,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             Some(batch_event),
             None,
             input_requests.clone(),
-            None,
+            Some(response_policy_request_ids(config, &approval_requests)?),
             Vec::new(),
         );
         if let Some(emit) = emit {
@@ -3056,20 +3077,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
 
     // --- Park on input requests -------------------------------------------------------
     if !input_requests.is_empty() {
-        let response_authorization_tools = match current_context() {
-            Some(ctx) => build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?,
-            None => build_response_authorization_tools(&config.tools, None)?,
-        };
-        let response_auth_required: Vec<String> = approval_requests
-            .iter()
-            .filter(|request| {
-                response_authorization_tools
-                    .get(&request.action.tool_name)
-                    .and_then(|tool| tool.approval.as_ref())
-                    .is_some_and(|approval| approval.response_policy().is_some())
-            })
-            .map(|request| request.request_id.clone())
-            .collect();
+        let response_auth_required = response_policy_request_ids(config, &approval_requests)?;
         let mut parked = append_pending_input_batch(
             &base_session.with_history(parked_input_history),
             Some(batch_event),

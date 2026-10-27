@@ -2215,7 +2215,7 @@ async fn persists_the_responder_mapping_for_later_approval_candidate_feedback() 
     assert_eq!(ephemerals[0]["channel"], "C01");
     assert_eq!(
         ephemerals[0]["markdown_text"],
-        "Checking whether you can approve this action…"
+        "Checking whether you can respond to this approval…"
     );
     assert_eq!(ephemerals[0]["user"], "U_APPROVER");
     assert_eq!(ephemerals[1]["channel"], "C01");

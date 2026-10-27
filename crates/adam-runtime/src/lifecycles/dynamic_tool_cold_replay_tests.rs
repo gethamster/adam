@@ -184,6 +184,7 @@ fn response_context() -> ApprovalResponseContext {
         request: ApprovalRequest {
             call_id: "call_1".into(),
             request_id: "request_1".into(),
+            principal: Some(requester()),
             tool_input: None,
             tool_name: "tool".into(),
         },
@@ -201,6 +202,15 @@ fn response_context() -> ApprovalResponseContext {
             },
         },
     }
+}
+
+fn requester() -> SessionAuthContext {
+    serde_json::from_value(json!({
+        "attributes": {"workspace": "original-workspace"},
+        "authenticator": "test", "issuer": "https://original-issuer.test",
+        "principalId": "original-requester", "principalType": "user"
+    }))
+    .unwrap()
 }
 
 /// A callback-phase marker: eve's `writeMarker(phase, key, extra)`, kept in memory instead of on
@@ -259,7 +269,9 @@ fn durable_marker_tool(
     let response: DurableApprovalResponseCallback = {
         let generation = Arc::clone(generation);
         let markers = markers.clone();
-        Arc::new(move |_closure, _ctx| {
+        Arc::new(move |_closure, ctx| {
+            assert_eq!(ctx.request.principal, Some(requester()));
+            assert_eq!(ctx.responder, responder());
             record(
                 &markers,
                 "approval-response",

@@ -1,0 +1,47 @@
+# Original requester and authoritative approval answers
+
+Adam's native Rust implementation of Eve [#3928](https://github.com/vercel/eve/pull/3928), [#3954](https://github.com/vercel/eve/pull/3954), [#4827](https://github.com/vercel/eve/pull/4827), [#4947](https://github.com/vercel/eve/pull/4947), and their aggregate [#4825](https://github.com/vercel/eve/pull/4825) passed local qualification:
+
+| Check | Actual result |
+| --- | --- |
+| Focused ordinary regressions | 18 commands, 216 passing test executions. |
+| Final instrumented regressions | 24 binary invocations, 1,037 passing test executions, 19 exact native objects. |
+| Complete-function coverage | All 13 complete source functions exceed 80% executable-line and code-region coverage. `authorize_candidate` covers 109/109 lines and 128/130 regions. Full JSON and LCOV agree; all emitted roots, closures, async instances, and zero-call instances remain in the reports. |
+| Strict lint and formatting | All-target Clippy with `-D warnings` passed across eight affected packages; workspace format check passed. |
+
+Protected CI, normal merge, immutable publication, and the exact System consumer remain pending. The upstream ledger and release disposition are unchanged. These local tests use mock models, native callbacks, SQLite recovery, and loopback Slack transport; they do not qualify a live provider or scheduled Horde execution.
+
+The four PRs following #3928 have 49 merged changed-path occurrences and fourteen individual source commits. The primary merge identities are:
+
+| Source | Merge commit | Individual commits |
+| --- | --- | --- |
+| #3954 | `1a5bc56e8539e0c7d555402a932a07cbd88ac4d6` | `b9f30042bd55d9aa7e059d94341606541d44245b`, `763a63f326c58ef6700992117a95a5e59f899922` |
+| #4827 | `61a693a738da049bbdedee15d335ff8b17d9331e` | `c6a89b6e75d9018de35f370a1ac9edae80ad25d9`, `4f45625cbfe184ff2953c47d6a36288fee49b012`, `304575ff42b01997a54f58be15102e53db79270e`, `759a3468ac87857a5173f3b88c751f34da85b3a1`, `2051fc20a733e6eabf5cc7c3c475530913f82bb4`, `dbd0adefee689ea10ff55a8bb46629f228e4d92a`, `0d123783f018c5c80d285101a8293ec66d508617` |
+| #4947 | `ce5b033c8c1548a6937808cf28a3dde4e663e29f` | `abce5b8b6118126ebed70066405be0c356fc40bd` |
+| #4825 | `5c53f1fc973f0872ac1e8b9054999f805861db18` | `f4c8723abf1ef4c65c8f961497a1e06092240824`, `a97e547ae45590d255ebb0f4819302a522c4bc97`, `6e3303549c9ddba8ad8d3ef0e218a9ae4b29376a`, `9accb1084372c50dd8e3befd827b14fe8582c6d9` |
+
+#4825 imports the final #4827/#4947 production behavior. Five production blobs, two test blobs, and two changesets are identical. One implementation and qualification can support all source identities. The intermediate #4827 invalid-answer change was scoped back before the final #4947 guard; the final aggregate semantics determine the native behavior.
+
+| Portable source assertion | Qualified native behavioral evidence |
+| --- | --- |
+| Authorizers decide Cancel as well as Approve; rejected Cancel stays pending for the original requester. | `approval_response_policy` regressions exercise allowed/rejected/error/removed policies. `requester_cancel_policy_control_uses_original_principal_and_separate_responder` combines that behavior with #3928's immutable principal. |
+| ACP Deny becomes a persisted Cancel candidate before the current response policy runs. | `acp_deny_persists_cancel_before_the_real_response_policy_runs` reads the actual durable candidate, then cold-recovers and observes the real callback and canonical Cancel response. |
+| Every park path records policy-owned approvals, including workflow siblings. | `mixed_workflow_park_retains_policy_ids_and_current_policy_after_sqlite_reopen` makes an actual mock-model ToolLoop park, checkpoints/reopens with Engine and SQLite, reads the policy IDs, then checkpoints a candidate and invokes a replacement current policy for both Approve and Cancel. |
+| Without a response policy, the original verified requester controls the call. | `direct_responses_require_the_complete_original_identity_domain_after_recovery` varies authenticator, issuer, principal type, and ID across Approve/Cancel. The matching-requester control retains original call/request IDs and note. |
+| Explicit-null attribution cannot borrow ambient authentication; the requester's later Cancel decides. | `explicit_null_answer_never_borrows_ambient_auth_and_requester_cancel_stays_decisive`; `sqlite_recovered_direct_approval_rejects_another_caller_before_tool_execution` additionally checks actual tool-body execution count across Engine/SQLite recovery. |
+| Unwrapped answers use the verified current session principal only when the active authentication seed is absent or null; an explicit anonymous principal retains its identity. | `plain_answer_null_auth_seed_uses_original_session_identity_and_executes_after_recovery` checks actual tool execution and all four deciding audit identity fields. `plain_answer_explicit_anonymous_auth_never_borrows_authenticated_session_identity` keeps the original authenticated request pending with no tool execution or settlement. |
+| Anonymous, unauthenticated, and old unattributed originals permit a direct response, audited as the standard anonymous identity when responder is null. | `anonymous_and_legacy_originals_allow_null_responder_with_standard_anonymous_audit` and actual ToolLoop/SQLite `sqlite_recovered_unattributed_request_accepts_explicit_null_with_anonymous_audit`. |
+| Known invalid approval answers are consumed with actionable feedback; unrelated question input survives. | `invalid_approval_answer_is_consumed_with_feedback_and_preserves_question_sibling` covers unknown, empty, and missing options using current wire records. |
+| Settled repeats are ignored before reauthentication; another persisted policy still runs once, preserving the deciding note. | `settled_repeat_is_discarded_before_auth_while_another_saved_policy_runs_once` and the existing duplicate/first-answer suites. |
+| Duplicate/direct-sibling deliveries do not skip a saved policy; first decision and note win, while private notes stay out of candidate history. | `approval_duplicate_delivery` and `approval_first_answer` passed; `sqlite_duplicate_control_authorizes_and_executes_once_with_the_first_answer_note` additionally invokes the actual resumed ToolLoop and body after Engine/SQLite recovery. |
+| Slack candidate progress/failure applies to either response decision and stays private. | `approval_group_a_feedback` invokes native default handlers and the existing renderer/transport against a loopback HTTP server, checking exact response wording, original recipient, and unchanged card state. The existing private interaction remains in use. |
+| Authorization changes commit before private delivery; expired candidates and timed-out policies cannot settle a request. | `missing_or_expired_candidate_cannot_invoke_the_response_authorizer`, `bounded_policy_timeout_keeps_the_original_request_pending_and_unsettled`, and `authorization_challenge_recovery_preserves_requester_responder_and_decision` exercise the native defensive entry, real bounded timeout, and persisted challenge/callback lifecycle for Approve and Cancel. |
+| Public authored callbacks, transformed dynamic callbacks, connection policies, and optional/defaulted durable records remain compatible. | The native `ctx.responder` API, current Cancel decision, static authored-definition, dynamic cold-replay, connection, old-record, and compiled public example checks passed on the final source. Native semantic epochs remain unchanged. |
+
+Direct answers compare the original requester's authenticator, issuer, principal type, and principal ID with the verified responder. For an unwrapped answer, absent or null active auth falls back to the runtime's verified current session principal. Explicit anonymous auth remains anonymous, and an attributed null response remains authoritative-null. Anonymous and legacy batches retain their absence semantics; a later caller never replaces the captured requester.
+
+The implementation normalizes Deny through Cancel, consumes known approval answers before raw input resolution, and replays only the first recorded settlement and note. Both ordinary and mixed workflow/input parks persist policy-owned request IDs through the existing tool lookup. Response policies retain the separate verified responder, and Slack uses its existing private progress and rejection handlers with upstream response wording.
+
+Before implementation, the fourteen Group A regressions produced eleven behavioral failures and three passing controls. A separate plain-answer regression demonstrated one execution-counter failure while its anonymous control passed. These REDs exercised current Rust APIs and actual state, callbacks, execution, and rendered payloads; setup and compiler failures were not counted.
+
+Two historical continuation expectations were adapted because final #4825 consumes later duplicate carriers and projects the saved decision/note (`4825.diff` lines 603–604 and 769–792). Their replacements require exactly one canonical answer, an unchanged first audit, and no reauthorization or execution. The existing first-answer cold-recovery regression also preserves a nonempty original note against later Approve and Cancel replacements. Original failing evidence remains preserved; the final instrumented run passed these regressions, the defensive authorizer cases, and the durable challenge commit/delivery lifecycle.
