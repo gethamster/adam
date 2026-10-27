@@ -748,7 +748,7 @@ async fn sends_candidate_progress_privately() {
             "user": "U777",
             "channel": "C123",
             "thread_ts": "111.222",
-            "markdown_text": "Checking whether you can approve this action\u{2026}",
+            "markdown_text": "Checking whether you can respond to this approval\u{2026}",
             "unfurl_links": "false",
             "unfurl_media": "false",
         })]

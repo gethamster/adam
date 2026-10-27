@@ -523,7 +523,7 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
                         .thread
                         .post_ephemeral(
                             &user_id,
-                            "Checking whether you can approve this action…".to_string(),
+                            "Checking whether you can respond to this approval…".to_string(),
                         )
                         .await?;
                 }
@@ -537,7 +537,7 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
                 ApprovalCandidateOutcome::Rejected | ApprovalCandidateOutcome::Failed
             ) {
                 let text = event.reason.clone().unwrap_or_else(|| {
-                    "We couldn’t verify your approval. Please try again.".to_string()
+                    "We couldn’t verify your response. Please try again.".to_string()
                 });
                 channel
                     .channel

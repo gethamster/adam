@@ -526,7 +526,7 @@ pub fn project_responder(responder: &SessionAuthContext) -> ApprovalResponderIde
     }
 }
 
-fn same_responder(a: &SessionAuthContext, b: &SessionAuthContext) -> bool {
+pub(crate) fn same_responder(a: &SessionAuthContext, b: &SessionAuthContext) -> bool {
     a.authenticator == b.authenticator
         && a.issuer == b.issuer
         && a.principal_id == b.principal_id

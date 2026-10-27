@@ -42,7 +42,7 @@ async fn retains_a_settled_pending_response_in_arrival_order_when_b_arrives() {
 }
 
 #[tokio::test]
-async fn does_not_append_an_answer_already_present_in_an_attributed_response() {
+async fn projects_one_recorded_answer_instead_of_an_attributed_settled_repeat() {
     let mut f = Fixture::new("attributed-answer-dedup", false);
     f.gate(&["gateA", "gateB"]).await;
     let response = f
@@ -57,37 +57,55 @@ async fn does_not_append_an_answer_already_present_in_an_attributed_response() {
         }]),
         ..Default::default()
     };
-    let result =
-        coordinate_approval_delivery(101, &settle_a(&f), Some(&input), &HarnessToolMap::new())
-            .await
-            .unwrap();
+    let settled = settle_a(&f);
+    let first_audit = crate::approval_candidates::get_approval_audit_state(settled.state.as_ref());
+    let result = coordinate_approval_delivery(101, &settled, Some(&input), &HarnessToolMap::new())
+        .await
+        .unwrap();
     let projected = result.step_input.unwrap();
+    assert_eq!(projected.attributed_input_responses, Some(Vec::new()));
+    // Eve #4825 consumes the later carrier; only the saved first answer continues.
     assert_eq!(
-        projected.attributed_input_responses,
-        input.attributed_input_responses
+        projected.input_responses,
+        f.response("gateA", "approve").input_responses
     );
-    // The existing non-approval projection normalizes absent plain answers to an empty list.
-    // Neither shape may acquire a synthetic duplicate of this attributed answer.
-    assert!(projected.input_responses.unwrap_or_default().is_empty());
+    assert!(result.feedback.is_empty());
     assert_eq!(
         crate::approval_candidates::get_approval_audit_state(result.session.state.as_ref())
             .settlements
             .len(),
         1
     );
+    assert_eq!(
+        crate::approval_candidates::get_approval_audit_state(result.session.state.as_ref())
+            .settlements,
+        first_audit.settlements
+    );
+    assert!(f.authorizations.lock().is_empty());
+    assert!(f.executions.lock().is_empty());
 }
 
 #[tokio::test]
-async fn does_not_replace_a_direct_answer_note_with_a_synthetic_settlement() {
+async fn a_later_direct_answer_note_cannot_replace_a_recorded_absent_note() {
     let mut f = Fixture::new("direct-answer-dedup", false);
     f.gate(&["gateA", "gateB"]).await;
-    let mut input = f.response("gateA", "approve");
+    let canonical = f.response("gateA", "approve");
+    let mut input = canonical.clone();
     input.input_responses.as_mut().unwrap()[0].text = Some("existing answer".into());
-    let result =
-        coordinate_approval_delivery(101, &settle_a(&f), Some(&input), &HarnessToolMap::new())
-            .await
-            .unwrap();
-    assert_eq!(result.step_input, Some(input));
+    let settled = settle_a(&f);
+    let first_audit = crate::approval_candidates::get_approval_audit_state(settled.state.as_ref());
+    let result = coordinate_approval_delivery(101, &settled, Some(&input), &HarnessToolMap::new())
+        .await
+        .unwrap();
+    assert_eq!(result.step_input, Some(canonical));
+    assert!(result.feedback.is_empty());
+    assert_eq!(
+        crate::approval_candidates::get_approval_audit_state(result.session.state.as_ref())
+            .settlements,
+        first_audit.settlements
+    );
+    assert!(f.authorizations.lock().is_empty());
+    assert!(f.executions.lock().is_empty());
 }
 
 #[tokio::test]

@@ -68,6 +68,10 @@ pub type ApprovalPolicy = Arc<
 pub struct ApprovalRequest {
     pub call_id: String,
     pub request_id: String,
+    /// Verified caller whose turn requested this call, captured when approval parked.
+    /// Anonymous callers and requests persisted before requester capture have no principal.
+    /// This remains distinct from the response authorizer's verified `responder`.
+    pub principal: Option<SessionAuthContext>,
     pub tool_input: Option<JsonValue>,
     pub tool_name: String,
 }

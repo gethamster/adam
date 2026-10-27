@@ -95,6 +95,7 @@ fn response_context(input: JsonValue) -> adam_definitions::approval::ApprovalRes
         request: ApprovalRequest {
             call_id: "parent-call".into(),
             request_id: "request-1".into(),
+            principal: Some(requester()),
             tool_input: Some(input),
             tool_name: "connection_execute".into(),
         },
@@ -120,6 +121,15 @@ fn response_context(input: JsonValue) -> adam_definitions::approval::ApprovalRes
         },
     }
 }
+
+fn requester() -> adam_protocol::SessionAuthContext {
+    serde_json::from_value(json!({
+        "attributes": {"workspace": "original-workspace"},
+        "authenticator": "oidc", "issuer": "https://original-issuer.test",
+        "principalId": "requester", "principalType": "user"
+    }))
+    .unwrap()
+}
 #[tokio::test]
 async fn response_policy_rejects_missing_or_changed_pins_and_receives_exact_target_and_responder() {
     use adam_definitions::approval::*;
@@ -131,6 +141,7 @@ async fn response_policy_rejects_missing_or_changed_pins_and_receives_exact_targ
             ctx.request.tool_input,
             ctx.responder.principal_id,
             ctx.responder.issuer,
+            ctx.request.principal,
         ));
         Box::pin(async { Ok(ApprovalResponseDecision::Allowed) })
     });
@@ -165,7 +176,8 @@ async fn response_policy_rejects_missing_or_changed_pins_and_receives_exact_targ
                 "issues__list_issues".into(),
                 Some(json!({"id":7})),
                 "responder".into(),
-                Some("https://issuer.test".into())
+                Some("https://issuer.test".into()),
+                Some(requester()),
             )]
         );
         *registry.version.lock() = 2;

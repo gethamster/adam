@@ -30,7 +30,7 @@ use crate::approval_candidates::{
     ActiveApprovalCandidate, ApprovalCandidateStatus, ApprovalSettlementAuditRecord,
     ApprovalSettlementOutcome, CreateApprovalCandidateInput, create_approval_candidate_with_note,
     expire_approval_candidates, finish_approval_candidate, get_active_approval_candidate,
-    get_approval_audit_state, mark_approval_candidate_authorization_required,
+    get_approval_audit_state, mark_approval_candidate_authorization_required, same_responder,
     settle_allowed_candidate, settle_direct_approval_response_with_note,
 };
 use crate::authorization::{
@@ -39,7 +39,7 @@ use crate::authorization::{
 };
 use crate::error::{HarnessError, HarnessResult};
 use crate::input_request_class::is_approval_request;
-use crate::pending_input_batches::get_pending_input_batches;
+use crate::pending_input_batches::{get_pending_input_batches, pending_input_requester};
 use crate::tool_auth::{
     build_approval_response_authorization, handle_approval_response_policy_error,
 };
@@ -47,6 +47,9 @@ use crate::types::{HarnessSession, HarnessToolMap, StepInput};
 
 const UNAUTHENTICATED_APPROVAL_FEEDBACK: &str =
     "Authentication is required to respond to this approval.";
+const INVALID_APPROVAL_FEEDBACK: &str = "Respond to this approval with Approve or Cancel.";
+const REQUESTER_ONLY_APPROVAL_FEEDBACK: &str =
+    "Only the person who requested this action can respond to this approval.";
 const APPROVAL_AUTHORIZER_TIMEOUT_MS: u64 = 10_000;
 const APPROVAL_CANDIDATE_TTL_MS: u64 = 10 * 60_000;
 
@@ -147,18 +150,38 @@ pub fn should_prepare_approval_replay_tools(
 fn current_responder() -> Option<SessionAuthContext> {
     let ctx = current_context()?;
     let guard = ctx.lock();
-    if let Some(auth) = guard.get(&AUTH_KEY) {
-        return auth.clone();
-    }
-    guard
-        .get(&SESSION_KEY)
-        .and_then(|session| session.auth.current.clone())
+    guard.get(&AUTH_KEY).cloned().flatten().or_else(|| {
+        guard
+            .get(&SESSION_KEY)
+            .and_then(|session| session.auth.current.clone())
+    })
 }
 
 fn callback_responder() -> Option<SessionAuthContext> {
     build_callback_context()
         .ok()
         .and_then(|ctx| ctx.session().auth.current.clone())
+}
+
+fn to_candidate_decision(option_id: Option<&str>) -> Option<ApprovalResponseKind> {
+    match option_id {
+        Some("approve") => Some(ApprovalResponseKind::Approve),
+        // ACP uses Deny for the cancellation decision in native approval prompts.
+        Some("cancel" | "deny") => Some(ApprovalResponseKind::Cancel),
+        _ => None,
+    }
+}
+
+/// The narrow public identity produced by the native `none()` authenticator.
+fn anonymous_responder() -> SessionAuthContext {
+    SessionAuthContext {
+        attributes: Default::default(),
+        authenticator: "none".into(),
+        issuer: None,
+        principal_id: "anonymous".into(),
+        principal_type: "anonymous".into(),
+        subject: None,
+    }
 }
 
 pub async fn coordinate_approval_delivery(
@@ -186,6 +209,11 @@ pub async fn coordinate_approval_delivery(
         Some(&expired_challenge_names),
     ));
     let audit = get_approval_audit_state(session.state.as_ref());
+    let settled_request_ids: HashSet<&str> = audit
+        .settlements
+        .iter()
+        .map(|settlement| settlement.request_id.as_str())
+        .collect();
     let batches = get_pending_input_batches(session.state.as_ref());
     let pending_request_ids: HashSet<String> = batches
         .iter()
@@ -281,6 +309,16 @@ pub async fn coordinate_approval_delivery(
         if !is_approval_request(request) {
             continue;
         }
+        // Only a recorded settlement reaches pending-input resolution. Consume known approval
+        // answers even when invalid or unauthenticated; another caller cannot replace one.
+        consumed.insert(response.request_id.clone());
+        if settled_request_ids.contains(response.request_id.as_str()) {
+            continue;
+        }
+        let Some(decision) = to_candidate_decision(response.option_id.as_deref()) else {
+            feedback.push(INVALID_APPROVAL_FEEDBACK.into());
+            continue;
+        };
         let requires_authorization =
             authorization_required_request_ids.contains(&response.request_id);
         if !requires_authorization {
@@ -289,36 +327,35 @@ pub async fn coordinate_approval_delivery(
             } else {
                 current_responder()
             };
-            if let Some(responder) = responder
-                && matches!(
-                    response.option_id.as_deref(),
-                    Some("approve") | Some("cancel")
-                )
-            {
-                let outcome = if response.option_id.as_deref() == Some("approve") {
-                    ApprovalSettlementOutcome::Allowed
-                } else {
-                    ApprovalSettlementOutcome::Cancelled
-                };
-                let settled = settle_direct_approval_response_with_note(
-                    &responder,
-                    outcome,
-                    &response.request_id,
-                    now,
-                    session.state.as_ref(),
-                    response.text.clone(),
-                );
-                session = session.with_state(settled.state);
-                consumed.insert(response.request_id.clone());
+            let requester = pending_input_requester(session.state.as_ref(), &response.request_id);
+            if requester.is_some() && responder.is_none() {
+                feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
+                continue;
             }
+            if let (Some(requester), Some(responder)) = (&requester, &responder)
+                && !same_responder(requester, responder)
+            {
+                feedback.push(REQUESTER_ONLY_APPROVAL_FEEDBACK.into());
+                continue;
+            }
+            // Without an attributable original requester, direct answers need no identity
+            // match. A null responder receives the standard anonymous audit identity.
+            let responder = responder.unwrap_or_else(anonymous_responder);
+            let outcome = match decision {
+                ApprovalResponseKind::Approve => ApprovalSettlementOutcome::Allowed,
+                ApprovalResponseKind::Cancel => ApprovalSettlementOutcome::Cancelled,
+            };
+            let settled = settle_direct_approval_response_with_note(
+                &responder,
+                outcome,
+                &response.request_id,
+                now,
+                session.state.as_ref(),
+                response.text.clone(),
+            );
+            session = session.with_state(settled.state);
             continue;
         }
-        consumed.insert(response.request_id.clone());
-        let decision = match response.option_id.as_deref() {
-            Some("approve") => ApprovalResponseKind::Approve,
-            Some("cancel") => ApprovalResponseKind::Cancel,
-            _ => continue,
-        };
         let responder = if attributed {
             attributed_responder.clone()
         } else {
@@ -492,6 +529,7 @@ async fn authorize_candidate(
         request: ApprovalRequest {
             call_id: request.action.call_id.clone(),
             request_id: request.request_id.clone(),
+            principal: pending_input_requester(session.state.as_ref(), &request.request_id),
             tool_input: Some(adam_protocol::JsonValue::Object(
                 request.action.input.clone(),
             )),
@@ -994,5 +1032,87 @@ mod replay_preparation_tests {
                 "inputResponses": [{ "optionId": "cancel", "requestId": "approval-1" }]
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn missing_or_expired_candidate_cannot_invoke_the_response_authorizer() {
+        use crate::execute_tool::HarnessToolDefinition;
+        use adam_definitions::approval::Approval;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        for expired in [false, true] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let observed = Arc::clone(&calls);
+            let mut tool = HarnessToolDefinition::new("gate", "Protected call", Default::default());
+            tool.approval = Some(Approval::Configured {
+                request: Approval::always().request_policy().clone(),
+                response: Some(Arc::new(move |_| {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async { Ok(ApprovalResponseDecision::Allowed) })
+                })),
+            });
+            let parked = parked_session();
+            let session = if expired {
+                let created = create_approval_candidate_with_note(
+                    CreateApprovalCandidateInput {
+                        candidate_id_prefix: "defensive".into(),
+                        created_at: 0,
+                        expires_at: 10,
+                        request_id: "approval-1".into(),
+                        responder: responder("user-1"),
+                        state: parked.state.as_ref(),
+                    },
+                    ApprovalResponseKind::Approve,
+                    Some("original note".into()),
+                )
+                .unwrap();
+                parked.with_state(created.state)
+            } else {
+                parked
+            };
+            let cold: HarnessSession =
+                serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+            let candidate_id = get_approval_audit_state(cold.state.as_ref())
+                .active_candidates
+                .first()
+                .map(|c| c.candidate_id.clone())
+                .unwrap_or_else(|| "missing-candidate".into());
+            let pending_before =
+                serde_json::to_value(get_pending_input_batches(cold.state.as_ref())).unwrap();
+            let result = authorize_candidate(
+                &candidate_id,
+                10,
+                &approval(),
+                &responder("user-1"),
+                &cold,
+                &HarnessToolMap::from_iter([("gate".into(), tool)]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert!(result.challenges.is_empty());
+            assert!(!result.did_commit);
+            assert_eq!(
+                serde_json::to_value(get_pending_input_batches(result.session.state.as_ref()))
+                    .unwrap(),
+                pending_before
+            );
+            let audit = get_approval_audit_state(result.session.state.as_ref());
+            assert!(audit.active_candidates.is_empty());
+            assert!(audit.settlements.is_empty());
+            if expired {
+                assert_eq!(audit.candidate_history.len(), 1);
+                assert_eq!(
+                    audit.candidate_history[0].status,
+                    ApprovalCandidateStatus::TimedOut
+                );
+            } else {
+                assert!(audit.candidate_history.is_empty());
+                assert_eq!(result.session.state, cold.state);
+            }
+        }
     }
 }

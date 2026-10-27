@@ -172,8 +172,10 @@ The response policy receives an `ApprovalResponseContext`:
 - `responder`: the authenticated principal that submitted the response (`SessionAuthContext`,
   including `principal_id`, `principal_type`, `authenticator`, and `attributes`). Your route or
   channel supplies this identity.
-- `request`: the stable `ApprovalRequest { call_id, request_id, tool_input, tool_name }` for the
-  call being approved.
+- `request`: the stable `ApprovalRequest { call_id, request_id, principal, tool_input, tool_name }`
+  for the call being approved. `principal` is the verified caller whose turn requested the call,
+  captured when approval parked. It remains unchanged when other people continue the session.
+  Anonymous callers and older pending requests without this identity have `None`.
 - `response`: the submitted decision (`ApprovalResponse { decision: ApprovalResponseKind::Approve }`).
 - `session`: read-only session identity and lineage (`ApprovalResponseSession { id, initiator,
   parent, turn }`).
@@ -184,6 +186,40 @@ The response policy receives an `ApprovalResponseContext`:
 Return `ApprovalResponseDecision::Allowed` to accept the approval. Return
 `ApprovalResponseDecision::Rejected { reason }` to leave the shared request pending so another
 eligible responder can approve it.
+
+`session.initiator` identifies who started the session; `request.principal` identifies who
+requested this call. They may differ in a shared conversation. To let only the requester
+approve, compare the authenticated identity fields rather than only a user ID:
+
+```rust
+use std::sync::Arc;
+use adam::approval::{Approval, ApprovalResponseContext, ApprovalResponseDecision, always};
+
+pub fn requester_only_approval() -> Approval {
+    Approval::Configured {
+        request: always().request_policy().clone(),
+        response: Some(Arc::new(|ctx: ApprovalResponseContext| {
+            Box::pin(async move {
+                let allowed = ctx.request.principal.as_ref().is_some_and(|principal| {
+                    principal.authenticator == ctx.responder.authenticator
+                        && principal.issuer == ctx.responder.issuer
+                        && principal.principal_type == ctx.responder.principal_type
+                        && principal.principal_id == ctx.responder.principal_id
+                });
+                Ok(if allowed {
+                    ApprovalResponseDecision::Allowed
+                } else {
+                    ApprovalResponseDecision::Rejected {
+                        reason: "Only the original requester can approve this call.".into(),
+                    }
+                })
+            })
+        })),
+    }
+}
+```
+
+Compiled version: `docs/snippets/src/tools/overview.rs`, `requester_only_approval`.
 
 ### Skipping approval for schedule-dispatched turns
 
