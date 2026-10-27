@@ -15,6 +15,13 @@ use base64::Engine as _;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    if adam_runs::setup_only::enabled_from_env()? {
+        let bind = env::var("ADAM_RUNS_BIND")
+            .unwrap_or_else(|_| "127.0.0.1:8080".to_string())
+            .parse()?;
+        adam_runs::setup_only::serve(bind, adam_runs::setup_only::Component::Runs).await?;
+        return Ok(());
+    }
     let database = required("ADAM_RUNS_DATABASE")?;
     let local = env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
     if env::var("ADAM_LOCAL_MODE").is_ok() && !local {
