@@ -7,6 +7,20 @@ records only a matching response. Horde owns branch integration. The separate
 `branch-agent` conversational host calls its authenticated lookup API and does
 not read the Runs database.
 
+For a native tenant awaiting enrollment, set `SYSTEM_SETUP_ONLY=1` in Runs and
+Discovery (`branch-agent`). Runs uses `ADAM_RUNS_BIND` (default
+`127.0.0.1:8080`); Discovery accepts `serve --bind 127.0.0.1:17400` (default
+`127.0.0.1:3000`). Setup listeners require numeric loopback addresses. Discovery's
+setup command accepts only `--bind` and help; worker/invoke commands are denied.
+
+This mode initializes no database, provider, identity, or background workers.
+`GET`/`HEAD` `/`, `/healthz`, and `/setup/status` return HTTP 200 with JSON
+`status: "setup_required"`, `configured: false`, and `execution_enabled: false`.
+All other requests return HTTP 503, even with an authorization header. Status is
+not a configured-service readiness claim. Both processes stop gracefully on
+SIGTERM or Ctrl-C. Remove the flag (or set it to `0`) and restart with the normal
+required configuration to enroll; any other flag value is rejected.
+
 Build the container with the Adam repository as context:
 
 ```sh

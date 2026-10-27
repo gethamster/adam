@@ -8,6 +8,7 @@ pub mod http;
 pub mod local_auth;
 pub mod reconcile;
 pub mod service_auth;
+pub mod setup_only;
 pub mod store;
 
 pub use auth::{Action, Authorizer, Principal};
