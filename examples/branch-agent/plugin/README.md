@@ -1,13 +1,15 @@
 # System agent plugin
 
 This package connects an existing agent to an organization's System instance. It
-uses the portable Agent Plugins manifest and bundles the `system-delivery` skill.
+uses the portable Agent Plugins manifest, the `system-delivery` connection skill,
+and the shared System engineering skills.
 The checked-in `mcp.json` deliberately points at a non-routable example domain.
 Generate an instance-specific copy before installation:
 
 ```sh
 python3 examples/branch-agent/plugin/package.py \
   --instance https://your-system.example \
+  --system-source /path/to/system \
   --output /tmp/system-agent-plugin
 ```
 
@@ -15,6 +17,7 @@ For Claude Code, export its native adapter separately:
 
 ```sh
 python3 examples/branch-agent/plugin/package.py \
+  --system-source /path/to/system \
   --format claude-code --output /tmp/system-claude-code-plugin
 ```
 
@@ -29,6 +32,29 @@ Install the appropriate directory with the host's supported local/team plugin me
 The generated package contains no credentials. Do not commit a personal token,
 put one in the manifest, or send one in chat. Published directory submission and
 host review are separate from generating this package.
+
+## Shared engineering guidance
+
+System owns the operating principles and general skills in
+`apps/agent/agent/operating-principles.md` and `apps/agent/agent/skills/`.
+`system-guidance.json` pins the exact System commit this plugin exports. Supply
+an existing local checkout with that commit available; packaging performs no
+network access. It reads committed Git objects, so local edits and the checkout's
+current branch cannot silently change the packaged guidance. Use
+`--system-revision <full-commit-sha>` only when intentionally qualifying another
+revision, and update the pin in the same reviewed release.
+
+Both package formats embed the same operating principles in `system-delivery`
+and copy the general skill Markdown and resources unchanged. Organization-specific
+guidance and Adam's upstream-maintenance routine are excluded. Native tool
+instructions stay in System; the plugin keeps its external workflow protocol.
+The output's `system-guidance.json` records the selected repository, full commit,
+and each shared file's SHA-256 for comparison with the native source.
+
+The general skills are available on demand. Load the relevant skill for the work;
+do not turn discovery, architecture, planning, review, and release into mandatory
+stages for every request. `system-delivery` still owns the connection-specific
+operations and actual decision requirements below.
 
 ## Authorize the connection
 

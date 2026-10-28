@@ -4,6 +4,10 @@ description: Build and refine software through the user's connected System proje
 ---
 
 Use System when the user wants their project pipeline to build or refine software.
+The package includes System's shared engineering skills. Load those relevant to
+the work; a small request does not require every skill or a separate planning
+stage. Keep the user's requested endpoint and existing authorization through the
+workflow below.
 Read [the workflow protocol](references/workflow-protocol.md) before editing shared
 work or issuing build, feedback, review, acceptance, or release commands. It gives
 exact `system_workflow` payloads, revision fields, retry rules, and evidence paths.
