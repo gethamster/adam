@@ -26,9 +26,10 @@ use adam_protocol::{
     ActionResultData, ActionResultStatus, ApprovalCandidateData, ApprovalCandidateOutcome,
     ApprovalSettledData, ApprovalSettledOutcome, AuthorizationCompletedData, AuthorizationOutcome,
     AuthorizationRequiredData, CompactionCompletedData, CompactionRequestedData,
-    ContextClearedData, InputRequestedData, InputResolution, InputResolvedData, JsonObject,
-    JsonValue, ModelMessage, ResultCompletedData, RunMode, StepStartedData, StreamEventBody,
-    ToolContentPart, UserContent, UserMessageKind, create_message_completed_event,
+    ContextClearedData, InputRequestedData, InputResolution, InputResolutionOutcome,
+    InputResolvedData, JsonObject, JsonValue, ModelMessage, ResultCompletedData, RunMode,
+    StepStartedData, StreamEventBody, ToolContentPart, UserContent, UserMessageKind,
+    create_message_completed_event,
 };
 use adam_tasks::{
     ResolveDeliveryPolicyInput, TaskDeliveryPhase, resolve_delivery_policy,
@@ -43,11 +44,13 @@ use crate::approval_candidates::{
     mark_approval_settlement_event_emitted,
 };
 use crate::approval_delivery_coordinator::{
-    ApprovalDeliveryKind, coordinate_approval_delivery, should_prepare_approval_replay_tools,
+    ApprovalDeliveryKind, ApprovalPolicyPreparation, coordinate_approval_delivery_with_preparation,
+    expired_approval_authorizations, should_prepare_approval_replay_tools,
 };
 use crate::attachment_staging::{hydrate_sandbox_attachments, stage_attachments_to_sandbox};
 use crate::authorization::{
-    AuthorizationChallenge, get_superseded_authorization_challenges, set_pending_authorization,
+    AuthorizationChallenge, get_pending_authorization, get_superseded_authorization_challenges,
+    set_pending_authorization,
 };
 use crate::background_tools::{
     BackgroundToolCallBatch, create_background_tool_call_batch, current_background_tool_executor,
@@ -60,7 +63,7 @@ use crate::coordination::{
     create_coordination_request_from_tool_call, get_pending_coordination_batch,
     resolve_pending_coordination, set_pending_coordination_batch,
 };
-use crate::current_messages::CurrentMessages;
+use crate::current_messages::{CurrentMessages, has_tail_approval_response};
 use crate::dynamic_tools::{build_dynamic_tools, build_response_authorization_tools};
 use crate::emission::{
     StreamActionEmissionOptions, advance_step, emit_failed_step, emit_recoverable_failed_turn,
@@ -88,6 +91,7 @@ use crate::inline_tool_authorization::resolve_inline_authorization_interrupt;
 use crate::input_extraction::{
     extract_question_input_requests, extract_tool_approval_input_requests,
 };
+use crate::input_request_resolution::ResolvedInputBatch;
 use crate::input_requests::{
     consume_deferred_step_input, get_approved_tools, get_pending_input_request_ids,
     has_pending_approval_batch, has_runnable_deferred_step_input, has_step_input,
@@ -128,7 +132,7 @@ use crate::stale_input_responses::{
     StaleResponseConversion, convert_stale_responses_to_user_message,
     drop_stale_session_limit_continuation_responses,
 };
-use crate::step_hooks::{HarnessStepResult, StepContentPart, emit_step_actions};
+use crate::step_hooks::{HarnessStepResult, StepContentPart, StepToolCall, emit_step_actions};
 use crate::token_estimate::estimate_tokens;
 use crate::tool_call_input_errors::{get_invalid_tool_call_input_error, is_invalid_tool_call};
 use crate::tools::{
@@ -465,6 +469,77 @@ fn extract_token_usage_delta(
     })
 }
 
+/// Parks only the workflow calls this invocation authoritatively resolved as approved.
+/// Their approval tail stays with the batch so completed results can resume local siblings.
+fn dispatch_approved_workflow_calls(
+    messages: &[ModelMessage],
+    resolved_inputs: &[ResolvedInputBatch],
+    session: &HarnessSession,
+    tools: &HarnessToolMap,
+) -> HarnessResult<Option<HarnessSession>> {
+    let answered = extract_tool_result_call_ids(messages);
+    for batch in resolved_inputs {
+        let mut tasks = Vec::new();
+        for resolved in &batch.inputs {
+            if resolved.outcome != InputResolutionOutcome::Approved {
+                continue;
+            }
+            let action = &resolved.request.action;
+            if answered.contains(action.call_id.as_str()) {
+                continue;
+            }
+            let Some(definition) = tools.get(&action.tool_name) else {
+                continue;
+            };
+            // Native background tools retain their existing inline admission executor.
+            if definition.workflow_id.is_none() || definition.is_background() {
+                continue;
+            }
+            let call = StepToolCall {
+                tool_call_id: action.call_id.clone(),
+                tool_name: action.tool_name.clone(),
+                input: JsonValue::Object(action.input.clone()),
+                raw_input: None,
+                provider_executed: false,
+                invalid: None,
+                dynamic: false,
+                provider_metadata: None,
+            };
+            let CoordinationRequest::Task(task) =
+                create_coordination_request_from_tool_call(&call, tools)?
+            else {
+                return Err(HarnessError::message(
+                    "An approved workflow call must lower to a workflow task.",
+                ));
+            };
+            tasks.push(task);
+        }
+        if tasks.is_empty() {
+            continue;
+        }
+        if !has_tail_approval_response(messages) {
+            return Err(HarnessError::message(
+                "Approved workflow calls must follow their approval tool message.",
+            ));
+        }
+        let (tail, history) = messages.split_last().expect("approval tail is present");
+        let parked = set_pending_coordination_batch(
+            Vec::new(),
+            tasks,
+            PendingCoordinationEventMetadata {
+                sequence: batch.event.sequence,
+                step_index: batch.event.step_index,
+                turn_id: batch.event.turn_id.clone(),
+            },
+            None,
+            vec![tail.clone()],
+            &session.with_history(validate_harness_model_messages(history.to_vec())?),
+        )?;
+        return Ok(Some(parked));
+    }
+    Ok(None)
+}
+
 fn is_deferred_harness_tool(tool: Option<&HarnessToolDefinition>) -> bool {
     tool.is_some_and(|tool| {
         tool.runtime_action.is_some() || (tool.workflow_id.is_some() && !tool.is_background())
@@ -675,11 +750,15 @@ impl<'a> StepExecution<'a> {
         let prefer_current = config.mode != RunMode::Conversation
             && input.is_some()
             && has_pending_approval_batch(&session);
-        let (step_input, next_session) =
-            consume_deferred_step_input(&session, input.clone(), prefer_current);
-        session = next_session;
-
         let pending_coordination = get_pending_coordination_batch(session.state.as_ref());
+        // A pending workflow owns the current result payload. Coalescing queued turn input
+        // would discard runtime_action_results and replay follow-up text before it finishes.
+        let (step_input, next_session) = if pending_coordination.is_some() {
+            (input.clone(), session.clone())
+        } else {
+            consume_deferred_step_input(&session, input.clone(), prefer_current)
+        };
+        session = next_session;
         let resolved_coordination = resolve_pending_coordination(
             emit.as_ref(),
             &session,
@@ -722,47 +801,79 @@ impl<'a> StepExecution<'a> {
             };
 
         let now = config.clock.now_ms();
-        if let (Some(ctx), Some(resolve_step_dynamic_tools)) =
-            (&store, &config.resolve_step_dynamic_tools)
+        let expired_authorizations = expired_approval_authorizations(now, &session);
+        // With a resolver, each policy and resolved approval batch owns its origin restore.
+        // Without one, retain replay from the already prepared current context.
+        let response_authorization_tools = if config.resolve_step_dynamic_tools.is_none()
             && should_prepare_approval_replay_tools(now, &session, effective_step_input.as_ref())
         {
-            resolve_step_dynamic_tools(crate::types::ResolveStepDynamicToolsInput {
-                ctx: ctx.clone(),
+            match &store {
+                Some(ctx) => build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?,
+                None => config.tools.clone(),
+            }
+        } else {
+            config.tools.clone()
+        };
+        let policy_preparation = match (&store, &config.resolve_step_dynamic_tools) {
+            (Some(context), Some(resolve)) => Some(ApprovalPolicyPreparation {
+                context: context.clone(),
+                authored_tools: config.tools.clone(),
+                prepare_turn: config.prepare_approval_turn.clone(),
+                resolve: resolve.clone(),
                 event: StepStartedData {
                     model_id: session
                         .agent
                         .model_reference
                         .as_ref()
-                        .map(|r| r.id().to_string())
+                        .map(|reference| reference.id().to_string())
                         .unwrap_or_else(|| "dynamic".into()),
                     sequence: emission_state.sequence,
                     step_index: emission_state.step_index,
                     turn_id: emission_state.turn_id.clone(),
                 },
                 messages: prepare_history.project(&coordination_messages, session.state.as_ref()),
-            })
-            .await?;
-        }
-        let response_authorization_tools =
-            if should_prepare_approval_replay_tools(now, &session, effective_step_input.as_ref()) {
-                match &store {
-                    Some(ctx) => {
-                        build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?
-                    }
-                    None => build_response_authorization_tools(&config.tools, None)?,
-                }
-            } else {
-                config.tools.clone()
-            };
-        let coordinated = coordinate_approval_delivery(
+            }),
+            _ => None,
+        };
+        let coordinated = coordinate_approval_delivery_with_preparation(
             now,
             &session,
             effective_step_input.as_ref(),
             &response_authorization_tools,
+            policy_preparation.as_ref(),
         )
         .await?;
         session = coordinated.session.clone();
+        let completed_approval_response = get_approval_audit_state(session.state.as_ref())
+            .candidate_history
+            .iter()
+            .any(|candidate| {
+                candidate.event_emitted != Some(true)
+                    && matches!(
+                        candidate.status,
+                        ApprovalCandidateStatus::Rejected
+                            | ApprovalCandidateStatus::Failed
+                            | ApprovalCandidateStatus::TimedOut
+                    )
+            });
         if let Some(emit) = &emit {
+            for challenge in expired_authorizations {
+                emit(
+                    StreamEventBody::AuthorizationCompleted(AuthorizationCompletedData {
+                        name: challenge.name,
+                        outcome: AuthorizationOutcome::Failed,
+                        sequence: emission_state.sequence,
+                        step_index: emission_state.step_index,
+                        turn_id: emission_state.turn_id.clone(),
+                        attempt_id: challenge.attempt_id,
+                        authorization: Some(challenge.challenge),
+                        candidate_id: challenge.candidate_id,
+                        reason: Some("Approval response expired.".into()),
+                    }),
+                    None,
+                )
+                .await?;
+            }
             for message in &coordinated.feedback {
                 emit(
                     create_message_completed_event(
@@ -867,6 +978,16 @@ impl<'a> StepExecution<'a> {
         match coordinated.kind {
             ApprovalDeliveryKind::Park => return Ok(StepResult::park(session)),
             ApprovalDeliveryKind::ContinueCoordination => {
+                if completed_approval_response
+                    && get_approval_audit_state(session.state.as_ref())
+                        .active_candidates
+                        .is_empty()
+                    && get_pending_authorization(session.state.as_ref()).is_none()
+                    && let Some(emit) = &emit
+                    && config.mode == RunMode::Conversation
+                {
+                    emit(session_waiting_event(&session.continuation_token), None).await?;
+                }
                 let continued = match &coordinated.step_input {
                     None => session,
                     Some(step_input) => queue_deferred_step_input(&session, step_input),
@@ -911,6 +1032,45 @@ impl<'a> StepExecution<'a> {
             return Ok(StepResult::park(parked.with_state(Some(state))));
         }
 
+        // Only the first complete approval batch resolves in this step. Restore its origin
+        // again so another candidate's later policy cannot supply this request's approval key.
+        let response_authorization_tools = if let Some(batch) = pending_coordination.as_ref()
+            && resolved_coordination.outcome == CoordinationOutcome::Resolved
+            && has_tail_approval_response(&coordination_messages)
+        {
+            // Completed workflows resume approved local siblings with their original tools.
+            // Restoring resources does not advance the public turn or reauthorize a response.
+            if let (Some(ctx), Some(resolve)) = (&store, &config.resolve_step_dynamic_tools) {
+                resolve(crate::types::ResolveStepDynamicToolsInput {
+                    ctx: ctx.clone(),
+                    event: StepStartedData {
+                        model_id: session
+                            .agent
+                            .model_reference
+                            .as_ref()
+                            .map(|reference| reference.id().to_string())
+                            .unwrap_or_else(|| "dynamic".into()),
+                        sequence: batch.event.sequence,
+                        step_index: batch.event.step_index,
+                        turn_id: batch.event.turn_id.clone(),
+                    },
+                    messages: prepare_history
+                        .project(&coordination_messages, session.state.as_ref()),
+                })
+                .await?;
+                build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?
+            } else {
+                response_authorization_tools
+            }
+        } else {
+            match &policy_preparation {
+                Some(preparation) => preparation
+                    .tools_for_answered_batch(&session, coordinated.step_input.as_ref())
+                    .await?
+                    .unwrap_or(response_authorization_tools),
+                None => response_authorization_tools,
+            }
+        };
         let resolve_key = resolve_approval_key_from_tools(&response_authorization_tools);
         let active_turn_id_for_input = pending_coordination
             .map(|batch| batch.event.turn_id)
@@ -1030,6 +1190,18 @@ impl<'a> StepExecution<'a> {
                     parked_session = set_harness_emission_state(&parked_session, &emission_state);
                 }
                 return Ok(StepResult::park(parked_session));
+            }
+            if completed_approval_response
+                && get_pending_authorization(pending.session.state.as_ref()).is_none()
+                && let Some(emit) = &emit
+                && config.mode == RunMode::Conversation
+            {
+                // A refused response settles its delivery, not the original request or turn.
+                emit(
+                    session_waiting_event(&pending.session.continuation_token),
+                    None,
+                )
+                .await?;
             }
             return Ok(StepResult::park(pending.session));
         }
@@ -1467,6 +1639,20 @@ impl<'a> StepExecution<'a> {
             generation: self.generation.clone(),
             attempt_index: &mut self.attempt_index,
         };
+
+        // Approval authorizes existing work, not another model call. Session spend limits
+        // still gate the model call after these workflows have actually completed.
+        if let Some(dispatched) = dispatch_approved_workflow_calls(
+            &messages,
+            &pending.resolved_inputs,
+            &session,
+            &response_tools_for_approval,
+        )? {
+            return Ok(StepResult::park(set_harness_emission_state(
+                &dispatched,
+                &advance_step(&emission_state),
+            )));
+        }
 
         let limit_result = enforce_session_usage_limit(
             config,
@@ -2990,9 +3176,17 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
     }
     let parked_input_history = validate_harness_model_messages(parked_input_history)?;
     let advertised_coordination_tools = get_advertised_tools(&base_session, &coordination_tools);
+    let mut blocked_call_ids = extract_tool_result_call_ids(&response_messages);
+    blocked_call_ids.extend(
+        approval_requests
+            .iter()
+            .map(|request| request.action.call_id.clone()),
+    );
     let mut pending_coordination: Vec<CoordinationRequest> = Vec::new();
     for tool_call in &result.tool_calls {
-        if invalid_input_tool_call_ids.contains(&tool_call.tool_call_id) {
+        if invalid_input_tool_call_ids.contains(&tool_call.tool_call_id)
+            || blocked_call_ids.contains(&tool_call.tool_call_id)
+        {
             continue;
         }
         if !is_deferred_harness_tool(coordination_tools.get(&tool_call.tool_name)) {

@@ -1,0 +1,188 @@
+# Approval response, resource restoration, and workflow dispatch adaptations
+
+This candidate adapts three pinned Eve changes to Adam's native client, harness,
+connection lifecycle, and workflow runtime. The local behavior proofs below are
+source-specific. Local native behavior and complete-function coverage are
+qualified. Required remote CI, protected delivery, immutable publication, and
+exact System consumer qualification remain pending.
+The proposed workspace version is `0.1.29`; no release is claimed here.
+
+| Upstream change | Immutable source | Native behavior |
+| --- | --- | --- |
+| [Eve #3762](https://github.com/vercel/eve/pull/3762) | [`bd71df906502a2b2a1c722ff93f500abf3b3d030`](https://github.com/vercel/eve/commit/bd71df906502a2b2a1c722ff93f500abf3b3d030) | A submitted response remains pending until authoritative settlement; refused attempts return an idle session to waiting, and expired authorization challenges complete explicitly. |
+| [Eve #3763](https://github.com/vercel/eve/pull/3763) | [`83c5fe2dc9d2ce17e6019839795288ed8de049df`](https://github.com/vercel/eve/commit/83c5fe2dc9d2ce17e6019839795288ed8de049df) | Approval authorization and replay restore the original connection scope using current authenticated context, including cold callbacks and sign-in continuations. |
+| [Eve #3983](https://github.com/vercel/eve/pull/3983) | [`bb70743186612e13bd0b05c58d37e5b024d17a76`](https://github.com/vercel/eve/commit/bb70743186612e13bd0b05c58d37e5b024d17a76) | Pending or denied workflow calls do not dispatch; approved calls resume alongside their original local siblings without duplicating completed workflow results. |
+
+## Response submission and retry
+
+The default Rust reducer and TUI retain a pending approval, question, or session-limit
+request after submission. `input.resolved`, `approval.settled`, or the matching
+authoritative terminal tool result retires its control; a submission notification
+alone cannot manufacture an accepted value. Controls remain disabled during an
+in-flight response. Session changes clear another session's controls, while each
+new turn builds its visible controls from actual events rather than replaying every
+retained request.
+
+The harness distinguishes a finished response attempt from a settled request.
+Rejected, failed, and timed-out candidates preserve the original request and permit
+a fresh eligible answer. A completed idle attempt emits `session.waiting`; an
+outstanding authentication challenge retains its own park. Challenge expiry uses
+challenge IDs and emits `authorization.completed`. These changes preserve ordinary
+background turns and the server's original caller identity checks.
+
+Owning source and assertions:
+
+- `crates/adam-harness/src/approval_delivery_coordinator.rs` and
+  `crates/adam-harness/src/tool_loop.rs` implement the response boundary;
+  `tool_loop/tests/ported/historical_approval_continuation/response_lifecycle.rs`
+  exercises refusal, expiry, fresh candidates, retry, and unrelated background work.
+- `crates/adam-client/src/message_reducer.rs`, `message_reducer_eve_ports.rs`, and
+  `crates/adam-client/tests/eve_agent_store.rs` cover authoritative settlement and
+  unchanged request/call/result merging. `crates/adam-tui/src/client_turns.rs` and
+  `crates/adam-tui/tests/approval_response_lifecycle.rs` cover pending controls.
+- `crates/adam/tests/native_client_approval_retry_reload_3762.rs` runs the real Rust
+  store and HTTP client against native SessionRuntime and file-backed SQLite. Two
+  actual functions cover refusal, client reload, and final Approve or Cancel on
+  the original call, with one or zero body effects respectively. The model and
+  external action are local fixtures; this does not qualify a browser or provider.
+
+## Origin resources and current approval authority
+
+The harness selects each pending call's original turn before restoring its
+connections. Restoration does not fabricate a public turn event. Policies receive
+the current responder and resources while retaining the original requester,
+request ID, call ID, and connection instance. An early changed-instance refusal
+runs no foreign actor's policies. A later destination change remains distinct
+from that early identity fence.
+
+The native implementation also restores session-scoped connections before approval
+work. An approval-owned cold sign-in completes its exact attempt before opening
+a resumed turn; an ordinary tool-hosted authorization opens its turn before
+announcing completion. Cold
+and warm discovered tools rebuild callbacks using the harness's two-argument
+durable callback ABI. Warm registry presence alone cannot preserve a previous
+caller's captured resource. A tool absent from the latest persisted descriptor
+set cannot be silently resurrected from older metadata.
+
+Each existing durable approval pin records whether that call originally required
+a response policy. If its required current callback disappears, the candidate
+fails without settling the request or executing the tool. An explicit request-only
+call remains valid in a mixed context. Older pins without the optional field use
+the existing phase metadata conservatively. Original connection/tool/instance
+identity checks still precede policy work.
+
+Owning source includes `crates/adam-harness/src/types.rs`,
+`approval_delivery_coordinator.rs`, and `tool_loop.rs`;
+`crates/adam-runtime/src/lifecycles/session_lifecycles.rs`,
+`dynamic_connection_lifecycle.rs`, and `dynamic_tool_lifecycle.rs`;
+`crates/adam-session/src/session/turn_step.rs`; and
+`crates/adam-tools/src/tools/connection_search.rs` and
+`connection_tools_approval.rs`.
+
+`crates/adam-session/tests/approval_resource_process_cold.rs` retains its child
+reports and SQLite evidence across real OS-process exit. The accepted six-cell
+parent covers origin restoration, ordinary continuation, early identity refusal,
+late-turn destination changes, and missing required policies. Its 15 child
+invocations are not 15 Rust test functions. Four separate policy-presence controls
+cover required loss and request-only compatibility for current and legacy pins.
+
+The additional `approval_resource_process_cold/whole_followthrough.rs` parent
+passes seven resource cells using 11 unique child processes: SessionStarted-only
+cold restoration, warm/cold discovered resources, warm/cold missing older
+metadata, and warm/cold original request-only calls. Missing older metadata leaves
+that old request pending while a newer available call can succeed. A legitimate
+request-only caller whose connection is absent receives the original failed tool
+result without a response policy or remote effect.
+
+A separate strict cold sign-in function passes one cell with four child processes.
+A stale callback changes nothing; the exact original name and attempt complete
+once for the current responder, then the original approval settles before the
+single resumed turn. The existing pre-session unit passes both between-turn modes
+without calling a resolver or registry before a session exists. Together these
+are three Rust functions and ten parameter modes, not ten additional tests.
+
+The existing mixed-batch function now passes the exact
+`restoredTurns == [independentTurn]` assertion and full retained
+`PendingInputBatch` equality. Only the complete independent batch restores its
+origin; the partially answered batch retains its requests, caller, and withheld
+body. The original model-call, body-effect, and final pending-state assertions
+also pass. This augments one existing Rust function rather than adding a test.
+
+## Approval-gated workflow dispatch
+
+The harness filters pending, denied, and already answered calls before native
+workflow admission. An actual approval starts the original workflow in that step;
+usage limits can still block the next model call. Completed workflow results join
+the approval exchange, allowing the remaining local sibling to continue without
+replaying workflow work. Approved-provider continuations use the existing result
+extractor for both assistant and tool messages. Cancellation answers approved
+siblings still waiting behind a workflow without running them.
+
+Owning source lives in `crates/adam-harness/src/tool_loop.rs`, `coordination.rs`,
+and `input_requests.rs`, and
+`crates/adam-session/src/settle_cancelled_turn_step.rs`. The 14-function owning
+target `crates/adam-session/tests/deferred_workflow_approval_3983.rs` includes
+three native SessionRuntime cells in its runtime test. Actual assertions cover
+zero admission and body effects before approval or after denial, one approved
+body, real SQLite recovery, queued messages, budget boundaries, dynamic resume
+instructions, cancellation, current response policies, and completed-provider
+result exclusion. Runtime progress keeps exactly the authored two partials and
+one matching workflow-start marker; it does not weaken the stream to a total of
+one partial. Provider failure after an approval resume remains outside the
+upstream #3983 fix, as it was in the pinned source.
+
+The required cold journeys exposed a supporting SQLite cancellation defect.
+`crates/adam-workflow/src/sqlite_store.rs` keeps transaction initialization and its
+FIFO permit in an owned task, so dropping the public append future does not strand
+the SQLx transaction acknowledgement. The strict public Store regression proves
+two controls plus cancelled-append continuity, no cancelled event commit, dense
+history, and a successful next writer. The separate SQLx primitive experiment
+establishes a mechanism without retroactively attributing an older failure to a
+specific interleaving.
+
+## Retained local proof and remaining delivery
+
+Independent retained review digests bind the actual source, native binary, raw
+outcomes, child identities, and closed execution controls:
+
+| Proof | SHA-256 | Accepted scope |
+| --- | --- | --- |
+| Initial response follow-through | `842cd9e41b03dd94908ed75c6b55809577aabbc544ca188b32ab472c4bb49445` | 11 response functions / 27 authored cells; the separate original cold Storage failure remains unqualified. |
+| Combined native follow-through | `0af1c6d4ee32c4e41cd44f96e838934b4eb63b826d754fa490d611c2c6aa99d3` | Six-cell parent, 14 workflow functions, and two HTTP/SQLite client functions; four focused policy passes are reused separately. |
+| Corrected workflow runtime | `e715dce6944cc636e65dd2c3b39ab23dc3d220d8c639915d58f33670f6426e6e` | 14 owning functions, including the three native runtime cells. |
+| Resource restoration | `181d89207f76ad53a72101c69da6c39aac8e9b0abbea710d8aa835e011cb14f6` | One resource parent, seven cells, 11 unique children. |
+| Exact cold sign-in | `d318a6de4df16ad8d9bd8ab64bbfd18417ae6cbe2c06cf71adf8938f14983f71` | One sign-in function, one cell, four children. |
+| Exact mixed-batch origin | `9c18743130be153be9faa276259ca2f06fbe8213d57e40130e1a95a14cc3673a` | One existing Rust function; only the independent origin and the full retained partial batch. |
+| Public Store continuity | `8c5194825926067c6710bde46dea931f3f32ba915e29ac27d66959e9f766f164` | Two controls and the cancellation-continuity cell. |
+| Final coherent local qualification | `d08be3070dbc846e7e585c5fa82b41eb7c2383c7ade2ef734a2913aef70e62d3` | Verified composite of 3,476 ordinary and 3,476 instrumented tests, with original producer identities retained for unchanged targets. |
+
+The final source passes all 38 complete handwritten parent functions and 16
+measurable changed groups at both 80% mapped lines and 80% code regions. Full
+JSON/LCOV maps agree across all fourteen selected source files. Async roots,
+closures, inherited instances, zero-call instances, and four declarations remain
+in the evidence. Three primitive field projections have no independently emitted
+compiler metrics; their rows retain null metrics and use actual current/legacy
+policy-presence tests plus their complete owning parents. This is not a claim
+that nineteen standalone closures each have measurable 80% coverage.
+
+Additional behavioral regressions cover text/reasoning completion and replay,
+matching approval/question retirement without removing unrelated controls,
+ordinary sign-in preambles with and without memory, and an unchanged open-turn
+continuation. The public SQLx acquisition callback also causes a real panic in
+the Store's owned BEGIN task: the test observes its typed storage error,
+unchanged journal, released permit, and a successful following append. Relevant
+tests live in `crates/adam-tui/src/client_turns_tests.rs`,
+`crates/adam-session/tests/session_turn_step.rs`, and the test-only module in
+`crates/adam-workflow/src/sqlite_store.rs`. These are local fixtures, not real
+provider, scheduled Horde, or external MCP qualification.
+
+The portable source assertions now have local source-bound proofs, including the
+previously pending mixed-batch origin check. The remaining delivery gates are
+required remote CI, normal protected integration, qualified
+immutable component release, and an exact qualified System consumer and supported
+preserved-state upgrade. Existing SDK27, whole #3565, and AI #22466 receipts remain evidence for
+released `8f1527e09477d4bc0e516dd4e9ce1e551705e330` and System 0.1.11; they do not
+qualify these later source changes. This partial candidate receipt leaves the
+canonical 1,710 / 333 / 1,377 / 98 collection/evidence/pending/release counts intact.
+External authenticated MCP/Horde, natural nightly protected-PR delivery, and its
+completion report remain separate unqualified journeys.

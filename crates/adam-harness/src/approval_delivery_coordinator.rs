@@ -16,13 +16,16 @@ use std::time::Duration;
 use adam_channel::resolve_text::resolve_text_to_responses;
 use adam_context::build_callback_context;
 use adam_context::keys::{AUTH_KEY, SESSION_KEY};
-use adam_context::{ContextReaderExt, current_context};
+use adam_context::{ContextReaderExt, SharedContext, current_context};
 use adam_definitions::approval::{
     ApprovalRequest, ApprovalResponse, ApprovalResponseContext, ApprovalResponseDecision,
     ApprovalResponseKind, ApprovalResponseSession,
 };
 use adam_definitions::context::SessionContext;
-use adam_protocol::{InputRequest, InputResponse, SessionAuthContext, UserContent};
+use adam_protocol::{
+    InputRequest, InputResponse, ModelMessage, SessionAuthContext, StepStartedData,
+    TurnStartedData, UserContent,
+};
 
 #[cfg(test)]
 use crate::approval_candidates::settle_direct_approval_response;
@@ -34,16 +37,20 @@ use crate::approval_candidates::{
     settle_allowed_candidate, settle_direct_approval_response_with_note,
 };
 use crate::authorization::{
-    AuthorizationChallenge, clear_pending_authorization, get_authorization_result,
-    get_pending_authorization,
+    AuthorizationChallenge, authorization_attempt_key, clear_pending_authorization,
+    get_authorization_result, get_pending_authorization,
 };
+use crate::dynamic_tools::build_response_authorization_tools;
 use crate::error::{HarnessError, HarnessResult};
 use crate::input_request_class::is_approval_request;
 use crate::pending_input_batches::{get_pending_input_batches, pending_input_requester};
 use crate::tool_auth::{
     build_approval_response_authorization, handle_approval_response_policy_error,
 };
-use crate::types::{HarnessSession, HarnessToolMap, StepInput};
+use crate::types::{
+    HarnessSession, HarnessToolMap, PrepareApprovalTurnFn, ResolveStepDynamicToolsFn,
+    ResolveStepDynamicToolsInput, StepInput,
+};
 
 const UNAUTHENTICATED_APPROVAL_FEEDBACK: &str =
     "Authentication is required to respond to this approval.";
@@ -116,6 +123,26 @@ pub fn should_prepare_approval_replay_tools(
         return true;
     }
     let batches = get_pending_input_batches(session.state.as_ref());
+    let responses = approval_replay_responses(session, step_input);
+    let approved: HashSet<&str> = responses
+        .iter()
+        .filter(|r| r.option_id.as_deref() == Some("approve"))
+        .map(|r| r.request_id.as_str())
+        .collect();
+    batches.iter().any(|batch| {
+        batch.requests.iter().any(|request| {
+            is_approval_request(request)
+                && !batch.requires_response_auth(&request.request_id)
+                && approved.contains(request.request_id.as_str())
+        })
+    })
+}
+
+fn approval_replay_responses(
+    session: &HarnessSession,
+    step_input: Option<&StepInput>,
+) -> Vec<InputResponse> {
+    let batches = get_pending_input_batches(session.state.as_ref());
     let mut responses = all_responses(step_input);
     if batches.len() == 1
         && let Some(UserContent::Text(message)) =
@@ -135,16 +162,7 @@ pub fn should_prepare_approval_replay_tools(
             .collect();
         responses.extend(resolve_text_to_responses(message, &text_requests));
     }
-    let approved: HashSet<&str> = responses
-        .iter()
-        .filter(|r| r.option_id.as_deref() == Some("approve"))
-        .map(|r| r.request_id.as_str())
-        .collect();
-    batches.iter().any(|batch| {
-        batch.requests.iter().any(|request| {
-            is_approval_request(request) && approved.contains(request.request_id.as_str())
-        })
-    })
+    responses
 }
 
 fn current_responder() -> Option<SessionAuthContext> {
@@ -190,23 +208,116 @@ pub async fn coordinate_approval_delivery(
     step_input: Option<&StepInput>,
     tools: &HarnessToolMap,
 ) -> HarnessResult<ApprovalDeliveryResult> {
-    let expired_challenge_names: Vec<String> = get_approval_audit_state(session.state.as_ref())
-        .active_candidates
-        .iter()
-        .filter(|candidate| candidate.expires_at <= now)
-        .flat_map(|candidate| {
-            candidate
-                .authorization_challenges
-                .clone()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|challenge| challenge.name)
+    coordinate_approval_delivery_with_preparation(now, session, step_input, tools, None).await
+}
+
+/// The current resolver restores resources without advancing public turn coordinates.
+pub(crate) struct ApprovalPolicyPreparation {
+    pub context: SharedContext,
+    pub authored_tools: HarnessToolMap,
+    pub prepare_turn: Option<PrepareApprovalTurnFn>,
+    pub resolve: ResolveStepDynamicToolsFn,
+    pub event: StepStartedData,
+    pub messages: Vec<ModelMessage>,
+}
+
+impl ApprovalPolicyPreparation {
+    pub(crate) async fn tools_for_answered_batch(
+        &self,
+        session: &HarnessSession,
+        step_input: Option<&StepInput>,
+    ) -> HarnessResult<Option<HarnessToolMap>> {
+        let response_ids: HashSet<String> = approval_replay_responses(session, step_input)
+            .into_iter()
+            .map(|response| response.request_id)
+            .collect();
+        let batches = get_pending_input_batches(session.state.as_ref());
+        let request = batches
+            .iter()
+            .find(|batch| {
+                batch.requests.iter().any(is_approval_request)
+                    && batch.requests.iter().all(|request| {
+                        !is_approval_request(request) || response_ids.contains(&request.request_id)
+                    })
+            })
+            .and_then(|batch| {
+                batch
+                    .requests
+                    .iter()
+                    .find(|request| is_approval_request(request))
+            });
+        match request {
+            Some(request) => self.tools_for(&request.request_id, session).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn tools_for(
+        &self,
+        request_id: &str,
+        session: &HarnessSession,
+    ) -> HarnessResult<HarnessToolMap> {
+        let origin = get_pending_input_batches(session.state.as_ref())
+            .into_iter()
+            .find(|batch| batch.request_ids().any(|id| id == request_id))
+            .and_then(|batch| batch.event);
+        if let (Some(origin), Some(prepare)) = (&origin, &self.prepare_turn) {
+            prepare(
+                self.context.clone(),
+                TurnStartedData {
+                    sequence: origin.sequence,
+                    turn_id: origin.turn_id.clone(),
+                    trace: None,
+                },
+            )
+            .await?;
+        }
+        let event = match origin {
+            Some(origin) => StepStartedData {
+                sequence: origin.sequence,
+                step_index: origin.step_index,
+                turn_id: origin.turn_id,
+                ..self.event.clone()
+            },
+            None => self.event.clone(),
+        };
+        (self.resolve)(ResolveStepDynamicToolsInput {
+            ctx: self.context.clone(),
+            event,
+            messages: self.messages.clone(),
         })
+        .await?;
+        build_response_authorization_tools(&self.authored_tools, Some(&*self.context.lock()))
+    }
+}
+
+pub(crate) fn expired_approval_authorizations(
+    now: u64,
+    session: &HarnessSession,
+) -> Vec<AuthorizationChallenge> {
+    get_approval_audit_state(session.state.as_ref())
+        .active_candidates
+        .into_iter()
+        .filter(|candidate| candidate.expires_at <= now)
+        .flat_map(|candidate| candidate.authorization_challenges.unwrap_or_default())
+        .collect()
+}
+
+pub(crate) async fn coordinate_approval_delivery_with_preparation(
+    now: u64,
+    session: &HarnessSession,
+    step_input: Option<&StepInput>,
+    tools: &HarnessToolMap,
+    preparation: Option<&ApprovalPolicyPreparation>,
+) -> HarnessResult<ApprovalDeliveryResult> {
+    let expired_attempt_ids: Vec<String> = expired_approval_authorizations(now, session)
+        .iter()
+        .map(authorization_attempt_key)
         .collect();
     let expired_state = expire_approval_candidates(now, session.state.as_ref());
     let mut session = session.with_state(clear_pending_authorization(
         expired_state.as_ref(),
-        Some(&expired_challenge_names),
+        Some(&expired_attempt_ids),
     ));
     let audit = get_approval_audit_state(session.state.as_ref());
     let settled_request_ids: HashSet<&str> = audit
@@ -430,13 +541,17 @@ pub async fn coordinate_approval_delivery(
         {
             continue;
         }
+        let prepared_tools = match preparation {
+            Some(preparation) => Some(preparation.tools_for(&request.request_id, &session).await?),
+            None => None,
+        };
         let processed = authorize_candidate(
             &candidate.candidate_id,
             now,
             request,
             &candidate.responder,
             &session,
-            tools,
+            prepared_tools.as_ref().unwrap_or(tools),
         )
         .await?;
         session = processed.session;
@@ -1113,6 +1228,303 @@ mod replay_preparation_tests {
                 assert!(audit.candidate_history.is_empty());
                 assert_eq!(result.session.state, cold.state);
             }
+        }
+    }
+
+    mod origin_policy_tests {
+        use super::*;
+        use crate::dynamic_tools::DurableApprovalResponseCallback;
+        use adam_context::durable_callbacks::{
+            DynamicToolCallbackOwner, DynamicToolCallbackScope, register_durable_dynamic_callback,
+        };
+        use adam_context::keys::{SESSION_ID_KEY, STEP_DYNAMIC_TOOL_METADATA_KEY};
+        use adam_definitions::durable_callbacks::DurableDynamicCallbackPhase;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[tokio::test]
+        async fn removed_dynamic_policy_cannot_survive_origin_repreparation() {
+            let session_id = "eve3763-removed-origin-policy";
+            let mut container = adam_context::ContextContainer::default();
+            container.set(&SESSION_ID_KEY, session_id.to_string());
+            container.set(
+                &SESSION_KEY,
+                adam_context::keys::Session {
+                    auth: serde_json::from_value(
+                        json!({"current":responder("user-1"),"initiator":null}),
+                    )
+                    .unwrap(),
+                    parent: None,
+                    session_id: session_id.into(),
+                    turn: adam_protocol::SessionTurn {
+                        id: "response-turn".into(),
+                        sequence: 4,
+                    },
+                },
+            );
+            container.set(&STEP_DYNAMIC_TOOL_METADATA_KEY, serde_json::from_value(json!([{
+                "name":"gate", "description":"Removed dynamic policy", "inputSchema":{"type":"object"},
+                "resolverSlug":"removed-origin", "entryKey":"gate",
+                "callbacks":{"execute":{"closure":{}},"approvalRequest":{"closure":{}},"approvalResponse":{"closure":{}}}
+            }])).unwrap());
+            let context = adam_context::share(container);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let called = calls.clone();
+            let callback: DurableApprovalResponseCallback = Arc::new(move |_, _| {
+                called.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(ApprovalResponseDecision::Allowed) })
+            });
+            register_durable_dynamic_callback(
+                Arc::new(callback),
+                DurableDynamicCallbackPhase::ApprovalResponse,
+                &DynamicToolCallbackOwner {
+                    session_id: session_id.into(),
+                    scope: DynamicToolCallbackScope::Step,
+                    resolver_slug: "removed-origin".into(),
+                    entry_key: "gate".into(),
+                    name: "gate".into(),
+                },
+            );
+            let stale_tools =
+                build_response_authorization_tools(&HarnessToolMap::new(), Some(&*context.lock()))
+                    .unwrap();
+            assert!(
+                stale_tools["gate"]
+                    .approval
+                    .as_ref()
+                    .unwrap()
+                    .response_policy()
+                    .is_some()
+            );
+            let parked = parked_session();
+            let created = create_approval_candidate_with_note(
+                CreateApprovalCandidateInput {
+                    candidate_id_prefix: "removed-policy".into(),
+                    created_at: 0,
+                    expires_at: 100,
+                    request_id: "approval-1".into(),
+                    responder: responder("user-1"),
+                    state: parked.state.as_ref(),
+                },
+                ApprovalResponseKind::Approve,
+                None,
+            )
+            .unwrap();
+            let session = parked.with_state(created.state);
+            let preparation = ApprovalPolicyPreparation {
+                context: context.clone(),
+                authored_tools: HarnessToolMap::new(),
+                prepare_turn: None,
+                resolve: Arc::new(|input| {
+                    Box::pin(async move {
+                        input
+                            .ctx
+                            .lock()
+                            .set(&STEP_DYNAMIC_TOOL_METADATA_KEY, Vec::new());
+                        Ok(())
+                    })
+                }),
+                event: StepStartedData {
+                    model_id: "mock".into(),
+                    sequence: 4,
+                    step_index: 0,
+                    turn_id: "response-turn".into(),
+                },
+                messages: Vec::new(),
+            };
+            let result = adam_context::scoped(
+                context,
+                coordinate_approval_delivery_with_preparation(
+                    1,
+                    &session,
+                    None,
+                    &stale_tools,
+                    Some(&preparation),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "a removed policy cannot authorize its old candidate"
+            );
+            let audit = get_approval_audit_state(result.session.state.as_ref());
+            assert!(audit.settlements.is_empty());
+            assert!(audit.active_candidates.is_empty());
+            assert_eq!(
+                audit.candidate_history[0].status,
+                ApprovalCandidateStatus::Failed
+            );
+            assert_eq!(
+                get_pending_input_batches(result.session.state.as_ref())[0]
+                    .requests
+                    .len(),
+                1
+            );
+        }
+
+        #[tokio::test]
+        async fn allowed_batches_record_only_their_own_origin_approval_keys() {
+            use crate::hitl::approval_input_requests::APPROVED_TOOLS_KEY;
+            use crate::pending_input_batches::PendingInputBatchEvent;
+            let mut container = adam_context::ContextContainer::default();
+            container.set(
+                &SESSION_KEY,
+                adam_context::keys::Session {
+                    auth: serde_json::from_value(
+                        json!({"current":responder("user-1"),"initiator":null}),
+                    )
+                    .unwrap(),
+                    parent: None,
+                    session_id: "eve3763-allowed-origin-keys".into(),
+                    turn: adam_protocol::SessionTurn {
+                        id: "response-turn".into(),
+                        sequence: 4,
+                    },
+                },
+            );
+            let context = adam_context::share(container);
+            let frame = Arc::new(parking_lot::Mutex::new(String::new()));
+            let policies = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let mut tools = HarnessToolMap::new();
+            let mut session = HarnessSession::default();
+            for (sequence, name) in [(0, "gateA"), (1, "gateB")] {
+                let mut input_request = request(name, "tool-approval");
+                input_request.action.tool_name = name.into();
+                let origin = format!("origin-{name}");
+                session = append_pending_input_batch(
+                    &session,
+                    Some(PendingInputBatchEvent {
+                        sequence,
+                        step_index: 0,
+                        turn_id: origin,
+                    }),
+                    None,
+                    vec![input_request],
+                    Some(vec![name.into()]),
+                    Vec::new(),
+                );
+                let created = create_approval_candidate_with_note(
+                    CreateApprovalCandidateInput {
+                        candidate_id_prefix: name.into(),
+                        created_at: 0,
+                        expires_at: 100,
+                        request_id: name.into(),
+                        responder: responder("user-1"),
+                        state: session.state.as_ref(),
+                    },
+                    ApprovalResponseKind::Approve,
+                    None,
+                )
+                .unwrap();
+                session = session.with_state(created.state);
+                let mut tool =
+                    crate::execute_tool::HarnessToolDefinition::new(name, name, Default::default());
+                let key_frame = frame.clone();
+                tool.approval_key = Some(Arc::new(move |_| {
+                    Ok(format!("{name}:{}", key_frame.lock()))
+                }));
+                let policy_frame = frame.clone();
+                let policy_calls = policies.clone();
+                tool.approval = Some(adam_definitions::approval::Approval::Configured {
+                    request: adam_definitions::approval::Approval::always()
+                        .request_policy()
+                        .clone(),
+                    response: Some(Arc::new(move |_| {
+                        policy_calls
+                            .lock()
+                            .push((name.to_string(), policy_frame.lock().clone()));
+                        Box::pin(async { Ok(ApprovalResponseDecision::Allowed) })
+                    })),
+                });
+                tools.insert(name.into(), tool);
+            }
+            let resolver_frame = frame.clone();
+            let preparation = ApprovalPolicyPreparation {
+                context: context.clone(),
+                authored_tools: tools.clone(),
+                prepare_turn: None,
+                resolve: Arc::new(move |input| {
+                    *resolver_frame.lock() = input.event.turn_id;
+                    Box::pin(async { Ok(()) })
+                }),
+                event: StepStartedData {
+                    model_id: "mock".into(),
+                    sequence: 4,
+                    step_index: 0,
+                    turn_id: "response-turn".into(),
+                },
+                messages: Vec::new(),
+            };
+            let coordinated = adam_context::scoped(
+                context,
+                coordinate_approval_delivery_with_preparation(
+                    1,
+                    &session,
+                    None,
+                    &tools,
+                    Some(&preparation),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                *policies.lock(),
+                vec![
+                    ("gateA".into(), "origin-gateA".into()),
+                    ("gateB".into(), "origin-gateB".into())
+                ]
+            );
+            let mut session = coordinated.session;
+            let mut input = coordinated.step_input;
+            for name in ["gateA", "gateB"] {
+                let prepared = preparation
+                    .tools_for_answered_batch(&session, input.as_ref())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let resolve_key = |request: &InputRequest| {
+                    prepared
+                        .get(&request.action.tool_name)
+                        .and_then(|tool| tool.approval_key.as_ref())
+                        .and_then(|key| key(&request.action.input).ok())
+                };
+                let resolved = crate::input_requests::resolve_pending_input(
+                    false,
+                    None,
+                    Some(&resolve_key),
+                    None,
+                    false,
+                    &session,
+                    input.as_ref(),
+                )
+                .unwrap();
+                session = resolved.session;
+                let expected = if name == "gateA" {
+                    json!(["gateA:origin-gateA"])
+                } else {
+                    json!(["gateA:origin-gateA", "gateB:origin-gateB"])
+                };
+                assert_eq!(
+                    session.state_value(APPROVED_TOOLS_KEY),
+                    Some(&expected),
+                    "each accepted batch must record its own scoped approval key"
+                );
+                let next = coordinate_approval_delivery(1, &session, None, &tools)
+                    .await
+                    .unwrap();
+                session = next.session;
+                input = next.step_input;
+            }
+            assert!(get_pending_input_batches(session.state.as_ref()).is_empty());
+            assert_eq!(
+                policies.lock().len(),
+                2,
+                "key restoration cannot rerun an allowed policy"
+            );
         }
     }
 }

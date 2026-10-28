@@ -333,12 +333,21 @@ impl SqliteStore {
             .acquire_owned()
             .await
             .expect("write_lock semaphore is never closed");
-        let tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(storage)?;
-        Ok((tx, permit))
+        let pool = self.pool.clone();
+        // Custom BEGIN awaits driver validation before SQLx constructs its rollback guard.
+        // A cancelled caller must not cancel that interval and return an open transaction
+        // to the pool. The owned task retains the FIFO permit until it publishes a guarded
+        // transaction; an abandoned task result drops the transaction before the permit.
+        tokio::spawn(async move {
+            let tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+            Ok::<_, WorldError>((tx, permit))
+        })
+        .await
+        .map_err(|error| {
+            WorldError::Storage(format!(
+                "SQLite transaction initialization task failed: {error}"
+            ))
+        })?
     }
 
     /// The FIFO write permit for a single-statement writer that does not open a transaction:
@@ -1255,5 +1264,148 @@ impl WorldStore for SqliteStore {
 
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
         self.notices.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod begin_task_failure_tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use serde_json::json;
+    use sqlx::TransactionManager;
+    use sqlx::sqlite::SqliteTransactionManager;
+
+    use super::*;
+
+    /// A failure inside the owned BEGIN task must become a storage error, release the FIFO
+    /// permit, and leave the original journal available for a following public append.
+    #[tokio::test]
+    async fn begin_task_panic_is_typed_and_leaves_durable_writer_usable() {
+        let directory = tempfile::Builder::new()
+            .prefix("store-begin-task-panic-")
+            .tempdir()
+            .expect("owned SQLite failure fixture")
+            .keep();
+        eprintln!(
+            "STORE_BEGIN_TASK_PANIC_RETAINED_CELL={}",
+            directory.display()
+        );
+        let path = directory.join("world.sqlite");
+        let mut store = SqliteStore::open_with_pool_size(&path, 1)
+            .await
+            .expect("initial durable store");
+        let original = store
+            .create_event(
+                None,
+                CreateEvent::new(
+                    None,
+                    EventData::RunCreated {
+                        deployment_id: "begin-task-failure-test".into(),
+                        workflow_name: "durable-writer-continuity".into(),
+                        input: json!({"preserved": "original"}),
+                        attributes: None,
+                        allow_reserved_attributes: false,
+                        execution_context: None,
+                    },
+                ),
+                CreateEventParams::default(),
+            )
+            .await
+            .expect("committed original run");
+        let run_id = original.run.run_id;
+        let baseline = store
+            .list_events(&run_id, 0, 32)
+            .await
+            .expect("original durable journal");
+        let baseline_json = serde_json::to_value(&baseline).expect("original journal snapshot");
+
+        // SQLx executes this public pool callback on the acquiring task. Arm it only after
+        // setup, so the actual task spawned by write_transaction panics during pool.begin_with.
+        let armed = Arc::new(AtomicBool::new(false));
+        let panics = Arc::new(AtomicUsize::new(0));
+        let callback_armed = Arc::clone(&armed);
+        let callback_panics = Arc::clone(&panics);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .test_before_acquire(false)
+            .before_acquire(move |_connection, _metadata| {
+                let armed = Arc::clone(&callback_armed);
+                let panics = Arc::clone(&callback_panics);
+                Box::pin(async move {
+                    if armed.swap(false, Ordering::SeqCst) {
+                        panics.fetch_add(1, Ordering::SeqCst);
+                        panic!("injected BEGIN acquisition task panic");
+                    }
+                    Ok(true)
+                })
+            })
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .journal_mode(SqliteJournalMode::Wal),
+            )
+            .await
+            .expect("test-only public SQLx pool callback");
+        store.pool.close().await;
+        store.pool = pool;
+        armed.store(true, Ordering::SeqCst);
+
+        let Err(error) = store
+            .create_event(
+                Some(&run_id),
+                CreateEvent::new(None, EventData::RunStarted {}),
+                CreateEventParams::default(),
+            )
+            .await
+        else {
+            panic!("a panicked BEGIN task must not report an append success");
+        };
+        let WorldError::Storage(message) = error else {
+            panic!("a panicked BEGIN task must retain the typed storage error");
+        };
+        assert!(message.starts_with("SQLite transaction initialization task failed: "));
+        assert!(message.contains("injected BEGIN acquisition task panic"));
+        assert_eq!(panics.load(Ordering::SeqCst), 1);
+        assert_eq!(store.write_lock.available_permits(), 1);
+        let after_failure = store
+            .list_events(&run_id, 0, 32)
+            .await
+            .expect("journal remains readable after BEGIN task panic");
+        assert_eq!(
+            serde_json::to_value(&after_failure).expect("journal after failed append"),
+            baseline_json,
+        );
+        {
+            let connection = store
+                .pool
+                .acquire()
+                .await
+                .expect("recovered pool connection");
+            assert_eq!(
+                SqliteTransactionManager::get_transaction_depth(&connection),
+                0
+            );
+        }
+
+        store
+            .create_event(
+                Some(&run_id),
+                CreateEvent::new(None, EventData::RunStarted {}),
+                CreateEventParams::default(),
+            )
+            .await
+            .expect("following public append succeeds");
+        let recovered = store
+            .list_events(&run_id, 0, 32)
+            .await
+            .expect("journal after following public append");
+        assert_eq!(recovered.len(), 2);
+        assert_eq!(
+            serde_json::to_value(&recovered[..1]).expect("retained original journal entry"),
+            baseline_json,
+        );
+        assert!(matches!(recovered[1].data, EventData::RunStarted {}));
+        assert_eq!(store.write_lock.available_permits(), 1);
+        assert_eq!(panics.load(Ordering::SeqCst), 1);
     }
 }

@@ -288,3 +288,20 @@ than a client-side reducer in a UI framework.
 - [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming): the event and resume contract behind the pause
 - [Client SDK](../guides/client/overview): render and answer requests from your own program
 - [Multi-tenant approvals](../patterns/multi-tenant-approvals): resolve per-tenant approval policy for authored and connection tools
+
+## Response settlement in clients
+
+Submitting an answer does not accept an approval, question, or session-limit response.
+`ClientInputResponded` remains a submission notification for custom reducers; the default
+message reducer waits for `input.resolved` or `approval.settled`. Disable response controls
+while the store is `Submitted`, `Streaming`, or `Resuming` instead of removing the pending
+prompt. A refused policy attempt returns an idle conversation to `session.waiting` and leaves
+the same request answerable; `approval.candidate` carries its refusal reason. An outstanding
+sign-in challenge continues to own its park until completion or expiry.
+
+## Approval-gated workflow tools
+
+Approval also gates authored workflow tools. A pending or denied call does not start its
+workflow. Once the original request is approved, its workflow can start while ungated
+sibling calls remain runnable. Completed workflow results stay with the approval exchange
+so a resumed turn can finish the remaining local calls without replaying the workflow.

@@ -67,6 +67,14 @@ no adam-side JS/WASM client, so a genuinely browser-native chat UI currently mea
 - keeping the UI logic server-side (a Rust web app using `adam-client` to talk to the mounted
   agent, rendering HTML/state to the browser conventionally).
 
+## Pending input controls
+
+Keep approval, question, and session-limit controls associated with their original request ID.
+`ClientInputResponded` reports submission; the default reducer keeps the request pending until
+`input.resolved` or `approval.settled` confirms the server decision. Disable existing response
+controls while `EveAgentStoreStatus` is `Submitted`, `Streaming`, or `Resuming`, then re-enable
+an unresolved request when the store returns to `Ready`. A refused approval remains answerable.
+
 ## What to read next
 
 - [Client SDK](../client/overview): the full `adam-client` API this page's "drive" half builds on.

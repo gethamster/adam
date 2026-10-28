@@ -517,6 +517,7 @@ struct Step {
     /// eve's per-test `vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue(bundle)`
     /// (`TurnStepDependencies::bundle_override`, the `test-seams` feature).
     bundle_override: Option<CompiledBundle>,
+    history_identity_stage: Option<adam_session::history_view::HistoryIdentityStage>,
 }
 
 impl Step {
@@ -533,6 +534,7 @@ impl Step {
             model_calls_per_step: 1,
             harness_step,
             bundle_override: None,
+            history_identity_stage: None,
         }
     }
 }
@@ -562,6 +564,7 @@ async fn turn_step_with_events(step: Step) -> (SessionResult<DurableStepResult>,
                     deps.model_calls_per_step = step.model_calls_per_step;
                     deps.harness_step = Some(step.harness_step.clone());
                     deps.bundle_override = step.bundle_override.clone();
+                    deps.history_identity_stage = step.history_identity_stage.clone();
                     let input = TurnStepInput {
                         abort: step.abort.clone(),
                         steering: None,
@@ -2735,4 +2738,396 @@ async fn rejected_external_steering_preserves_trusted_runtime_action_results() {
         .await
         .expect("legitimate action output survives rejection");
     assert_eq!(done_output(&result), Some(json!("completed")));
+}
+
+// Authorization callbacks arriving after a parked turn must run the same authored preambles
+// as a fresh user turn (eve turnStep/emitTurnPreamble, including the memory turn input).
+#[derive(Default)]
+struct AuthorizationResumeAudit {
+    recalls: Mutex<Vec<JsonValue>>,
+    projections: Mutex<Vec<Vec<adam_protocol::ModelMessage>>>,
+    milestones: Mutex<Vec<&'static str>>,
+    calls: AtomicUsize,
+    fail_recall: bool,
+}
+
+impl adam_definitions::memory::MemoryProvider for AuthorizationResumeAudit {
+    fn recall_turn_started(
+        &self,
+        context: adam_definitions::memory::MemoryTurnStartedContext,
+    ) -> BoxFuture<'_, Result<adam_definitions::memory::MemoryRecallResult, BoxError>> {
+        Box::pin(async move {
+            self.milestones.lock().push("memory-recall-entered");
+            self.recalls.lock().push(json!({
+                "sessionId": context.operation.session.session().id,
+                "history": context.operation.messages,
+                "input": context.turn.input,
+                "turnId": context.turn.id,
+                "sequence": context.turn.sequence,
+            }));
+            if self.fail_recall {
+                return Err("authorization-resume recall rejected".into());
+            }
+            Ok(Some(vec![adam_definitions::memory::MemoryRecallMessage {
+                content: "authorization-recall: retain the approved deployment".into(),
+                id: Some("authorization-recall".into()),
+            }]))
+        })
+    }
+}
+
+async fn authorization_resume_bundle(
+    memory: Option<Arc<AuthorizationResumeAudit>>,
+    instruction_inputs: Arc<Mutex<Vec<JsonValue>>>,
+) -> CompiledBundle {
+    use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+    use adam_definitions::instructions::{
+        DynamicInstructionsResult, InstructionsDefinition, InstructionsRole,
+    };
+    use adam_definitions::memory::{
+        MemoryDefinition, MemoryNamespaceDefinition, MemoryScopeDefinition, MemoryVisibility,
+    };
+    use adam_runtime::types::{ResolvedDynamicInstructionsResolver, ResolvedMemoryDefinition};
+
+    let base = bundle().await;
+    let root = &base.node;
+    let mut agent = root.agent.clone();
+    let resolve: DynamicResolver<DynamicInstructionsResult> = Arc::new(move |event, context| {
+        let inputs = instruction_inputs.clone();
+        Box::pin(async move {
+            inputs
+                .lock()
+                .push(json!({"event": event, "messages": context.messages}));
+            Ok(Some(InstructionsDefinition {
+                content: "authorization-instruction: use the newly approved connection".into(),
+                role: Some(InstructionsRole::User),
+            }))
+        })
+    });
+    agent
+        .dynamic_instructions_resolvers
+        .push(ResolvedDynamicInstructionsResolver {
+            slug: "authorization-resume".into(),
+            event_names: vec!["turn.started".into()],
+            definition: Arc::new(DynamicDefinition::new(std::collections::BTreeMap::from([
+                (DynamicEvent::TurnStarted, resolve),
+            ]))),
+            source: ModuleSourceRef::new(
+                "instructions/authorization-resume.ts",
+                "instructions/authorization-resume.ts",
+            ),
+        });
+    if let Some(memory) = memory {
+        agent.memories.push(ResolvedMemoryDefinition {
+            definition: Arc::new(MemoryDefinition {
+                description: None,
+                namespace: Some(MemoryNamespaceDefinition::Static(
+                    "authorization-resume".into(),
+                )),
+                provider: memory,
+                scope: MemoryScopeDefinition::Static("approved-user".into()),
+                visibility: Some(MemoryVisibility::Session),
+            }),
+            description: None,
+            slot: "authorization-resume".into(),
+            visibility: MemoryVisibility::Session,
+            source: ModuleSourceRef::new(
+                "memories/authorization-resume.ts",
+                "memories/authorization-resume.ts",
+            ),
+        });
+    }
+    let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
+        agent,
+        channels: root.channels.clone(),
+        hook_registry: root.hook_registry.clone(),
+        node_id: root.node_id.clone(),
+        sandbox_registry: parking_lot::RwLock::new(root.sandbox_registry.read().clone()),
+        source_id: root.source_id.clone(),
+        subagent_registry: root.subagent_registry.clone(),
+        tool_registry: root.tool_registry.clone(),
+        turn_agent: parking_lot::RwLock::new(root.turn_agent.read().clone()),
+    });
+    let mut graph = base.graph.clone();
+    graph.root = node.clone();
+    Arc::new(
+        adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle {
+            adapter_registry: base.adapter_registry.clone(),
+            compiled_artifacts_source: base.compiled_artifacts_source.clone(),
+            graph,
+            module_map: base.module_map.clone(),
+            node_id: base.node_id.clone(),
+            node,
+        },
+    )
+}
+
+fn session_parked_for_tool_authorization(turn_id: &str) -> HarnessSession {
+    let challenge = serde_json::from_value(json!({
+        "attemptId": "authorization-preamble-attempt",
+        "name": "statuspage",
+        "challenge": {"url": "https://idp.example/authorize", "instructions": "Sign in"},
+        "hookUrl": "https://app.example/callback",
+        "principal": {"type": "app"},
+    }))
+    .expect("tool-hosted authorization challenge");
+    let session = set_harness_emission_state(
+        &stub_session().with_history(vec![
+            adam_protocol::ModelMessage::user_text("earlier user intent"),
+            assistant("earlier assistant response"),
+        ]),
+        &emission(4, true, 3, turn_id),
+    );
+    let session = session.with_state(Some(
+        adam_harness::authorization::set_pending_authorization(
+            session.state.as_ref(),
+            &[challenge],
+        ),
+    ));
+    adam_harness::pending_input_batches::queue_deferred_step_input(
+        &session,
+        &serde_json::from_value(json!({"message": "queued-original-input"}))
+            .expect("deferred input"),
+    )
+}
+
+fn completed_tool_authorization_payload() -> TurnStepPayload {
+    deliver(json!({"payloads": [
+        {"authorizationCallback": {
+            "attemptId": "authorization-preamble-attempt", "connectionName": "statuspage",
+            "callback": {"method": "GET", "params": {"code": "private-callback-code"}},
+        }},
+        {"message": "current-resume-input"},
+    ]}))
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounds the native host test fixture outside the durable workflow body"
+)]
+async fn bounded_authorization_resume(
+    step: Step,
+    audit: &AuthorizationResumeAudit,
+    instruction_inputs: &Mutex<Vec<JsonValue>>,
+) -> (SessionResult<DurableStepResult>, Vec<JsonValue>) {
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        turn_step_with_events(step),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => panic!(
+            "authorization resume fixture timed out: milestones={:?}, harnessCalls={}, instructionCalls={}, memoryRecalls={}, projections={}",
+            *audit.milestones.lock(),
+            audit.calls.load(Ordering::SeqCst),
+            instruction_inputs.lock().len(),
+            audit.recalls.lock().len(),
+            audit.projections.lock().len(),
+        ),
+    }
+}
+
+fn authorization_resume_projection_spy(
+    audit: Arc<AuthorizationResumeAudit>,
+) -> adam_session::history_view::HistoryIdentityStage {
+    Arc::new(move |messages, _state| {
+        audit.projections.lock().push(messages.to_vec());
+        // The existing projector's None identity stage returns this same copy. Its memory
+        // projection still runs afterward; the spy does not filter, replace, or reorder input.
+        Ok(messages.to_vec())
+    })
+}
+
+#[tokio::test]
+async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_preambles() {
+    for with_memory in [false, true] {
+        let audit = Arc::new(AuthorizationResumeAudit::default());
+        let instruction_inputs = Arc::new(Mutex::new(Vec::new()));
+        let call_audit = audit.clone();
+        let mut step =
+            Step::new(
+                serialized_context(RunMode::Conversation).await,
+                durable_state(&session_parked_for_tool_authorization("")),
+                script(move |session, input| {
+                    call_audit.calls.fetch_add(1, Ordering::SeqCst);
+                    call_audit.milestones.lock().push("harness-entered");
+                    let emission = adam_harness::emission_state::get_harness_emission_state(
+                        session.state.as_ref(),
+                    );
+                    assert_eq!(emission.turn_id, "turn_4");
+                    assert_eq!(emission.step_index, 0);
+                    let history = serde_json::to_string(&session.history).expect("history");
+                    assert!(history.contains("earlier user intent"));
+                    assert!(history.contains("authorization-instruction"));
+                    assert_eq!(history.contains("authorization-recall:"), with_memory);
+                    assert!(!history.contains("private-callback-code"));
+                    call_audit.milestones.lock().push("harness-session-checked");
+                    let input = serde_json::to_string(&input).expect("model input");
+                    // This seam replaces the normal harness before it consumes deferred input.
+                    assert!(!input.contains("queued-original-input"));
+                    assert!(input.contains("current-resume-input"));
+                    assert!(!input.contains("private-callback-code"));
+                    let deferred =
+                        adam_harness::pending_input_batches::get_deferred_step_input(&session)
+                            .expect("the scripted seam has not consumed the deferred queue");
+                    let deferred = serde_json::to_string(&deferred).expect("deferred input");
+                    assert!(deferred.contains("queued-original-input"));
+                    assert!(!deferred.contains("current-resume-input"));
+                    assert!(!deferred.contains("private-callback-code"));
+                    call_audit
+                        .milestones
+                        .lock()
+                        .push("harness-input-boundaries-checked");
+                    live(|ctx| {
+                        assert!(!ctx.has(&adam_context::keys::PREPARED_MEMORY_PREAMBLE_KEY));
+                        assert!(!ctx.has(&adam_context::keys::PENDING_MEMORY_COMMIT_KEY));
+                        assert!(!ctx.has(
+                            &adam_context::keys::PENDING_DYNAMIC_INSTRUCTION_USER_MESSAGES_KEY
+                        ));
+                    });
+                    Ok(StepResult::new(
+                        StepNext::Done(StepDone::output("authorized continuation")),
+                        session,
+                    ))
+                }),
+            );
+        step.bundle_override = Some(
+            authorization_resume_bundle(
+                with_memory.then_some(audit.clone()),
+                instruction_inputs.clone(),
+            )
+            .await,
+        );
+        step.history_identity_stage = Some(authorization_resume_projection_spy(audit.clone()));
+        step.input = Some(completed_tool_authorization_payload());
+        let (result, events) =
+            bounded_authorization_resume(step, &audit, &instruction_inputs).await;
+        let result = result.expect("authorization resume succeeds");
+        assert_eq!(audit.calls.load(Ordering::SeqCst), 1);
+        let started: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event["type"] == "turn.started")
+            .collect();
+        let completed: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event["type"] == "authorization.completed")
+            .collect();
+        assert_eq!(started.len(), 1);
+        assert_eq!(completed.len(), 1);
+        assert!(
+            started[0].0 < completed[0].0,
+            "new turn owns the completed authorization"
+        );
+        assert_eq!(started[0].1["data"]["turnId"], "turn_4");
+        assert_eq!(completed[0].1["data"]["turnId"], "turn_4");
+        assert_eq!(
+            completed[0].1["data"]["attemptId"],
+            "authorization-preamble-attempt"
+        );
+        assert_eq!(completed[0].1["data"]["outcome"], "authorized");
+        assert_eq!(instruction_inputs.lock().len(), 1);
+        let instructions = instruction_inputs.lock()[0]["messages"].to_string();
+        assert!(instructions.contains("earlier user intent"));
+        assert!(!instructions.contains("queued-original-input"));
+        assert!(!instructions.contains("current-resume-input"));
+        assert!(!instructions.contains("private-callback-code"));
+        {
+            let projections = audit.projections.lock();
+            let mut input_projections = 0;
+            for messages in projections.iter() {
+                let projected = serde_json::to_string(messages).expect("actual projection input");
+                assert!(!projected.contains("private-callback-code"));
+                if projected.contains("queued-original-input")
+                    || projected.contains("current-resume-input")
+                {
+                    input_projections += 1;
+                    assert!(projected.contains("queued-original-input"));
+                    assert!(projected.contains("current-resume-input"));
+                }
+            }
+            assert!(
+                input_projections > 0,
+                "the actual turn preamble projects both queued and current input"
+            );
+        }
+        assert_eq!(audit.recalls.lock().len(), usize::from(with_memory));
+        if with_memory {
+            let recall = &audit.recalls.lock()[0];
+            assert_eq!(recall["sessionId"], "session-1");
+            assert_eq!(recall["turnId"], "turn_4");
+            assert_eq!(recall["sequence"], 4);
+            let input = recall["input"].to_string();
+            assert!(input.contains("queued-original-input"));
+            assert!(input.contains("current-resume-input"));
+            assert!(!input.contains("private-callback-code"));
+            assert!(
+                recall["history"]
+                    .to_string()
+                    .contains("earlier user intent")
+            );
+        }
+        assert!(
+            history_json(&result.fields.session_state)
+                .to_string()
+                .contains("authorization-instruction")
+        );
+        assert_eq!(
+            history_json(&result.fields.session_state)
+                .to_string()
+                .contains("authorization-recall:"),
+            with_memory
+        );
+        assert!(
+            adam_harness::authorization::get_pending_authorization(
+                result.fields.session_state.snapshot.session.state.as_ref()
+            )
+            .is_none()
+        );
+        assert!(!events.iter().any(|event| event["type"] == "session.failed"));
+    }
+}
+
+#[tokio::test]
+async fn completed_tool_authorization_on_an_open_turn_keeps_its_existing_turn_without_recall() {
+    let audit = Arc::new(AuthorizationResumeAudit::default());
+    let instruction_inputs = Arc::new(Mutex::new(Vec::new()));
+    let call_audit = audit.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&session_parked_for_tool_authorization("existing-turn")),
+        script(move |session, _| {
+            call_audit.calls.fetch_add(1, Ordering::SeqCst);
+            call_audit.milestones.lock().push("active-harness-entered");
+            let state =
+                adam_harness::emission_state::get_harness_emission_state(session.state.as_ref());
+            assert_eq!(state.turn_id, "existing-turn");
+            assert_eq!(state.step_index, 3);
+            assert!(
+                !serde_json::to_string(&session.history)
+                    .expect("history")
+                    .contains("authorization-recall:")
+            );
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("continued existing turn")),
+                session,
+            ))
+        }),
+    );
+    step.bundle_override =
+        Some(authorization_resume_bundle(Some(audit.clone()), instruction_inputs.clone()).await);
+    step.input = Some(completed_tool_authorization_payload());
+    let (result, events) = bounded_authorization_resume(step, &audit, &instruction_inputs).await;
+    result.expect("open-turn authorization resumes");
+    assert!(audit.recalls.lock().is_empty());
+    assert!(instruction_inputs.lock().is_empty());
+    assert!(!events.iter().any(|event| event["type"] == "turn.started"));
+    let completed: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "authorization.completed")
+        .collect();
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0]["data"]["turnId"], "existing-turn");
 }

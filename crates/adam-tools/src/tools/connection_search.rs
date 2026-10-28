@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use adam_context::{context_key, get_context, load_context};
-use adam_definitions::BoxError;
+use adam_definitions::approval::{
+    ApprovalContext, ApprovalResponseContext, ApprovalResponseDecision, ApprovalStatus,
+};
 use adam_definitions::authorization::{AuthorizationChallenge, AuthorizationSignal};
 use adam_definitions::connection::{ConnectionAuthError, ConnectionToolMetadata};
 use adam_definitions::durable_callbacks::{
@@ -15,6 +17,7 @@ use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver
 use adam_definitions::tool::{
     DynamicToolResult, ToolContext, ToolDefinition, ToolError, ToolModelOutput, ToolOutcome,
 };
+use adam_definitions::{BoxError, BoxFuture};
 use adam_protocol::{JsonObject, JsonValue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -471,6 +474,22 @@ pub type DiscoveredToolExecuteCallback = Arc<
         + Send
         + Sync,
 >;
+// Match the harness replay ABI exactly before erasing callbacks into Any. The
+// authored one-context policies are live definitions, not durable callback signatures.
+type DiscoveredToolApprovalRequestCallback = Arc<
+    dyn Fn(JsonObject, ApprovalContext) -> BoxFuture<'static, Result<ApprovalStatus, BoxError>>
+        + Send
+        + Sync,
+>;
+type DiscoveredToolApprovalResponseCallback = Arc<
+    dyn Fn(
+            JsonObject,
+            ApprovalResponseContext,
+        ) -> BoxFuture<'static, Result<ApprovalResponseDecision, BoxError>>
+        + Send
+        + Sync,
+>;
+
 /// The durable schema callback type.
 pub type SchemaCallback = Arc<dyn Fn(JsonObject) -> JsonObject + Send + Sync>;
 
@@ -578,12 +597,18 @@ fn discovered_tool(
     });
     let approval_request = approval.as_ref().map(|approval| {
         let policy = approval.request_policy().clone();
-        StampedDurableDynamicCallback::new(policy, closure_json.clone())
+        let callback: DiscoveredToolApprovalRequestCallback =
+            Arc::new(move |_closure, context| policy(context));
+        StampedDurableDynamicCallback::new(callback, closure_json.clone())
     });
     let approval_response = approval
         .as_ref()
         .and_then(|approval| approval.response_policy().cloned())
-        .map(|policy| StampedDurableDynamicCallback::new(policy, closure_json.clone()));
+        .map(|policy| {
+            let callback: DiscoveredToolApprovalResponseCallback =
+                Arc::new(move |_closure, context| policy(context));
+            StampedDurableDynamicCallback::new(callback, closure_json.clone())
+        });
     definition.durable_callbacks = Some(LiveDurableDynamicToolCallbacks {
         execute: Some(StampedDurableDynamicCallback::new(
             execute,

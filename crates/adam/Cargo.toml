@@ -104,6 +104,8 @@ channel-telegram = ["dep:adam-channel-telegram"]
 channel-twilio = ["dep:adam-channel-twilio"]
 
 [dev-dependencies]
+# Actual native client/store over the owning host and file-backed SQLite session fixture.
+adam-client.workspace = true
 wiremock.workspace = true
 # `tests/dynamic_remote_restart.rs` dispatches a stored selection through `adam-subagents`.
 adam-harness.workspace = true

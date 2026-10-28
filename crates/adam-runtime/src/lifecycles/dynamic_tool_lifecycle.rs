@@ -583,29 +583,16 @@ pub async fn resolve_step_dynamic_tools(input: StepDynamicToolsInput<'_>) -> Res
 pub async fn prepare_persisted_step_dynamic_tool_metadata(
     input: StepDynamicToolsInput<'_>,
 ) -> Result<(), BoxError> {
-    let (persisted, session_id) = {
+    let persisted = {
         let guard = input.ctx.lock();
-        (
-            guard
-                .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
-                .cloned()
-                .unwrap_or_default(),
-            guard
-                .get(&SESSION_ID_KEY)
-                .cloned()
-                .ok_or("Expected \"eve.sessionId\" in context while preparing dynamic tools.")?,
-        )
+        guard
+            .get(&SESSION_ID_KEY)
+            .ok_or("Expected \"eve.sessionId\" in context while preparing dynamic tools.")?;
+        guard
+            .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
+            .cloned()
+            .unwrap_or_default()
     };
-    let current = current_metadata(&persisted);
-    if current.len() == persisted.len()
-        && !has_unregistered(&current, &session_id, DynamicToolCallbackScope::Step)
-    {
-        if !current.is_empty() {
-            store_resolved_step_tools(input.ctx, input.event, current);
-        }
-        return Ok(());
-    }
-
     let event = input.event.clone();
     let ctx = input.ctx;
     resolve_step_dynamic_tools(input).await?;
@@ -614,6 +601,8 @@ pub async fn prepare_persisted_step_dynamic_tool_metadata(
         .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
         .cloned()
         .unwrap_or_default();
+    // Keep the ORIGINAL descriptor set and closure/instance data. In particular, do
+    // not add an older tool absent from the latest persisted metadata.
     let converted = to_current_dynamic_tool_metadata_list(&persisted, &current_metadata(&resolved))
         .map_err(|error| Box::new(error) as BoxError)?;
     store_resolved_step_tools(ctx, &event, converted);

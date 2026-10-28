@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "receipts": [
+    {
+      "id": "vercel/eve#3762",
+      "source_merge_commit": "bd71df906502a2b2a1c722ff93f500abf3b3d030",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Coherent local native qualification now passes: authoritative settlement/retry and real HTTP client/SQLite journeys, complete TUI text/reasoning transitions, and matching control retirement preserving unrelated approvals/questions. The verified composite has 3,476 ordinary and 3,476 instrumented tests; all 38 complete parents and 16 measurable groups meet both 80% metrics, with three explicit compiler-ineligible primitive rows qualified semantically. Required remote CI, protected integration, immutable publication and exact System consumer remain pending; release stays null.",
+        "evidence": [
+          "docs/upstream/eve-approval-response-resource-workflows.md",
+          "crates/adam-harness/src/approval_delivery_coordinator.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/response_lifecycle.rs",
+          "crates/adam-client/src/message_reducer_eve_ports.rs",
+          "crates/adam-client/tests/eve_agent_store.rs",
+          "crates/adam-tui/tests/approval_response_lifecycle.rs",
+          "crates/adam/tests/native_client_approval_retry_reload_3762.rs",
+          "https://github.com/vercel/eve/commit/bd71df906502a2b2a1c722ff93f500abf3b3d030.diff",
+          "crates/adam-tui/src/client_turns_tests.rs"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3763",
+      "source_merge_commit": "83c5fe2dc9d2ce17e6019839795288ed8de049df",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Coherent local native qualification passes original-turn restoration, current responder scope, cold/warm discovered callbacks, exact sign-in continuation, pre-session guards, per-call current/legacy policy presence and mixed-batch identity. Ordinary authorization resumes exercise actual instruction and memory preambles with/without memory, while an existing open turn retains its original boundary. Complete-function coverage is independently qualified in the documented 3,476/3,476 composite. Required remote CI, protected integration, publication and exact System consumer remain pending; no release is assigned.",
+        "evidence": [
+          "docs/upstream/eve-approval-response-resource-workflows.md",
+          "crates/adam-harness/src/types.rs",
+          "crates/adam-runtime/src/lifecycles/session_lifecycles.rs",
+          "crates/adam-harness/src/tool_loop/tests/ported/historical_approval_continuation/batches.rs",
+          "crates/adam-runtime/src/lifecycles/dynamic_connection_lifecycle.rs",
+          "crates/adam-runtime/src/lifecycles/dynamic_tool_lifecycle.rs",
+          "crates/adam-session/src/session/turn_step.rs",
+          "crates/adam-tools/src/tools/connection_search.rs",
+          "crates/adam-tools/src/tools/connection_tools_approval.rs",
+          "crates/adam-tools/src/tools/connection_tools_approval_tests.rs",
+          "crates/adam-session/tests/approval_resource_process_cold.rs",
+          "crates/adam-session/tests/approval_resource_process_cold/whole_followthrough.rs",
+          "crates/adam-runtime/src/lifecycles/dynamic_connection_before_session_tests.rs",
+          "https://github.com/vercel/eve/commit/83c5fe2dc9d2ce17e6019839795288ed8de049df.diff",
+          "crates/adam-session/tests/session_turn_step.rs"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    },
+    {
+      "id": "vercel/eve#3983",
+      "source_merge_commit": "bb70743186612e13bd0b05c58d37e5b024d17a76",
+      "coverage": "partial",
+      "review": {
+        "status": "pending",
+        "reason": "Coherent local native qualification passes approval-gated workflow admission, denial/progress/resume and completed-result exclusion. Public Store regressions verify cancellation continuity and actual owned BEGIN-task panic conversion with unchanged journal, released permit and a successful following writer. All 38 complete source parents and 16 measurable changed groups meet both 80% coverage metrics in the documented 3,476/3,476 composite. Required remote CI, protected integration, immutable publication and exact System consumer remain pending; release stays null.",
+        "evidence": [
+          "docs/upstream/eve-approval-response-resource-workflows.md",
+          "crates/adam-harness/src/tool_loop.rs",
+          "crates/adam-harness/src/coordination.rs",
+          "crates/adam-harness/src/input_requests.rs",
+          "crates/adam-session/src/settle_cancelled_turn_step.rs",
+          "crates/adam-session/tests/deferred_workflow_approval_3983.rs",
+          "crates/adam-session/tests/deferred_workflow_approval_3983/native_runtime.rs",
+          "crates/adam-workflow/src/sqlite_store.rs",
+          "crates/adam-workflow/tests/sqlite_store_begin_cancellation.rs",
+          "https://github.com/vercel/eve/commit/bb70743186612e13bd0b05c58d37e5b024d17a76.diff"
+        ],
+        "adam_commit": null,
+        "release": null
+      }
+    }
+  ]
+}

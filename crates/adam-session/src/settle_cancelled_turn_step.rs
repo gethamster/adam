@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use adam_context::{ContextReaderExt, deserialize_context, serialize_context, share};
 use adam_harness::cancelled_turn_emission::emit_cancelled_turn;
 use adam_harness::coordination::{
-    clear_pending_coordination_batch, get_pending_coordination_batch,
+    commit_cancelled_coordination_batch, get_pending_coordination_batch,
 };
 use adam_harness::emission_state::{is_harness_between_turns, set_harness_emission_state};
 use adam_harness::handles::transitions::{
@@ -198,7 +198,7 @@ pub async fn settle_cancelled_turn(
     session.output_schema = None;
     session = abandon_running_agent_turns(&session)
         .map_err(|error| SessionError::message(error.to_string()))?;
-    session = clear_pending_coordination_batch(&session);
+    session = commit_cancelled_coordination_batch(&session)?;
     session = clear_all_proxy_input_requests(&session);
     session = clear_pending_session_limit_prompt(&session);
     let state = remove_blocking_workflow_tool_runs(session.state.as_ref(), &owning_turn_id, None)
