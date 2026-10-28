@@ -5,7 +5,7 @@ pub struct Input {}
 pub struct Output {
     pub document: serde_json::Value,
 }
-/// Read the document belonging to this Foundry artifact discussion, including its current sequence.
+/// Read the document belonging to this Studio artifact discussion, including its current sequence.
 /// Other documents and personal sources are outside this capability.
 #[adam::tool]
 pub async fn read_document(_input: Input, ctx: &dyn ToolContext) -> Result<Output, anyhow::Error> {
@@ -16,7 +16,7 @@ pub async fn read_document(_input: Input, ctx: &dyn ToolContext) -> Result<Outpu
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("Verified session is required"))?;
     Ok(Output {
-        document: branch_agent::foundry_tools::request(
+        document: branch_agent::studio_tools::request(
             auth,
             &session.id,
             "read",

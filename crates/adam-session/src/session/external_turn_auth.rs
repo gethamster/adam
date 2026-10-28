@@ -4,7 +4,7 @@ use adam_protocol::SessionAuthContext;
 
 fn external(auth: &SessionAuthContext) -> bool {
     auth.authenticator == "external-agent"
-        || auth.attributes.contains_key("foundry_external_grant_id")
+        || auth.attributes.contains_key("studio_external_grant_id")
 }
 
 fn same_actor_and_scope(previous: &SessionAuthContext, incoming: &SessionAuthContext) -> bool {
@@ -14,8 +14,8 @@ fn same_actor_and_scope(previous: &SessionAuthContext, incoming: &SessionAuthCon
         && previous.principal_id == incoming.principal_id
         && previous.subject == incoming.subject
         && [
-            "foundry_actor_id",
-            "foundry_organization_id",
+            "studio_actor_id",
+            "studio_organization_id",
             "browser_tenant_id",
             "browser_project_id",
         ]
@@ -34,7 +34,7 @@ pub(super) fn delivery_auth(
     let previous_external = previous.is_some_and(external);
     let incoming_external = incoming.as_ref().is_some_and(external);
     if previous_external || incoming_external {
-        // Check before adapter delivery/model input. Foundry's conversation principal is
+        // Check before adapter delivery/model input. Studio's conversation principal is
         // shared, so its actor attribute is part of identity as well as its project scope.
         if !matches!((previous, incoming.as_ref()), (Some(a), Some(b)) if same_actor_and_scope(a,b))
         {

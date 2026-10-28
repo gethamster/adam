@@ -32,15 +32,15 @@ pub fn __adam_default() -> adam::Export {
     let auth = AuthFn::new(|request| async move {
         // An explicitly configured private application identity. Its conversation-bound
         // principal still passes every existing Eve session-owner guard.
-        if let Some(assertion) = request.header("x-foundry-assertion") {
+        if let Some(assertion) = request.header("x-studio-assertion") {
             if request.header("cookie").is_some() || request.header("authorization").is_some() {
                 return Err(ChannelAuthError::forbidden(AuthErrorOptions::default()));
             }
             let claims = adam_runs::service_auth::verify_service_assertion(
                 assertion,
-                &std::env::var("ADAM_FOUNDRY_SERVICE_SECRET").unwrap_or_default(),
-                &std::env::var("ADAM_FOUNDRY_SERVICE_AUDIENCE")
-                    .unwrap_or_else(|_| "adam-foundry".into()),
+                &std::env::var("ADAM_STUDIO_SERVICE_SECRET").unwrap_or_default(),
+                &std::env::var("ADAM_STUDIO_SERVICE_AUDIENCE")
+                    .unwrap_or_else(|_| "adam-studio".into()),
             )
             .map_err(|_| ChannelAuthError::unauthenticated(AuthErrorOptions::default()))?;
             if !request.path().starts_with("/eve/v1/session")
@@ -50,11 +50,11 @@ pub fn __adam_default() -> adam::Export {
                 return Err(ChannelAuthError::forbidden(AuthErrorOptions::default()));
             }
             let configured: Vec<Grant> = serde_json::from_str(
-                &std::env::var("ADAM_FOUNDRY_GRANTS_JSON").unwrap_or_default(),
+                &std::env::var("ADAM_STUDIO_GRANTS_JSON").unwrap_or_default(),
             )
             .unwrap_or_default();
             if !configured.iter().any(|grant| {
-                grant.subject == "foundry"
+                grant.subject == "studio"
                     && grant.tenant_id == claims.tenant_id
                     && grant.project_id == claims.project_id
                     && grant.roles.iter().any(|r| r == "contributor")
@@ -65,21 +65,21 @@ pub fn __adam_default() -> adam::Export {
             for (key, value) in [
                 ("browser_tenant_id", claims.tenant_id),
                 ("browser_project_id", claims.project_id),
-                ("foundry_actor_id", claims.actor_id),
-                ("foundry_organization_id", claims.organization_id),
-                ("foundry_conversation_id", claims.conversation_id),
+                ("studio_actor_id", claims.actor_id),
+                ("studio_organization_id", claims.organization_id),
+                ("studio_conversation_id", claims.conversation_id),
             ] {
                 attributes.insert(key.into(), adam_protocol::AuthAttributeValue::One(value));
             }
             if let Some(grant_id) = claims.external_grant_id {
                 attributes.insert(
-                    "foundry_external_grant_id".into(),
+                    "studio_external_grant_id".into(),
                     adam_protocol::AuthAttributeValue::One(grant_id),
                 );
             }
             return Ok(Some(SessionAuthContext {
                 attributes,
-                authenticator: "foundry-service".into(),
+                authenticator: "studio-service".into(),
                 issuer: Some(claims.iss),
                 principal_id: claims.sub.clone(),
                 principal_type: "service".into(),

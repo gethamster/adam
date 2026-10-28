@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use branch_agent::{agent_access::FoundryAccess, agent_workflow::workflow_tool};
+use branch_agent::{agent_access::StudioAccess, agent_workflow::workflow_tool};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +20,7 @@ const PROJECT: &str = "10000000-0000-4000-8000-000000000004";
 const TOKEN: &str = "test-external-token-opaque-do-not-persist";
 type Seen = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
 
-async fn owner() -> (FoundryAccess, Seen, tokio::task::JoinHandle<()>) {
+async fn owner() -> (StudioAccess, Seen, tokio::task::JoinHandle<()>) {
     let seen: Seen = Arc::default();
     let router = Router::new()
         .route("/internal/agent-access/authenticate", post(|State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<Value>| async move {
@@ -38,7 +38,7 @@ async fn owner() -> (FoundryAccess, Seen, tokio::task::JoinHandle<()>) {
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (
-        FoundryAccess::new(&format!("http://{address}"), &"s".repeat(32), false).unwrap(),
+        StudioAccess::new(&format!("http://{address}"), &"s".repeat(32), false).unwrap(),
         seen,
         task,
     )
@@ -184,20 +184,20 @@ fn transport_rejects_unsafe_origins_and_secrets() {
         "https://example.com/path",
         "https://example.com/?token=x",
     ] {
-        assert!(FoundryAccess::new(origin, &"s".repeat(32), false).is_err());
+        assert!(StudioAccess::new(origin, &"s".repeat(32), false).is_err());
     }
-    assert!(FoundryAccess::new("https://foundry.example", "short", false).is_err());
-    assert!(FoundryAccess::new("http://host.docker.internal", &"s".repeat(32), false).is_err());
-    assert!(FoundryAccess::new("http://host.docker.internal", &"s".repeat(32), true).is_ok());
+    assert!(StudioAccess::new("https://studio.example", "short", false).is_err());
+    assert!(StudioAccess::new("http://host.docker.internal", &"s".repeat(32), false).is_err());
+    assert!(StudioAccess::new("http://host.docker.internal", &"s".repeat(32), true).is_ok());
 }
 
 #[test]
-fn metadata_uses_the_foundry_authorization_scope_and_explicit_adam_resource() {
+fn metadata_uses_the_studio_authorization_scope_and_explicit_adam_resource() {
     use adam::channels::auth::{AuthFn, read_oauth_resource_options};
     let auth = branch_agent::agent_access::with_resource_metadata(
         AuthFn::new(|_| async { Ok(None) }),
         "https://adam.example/eve/v1/mcp",
-        "https://foundry.example",
+        "https://studio.example",
     )
     .unwrap();
     let policy = [auth];
@@ -207,12 +207,12 @@ fn metadata_uses_the_foundry_authorization_scope_and_explicit_adam_resource() {
         metadata.resource.as_deref(),
         Some("https://adam.example/eve/v1/mcp")
     );
-    assert_eq!(metadata.authorization_servers, ["https://foundry.example"]);
+    assert_eq!(metadata.authorization_servers, ["https://studio.example"]);
     assert!(
         branch_agent::agent_access::with_resource_metadata(
             AuthFn::new(|_| async { Ok(None) }),
             "http://public.example/eve/v1/mcp",
-            "https://foundry.example"
+            "https://studio.example"
         )
         .is_err()
     );
@@ -228,7 +228,7 @@ async fn nested_workflow_preserves_signed_grant_and_rejects_missing_delegation()
         .unwrap()
         .unwrap();
     let mut nested = authenticated.clone();
-    nested.authenticator = "foundry-service".into();
+    nested.authenticator = "studio-service".into();
     nested.principal_type = "service".into();
     nested.attributes.remove("agent_connection_id");
     assert!(
@@ -238,7 +238,7 @@ async fn nested_workflow_preserves_signed_grant_and_rejects_missing_delegation()
             .is_err()
     );
     nested.attributes.insert(
-        "foundry_external_grant_id".into(),
+        "studio_external_grant_id".into(),
         AuthAttributeValue::One(GRANT.into()),
     );
     assert_eq!(
@@ -251,7 +251,7 @@ async fn nested_workflow_preserves_signed_grant_and_rejects_missing_delegation()
     );
     assert_eq!(seen.lock().unwrap().last().unwrap().1["grant_id"], GRANT);
     nested.attributes.insert(
-        "foundry_external_grant_id".into(),
+        "studio_external_grant_id".into(),
         AuthAttributeValue::One("invalid/grant".into()),
     );
     assert!(

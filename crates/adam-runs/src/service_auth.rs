@@ -15,7 +15,7 @@ pub struct ServiceClaims {
     pub actor_id: String,
     pub tenant_id: String,
     pub project_id: String,
-    /// External delegation remains bounded by its originating Foundry grant.
+    /// External delegation remains bounded by its originating Studio grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_grant_id: Option<String>,
 }
@@ -37,7 +37,7 @@ pub fn verify_service_assertion(
         return Err(AuthError::Unauthenticated);
     }
     let mut validation = Validation::new(Algorithm::HS256);
-    validation.set_issuer(&["foundry"]);
+    validation.set_issuer(&["studio"]);
     validation.set_audience(&[audience]);
     validation.leeway = 0;
     let claims = decode::<ServiceClaims>(
@@ -66,7 +66,7 @@ pub fn verify_service_assertion(
         .all(|s| bounded_identity(s))
         || claims.sub
             != format!(
-                "foundry:{}:{}",
+                "studio:{}:{}",
                 claims.organization_id, claims.conversation_id
             )
     {
@@ -85,7 +85,7 @@ pub fn sign_tool_assertion(
     sign_tool_assertion_with_grant(secret, organization, conversation, actor, session, None)
 }
 
-/// Preserve the originating external grant for Foundry's live per-tool authorization.
+/// Preserve the originating external grant for Studio's live per-tool authorization.
 pub fn sign_tool_assertion_with_grant(
     secret: &str,
     organization: &str,
@@ -104,7 +104,7 @@ pub fn sign_tool_assertion_with_grant(
     }
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     jsonwebtoken::encode(&jsonwebtoken::Header::new(Algorithm::HS256),&serde_json::json!({
-        "iss":"adam","aud":"foundry-tools","sub":format!("foundry:{organization}:{conversation}"),"iat":now,"exp":now+60,
+        "iss":"adam","aud":"studio-tools","sub":format!("studio:{organization}:{conversation}"),"iat":now,"exp":now+60,
         "organization_id":organization,"conversation_id":conversation,"actor_id":actor,"session_id":session,"external_grant_id":external_grant_id
     }),&jsonwebtoken::EncodingKey::from_secret(secret.as_bytes())).map_err(|_|AuthError::Unavailable)
 }
@@ -148,9 +148,9 @@ mod tests {
         let key = "private-test-secret-at-least-32-bytes";
         let now = chrono::Utc::now().timestamp() as u64;
         let claims = ServiceClaims {
-            iss: "foundry".into(),
-            aud: "adam-foundry".into(),
-            sub: "foundry:org:conversation".into(),
+            iss: "studio".into(),
+            aud: "adam-studio".into(),
+            sub: "studio:org:conversation".into(),
             exp: now + 60,
             iat: now,
             organization_id: "org".into(),
@@ -167,7 +167,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            verify_service_assertion(&token, key, "adam-foundry")
+            verify_service_assertion(&token, key, "adam-studio")
                 .unwrap()
                 .actor_id,
             "person"
@@ -177,7 +177,7 @@ mod tests {
             verify_service_assertion(
                 &token,
                 "another-private-test-secret-at-least-32",
-                "adam-foundry"
+                "adam-studio"
             )
             .is_err()
         );
@@ -192,7 +192,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            verify_service_assertion(&token, key, "adam-foundry")
+            verify_service_assertion(&token, key, "adam-studio")
                 .unwrap()
                 .external_grant_id
                 .as_deref(),
@@ -208,7 +208,7 @@ mod tests {
             &EncodingKey::from_secret(key.as_bytes()),
         )
         .unwrap();
-        assert!(verify_service_assertion(&token, key, "adam-foundry").is_err());
+        assert!(verify_service_assertion(&token, key, "adam-studio").is_err());
         let token = sign_tool_assertion_with_grant(
             key,
             "org",
@@ -219,7 +219,7 @@ mod tests {
         )
         .unwrap();
         let mut validation = Validation::new(Algorithm::HS256);
-        validation.set_audience(&["foundry-tools"]);
+        validation.set_audience(&["studio-tools"]);
         validation.set_issuer(&["adam"]);
         let tool = decode::<serde_json::Value>(
             &token,
@@ -238,6 +238,6 @@ mod tests {
             &EncodingKey::from_secret(key.as_bytes()),
         )
         .unwrap();
-        assert!(verify_service_assertion(&token, key, "adam-foundry").is_err());
+        assert!(verify_service_assertion(&token, key, "adam-studio").is_err());
     }
 }

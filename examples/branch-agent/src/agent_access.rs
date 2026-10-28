@@ -1,4 +1,4 @@
-//! External-agent transport. Foundry owns identity, live policy, and all workspace operations.
+//! External-agent transport. Studio owns identity, live policy, and all workspace operations.
 use adam::channel::http::ChannelRequest;
 use adam::channels::auth::{
     AuthError, AuthErrorOptions, AuthFn, OAuthResourceOptions, UnauthorizedChallenge,
@@ -10,13 +10,13 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 #[derive(Clone)]
-pub struct FoundryAccess {
+pub struct StudioAccess {
     base: url::Url,
     secret: String,
     client: reqwest::Client,
 }
 
-impl FoundryAccess {
+impl StudioAccess {
     pub fn new(base: &str, secret: &str, local: bool) -> anyhow::Result<Self> {
         let base = url::Url::parse(base)?;
         let private = base.scheme() == "http"
@@ -32,11 +32,11 @@ impl FoundryAccess {
                 && base.path() == "/"
                 && base.query().is_none()
                 && base.fragment().is_none(),
-            "Invalid Foundry access transport"
+            "Invalid Studio access transport"
         );
         anyhow::ensure!(
             secret.len() >= 32 && secret.is_ascii() && !secret.chars().any(char::is_control),
-            "Foundry service authorization unavailable"
+            "Studio service authorization unavailable"
         );
         Ok(Self {
             base,
@@ -52,8 +52,8 @@ impl FoundryAccess {
     #[allow(clippy::disallowed_methods)] // Configuration is resolved outside durable workflow bodies.
     pub fn configured() -> anyhow::Result<Self> {
         Self::new(
-            &std::env::var("ADAM_FOUNDRY_TOOLS_URL")?,
-            &std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?,
+            &std::env::var("ADAM_STUDIO_TOOLS_URL")?,
+            &std::env::var("ADAM_STUDIO_SERVICE_SECRET")?,
             std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose"),
         )
     }
@@ -68,7 +68,7 @@ impl FoundryAccess {
             .await
             .map_err(|_| {
                 anyhow::anyhow!(
-                    "Foundry unavailable; reconcile with the original operationId before retrying"
+                    "Studio unavailable; reconcile with the original operationId before retrying"
                 )
             })?;
         let status = response.status().as_u16();
@@ -76,13 +76,13 @@ impl FoundryAccess {
         if status >= 500 || (300..400).contains(&status) {
             return Ok((
                 status,
-                json!({"error":"Foundry unavailable; reconcile with the original operationId before retrying"}),
+                json!({"error":"Studio unavailable; reconcile with the original operationId before retrying"}),
             ));
         }
         let body = response
             .json()
             .await
-            .map_err(|_| anyhow::anyhow!("Invalid Foundry response"))?;
+            .map_err(|_| anyhow::anyhow!("Invalid Studio response"))?;
         Ok((status, body))
     }
 
@@ -123,7 +123,7 @@ impl FoundryAccess {
     ) -> anyhow::Result<(u16, Value)> {
         let grant_attribute = match (auth.authenticator.as_str(), auth.principal_type.as_str()) {
             ("external-agent", "user") => "agent_connection_id",
-            ("foundry-service", "service") => "foundry_external_grant_id",
+            ("studio-service", "service") => "studio_external_grant_id",
             _ => anyhow::bail!("External-agent authorization required"),
         };
         anyhow::ensure!(
@@ -193,19 +193,19 @@ pub fn channel_auth() -> AuthFn {
         if extract_bearer_token(request.header("authorization")).is_none() {
             return Err(unauthenticated());
         }
-        FoundryAccess::configured()
+        StudioAccess::configured()
             .map_err(|_| unavailable())?
             .authenticate(&request)
             .await
     });
     let resource = std::env::var("ADAM_EXTERNAL_MCP_RESOURCE");
-    let issuer = std::env::var("ADAM_FOUNDRY_PUBLIC_ORIGIN");
+    let issuer = std::env::var("ADAM_STUDIO_PUBLIC_ORIGIN");
     match (resource, issuer) {
         (Err(_), Err(_)) => auth,
         (Ok(resource), Ok(issuer)) => with_resource_metadata(auth, &resource, &issuer)
-            .expect("Valid external MCP resource and Foundry authorization origin"),
+            .expect("Valid external MCP resource and Studio authorization origin"),
         _ => panic!(
-            "ADAM_EXTERNAL_MCP_RESOURCE and ADAM_FOUNDRY_PUBLIC_ORIGIN must be configured together"
+            "ADAM_EXTERNAL_MCP_RESOURCE and ADAM_STUDIO_PUBLIC_ORIGIN must be configured together"
         ),
     }
 }
@@ -226,7 +226,7 @@ pub const OPERATIONS: &[&str] = &[
     "conversations.message",
 ];
 
-/// Use the exact same scope as Foundry's authorization and token endpoints.
+/// Use the exact same scope as Studio's authorization and token endpoints.
 pub fn with_resource_metadata(
     auth: AuthFn,
     resource: &str,

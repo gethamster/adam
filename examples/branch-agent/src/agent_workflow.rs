@@ -1,16 +1,16 @@
-//! Direct MCP capabilities reuse Foundry's existing workspace API and authorization.
-use crate::agent_access::{FoundryAccess, OPERATIONS};
+//! Direct MCP capabilities reuse Studio's existing workspace API and authorization.
+use crate::agent_access::{OPERATIONS, StudioAccess};
 use adam::channels::mcp::{McpServerTool, define_mcp_tool};
 use serde_json::json;
 
 /// `client` is injected by owner-boundary tests; production resolves configuration per call.
-pub fn workflow_tool(client: Option<FoundryAccess>) -> McpServerTool {
+pub fn workflow_tool(client: Option<StudioAccess>) -> McpServerTool {
     let definition = serde_json::from_value(json!({
         "name":"system_workflow",
-        "description":"Work directly with your authorized System project through Foundry. Discover shared threads and documents, edit with expectedSequence, and submit revision-bound commands. Mutations require a stable operationId; retry uncertain results with the identical arguments. Read current thread/document state before changing it. threads.command takes threadId, operationId, action, payload, expectedVersion; Foundry enforces allowed actions and current policy. Approval/release require an explicit user decision on the exact revision. No model invocation is needed for these operations.",
+        "description":"Work directly with your authorized System project through Studio. Discover shared threads and documents, edit with expectedSequence, and submit revision-bound commands. Mutations require a stable operationId; retry uncertain results with the identical arguments. Read current thread/document state before changing it. threads.command takes threadId, operationId, action, payload, expectedVersion; Studio enforces allowed actions and current policy. Approval/release require an explicit user decision on the exact revision. No model invocation is needed for these operations.",
         "inputSchema":{"type":"object","properties":{
             "operation":{"type":"string","enum":OPERATIONS},
-            "arguments":{"type":"object","description":"projects.list, threads.list, documents.list: {}. threads.get: {threadId}. threads.create: {operationId,idea,threadKind?,parentThreadIds?}. threads.command: {threadId,operationId,action,payload,expectedVersion?}. documents.get and documents.checkpoints: {documentId}. documents.edit: {documentId,operationId,expectedSequence,find,replacement}. documents.checkpoint: {documentId,checkpointId} to read, or {documentId,operationId} to create. conversations.get: {conversationId}. conversations.create: {operationId,threadId?}. conversations.message: {conversationId,operationId,text}. Use authoritative IDs and current versions from prior results. threads.command actions and their payloads follow the Foundry workspace contract; build and release return durable command receipts."}
+            "arguments":{"type":"object","description":"projects.list, threads.list, documents.list: {}. threads.get: {threadId}. threads.create: {operationId,idea,threadKind?,parentThreadIds?}. threads.command: {threadId,operationId,action,payload,expectedVersion?}. documents.get and documents.checkpoints: {documentId}. documents.edit: {documentId,operationId,expectedSequence,find,replacement}. documents.checkpoint: {documentId,checkpointId} to read, or {documentId,operationId} to create. conversations.get: {conversationId}. conversations.create: {operationId,threadId?}. conversations.message: {conversationId,operationId,text}. Use authoritative IDs and current versions from prior results. threads.command actions and their payloads follow the Studio workspace contract; build and release return durable command receipts."}
         },"required":["operation","arguments"],"additionalProperties":false},
         "annotations":{"title":"System workspace","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}
     })).expect("static System workflow tool schema");
@@ -19,7 +19,7 @@ pub fn workflow_tool(client: Option<FoundryAccess>) -> McpServerTool {
         async move {
             let client = match configured {
                 Some(client) => client,
-                None => FoundryAccess::configured()?,
+                None => StudioAccess::configured()?,
             };
             let auth = context
                 .auth

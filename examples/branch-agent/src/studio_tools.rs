@@ -9,8 +9,8 @@ pub async fn request(
     body: Value,
 ) -> anyhow::Result<Value> {
     anyhow::ensure!(
-        auth.authenticator == "foundry-service" && auth.principal_type == "service",
-        "Foundry conversation authorization is required"
+        auth.authenticator == "studio-service" && auth.principal_type == "service",
+        "Studio conversation authorization is required"
     );
     let value = |name: &str| -> anyhow::Result<String> {
         match auth.attributes.get(name) {
@@ -18,23 +18,23 @@ pub async fn request(
             _ => anyhow::bail!("Verified conversation scope is unavailable"),
         }
     };
-    let org = value("foundry_organization_id")?;
-    let conversation = value("foundry_conversation_id")?;
-    let actor = value("foundry_actor_id")?;
-    let external_grant_id = match auth.attributes.get("foundry_external_grant_id") {
+    let org = value("studio_organization_id")?;
+    let conversation = value("studio_conversation_id")?;
+    let actor = value("studio_actor_id")?;
+    let external_grant_id = match auth.attributes.get("studio_external_grant_id") {
         Some(AuthAttributeValue::One(value)) => Some(value.as_str()),
         None => None,
         _ => anyhow::bail!("Verified external grant scope is unavailable"),
     };
     let token = adam_runs::service_auth::sign_tool_assertion_with_grant(
-        &std::env::var("ADAM_FOUNDRY_SERVICE_SECRET")?,
+        &std::env::var("ADAM_STUDIO_SERVICE_SECRET")?,
         &org,
         &conversation,
         &actor,
         session_id,
         external_grant_id,
     )?;
-    let base = url::Url::parse(&std::env::var("ADAM_FOUNDRY_TOOLS_URL")?)?;
+    let base = url::Url::parse(&std::env::var("ADAM_STUDIO_TOOLS_URL")?)?;
     let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
     let private = base.scheme() == "http"
         && base.host_str().is_some_and(|h| {
@@ -49,12 +49,12 @@ pub async fn request(
             && base.path() == "/"
             && base.query().is_none()
             && base.fragment().is_none(),
-        "Invalid Foundry tool service transport"
+        "Invalid Studio tool service transport"
     );
     let mut endpoint = base;
     endpoint
         .path_segments_mut()
-        .map_err(|_| anyhow::anyhow!("Invalid Foundry URL"))?
+        .map_err(|_| anyhow::anyhow!("Invalid Studio URL"))?
         .pop_if_empty()
         .extend([
             "internal",

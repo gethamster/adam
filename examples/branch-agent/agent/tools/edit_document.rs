@@ -20,5 +20,5 @@ pub async fn edit_document(input: Input, ctx: &dyn ToolContext) -> Result<Output
         .current
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("Verified session is required"))?;
-    Ok(Output{document:branch_agent::foundry_tools::request(auth,&session.id,"edit",serde_json::json!({"operationId":input.operation_id,"expectedSequence":input.expected_sequence,"find":input.find,"replacement":input.replacement})).await?})
+    Ok(Output{document:branch_agent::studio_tools::request(auth,&session.id,"edit",serde_json::json!({"operationId":input.operation_id,"expectedSequence":input.expected_sequence,"find":input.find,"replacement":input.replacement})).await?})
 }

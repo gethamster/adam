@@ -2441,11 +2441,11 @@ async fn keeps_one_task_stream_open_while_hiding_a_scheduled_fallback_from_deliv
 }
 
 fn external_turn_identity(actor: &str, grant: Option<&str>) -> SessionAuthContext {
-    let mut attributes = json!({"browser_tenant_id":"org","browser_project_id":"narrow-project","foundry_actor_id":actor});
+    let mut attributes = json!({"browser_tenant_id":"org","browser_project_id":"narrow-project","studio_actor_id":actor,"studio_organization_id":"org"});
     if let Some(grant) = grant {
-        attributes["foundry_external_grant_id"] = json!(grant);
+        attributes["studio_external_grant_id"] = json!(grant);
     }
-    serde_json::from_value(json!({"attributes":attributes,"authenticator":"foundry-service","principalId":"foundry:org:conversation","principalType":"service"})).unwrap()
+    serde_json::from_value(json!({"attributes":attributes,"authenticator":"studio-service","principalId":"studio:org:conversation","principalType":"service"})).unwrap()
 }
 
 /// External authority is a durable turn boundary, not a mutable latest-sender identity.
@@ -2540,10 +2540,16 @@ async fn external_turn_discards_foreign_steering_and_preserves_admitted_turn() {
         "browser_project_id".into(),
         adam_protocol::AuthAttributeValue::One("foreign-project".into()),
     );
+    let mut foreign_organization = external.clone();
+    foreign_organization.attributes.insert(
+        "studio_organization_id".into(),
+        adam_protocol::AuthAttributeValue::One("another-organization".into()),
+    );
     for incoming in [
         Some(external_turn_identity("actor-b", None)),
         Some(external_turn_identity("actor-b", Some("grant-b"))),
         Some(foreign_scope),
+        Some(foreign_organization),
         None,
     ] {
         let mut context = serialized_context(RunMode::Conversation).await;
@@ -2666,7 +2672,7 @@ async fn admitted_external_turn_completes_through_owner_loop_after_foreign_steer
                 adam_session::session::turn_step_types::TurnOutcome::Done { .. }
             ));
             assert_eq!(
-                cursor.serialized_context()["eve.auth"]["attributes"]["foundry_actor_id"],
+                cursor.serialized_context()["eve.auth"]["attributes"]["studio_actor_id"],
                 json!("actor-a")
             );
             let follow_up = deliver(

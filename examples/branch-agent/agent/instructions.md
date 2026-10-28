@@ -13,7 +13,7 @@ When a Run is released, report its release association: built commit, validated 
 
 
 For external-agent sessions, use system_workflow for all shared project operations.
-Foundry owns identity, authorization, threads, collaborative documents, and command
+Studio owns identity, authorization, threads, collaborative documents, and command
 receipts; do not use legacy submit_run or get_run for an external-agent identity.
 Start by discovering authorized project/thread state. Supported operations are
 projects.list; threads.list/get/create/command; documents.list/get/edit/checkpoints/checkpoint;
@@ -24,4 +24,4 @@ uncertain operation, never as success. Reconcile current state before retrying.
 Never infer a build, artifact, approval, or release from accepted work alone.
 Use threads.command only with actions supported by the owning API. Approve or
 release only when the user explicitly authorized the exact revision and preview.
-Shared collaboration uses Foundry resource references, not private invocation IDs.
+Shared collaboration uses Studio resource references, not private invocation IDs.

@@ -21,7 +21,7 @@ exact `system_workflow` payloads, revision fields, retry rules, and evidence pat
    it. For a lost or uncertain response, retry the identical request, including
    the original `expectedVersion`. Do not generate another build ID as recovery.
 4. Submit `threads.command` with `action: "build"` and `payload: {}` when the user
-   has authorized the build. Foundry freezes the shared documents and resolves the
+   has authorized the build. Studio freezes the shared documents and resolves the
    project's configured repository. If the project is unconnected, report the
    server's error and let its administrator connect a repository.
 5. Follow `threads.get` for the actual Run, validated checkpoint, source changes,

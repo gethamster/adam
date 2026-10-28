@@ -99,10 +99,10 @@ pub async fn emit_turn_preamble(
         let author = adam_context::current_context().and_then(|ctx| {
             let ctx = ctx.lock();
             let auth = ctx.get(&adam_context::keys::AUTH_KEY)?.as_ref()?;
-            if auth.authenticator != "foundry-service" {
+            if auth.authenticator != "studio-service" {
                 return None;
             }
-            match auth.attributes.get("foundry_actor_id") {
+            match auth.attributes.get("studio_actor_id") {
                 Some(adam_protocol::AuthAttributeValue::One(actor)) => Some(actor.clone()),
                 _ => None,
             }

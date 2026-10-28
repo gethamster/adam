@@ -2,7 +2,7 @@
 pub mod borrowed_access;
 pub mod browser;
 
-pub mod foundry_tools;
+pub mod studio_tools;
 pub mod web;
 
 pub mod agent_access;

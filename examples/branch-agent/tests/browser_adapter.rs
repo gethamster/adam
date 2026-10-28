@@ -192,7 +192,7 @@ fn local_http_origin_requires_explicit_mode_and_loopback() {
         BrowserClient::new_with_local_mode(
             "http://127.0.0.1:8080",
             "x".repeat(32),
-            "http://foundry.localhost:17300",
+            "http://studio.localhost:17300",
             true
         )
         .is_ok()
@@ -210,7 +210,7 @@ fn local_http_origin_requires_explicit_mode_and_loopback() {
         BrowserClient::new_with_local_mode(
             "http://127.0.0.1:8080",
             "x".repeat(32),
-            "http://foundry.localhost:17300",
+            "http://studio.localhost:17300",
             false
         )
         .is_err()
