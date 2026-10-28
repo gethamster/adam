@@ -8,8 +8,11 @@ from pathlib import Path
 import shutil
 from urllib.parse import urlsplit
 
+from guidance import BASELINE, REPOSITORY, read_guidance
 
-def package(origin: str | None, output: Path, format: str = "portable") -> None:
+
+def package(origin: str | None, output: Path, format: str = "portable", *,
+            system_source: Path | None = None, system_revision: str | None = None) -> None:
     if format not in ("portable", "claude-code"):
         raise ValueError("unsupported package format")
     if format == "portable" and origin is None:
@@ -26,19 +29,39 @@ def package(origin: str | None, output: Path, format: str = "portable") -> None:
     for field in ("name", "version", "description"):
         if not isinstance(manifest.get(field), str) or not manifest[field].strip():
             raise ValueError(f"manifest requires nonempty {field}")
+    if system_source is None:
+        raise ValueError("packaging requires --system-source with a local System checkout")
+    if system_revision is None:
+        pin = json.loads((source / "system-guidance.json").read_text())
+        if pin.get("repository") != REPOSITORY:
+            raise ValueError("Unexpected System guidance repository pin")
+        system_revision = pin.get("revision", "")
+    shared, receipt = read_guidance(system_source, system_revision)
+    entry = (source / "skills/system-delivery/SKILL.md").read_bytes()
+    header, body = entry.split(b"---", 2)[1:]
+    entry = b"---" + header + b"---\n\n" + shared[BASELINE] + b"\n" + body.lstrip(b"\r\n")
     if format == "claude-code":
         adapter = {field: manifest[field] for field in ("name", "version", "description")}
-        target.mkdir(parents=True)
+        config = None
+    else:
+        config = json.loads((source / "mcp.json").read_text())
+        config["mcpServers"]["system"]["url"] = origin.rstrip("/") + "/eve/v1/mcp"
+    target.mkdir(parents=True)
+    if config is None:
         (target / ".claude-plugin").mkdir()
         (target / ".claude-plugin/plugin.json").write_text(json.dumps(adapter, indent=2) + "\n")
-        shutil.copytree(source / "skills", target / "skills")
-        return
-    config = json.loads((source / "mcp.json").read_text())
-    config["mcpServers"]["system"]["url"] = origin.rstrip("/") + "/eve/v1/mcp"
-    target.mkdir(parents=True)
-    shutil.copy2(source / "plugin.json", target / "plugin.json")
+    else:
+        shutil.copy2(source / "plugin.json", target / "plugin.json")
+        (target / "mcp.json").write_text(json.dumps(config, indent=2) + "\n")
     shutil.copytree(source / "skills", target / "skills")
-    (target / "mcp.json").write_text(json.dumps(config, indent=2) + "\n")
+    (target / "skills/system-delivery/SKILL.md").write_bytes(entry)
+    for name, data in shared.items():
+        if name == BASELINE:
+            continue
+        destination = target / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
+    (target / "system-guidance.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
 
 
 def validate_origin(origin: str) -> None:
@@ -56,8 +79,11 @@ if __name__ == "__main__":
     parser.add_argument("--instance")
     parser.add_argument("--format", choices=("portable", "claude-code"), default="portable")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--system-source", required=True, type=Path)
+    parser.add_argument("--system-revision", help="Override the packaged immutable System revision pin")
     args = parser.parse_args()
     try:
-        package(args.instance, args.output, args.format)
-    except ValueError as error:
+        package(args.instance, args.output, args.format,
+                system_source=args.system_source, system_revision=args.system_revision)
+    except (ValueError, OSError) as error:
         parser.error(str(error))

@@ -4,20 +4,24 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from package import package
+from test_guidance import GuidanceFixture
 
 
-class PackageTest(unittest.TestCase):
+class PackageTest(GuidanceFixture):
+    def package(self, origin, target, format="portable"):
+        return package(origin, target, format, system_source=self.source, system_revision=self.revision)
+
     def test_package_contains_portable_manifest_and_instance_without_credentials(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "system"
-            package("https://system.example/", target)
+            self.package("https://system.example/", target)
             config = json.loads((target / "mcp.json").read_text())
             self.assertEqual(config["mcpServers"]["system"], {
                 "type": "streamable-http", "url": "https://system.example/eve/v1/mcp"})
             self.assertEqual(json.loads((target / "plugin.json").read_text())["name"], "system")
             self.assertTrue((target / "skills/system-delivery/SKILL.md").is_file())
             with self.assertRaises(ValueError):
-                package("https://other.example", target)
+                self.package("https://other.example", target)
             self.assertEqual(json.loads((target / "mcp.json").read_text()), config)
 
     def test_claude_adapter_retains_skills_without_connection_or_credentials(self):
@@ -27,7 +31,7 @@ class PackageTest(unittest.TestCase):
                                "mcpServers": {"private": {"url": "https://private.example",
                                                         "headers": {"Authorization": "Bearer secret-canary"}}}}
             with patch("package.json.loads", return_value=source_manifest):
-                package("https://private.example", target, "claude-code")
+                self.package("https://private.example", target, "claude-code")
             manifest = json.loads((target / ".claude-plugin/plugin.json").read_text())
             self.assertEqual(set(manifest), {"name", "version", "description"})
             self.assertEqual(manifest["name"], "system")
@@ -42,7 +46,7 @@ class PackageTest(unittest.TestCase):
     def test_claude_adapter_needs_no_instance(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "system"
-            package(None, target, "claude-code")
+            self.package(None, target, "claude-code")
             self.assertTrue((target / ".claude-plugin/plugin.json").is_file())
 
     def test_invalid_manifest_is_rejected_before_output(self):
@@ -51,7 +55,7 @@ class PackageTest(unittest.TestCase):
                 target = Path(directory) / "system"
                 with patch("package.json.loads", return_value=manifest):
                     with self.assertRaises(ValueError):
-                        package(None, target, "claude-code")
+                        self.package(None, target, "claude-code")
                 self.assertFalse(target.exists())
 
     def test_missing_manifest_is_rejected_before_output(self):
@@ -59,7 +63,7 @@ class PackageTest(unittest.TestCase):
             target = Path(directory) / "system"
             with patch("package.Path.read_text", side_effect=FileNotFoundError("plugin.json")):
                 with self.assertRaises(FileNotFoundError):
-                    package(None, target, "claude-code")
+                    self.package(None, target, "claude-code")
             self.assertFalse(target.exists())
 
     def test_invalid_origins_never_create_output(self):
@@ -69,12 +73,12 @@ class PackageTest(unittest.TestCase):
             with self.subTest(origin=origin), tempfile.TemporaryDirectory() as directory:
                 target = Path(directory) / "system"
                 with self.assertRaises(ValueError):
-                    package(origin, target)
+                    self.package(origin, target)
                 self.assertFalse(target.exists())
 
     def test_source_cannot_be_overwritten_or_nested(self):
         with self.assertRaises(ValueError):
-            package("https://example.com", Path(__file__).parent / "nested")
+            self.package("https://example.com", Path(__file__).parent / "nested")
 
 
 if __name__ == "__main__":
