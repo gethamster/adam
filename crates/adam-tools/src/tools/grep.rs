@@ -142,13 +142,14 @@ pub async fn execute_grep_on_sandbox(
         .limit
         .unwrap_or(DEFAULT_GREP_LIMIT)
         .clamp(1, MAX_GREP_LIMIT);
+    let search_path = crate::workspace_path::command_path(sandbox, &normalized_path).await;
     let command_input = CommandInput {
         context_lines: input.context.unwrap_or(0),
         effective_limit,
         glob: input.glob.as_deref(),
         ignore_case: input.ignore_case.unwrap_or(false),
         literal: input.literal.unwrap_or(false),
-        normalized_path: &normalized_path,
+        normalized_path: &search_path,
         pattern: &input.pattern,
     };
     let native = sandbox
@@ -160,7 +161,7 @@ pub async fn execute_grep_on_sandbox(
         .unwrap_or(false);
     let (command, result) = if native {
         let request = GrepInput {
-            path: Some(normalized_path.clone()),
+            path: Some(search_path.clone()),
             limit: Some(effective_limit),
             ..input.clone()
         };
@@ -214,7 +215,8 @@ pub async fn execute_grep_on_sandbox(
             truncated: false,
         });
     }
-    let mut output = process_output(effective_limit, normalized_path, &result.stdout);
+    let stdout = crate::workspace_path::to_logical(&result.stdout, &search_path, &normalized_path);
+    let mut output = process_output(effective_limit, normalized_path, &stdout);
     if result.fenced && !output.truncated {
         output.truncated = true;
         output.content.push_str(
