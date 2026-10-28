@@ -183,6 +183,22 @@ impl Transition {
 }
 
 impl Identity {
+    /// Reattach a host owner to the recorded generation, e.g. after its process exited.
+    /// It controls only that exact provider identity and generation.
+    pub(crate) fn attach(
+        root: &Path,
+        name: &str,
+        sandbox_id: &str,
+        generation: u64,
+    ) -> Result<Self, BoxError> {
+        let identity = Self {
+            directory: root.join("adam-openshell-ownership").join(name),
+            sandbox_id: sandbox_id.into(),
+            generation,
+        };
+        identity.validate(true)?;
+        Ok(identity)
+    }
     pub(crate) fn operation(&self) -> Result<Operation, BoxError> {
         let file = lock_file(&self.directory)?;
         file.try_lock_shared()
@@ -234,6 +250,14 @@ impl Identity {
         // cancellations can only persist this same generation's stopped flag.
         let mut record = self.validate(true)?;
         record.stopped = true;
+        save(&self.directory, &record)
+    }
+    pub(crate) fn uncertain(&self, transition: &Transition) -> Result<(), BoxError> {
+        if transition.directory != self.directory {
+            return Err("Workspace transition identity mismatch".into());
+        }
+        let mut record = self.validate(true)?;
+        record.uncertain = true;
         save(&self.directory, &record)
     }
     pub(crate) fn stopped(&self, transition: &Transition) -> Result<(), BoxError> {
@@ -295,6 +319,32 @@ mod tests {
         drop(ready);
         assert!(next.operation().is_ok());
         assert!(first.operation().is_err());
+    }
+    #[test]
+    fn reattached_owner_controls_only_the_recorded_generation() {
+        let root = tempfile::tempdir().unwrap();
+        let (first, ready) = Transition::open(root.path(), "thread")
+            .unwrap()
+            .claim_as("sandbox", None, Some(0), "owner-a")
+            .unwrap();
+        drop(ready);
+        assert!(Identity::attach(root.path(), "thread", "sandbox", first.generation + 1).is_err());
+        assert!(Identity::attach(root.path(), "thread", "replacement", first.generation).is_err());
+        let attached =
+            Identity::attach(root.path(), "thread", "sandbox", first.generation).unwrap();
+        let transition = attached.transition().unwrap();
+        attached.stopped(&transition).unwrap();
+        drop(transition);
+        let (next, ready) = Transition::open(root.path(), "thread")
+            .unwrap()
+            .claim_as("sandbox", Some(first.generation), Some(1), "owner-b")
+            .unwrap();
+        drop(ready);
+        assert!(
+            attached.transition().is_err(),
+            "stale owner can no longer stop"
+        );
+        assert!(Identity::attach(root.path(), "thread", "sandbox", next.generation).is_ok());
     }
     #[test]
     fn uncertain_termination_blocks_reownership() {

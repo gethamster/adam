@@ -2,6 +2,7 @@
 //! Select this backend explicitly; it does not alter Adam's default provider order.
 mod ownership;
 mod process;
+pub mod thread;
 
 use adam_definitions::sandbox::*;
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
