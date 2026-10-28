@@ -37,6 +37,7 @@ pub(crate) async fn spawn(
     {
         return Err("OpenShell command cancelled".into());
     }
+    let lease = remote.ownership.operation()?;
     let cwd = match options.cwd.as_deref() {
         None | Some("/workspace" | "/sandbox" | ".") => "/sandbox".to_owned(),
         Some(path) => scoped_path(path)?,
@@ -86,19 +87,20 @@ pub(crate) async fn spawn(
             result = child.wait() => result.map(|s| Exit::Completed(s.code().unwrap_or(-1))).map_err(|e| e.to_string()),
             () = cancellation.cancelled() => {
                 let _ = child.kill().await;
-                match remote.stop().await {
+                match remote.stop_admitted_process(&lease).await {
                     Ok(()) => Ok(Exit::Stopped),
                     Err(_) => Err("command cancelled; sandbox stop requires reconciliation".into()),
                 }
             }
             () = tokio::time::sleep(Duration::from_millis(timeout + 10_000)) => {
                 let _ = child.kill().await;
-                match remote.stop().await {
+                match remote.stop_admitted_process(&lease).await {
                     Ok(()) => Err("OpenShell command deadline exceeded; owned sandbox stopped".into()),
                     Err(_) => Err("OpenShell command deadline exceeded; sandbox stop requires reconciliation".into()),
                 }
             }
         };
+        drop(lease);
         let _ = sender.send(Some(result));
     });
     let process = Process {

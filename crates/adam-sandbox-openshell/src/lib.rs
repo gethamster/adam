@@ -1,5 +1,6 @@
 //! OpenShell provider. Gateway credentials stay in the host's configured CLI state.
 //! Select this backend explicitly; it does not alter Adam's default provider order.
+mod ownership;
 mod process;
 
 use adam_definitions::sandbox::*;
@@ -142,6 +143,7 @@ struct Remote {
     config: OpenShellConfig,
     name: String,
     id: String,
+    ownership: ownership::Identity,
 }
 
 impl Remote {
@@ -173,10 +175,19 @@ impl Remote {
     }
 
     async fn stop(&self) -> Result<(), BoxError> {
+        let transition = self.ownership.transition()?;
         self.config
             .checked(&["sandbox", "stop", &self.name])
             .await?;
-        Ok(())
+        self.ownership.stopped(&transition)
+    }
+
+    async fn stop_admitted_process(&self, lease: &ownership::Operation) -> Result<(), BoxError> {
+        if let Err(error) = self.config.checked(&["sandbox", "stop", &self.name]).await {
+            self.ownership.uncertain_during_operation(lease)?;
+            return Err(error);
+        }
+        self.ownership.stopped_during_operation(lease)
     }
 
     #[expect(
@@ -189,6 +200,7 @@ impl Remote {
         path: &str,
         input: Option<Bytes>,
     ) -> Result<std::process::Output, BoxError> {
+        let lease = self.ownership.operation()?;
         let path = scoped_path(path)?;
         let mut child = self
             .config
@@ -218,12 +230,18 @@ impl Remote {
             drop(stdin);
             Ok::<_, BoxError>(())
         };
-        let ((), output) = tokio::try_join!(write, async {
+        let outcome = tokio::try_join!(write, async {
             Ok::<_, BoxError>(
                 tokio::time::timeout(Duration::from_secs(40), child.wait_with_output()).await??,
             )
-        })?;
-        Ok(output)
+        });
+        match outcome {
+            Ok(((), output)) => Ok(output),
+            Err(error) => {
+                self.ownership.uncertain_during_operation(&lease)?;
+                Err(error)
+            }
+        }
     }
 }
 
@@ -302,6 +320,7 @@ impl SandboxBackend for OpenShellBackend {
                     }
                 }
             }
+            let transition = ownership::Transition::open(&self.config.state_home, &name)?;
             // List rather than treating any failed get (including auth/network errors) as absence.
             let listing = self
                 .config
@@ -349,6 +368,18 @@ impl SandboxBackend for OpenShellBackend {
             {
                 return Err("OpenShell sandbox identity differs from persisted session".into());
             }
+            let generation = input
+                .existing_metadata
+                .as_ref()
+                .and_then(|m| m.get("ownershipGeneration"))
+                .and_then(Value::as_u64);
+            let turn = input
+                .tags
+                .as_ref()
+                .and_then(|tags| tags.get("adam.ownerTurnSequence"))
+                .map(|value| value.parse())
+                .transpose()?;
+            let (ownership, _initialization_lease) = transition.claim(&id, generation, turn)?;
             if state["phase"] == "Stopped" {
                 self.config.checked(&["sandbox", "start", &name]).await?;
             }
@@ -356,6 +387,7 @@ impl SandboxBackend for OpenShellBackend {
                 config: self.config.clone(),
                 name,
                 id,
+                ownership,
             });
             remote.ready().await?;
             let session = adam_sandbox::build_sandbox_session(remote.clone());
@@ -423,7 +455,8 @@ impl SandboxBackendHandle for Handle {
                 session_key: self.key.clone(),
                 metadata:
                     json!({"gateway":self.remote.config.gateway,"image":self.remote.config.image,
-                             "name":self.remote.name,"id":self.remote.id,"template":self.template})
+                             "name":self.remote.name,"id":self.remote.id,"template":self.template,
+                             "ownershipGeneration":self.remote.ownership.generation})
                     .as_object()
                     .ok_or("invalid state")?
                     .clone(),
@@ -438,16 +471,27 @@ impl SandboxBackendHandle for Handle {
     }
     fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async {
+            let transition = self.remote.ownership.transition()?;
             self.remote
                 .config
                 .checked(&["sandbox", "delete", &self.remote.name])
                 .await?;
-            Ok(())
+            self.remote.ownership.stopped(&transition)
         })
     }
 }
 
 impl InternalSandboxSession for Remote {
+    fn acquire_operation_lease(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxOperationLease>>, BoxError>> {
+        Box::pin(async {
+            Ok(Some(
+                Box::new(self.ownership.operation()?) as Box<dyn SandboxOperationLease>
+            ))
+        })
+    }
+
     fn id(&self) -> &str {
         &self.id
     }

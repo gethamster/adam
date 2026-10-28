@@ -206,9 +206,22 @@ pub struct SandboxRemovePathOptions {
     pub abort: Option<CancelToken>,
 }
 
+/// A provider-owned lease held across an operation that may include external publication.
+/// Dropping it releases the operation boundary; providers must reject stale generations.
+pub trait SandboxOperationLease: Send + Sync {
+    fn generation(&self) -> u64;
+}
+
 /// Public sandbox session exposed to authored lifecycle hooks and tools. Relative paths resolve
 /// from `/workspace`; absolute paths pass through.
 pub trait SandboxSession: Send + Sync {
+    /// Hold provider ownership across files and external effects. `None` means unsupported.
+    fn acquire_operation_lease(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxOperationLease>>, BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Optional typed filesystem capability; existing providers remain compatible.
     fn filesystem(&self) -> Option<Arc<dyn crate::sandbox_filesystem::SandboxFileSystem>> {
         None
@@ -252,12 +265,23 @@ pub trait SandboxSession: Send + Sync {
 
 /// Sandbox session exposed through `ctx.get_sandbox()`, with provider-backed lifecycle operations.
 pub trait RuntimeSandboxSession: SandboxSession {
+    /// Capture the owning provider's reconnect identity without changing the workspace.
+    fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>> {
+        Box::pin(async { Err("Provider state capture is unavailable".into()) })
+    }
     fn delete(&self, options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>>;
     fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>>;
 }
 
 /// What a backend implements; the public surface is built on top of these primitives.
 pub trait InternalSandboxSession: Send + Sync {
+    /// Hold provider ownership across files and external effects. `None` means unsupported.
+    fn acquire_operation_lease(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxOperationLease>>, BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Optional provider-owned typed filesystem capability.
     fn filesystem(&self) -> Option<Arc<dyn crate::sandbox_filesystem::SandboxFileSystem>> {
         None

@@ -105,6 +105,15 @@ async fn files_and_session_identity_survive_stop_and_reopen()
             .is_err()
     );
     let id = session.id().to_owned();
+    let admitted = session
+        .acquire_operation_lease()
+        .await?
+        .ok_or("provider lease unavailable")?;
+    assert!(
+        handle.stop().await.is_err(),
+        "cannot suspend an admitted effect"
+    );
+    drop(admitted);
     handle.stop().await?;
     let resumed = backend
         .create(SandboxBackendCreateInput {
@@ -113,6 +122,32 @@ async fn files_and_session_identity_survive_stop_and_reopen()
         })
         .await?;
     assert_eq!(resumed.session().id(), id);
+    assert!(
+        session
+            .write_text_file("knowledge/feature.md", "stale writer".into())
+            .await
+            .is_err()
+    );
+    assert!(
+        handle.stop().await.is_err(),
+        "stale owner cannot stop the resumed workspace"
+    );
+    let resumed_state = resumed.capture_state().await?;
+    assert!(
+        resumed_state.metadata["ownershipGeneration"].as_u64()
+            > state.metadata["ownershipGeneration"].as_u64()
+    );
+    assert!(
+        backend
+            .create(SandboxBackendCreateInput {
+                existing_metadata: Some(state.metadata.clone()),
+                tags: Some([("adam.ownerTurnSequence".into(), "1".into())].into()),
+                ..input.clone()
+            })
+            .await
+            .is_err(),
+        "an old persisted generation cannot take the next turn"
+    );
     assert_eq!(
         resumed
             .session()
@@ -146,7 +181,7 @@ async fn files_and_session_identity_survive_stop_and_reopen()
     assert!(process.wait().await.is_err());
     let resumed = backend
         .create(SandboxBackendCreateInput {
-            existing_metadata: Some(state.metadata.clone()),
+            existing_metadata: Some(resumed_state.metadata),
             ..input.clone()
         })
         .await?;
@@ -158,7 +193,6 @@ async fn files_and_session_identity_survive_stop_and_reopen()
             ..Default::default()
         })
         .await?;
-    resumed.stop().await?;
     assert!(
         backend
             .create(SandboxBackendCreateInput {
