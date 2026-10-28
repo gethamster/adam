@@ -88,10 +88,11 @@ pub async fn execute_glob_on_sandbox(
         .limit
         .unwrap_or(DEFAULT_GLOB_LIMIT)
         .clamp(1, MAX_GLOB_LIMIT) as usize;
+    let search_path = crate::workspace_path::command_path(sandbox, &normalized_path).await;
     let command = if ripgrep_is_available(sandbox).await {
-        build_ripgrep_command(&normalized_path, &input.pattern)
+        build_ripgrep_command(&search_path, &input.pattern)
     } else {
-        build_posix_find_command(&normalized_path, &input.pattern)
+        build_posix_find_command(&search_path, &input.pattern)
     };
     let result = sandbox
         .run(SandboxRunOptions::shell(&command))
@@ -102,11 +103,8 @@ pub async fn execute_glob_on_sandbox(
     {
         return Err(execution_error(&command, result.exit_code, &result.stderr));
     }
-    let raw_lines: Vec<&str> = result
-        .stdout
-        .split('\n')
-        .filter(|line| !line.is_empty())
-        .collect();
+    let stdout = crate::workspace_path::to_logical(&result.stdout, &search_path, &normalized_path);
+    let raw_lines: Vec<&str> = stdout.split('\n').filter(|line| !line.is_empty()).collect();
     let truncated_by_count = raw_lines.len() > effective_limit;
     let bounded = if truncated_by_count {
         &raw_lines[..effective_limit]
