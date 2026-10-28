@@ -388,7 +388,7 @@ async fn native_session_scoped_and_discovered_resources_survive_process_exit() {
             let mock = server(calls.clone()).await;
             let directory = tempfile::Builder::new()
                 .prefix("whole3763-")
-                .tempdir_in(std::env::var_os("TMPDIR").expect("Root-owned short TMPDIR"))
+                .tempdir()
                 .unwrap();
             let root = directory.keep(); // retain even setup failures; Root charges entire owned root
             let settings = Settings {
@@ -451,7 +451,7 @@ async fn cold_signin_callback_completes_exact_attempt_before_one_resumed_turn() 
     let mock = server(calls.clone()).await;
     let root = tempfile::Builder::new()
         .prefix("signin3763-")
-        .tempdir_in(std::env::var_os("TMPDIR").expect("Root-owned short TMPDIR"))
+        .tempdir()
         .unwrap()
         .keep();
     write_json(

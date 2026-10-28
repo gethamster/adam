@@ -176,12 +176,9 @@ async fn native_approval_reconstructs_origin_connections_after_os_process_exit()
         Case::MissingConnection,
         Case::MissingPolicy,
     ] {
-        let admitted_tmp = PathBuf::from(
-            std::env::var_os("TMPDIR").expect("Root admits an explicitly counted TMPDIR"),
-        );
         let cell_root = tempfile::Builder::new()
             .prefix("adam-3763-cell-")
-            .tempdir_in(&admitted_tmp)
+            .tempdir()
             .expect("owned private SQLite/process fixture")
             .keep();
         let root = cell_root.as_path();

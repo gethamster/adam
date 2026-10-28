@@ -663,3 +663,6 @@ async fn native_client_retry_reload_then_approve_executes_the_original_call_once
 async fn native_client_retry_reload_then_cancel_never_executes_the_original_call() {
     run("cancel").await;
 }
+
+#[path = "native_client_approval_retry_reload_3762/response_delivery.rs"]
+mod response_delivery;

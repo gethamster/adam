@@ -449,11 +449,14 @@ pub async fn run_session_step(
             }
         } else if let Some(raw_delivery) = &raw_delivery {
             guard.set(&TURN_TASK_DELIVERY_KEY, TaskDeliveryPhase::None);
-            let has_message = raw_delivery
-                .payloads
-                .iter()
-                .any(|payload| payload.message.is_some());
-            if has_message {
+            let has_turn_input = raw_delivery.payloads.iter().any(|payload| {
+                payload.message.is_some()
+                    || payload
+                        .input_responses
+                        .as_ref()
+                        .is_some_and(|responses| !responses.is_empty())
+            });
+            if has_turn_input {
                 let ids: Vec<String> = raw_delivery
                     .delivery_metadata
                     .iter()

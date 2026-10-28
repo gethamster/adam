@@ -46,6 +46,21 @@ Owning source and assertions:
   the original call, with one or zero body effects respectively. The model and
   external action are local fixtures; this does not qualify a browser or provider.
 
+Response-only submissions use the same delivery ownership as messages. The client
+retains the server's accepted response ID and waits for that delivery's events;
+a previous attempt's late `session.waiting` cannot finish a newer answer. Older
+endpoints that omit the ID retain the existing fallback. The server stamps
+nonempty response deliveries before approval processing, preserving ignored
+active deliveries, caller restoration, and the existing ID merge rules.
+
+The four client transport regressions cover modern correlation, legacy fallback,
+wrong-session acceptance, and the required ID on regular messages. The added
+`native_client_approval_retry_reload_3762/response_delivery.rs` function obtains
+the real HTTP acceptance ID and verifies matching pending/rejected/waiting events,
+unchanged history, no tool effect or model recall, and an answerable approval
+after reload. The original native Approve/Cancel journeys and the process-hosted
+`hitl/text-approve` eval also pass with the current client and server together.
+
 ## Origin resources and current approval authority
 
 The harness selects each pending call's original turn before restoring its
@@ -140,6 +155,17 @@ history, and a successful next writer. The separate SQLx primitive experiment
 establishes a mechanism without retroactively attributing an older failure to a
 specific interleaving.
 
+The cold-process tests use Rust's normal temporary-directory selection, supporting
+both an explicit `TMPDIR` and the operating-system default. All three owning
+functions pass in both modes with their original child/history assertions.
+
+The cancellation mock catalog accounts for the canonical result that closes a
+cancelled workflow call. The real result and child handle remain in history;
+only the scripted reply positions change. Three real-catalog regressions preserve
+the typed cancellation result and exclude framework context from authored user
+messages. Both original native cancellation journeys pass, including the same
+child's explicit resume and the authenticated remote-child boundary.
+
 ## Retained local proof and remaining delivery
 
 Independent retained review digests bind the actual source, native binary, raw
@@ -154,9 +180,9 @@ outcomes, child identities, and closed execution controls:
 | Exact cold sign-in | `d318a6de4df16ad8d9bd8ab64bbfd18417ae6cbe2c06cf71adf8938f14983f71` | One sign-in function, one cell, four children. |
 | Exact mixed-batch origin | `9c18743130be153be9faa276259ca2f06fbe8213d57e40130e1a95a14cc3673a` | One existing Rust function; only the independent origin and the full retained partial batch. |
 | Public Store continuity | `8c5194825926067c6710bde46dea931f3f32ba915e29ac27d66959e9f766f164` | Two controls and the cancellation-continuity cell. |
-| Final coherent local qualification | `d08be3070dbc846e7e585c5fa82b41eb7c2383c7ade2ef734a2913aef70e62d3` | Verified composite of 3,476 ordinary and 3,476 instrumented tests, with original producer identities retained for unchanged targets. |
+| Base candidate local qualification | `d08be3070dbc846e7e585c5fa82b41eb7c2383c7ade2ef734a2913aef70e62d3` | Verified composite of 3,476 ordinary and 3,476 instrumented tests, with original producer identities retained for unchanged targets. |
 
-The final source passes all 38 complete handwritten parent functions and 16
+The base qualification passes all 38 complete handwritten parent functions and 16
 measurable changed groups at both 80% mapped lines and 80% code regions. Full
 JSON/LCOV maps agree across all fourteen selected source files. Async roots,
 closures, inherited instances, zero-call instances, and four declarations remain
@@ -164,6 +190,19 @@ in the evidence. Three primitive field projections have no independently emitted
 compiler metrics; their rows retain null metrics and use actual current/legacy
 policy-presence tests plus their complete owning parents. This is not a claim
 that nineteen standalone closures each have measurable 80% coverage.
+
+The supporting client and server corrections have separate current-source proofs:
+
+| Proof | Independent review SHA-256 | Accepted scope |
+| --- | --- | --- |
+| Client response correlation | `532891bc17cc65de7d13dc853a3d3a248dcfcbc3d8e66cc60f6ca8cf7e1df2e1` | 244 client unit functions in each ordinary/instrumented mode; 49 unchanged Store functions per mode retain their separate producer. Complete `send_internal` coverage is 24/24 mapped lines and 39/41 code regions, with all emitted roots and zero-call instances retained. |
+| Portable cold parents | `8b6e872e7763e2c0732bd6a0a39e93f646a4d29f57d63c91b80d13656042d213` | Three owning functions executed in each of two temporary-directory modes; existing production coverage keeps its original source identity. |
+| Catalog and cancellation follow-through | `a28f96ded5450901382169e91eb9629b8a0f898d78d9f3cc04565e91a03892ff` | A separate 60-function ordinary Adam/lib target and two native evals with 39 unchanged assertions; their recorded producer precedes the response-only ownership correction. |
+| Current HTTP and HITL boundary | `fd4a698a9501bc327225f294bfc5be044b1f6ea325fa62a48e18f935d021f67a` | All three native HTTP/SQLite functions and all five original process-hosted HITL assertions pass on the corrected server. Refused and authorized responses have distinct matching delivery IDs; approval executes once. |
+| Fresh complete Session parents | `af1f91f882d6fd5e9d5b2d32b4fcb0c0a8d59950dbe30bec566e0292ae7dc8d5` | Three fresh instrumented targets execute 365 functions. Complete `run_session_step` reaches 86.78% mapped lines / 85.15% code regions; complete `resume_authorization_turn` reaches 98.75% / 97.41%. All seven complete logical groups meet both 80% thresholds; all emitted roots and zero-call instances remain. |
+
+These supplements replace only their affected source scopes. They do not relabel
+all retained base binaries as freshly rebuilt or add the same functions twice.
 
 Additional behavioral regressions cover text/reasoning completion and replay,
 matching approval/question retirement without removing unrelated controls,
