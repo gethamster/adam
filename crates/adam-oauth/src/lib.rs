@@ -24,6 +24,7 @@ pub mod device_code;
 pub mod discovery;
 pub mod error;
 pub mod http_client;
+mod oidc_metadata;
 pub mod pending;
 pub mod pkce;
 pub mod provider;
