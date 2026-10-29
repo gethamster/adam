@@ -2,7 +2,7 @@
 //! `context/memory-lifecycle.ts` / `context/memory-event-lifecycle.ts`.
 //!
 //! - [`mod@file`]: the bounded memory file provider (`fileMemory()`), its storage seam
-//!   ([`file::MemoryDocumentBackend`]) and backends (in-memory, lazy, fs, sqlite, object_store),
+//!   ([`file::MemoryDocumentBackend`]) and backends (in-memory, lazy, fs, object_store),
 //!   and format v1 parse/format.
 //! - [`resolved`]: [`resolved::ResolvedMemoryDefinition`], the compiled-source-resolved
 //!   `MemoryDefinition` the dispatchers and (later) `adam-runtime`/`adam-session` share.

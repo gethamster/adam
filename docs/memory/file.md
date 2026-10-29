@@ -72,20 +72,19 @@ before the write fails).
 The document lives in a backend, not in the agent's sandbox filesystem. With no
 `backend` option, `file_memory()` selects one lazily on first use
 (`FileMemoryOptions::backend: None`), matching eve's own lazy `defaultFileMemoryBackend()`
-but with a self-hosted selection order (plan decision: single static binary +
-SQLite/object storage, no Vercel dependency):
+but with a self-hosted selection order (filesystem or object storage, no Vercel
+dependency):
 
 | Environment                                                  | Backend                                                                                    |
 | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `adam dev` (or `ADAM_DEV=1`/`EVE_DEV=1`)                       | Shared process-local in-memory storage                                                        |
 | `ADAM_MEMORY_DATA_DIR` set (or an explicit data directory)      | Filesystem-rooted storage under that directory                                                |
-| Every other environment                                        | Error asking for an explicit backend (`FileMemoryOptions::backend`, or the sqlite/object_store backend directly) |
+| Every other environment                                        | Error asking for an explicit backend (`FileMemoryOptions::backend`, or the object_store backend directly)        |
 
 eve additionally auto-selects Vercel Blob when deployed to Vercel with Blob
 credentials configured. adam has no Vercel Blob backend; the self-hosted
 equivalents are the filesystem backend below (adam's default outside
-`adam dev`), the SQLite backend (for several `adam` processes sharing one
-database), and the `object_store`-rooted backend (for S3, Cloudflare R2, or
+`adam dev`) and the `object_store`-rooted backend (for S3, Cloudflare R2, or
 Google Cloud Storage).
 
 ### In-memory
@@ -109,8 +108,8 @@ pub fn test_backend_provider() -> adam_memory::file::FileMemoryProvider {
 under a data directory, typically under `.adam/`. Writes are content-hash
 versioned and serialized per key through an in-process lock table, which is
 sufficient for adam's single-process deploy target; a concurrent writer from
-another OS process against the same file is not serialized — reach for the
-SQLite backend when several `adam` processes share one memory store.
+another OS process against the same file is not serialized — use object storage
+or a host memory provider when several `adam` processes share memory.
 
 ```rust
 pub fn fs_backend_provider(data_dir: std::path::PathBuf) -> adam_memory::file::FileMemoryProvider {
@@ -124,15 +123,6 @@ pub fn fs_backend_provider(data_dir: std::path::PathBuf) -> adam_memory::file::F
     .expect("valid options")
 }
 ```
-
-### SQLite
-
-`adam_memory::file::backends::sqlite::SqliteBackend::new(pool: sqlx::SqlitePool)` opens the
-backend against a shared connection pool, creating its table
-(`adam_memory_documents`) if absent. One row per scope key; the conditional
-write is one atomic SQL statement, so concurrency is correct across processes
-without any additional locking — reach for this backend when several `adam`
-processes share one database.
 
 ### Object storage (S3, R2, GCS)
 
