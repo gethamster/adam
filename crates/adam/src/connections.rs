@@ -46,9 +46,56 @@ pub struct OAuthState {
 /// Opens the broker's SQLite database at `<app_root>/.adam/oauth.db`, deriving the vault key from
 /// [`OAUTH_SECRET_ENV`] or a generated, persisted key alongside it. Set
 /// [`OAUTH_STATE_DIR_ENV`] to place both files in private installation state instead.
+///
+/// When [`OAUTH_VAULT_URL_ENV`] is set the host keeps the vault (ADR 0008): every operation is
+/// forwarded there and no OAuth file or secret is created under the application root.
 pub async fn open_oauth_store(app_root: &str) -> Result<OAuthState, BoxError> {
+    if let Some(url) = std::env::var(OAUTH_VAULT_URL_ENV)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        return open_remote_oauth_store(&url).await;
+    }
     let configured = std::env::var_os(OAUTH_STATE_DIR_ENV).map(PathBuf::from);
     open_oauth_store_at(app_root, configured.as_deref()).await
+}
+
+/// The host endpoint that keeps this harness's OAuth state.
+pub const OAUTH_VAULT_URL_ENV: &str = "ADAM_OAUTH_VAULT_URL";
+/// Bearer credential the host authenticates the harness with.
+pub const OAUTH_VAULT_TOKEN_ENV: &str = "ADAM_OAUTH_VAULT_TOKEN";
+/// PEM file pinning the host's TLS authority.
+pub const OAUTH_VAULT_CA_ENV: &str = "ADAM_OAUTH_VAULT_CA";
+/// JSON object of extra headers identifying the harness to the host.
+pub const OAUTH_VAULT_HEADERS_ENV: &str = "ADAM_OAUTH_VAULT_HEADERS_JSON";
+
+async fn open_remote_oauth_store(url: &str) -> Result<OAuthState, BoxError> {
+    let token = std::env::var(OAUTH_VAULT_TOKEN_ENV)
+        .map_err(|_| format!("{OAUTH_VAULT_URL_ENV} requires {OAUTH_VAULT_TOKEN_ENV}"))?;
+    let ca = match std::env::var_os(OAUTH_VAULT_CA_ENV) {
+        Some(path) => Some(std::fs::read(path)?),
+        None => None,
+    };
+    let headers: Vec<(String, String)> = match std::env::var(OAUTH_VAULT_HEADERS_ENV) {
+        Ok(json) => serde_json::from_str::<std::collections::BTreeMap<String, String>>(&json)?
+            .into_iter()
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    remote_oauth_state(url, token, headers, ca.as_deref()).await
+}
+
+async fn remote_oauth_state(
+    url: &str,
+    token: String,
+    headers: Vec<(String, String)>,
+    ca: Option<&[u8]>,
+) -> Result<OAuthState, BoxError> {
+    let store = adam_oauth::RemoteStore::new(url, token, headers, ca)?;
+    Ok(OAuthState {
+        vault: Arc::new(TokenVault::remote(store.clone()).await?),
+        pending: Arc::new(PendingStore::remote(store).await?),
+    })
 }
 
 async fn open_oauth_store_at(
@@ -536,5 +583,26 @@ mod chatgpt_vault_tests {
             .unwrap();
         assert!(legacy.join(".adam/oauth.db").is_file());
         assert!(legacy.join(".adam/oauth.secret").is_file());
+    }
+}
+
+#[cfg(test)]
+mod remote_vault_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_host_kept_vault_creates_no_oauth_files_in_the_application() {
+        let app = tempfile::tempdir().unwrap();
+        let state = remote_oauth_state(
+            "https://owner.invalid/internal/agent/oauth/vault",
+            "key".into(),
+            vec![],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(state.vault.is_remote());
+        assert!(!app.path().join(".adam").exists());
+        assert_eq!(std::fs::read_dir(app.path()).unwrap().count(), 0);
     }
 }

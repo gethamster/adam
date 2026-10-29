@@ -45,11 +45,23 @@ pub struct PendingAuthorization {
 /// The `state`-indexed pending table.
 pub struct PendingStore {
     pool: OAuthPool,
+    /// Set when a host keeps pending authorizations (ADR 0008).
+    remote: Option<std::sync::Arc<crate::remote::RemoteStore>>,
 }
 
 impl PendingStore {
     pub fn new(pool: OAuthPool) -> Self {
-        Self { pool }
+        Self { pool, remote: None }
+    }
+
+    /// Pending authorizations kept by a host; nothing is persisted locally.
+    pub async fn remote(
+        store: std::sync::Arc<crate::remote::RemoteStore>,
+    ) -> Result<Self, OAuthError> {
+        Ok(Self {
+            pool: crate::db::open_in_memory().await?,
+            remote: Some(store),
+        })
     }
 
     pub fn pool(&self) -> &OAuthPool {
@@ -58,6 +70,11 @@ impl PendingStore {
 
     /// Records one in-flight authorization request.
     pub async fn insert(&self, pending: &PendingAuthorization) -> Result<(), OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call("pending.insert", serde_json::json!({"pending":pending}))
+                .await;
+        }
         sqlx::query(
             "INSERT INTO oauth_pending (
                 state, scope, principal_key, hook_url, attempt_id, instance_id, code_verifier,
@@ -91,6 +108,11 @@ impl PendingStore {
     /// Reads a pending request without consuming it (the callback route needs the hook URL
     /// before the workflow resumes and completes the exchange).
     pub async fn get(&self, state: &str) -> Result<Option<PendingAuthorization>, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call("pending.get", serde_json::json!({"state":state}))
+                .await;
+        }
         let row = sqlx::query_as::<_, PendingRow>(
             "SELECT state, scope, principal_key, hook_url, attempt_id, instance_id, code_verifier,
                     redirect_uri, authorization_endpoint, token_endpoint, client_id, client_secret,
@@ -106,6 +128,14 @@ impl PendingStore {
 
     /// Reads and removes a pending request, rejecting one that has expired.
     pub async fn take(&self, state: &str, now_ms: u64) -> Result<PendingAuthorization, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call(
+                    "pending.take",
+                    serde_json::json!({"state":state,"now":now_ms}),
+                )
+                .await;
+        }
         let row = sqlx::query_as::<_, PendingRow>(
             "DELETE FROM oauth_pending WHERE state = ? RETURNING state, scope, principal_key,
              hook_url, attempt_id, instance_id, code_verifier, redirect_uri, authorization_endpoint,
@@ -133,6 +163,9 @@ impl PendingStore {
         scope: &str,
         principal_key: &str,
     ) -> Result<PendingAuthorization, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote.call("pending.take_for", serde_json::json!({"state":state,"now":now_ms,"scope":scope,"principal":principal_key})).await;
+        }
         let pending = self
             .get(state)
             .await?
@@ -158,6 +191,11 @@ impl PendingStore {
 
     /// Removes one pending request.
     pub async fn remove(&self, state: &str) -> Result<bool, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call("pending.remove", serde_json::json!({"state":state}))
+                .await;
+        }
         let result = sqlx::query("DELETE FROM oauth_pending WHERE state = ?")
             .bind(state)
             .execute(&self.pool)
@@ -168,6 +206,11 @@ impl PendingStore {
 
     /// Drops every request that expired at or before `now_ms`.
     pub async fn purge_expired(&self, now_ms: u64) -> Result<u64, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call("pending.purge_expired", serde_json::json!({"now":now_ms}))
+                .await;
+        }
         let result = sqlx::query("DELETE FROM oauth_pending WHERE expires_at <= ?")
             .bind(now_ms as i64)
             .execute(&self.pool)
@@ -178,6 +221,9 @@ impl PendingStore {
 
     /// How many requests are currently pending.
     pub async fn len(&self) -> Result<u64, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote.call("pending.len", serde_json::json!({})).await;
+        }
         let row: (i64,) = sqlx::query_as("SELECT count(*) FROM oauth_pending")
             .fetch_one(&self.pool)
             .await
