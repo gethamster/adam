@@ -1,6 +1,6 @@
 [package]
 name = "adam-workflow"
-description = "Durable, replay-based workflow engine: journaled steps, hooks, sleeps and per-run streams over a pluggable store (memory, SQLite, Postgres)."
+description = "Durable, replay-based workflow engine: journaled steps, hooks, sleeps and per-run streams over a pluggable store (memory, SQLite)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,10 +21,9 @@ bytes.workspace = true
 indexmap.workspace = true
 sha2.workspace = true
 hex.workspace = true
-sqlx = { workspace = true, features = ["postgres", "migrate"] }
+sqlx.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
 tempfile = "3"
-sqlx = { workspace = true, features = ["postgres"] }
 adam-definitions.workspace = true

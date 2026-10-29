@@ -3,5 +3,4 @@
 
 pub mod built_in_tools;
 pub mod default_harness;
-pub mod execution_model_and_durability;
 pub mod state;

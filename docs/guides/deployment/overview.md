@@ -7,7 +7,7 @@ description: "Prepare an adam agent for production: a single self-hosted binary,
 > design (the project plan drops the Vercel dependency entirely). It is replaced by
 > [Docker](./docker), covering adam's actual self-hosted single-binary story.
 
-adam is a single static binary plus a durable store (SQLite by default, Postgres as an option);
+adam is a single static binary plus its SQLite execution journal;
 there is no separate build-output format per platform the way eve chooses between Vercel Build
 Output and a Nitro Node server. Your deployment strategy is really just "where does this binary
 run and what does it use for durable storage" — the agent's filesystem-based configuration is
@@ -22,9 +22,8 @@ Every production deployment must satisfy the same runtime requirements:
    authentication.
 3. Replace `placeholder_auth()` with a production route policy before accepting traffic — see
    [the eve channel](../../channels/eve#authentication).
-4. Select a durable store (SQLite by default; Postgres if `adam-workflow`'s `PostgresStore` is
-   available — check `crates/adam-workflow/src/` for current backend support) and a sandbox
-   backend that matches the host.
+4. Put the SQLite journal (`ADAM_DB`) on storage that lives as long as the host needs in-progress
+   runs to survive, and select a sandbox backend that matches the host.
 5. Verify the health route and complete a real agent turn.
 
 `adam link` records a Docker or systemd target for the directory, and `adam deploy` (or `/deploy`
@@ -68,7 +67,7 @@ that lands.
 
 ## Continue with a deployment guide
 
-- [Docker](./docker): the self-hosted single-binary + SQLite/Postgres deploy story.
+- [Docker](./docker): the self-hosted single-binary + SQLite deploy story.
 - [Self-hosting](./self-hosting): running the binary directly with your own process manager,
   proxy, and durable storage.
 - [Frontend](../frontend/overview): mounting adam inside an existing web app with `adam-axum`.

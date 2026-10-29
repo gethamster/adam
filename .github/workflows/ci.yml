@@ -18,16 +18,14 @@ name: CI
 #
 # Linux jobs use Adam's repository-scoped ARC pools in horde-fleet. They do not consume the
 # team's Hamster runners. Each ephemeral Ubuntu 22.04 pod has a writable Rust toolchain and
-# a private DinD sidecar for sandbox builds and localhost Postgres service containers.
+# a private DinD sidecar for sandbox builds.
 # Service images come from mirror.gcr.io to stay clear of Docker Hub pull limits.
 #
 # Every job prints its disk/CPU/memory first (.github/actions/free-disk, which on a GitHub-hosted
 # runner also deletes the preinstalled toolchains), builds without debuginfo or incremental state,
 # and prints `df -h` around each heavy step.
-# `adam-workflow`'s Postgres-backed tests need a running Postgres and are unsafe to run
-# concurrently with anything else that touches the same database (see
-# crates/adam-workflow/tests/engine.rs), so they get their own job with a service container.
-# Nightly/real-model/full-Postgres-world eval coverage lives in
+# The harness has no server database (ADR 0008); the execution journal is SQLite only.
+# Nightly/real-model eval coverage lives in
 # `.github/workflows/nightly-evals.yml` instead of here, since it needs live provider credentials
 # and takes much longer than a per-PR gate should.
 #
@@ -192,43 +190,3 @@ jobs:
       - name: df -h
         if: always()
         run: df -h / && du -sh target || true
-
-  postgres:
-    name: adam-workflow tests (postgres)
-    runs-on: adam-build-x64
-    timeout-minutes: 60
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:16
-        env:
-          POSTGRES_USER: adam
-          POSTGRES_PASSWORD: adam
-          POSTGRES_DB: adam_workflow_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U adam"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=5
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: ./.github/actions/free-disk
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: postgres
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: cargo test -p adam-workflow (postgres)
-        # --test-threads=1: postgres_fixture() truncates its scratch tables per test function
-        # (crates/adam-workflow/tests/engine.rs), which is unsafe across concurrently-running
-        # test functions sharing the one service-container database.
-        run: cargo test -p adam-workflow -- --test-threads=1
-        env:
-          ADAM_TEST_POSTGRES_URL: postgres://adam:adam@localhost:5432/adam_workflow_test

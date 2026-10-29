@@ -42,10 +42,9 @@ See [Auth & route protection](../auth-and-route-protection).
 configurable via an environment variable or CLI flag). Mount that file's directory on persistent
 storage so runs survive process and container replacement.
 
-If `PostgresStore` is available in this workspace (`crates/adam-workflow/src/`), it's the option
-for multi-worker deployments; SQLite is a single-process store. Confirm current support before
-planning a multi-instance deployment around it — the project plan calls this out as a Phase 7
-item, so it may not be wired up yet.
+SQLite is a single-process store and adam has no server database. Run one harness process per
+journal; a host that needs durable records across instances keeps them in its own store and
+reads them from the harness's session streams.
 
 Unlike eve, which layers its own durable engine on top of a separate `@workflow/*` SDK package
 (with a pluggable "world" abstraction and its own protocol-version compatibility story), adam owns

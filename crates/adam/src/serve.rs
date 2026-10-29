@@ -63,17 +63,24 @@ pub const MOCK_SCRIPT_ENV: &str = "ADAM_MOCK_SCRIPT";
 pub const MOCK_CAPTURE_ENV: &str = "ADAM_MOCK_CAPTURE";
 /// Overrides the SQLite database path (default `<app_root>/.adam/adam.db`).
 pub const DB_ENV: &str = "ADAM_DB";
-/// A Postgres connection string. When set (and `ADAM_STORE` is not `memory`), [`open_store`]
-/// opens an [`adam_workflow::PostgresStore`] instead of SQLite — the `postgres` world in
-/// `e2e/matrix.toml` (plan decision: `PostgresStore` is the multi-worker deployment twin of the
-/// single-binary SQLite default).
-pub const POSTGRES_URL_ENV: &str = "ADAM_POSTGRES_URL";
 /// Overrides the authored `limits.sessionTimeoutMs`; `off` disables the deadline.
 pub const SESSION_TIMEOUT_ENV: &str = "ADAM_SESSION_TIMEOUT_MS";
+
+/// An execution journal supplied by an embedding host or test instead of [`open_store`].
+#[derive(Clone)]
+pub struct HostStore(pub SharedStore);
+
+impl std::fmt::Debug for HostStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostStore(..)")
+    }
+}
 
 /// Parsed `serve` / `adam-worker` / `adam-invoke` options.
 #[derive(Clone, Debug, Default)]
 pub struct ServeOptions {
+    /// The execution journal to use; [`open_store`] opens the default when unset.
+    pub store: Option<HostStore>,
     /// Application root; defaults to `ADAM_APP_ROOT`, else the recorded build-time root when it
     /// still exists, else the current directory.
     pub app_root: Option<String>,
@@ -309,27 +316,14 @@ fn inline_ownership_lease_ms() -> i64 {
     }
 }
 
-/// Opens the durable store: `<app_root>/.adam/adam.db` by default, an in-memory engine under
-/// `ADAM_STORE=memory`, or [`adam_workflow::PostgresStore`] (migrated on connect) when `ADAM_STORE`
-/// itself is a `postgres://`/`postgresql://` URL or [`POSTGRES_URL_ENV`] is set.
+/// Opens the execution journal: `<app_root>/.adam/adam.db` by default, or an in-memory engine
+/// under `ADAM_STORE=memory`. The journal holds in-progress execution state (memoized steps,
+/// paused sessions, stream chunks, run leases); a host that needs durable records copies them
+/// out (ADR 0008). The harness has no server database.
 pub async fn open_store(app_root: &str) -> Result<SharedStore, BoxError> {
     let kind = std::env::var(STORE_ENV).unwrap_or_default();
     if kind.eq_ignore_ascii_case("memory") {
         return Ok(Arc::new(MemoryStore::new()) as SharedStore);
-    }
-    let postgres_url = Some(kind.as_str())
-        .filter(|value| value.starts_with("postgres://") || value.starts_with("postgresql://"))
-        .map(str::to_string)
-        .or_else(|| {
-            std::env::var(POSTGRES_URL_ENV)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        });
-    if let Some(url) = postgres_url {
-        let store = adam_workflow::PostgresStore::connect(&url)
-            .await
-            .map_err(|error| -> BoxError { error.to_string().into() })?;
-        return Ok(Arc::new(store) as SharedStore);
     }
     let path = match std::env::var(DB_ENV).ok().filter(|v| !v.trim().is_empty()) {
         Some(path) => PathBuf::from(path),
@@ -565,7 +559,10 @@ pub async fn build_deployment(
     let sandbox_backend = install_sandbox_access(options.development);
     let instrumentation = install_instrumentation(&artifacts, &app_root, options);
 
-    let store = open_store(&app_root).await?;
+    let store = match &options.store {
+        Some(HostStore(store)) => store.clone(),
+        None => open_store(&app_root).await?,
+    };
     let registry = WorkflowRegistry::new();
     install_session_registrations(&registry);
     let engine = Engine::new(
@@ -705,8 +702,7 @@ fn with_public_route_prefix(url: &str) -> String {
 }
 
 /// Overrides the retention-sweep interval (milliseconds); `off` disables the sweeper. Mainly a
-/// test seam — the ignored-unless-`ADAM_TEST_POSTGRES_URL` e2e gate wants a short interval rather
-/// than waiting out [`adam_host::config::DEFAULT_SWEEP_INTERVAL`].
+/// test seam — e2e retention tests want a short interval rather than waiting out [`adam_host::config::DEFAULT_SWEEP_INTERVAL`].
 pub const SWEEP_INTERVAL_ENV: &str = "ADAM_SWEEP_INTERVAL_MS";
 
 fn sweep_interval() -> Option<std::time::Duration> {

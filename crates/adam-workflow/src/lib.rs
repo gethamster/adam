@@ -11,10 +11,11 @@
 //! quiescence between deliveries, so a body replayed from its log observes exactly the sequence
 //! it observed live. Steps run at least once and are memoized by correlation id.
 //!
-//! Stores implement [`WorldStore`]; [`MemoryStore`] serves tests and development, [`SqliteStore`]
-//! is the durable single-binary default, and [`PostgresStore`] is the multi-worker deployment
-//! store. [`Engine::sweep_once`]/[`Engine::run_sweeper`] purge runs whose retention window has
-//! passed; all three stores implement it identically.
+//! Stores implement [`WorldStore`]; [`MemoryStore`] serves tests and development and
+//! [`SqliteStore`] is the durable default: the harness's execution journal inside its sandbox.
+//! Durable product state (transcripts, records) belongs to the host, not the harness (ADR 0008).
+//! [`Engine::sweep_once`]/[`Engine::run_sweeper`] purge runs whose retention window has passed;
+//! both stores implement it identically.
 
 // The engine is the layer that implements timers and error journaling: the workspace lint that
 // forbids wall-clock sleeps exists to keep them out of workflow bodies, not out of the engine.
@@ -32,7 +33,6 @@ pub mod ids;
 pub mod materialize;
 pub mod memory_store;
 pub mod model;
-pub mod postgres_store;
 pub mod registry;
 pub mod sqlite_store;
 pub mod store;
@@ -49,7 +49,6 @@ pub use executor::{ExecutionOutcome, execute_run};
 pub use ids::*;
 pub use memory_store::MemoryStore;
 pub use model::*;
-pub use postgres_store::PostgresStore;
 pub use registry::*;
 pub use sqlite_store::SqliteStore;
 pub use store::*;
