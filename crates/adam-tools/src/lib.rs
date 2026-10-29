@@ -30,6 +30,7 @@ pub mod tool_label;
 pub mod tools;
 pub mod truncate_output;
 pub mod web_fetch;
+pub mod workspace_path;
 
 pub use connections::*;
 pub use file_state::*;
