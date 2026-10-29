@@ -177,6 +177,9 @@ struct Fixture {
 }
 impl Fixture {
     async fn start() -> Self {
+        Self::start_with(|app, _| app).await
+    }
+    async fn start_with(configure: impl FnOnce(TestApp, Arc<Observations>) -> TestApp) -> Self {
         let root = std::env::var_os("ADAM_3762_DIAGNOSTIC_OUTPUT");
         let directory = match root {
             Some(path) => tempfile::tempdir_in(path).unwrap(),
@@ -218,6 +221,7 @@ impl Fixture {
             .with_tool(TOOL, tool(observed.clone()))
             .with_model(Arc::new(model) as SharedModel)
             .with_store(move |_| sqlite);
+        let app = configure(app, observed.clone());
         let runtime = TestRuntime::start(app).await;
         let shared: SharedRuntime = runtime.runtime.clone();
         let channels = Arc::new(routes());
@@ -666,3 +670,6 @@ async fn native_client_retry_reload_then_cancel_never_executes_the_original_call
 
 #[path = "native_client_approval_retry_reload_3762/response_delivery.rs"]
 mod response_delivery;
+
+#[path = "native_client_approval_retry_reload_3762/proxy_response_delivery.rs"]
+mod proxy_response_delivery;

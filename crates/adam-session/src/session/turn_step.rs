@@ -463,21 +463,25 @@ pub async fn run_session_step(
                     .flatten()
                     .map(|entry| entry.metadata.delivery_id.clone())
                     .collect();
-                let next = if initial_emission_state.turn_id.is_empty() {
-                    ids
-                } else {
-                    let mut merged = guard
-                        .get(&TURN_DELIVERY_IDS_KEY)
-                        .cloned()
-                        .unwrap_or_default();
-                    for id in ids {
-                        if !merged.contains(&id) {
-                            merged.push(id);
+                // A task notification continues the accepted parent answer; without its own
+                // public delivery IDs it must not replace that inherited ownership.
+                if !ids.is_empty() || raw_delivery.task_delivery_id.is_none() {
+                    let next = if initial_emission_state.turn_id.is_empty() {
+                        ids
+                    } else {
+                        let mut merged = guard
+                            .get(&TURN_DELIVERY_IDS_KEY)
+                            .cloned()
+                            .unwrap_or_default();
+                        for id in ids {
+                            if !merged.contains(&id) {
+                                merged.push(id);
+                            }
                         }
-                    }
-                    merged
-                };
-                guard.set(&TURN_DELIVERY_IDS_KEY, next);
+                        merged
+                    };
+                    guard.set(&TURN_DELIVERY_IDS_KEY, next);
+                }
             } else if !initial_emission_state.session_started
                 && let Some(delivery) = guard.get(&CHANNEL_DELIVERY_KEY).cloned()
             {

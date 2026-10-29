@@ -61,6 +61,37 @@ unchanged history, no tool effect or model recall, and an answerable approval
 after reload. The original native Approve/Cancel journeys and the process-hosted
 `hitl/text-approve` eval also pass with the current client and server together.
 
+## Proxied answers and workflow progress
+
+A fully forwarded child answer still belongs to the parent's accepted delivery.
+`crates/adam-subagents/src/proxied_deliver.rs` copies the parent's serialized
+context and joins only successfully forwarded payloads' delivery IDs in stable,
+deduplicated order. Unreachable, unowned, and failed routes do not gain ownership;
+partial parent payloads retain their metadata and current caller. A task-completion
+notification without its own public delivery IDs preserves this inherited
+ownership in `run_session_step`; an ordinary ID-less message still clears stale
+ownership. These are native typed-response adaptations: the pinned Eve source's
+text-answer join does not itself establish equivalent generic typed behavior.
+
+`SessionStateCursor::emit_session_event_step` stamps durable workflow progress
+with the current typed delivery IDs. The durable step name, original event input,
+null output, and cached replay remain unchanged. Missing or empty IDs keep their
+legacy behavior; malformed typed IDs fail before writes. The native HTTP client
+continues filtering by the actual accepted delivery instead of consuming another
+attempt's events.
+
+Six proxy-routing unit functions cover forwarding, retries, partial payloads,
+stable deduplication, and malformed context. One native HTTP/SQLite function runs
+both background and generated-program parent paths with the original authenticated
+requester, a different responder, exact parent/child history, one body effect,
+and matching waiting/checkpoint ownership. A separate turn-step function
+checks three task-notification/message modes. Two workflow-report functions cover
+three valid and two malformed-context cells, including exact progress payloads and
+the original durable null result. Parameter cells are not extra Rust functions.
+
+The original HITL golden changes only ten events' accepted-delivery metadata;
+payloads, ordering, normalizer, assertions, and timeouts remain unchanged.
+
 ## Origin resources and current approval authority
 
 The harness selects each pending call's original turn before restoring its
@@ -198,8 +229,15 @@ The supporting client and server corrections have separate current-source proofs
 | Client response correlation | `532891bc17cc65de7d13dc853a3d3a248dcfcbc3d8e66cc60f6ca8cf7e1df2e1` | 244 client unit functions in each ordinary/instrumented mode; 49 unchanged Store functions per mode retain their separate producer. Complete `send_internal` coverage is 24/24 mapped lines and 39/41 code regions, with all emitted roots and zero-call instances retained. |
 | Portable cold parents | `8b6e872e7763e2c0732bd6a0a39e93f646a4d29f57d63c91b80d13656042d213` | Three owning functions executed in each of two temporary-directory modes; existing production coverage keeps its original source identity. |
 | Catalog and cancellation follow-through | `a28f96ded5450901382169e91eb9629b8a0f898d78d9f3cc04565e91a03892ff` | A separate 60-function ordinary Adam/lib target and two native evals with 39 unchanged assertions; their recorded producer precedes the response-only ownership correction. |
-| Current HTTP and HITL boundary | `fd4a698a9501bc327225f294bfc5be044b1f6ea325fa62a48e18f935d021f67a` | All three native HTTP/SQLite functions and all five original process-hosted HITL assertions pass on the corrected server. Refused and authorized responses have distinct matching delivery IDs; approval executes once. |
-| Fresh complete Session parents | `af1f91f882d6fd5e9d5b2d32b4fcb0c0a8d59950dbe30bec566e0292ae7dc8d5` | Three fresh instrumented targets execute 365 functions. Complete `run_session_step` reaches 86.78% mapped lines / 85.15% code regions; complete `resume_authorization_turn` reaches 98.75% / 97.41%. All seven complete logical groups meet both 80% thresholds; all emitted roots and zero-call instances remain. |
+| Pre-proxy HTTP and HITL boundary | `fd4a698a9501bc327225f294bfc5be044b1f6ea325fa62a48e18f935d021f67a` | The earlier producer passes all three native HTTP/SQLite functions and all five original process-hosted HITL assertions on its response-only server correction; it predates the proxy and workflow-progress repairs below. Refused and authorized responses have distinct matching delivery IDs; approval executes once. |
+| Pre-proxy complete Session parents | `af1f91f882d6fd5e9d5b2d32b4fcb0c0a8d59950dbe30bec566e0292ae7dc8d5` | The earlier producer executes 365 functions in three instrumented targets; it predates the proxy and workflow-progress repairs below. Complete `run_session_step` reaches 86.78% mapped lines / 85.15% code regions; complete `resume_authorization_turn` reaches 98.75% / 97.41%. All seven complete logical groups meet both 80% thresholds; all emitted roots and zero-call instances remain. |
+
+The final proxy and workflow-progress repairs have their own source-bound proof:
+
+| Proof | Independent review SHA-256 | Accepted scope |
+| --- | --- | --- |
+| Final normal and native repair qualification | `b650780e9d7fa09cb35c8ebb7bd1e065d2d090f8d704b49e683a746488f05303` | 679 ordinary Rust functions across five affected targets; strict all-target Clippy and formatting; all twelve original process-hosted evals and 96 authored assertions pass across 25 retained durable streams. These use local mock models, SQLite, and actual native processes. |
+| Final complete repair-parent coverage | `64b2177a13e98a8c638f6285f109fb8fb4e6ee278f2a4342d1434f76503e685a` | The same five instrumented targets pass 679 functions. Complete `route_proxied_deliver`: 204/209 mapped lines and 334/354 regions; complete `run_session_step`: 501/577 lines and 795/933 regions; complete `emit_session_event_step`: 32/32 lines and 50/60 regions. All six closure groups exceed both 80% thresholds; all 180 parent instances, including 111 zero-call instances, remain. Full JSON/LCOV agrees, including both Session feature layouts. |
 
 These supplements replace only their affected source scopes. They do not relabel
 all retained base binaries as freshly rebuilt or add the same functions twice.
@@ -217,9 +255,9 @@ provider, scheduled Horde, or external MCP qualification.
 
 The portable source assertions now have local source-bound proofs, including the
 previously pending mixed-batch origin check. The remaining delivery gates are
-required remote CI, normal protected integration, qualified
-immutable component release, and an exact qualified System consumer and supported
-preserved-state upgrade. Existing SDK27, whole #3565, and AI #22466 receipts remain evidence for
+required remote CI and normal protected integration. The broader delivery still
+requires a qualified immutable component release, an exact qualified System consumer,
+and a supported preserved-state upgrade. Existing SDK27, whole #3565, and AI #22466 receipts remain evidence for
 released `8f1527e09477d4bc0e516dd4e9ce1e551705e330` and System 0.1.11; they do not
 qualify these later source changes. This partial candidate receipt leaves the
 canonical 1,710 / 333 / 1,377 / 98 collection/evidence/pending/release counts intact.

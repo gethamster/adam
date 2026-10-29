@@ -3131,3 +3131,63 @@ async fn completed_tool_authorization_on_an_open_turn_keeps_its_existing_turn_wi
     assert_eq!(completed.len(), 1);
     assert_eq!(completed[0]["data"]["turnId"], "existing-turn");
 }
+
+#[tokio::test]
+async fn task_notifications_preserve_inherited_answer_ownership_without_own_delivery_ids() {
+    for (task_delivery_id, metadata, expected) in [
+        (
+            Some("task-1:ready:completed"),
+            None,
+            json!(["accepted-answer"]),
+        ),
+        (None, None, json!([])),
+        (
+            Some("task-1:ready:completed"),
+            Some(json!([{
+                "channelKind":"test", "channelName":"eve", "deliveryId":"new-public-input", "payloadIndex":0,
+            }])),
+            json!(["new-public-input"]),
+        ),
+    ] {
+        let session = with_state(
+            stub_session(),
+            "eve.harness.emission",
+            json!({"sequence":2, "sessionStarted":true, "stepIndex":0, "turnId":""}),
+        );
+        let mut context = serialized_context(RunMode::Conversation).await;
+        context.insert("eve.turnDeliveryIds".into(), json!(["accepted-answer"]));
+        let mut step = Step::new(
+            context,
+            durable_state(&session),
+            script_call(|call: HarnessStepCall| async move {
+                (call.handle_event)(
+                    adam_protocol::message::create_session_waiting_event("continuation_test"),
+                    None,
+                )
+                .await?;
+                Ok(StepResult::new(StepNext::Park, call.session))
+            }),
+        );
+        let mut payload = json!({"payloads":[{"message":"Background task completed."}]});
+        if let Some(task_delivery_id) = task_delivery_id {
+            payload["taskDeliveryId"] = json!(task_delivery_id);
+        }
+        if let Some(metadata) = metadata {
+            payload["deliveryMetadata"] = metadata;
+        }
+        step.input = Some(deliver(payload));
+        let (result, events) = turn_step_with_events(step).await;
+        let result = result.expect("task notification or public input executes");
+        assert_eq!(
+            result.fields.serialized_context.get("eve.turnDeliveryIds"),
+            Some(&expected)
+        );
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["type"], "session.waiting");
+        if expected.as_array().unwrap().is_empty() {
+            assert!(events[0]["meta"].get("deliveryIds").is_none(), "{events:?}");
+        } else {
+            assert_eq!(events[0]["meta"]["deliveryIds"], expected);
+        }
+    }
+}
