@@ -66,14 +66,9 @@ pub fn to_logical(output: &str, command_path: &str, logical: &str) -> String {
     }
     output
         .split('\n')
-        .map(|line| {
-            if let Some(rest) = line.strip_prefix("./") {
-                format!("/workspace/{rest}")
-            } else if line.starts_with(command_path) && command_path.starts_with('.') {
-                format!("/workspace{}", &line[1..])
-            } else {
-                line.to_owned()
-            }
+        .map(|line| match line.strip_prefix("./") {
+            Some(rest) => format!("/workspace/{rest}"),
+            None => line.to_owned(),
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -102,6 +97,11 @@ mod tests {
         assert_eq!(
             to_logical("/workspace/a.md", "/workspace", "/workspace"),
             "/workspace/a.md"
+        );
+        // Only `./`-relative paths are mapped; dotfiles and other text stay as emitted.
+        assert_eq!(
+            to_logical(".github/x\nplain", ".", "/workspace"),
+            ".github/x\nplain"
         );
     }
 }
