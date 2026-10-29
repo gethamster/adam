@@ -56,6 +56,17 @@ permissions:
   contents: read
 
 jobs:
+  system-plugin:
+    name: System plugin packages
+    runs-on: adam-build-small
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -B -m unittest discover -s examples/branch-agent/plugin -p 'test_*.py'
+
   lint:
     name: fmt, clippy, deny, check-deps, doc
     runs-on: adam-build-x64

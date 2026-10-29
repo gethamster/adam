@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "system",
+  "version": "0.1.1",
+  "description": "Delegate project work to your organization's System instance and follow durable delivery progress.",
+  "author": { "name": "System" },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "System",
+        "shortDescription": "Your agent. Your team. Your software.",
+        "longDescription": "Connect your agent to your organization's System instance to submit project work, refine requirements, and inspect delivery evidence.",
+        "developerName": "System",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": ["Use System to build this project and show me the resulting artifact."]
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["vendor/crossterm", "vendor/openidconnect"]
+exclude = ["vendor/crossterm", "vendor/openidconnect", "examples/branch-agent"]
 members = [
     "crates/*",
     "xtask",
