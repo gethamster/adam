@@ -1,1 +1,3 @@
-fn main() { adam_build::agent(); }
+fn main() {
+    adam_build::agent();
+}

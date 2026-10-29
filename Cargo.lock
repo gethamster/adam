@@ -1162,7 +1162,6 @@ dependencies = [
  "parking_lot",
  "serde_json",
  "sha2 0.10.9",
- "sqlx",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -1271,34 +1270,6 @@ dependencies = [
  "toml_edit 0.22.27",
  "url",
  "wiremock",
-]
-
-[[package]]
-name = "adam-runs"
-version = "0.1.28"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "getrandom 0.3.4",
- "hex",
- "hmac 0.12.1",
- "http-body-util",
- "jsonwebtoken 9.3.1",
- "p256",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "subtle",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tower",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -3568,31 +3539,6 @@ name = "borrow-or-share"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
-
-[[package]]
-name = "branch-agent"
-version = "0.1.0"
-dependencies = [
- "adam",
- "adam-build",
- "adam-compiler",
- "adam-context",
- "adam-harness",
- "adam-protocol",
- "adam-runs",
- "adam-web",
- "anyhow",
- "axum",
- "http",
- "reqwest 0.12.28",
- "schemars",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "url",
- "uuid",
-]
 
 [[package]]
 name = "brush-builtins"
