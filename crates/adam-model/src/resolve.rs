@@ -72,6 +72,17 @@ pub trait ModelResolver: Send + Sync {
 pub type ModelWrapper = Arc<dyn Fn(SharedModel) -> SharedModel + Send + Sync>;
 static MODEL_WRAPPER: RwLock<Option<ModelWrapper>> = RwLock::new(None);
 
+/// Exclusive host-owned resolution of a complete native model descriptor.
+/// The host validates the model, API and endpoint together before supplying credentials.
+pub type HostModelFactory = Arc<dyn Fn(&ModelInstance) -> ModelResult<SharedModel> + Send + Sync>;
+static HOST_MODEL_FACTORY: RwLock<Option<HostModelFactory>> = RwLock::new(None);
+
+/// Bind native model ownership before serving. While bound, bare ids and gateways are denied.
+/// `None` preserves the ordinary SDK resolver and existing credential factories.
+pub fn install_host_model_factory(factory: Option<HostModelFactory>) {
+    *HOST_MODEL_FACTORY.write() = factory;
+}
+
 pub fn install_model_wrapper(wrapper: Option<ModelWrapper>) {
     *MODEL_WRAPPER.write() = wrapper;
 }
@@ -256,6 +267,11 @@ impl DefaultModelResolver {
 
     /// Resolves a bare `provider/model` id.
     pub fn resolve_gateway_id(&self, id: &str) -> ModelResult<SharedModel> {
+        if HOST_MODEL_FACTORY.read().is_some() {
+            return Err(ModelError::config(
+                "Host-owned native models require an explicit descriptor.",
+            ));
+        }
         if id == BOOTSTRAP_RUNTIME_MODEL_ID {
             return Ok(Arc::new(BootstrapModel));
         }
@@ -406,6 +422,10 @@ impl DefaultModelResolver {
 
     /// Resolves a direct provider instance.
     pub fn resolve_instance(&self, instance: &ModelInstance) -> ModelResult<SharedModel> {
+        let factory = HOST_MODEL_FACTORY.read().clone();
+        if let Some(factory) = factory {
+            return factory(instance);
+        }
         let provider = instance.provider.split('.').next().unwrap_or("");
         if let Some(auth) = crate::model_auth::host_source::source(provider)? {
             let expected = match provider {
