@@ -22,6 +22,7 @@ pub mod error;
 pub mod evaluate;
 pub mod files;
 pub mod gateway_models;
+pub mod host_model;
 pub mod http;
 pub mod mock;
 pub mod mock_authored;
