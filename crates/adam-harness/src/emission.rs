@@ -48,6 +48,53 @@ pub fn session_waiting_event(continuation_token: &str) -> StreamEventBody {
     create_session_waiting_event(continuation_token)
 }
 
+fn studio_message_author(auth: &adam_protocol::SessionAuthContext) -> Option<String> {
+    let (key, alias) = match auth.authenticator.as_str() {
+        "studio-service" => ("studio_actor_id", "foundry_actor_id"),
+        // Existing serialized contexts retain their original namespace.
+        "foundry-service" => ("foundry_actor_id", "studio_actor_id"),
+        _ => return None,
+    };
+    let actor = auth.attributes.get(key)?;
+    if auth
+        .attributes
+        .get(alias)
+        .is_some_and(|other| other != actor)
+    {
+        return None;
+    }
+    match actor {
+        adam_protocol::AuthAttributeValue::One(actor) => Some(actor.clone()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod studio_author_tests {
+    use super::studio_message_author;
+    use adam_protocol::{AuthAttributeValue, SessionAuthContext};
+
+    #[test]
+    fn canonical_and_persisted_legacy_message_authors_are_attributed() {
+        for namespace in ["studio", "foundry"] {
+            let mut auth: SessionAuthContext = serde_json::from_value(serde_json::json!({
+                "authenticator":format!("{namespace}-service"), "principalId":"conversation",
+                "principalType":"service", "attributes":{format!("{namespace}_actor_id"):"actor"}
+            }))
+            .unwrap();
+            assert_eq!(studio_message_author(&auth).as_deref(), Some("actor"));
+            let alias = if namespace == "studio" {
+                "foundry_actor_id"
+            } else {
+                "studio_actor_id"
+            };
+            auth.attributes
+                .insert(alias.into(), AuthAttributeValue::One("other".into()));
+            assert_eq!(studio_message_author(&auth), None);
+        }
+    }
+}
+
 /// Emits `session.started` (once), `turn.started`, and `message.received` at the beginning of a
 /// new turn. Returns updated emission state.
 pub async fn emit_turn_preamble(
@@ -99,13 +146,7 @@ pub async fn emit_turn_preamble(
         let author = adam_context::current_context().and_then(|ctx| {
             let ctx = ctx.lock();
             let auth = ctx.get(&adam_context::keys::AUTH_KEY)?.as_ref()?;
-            if auth.authenticator != "foundry-service" {
-                return None;
-            }
-            match auth.attributes.get("foundry_actor_id") {
-                Some(adam_protocol::AuthAttributeValue::One(actor)) => Some(actor.clone()),
-                _ => None,
-            }
+            studio_message_author(auth)
         });
         if let StreamEventBody::MessageReceived(data) = &mut received {
             data.author_id = author;

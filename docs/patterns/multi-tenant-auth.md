@@ -385,18 +385,18 @@ connection auth/header resolvers.
 ## Host service sessions
 
 A host that runs adam as its harness, such as System's agent, can accept an
-`x-foundry-assertion` HS256 JWT signed with
-`ADAM_FOUNDRY_SERVICE_SECRET`. The issuer is `foundry`, the audience defaults to
-`adam-foundry` (`ADAM_FOUNDRY_SERVICE_AUDIENCE`), and its lifetime is at most 90
+`x-studio-assertion` HS256 JWT signed with
+`ADAM_STUDIO_SERVICE_SECRET`. The issuer is `studio`, the audience defaults to
+`adam-studio` (`ADAM_STUDIO_SERVICE_AUDIENCE`), and its lifetime is at most 90
 seconds. Claims bind the initiating actor, organization, conversation, tenant,
 and project. The tenant and project must match the request headers and an
-explicit contributor entry for subject `foundry` in `ADAM_FOUNDRY_GRANTS_JSON`.
+explicit contributor entry for subject `studio` in `ADAM_STUDIO_GRANTS_JSON`.
 The assertion cannot be combined with browser cookies or bearer authorization.
 Existing session ownership checks still apply to the conversation principal.
 
 `read_document` and `edit_document` use verified session attributes to call
-`ADAM_FOUNDRY_TOOLS_URL`. They can address only the document attached to that
-conversation. Edits require the current sequence and an operation ID; Foundry
+`ADAM_STUDIO_TOOLS_URL`. They can address only the document attached to that
+conversation. Edits require the current sequence and an operation ID; Studio
 checks live actor permissions and rejects stale changes. Message history includes
 the verified initiating human as the optional `authorId` field.
 
@@ -409,3 +409,12 @@ never refreshes or writes the owner's credentials. The owner refreshes its
 account normally; an operator exports only the access fields into this file.
 Compile frozen Docker artifacts with build argument `ADAM_MODEL_PROVIDER=chatgpt`.
 The default provider remains Anthropic. No credential file belongs in Git or the image.
+
+Studio identity rollout: new signed sessions use `studio-service`, issuer `studio`,
+`studio:` conversation principals, and `studio_*` attributes. Existing serialized
+`foundry-service` sessions still receive author attribution and external-turn
+protection. An active external turn keeps its original grant and identity;
+settle it before switching namespaces. Resume a new turn with a fresh canonical
+assertion. Conflicting old/new actor or organization attributes fail closed.
+The Studio service and agent assertion/header/configuration changes must ship
+together; legacy wire assertions are not accepted by the new agent.
