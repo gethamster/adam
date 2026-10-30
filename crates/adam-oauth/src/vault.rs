@@ -119,11 +119,39 @@ impl VaultKey {
 pub struct TokenVault {
     pool: OAuthPool,
     key: VaultKey,
+    /// Set when a host keeps the vault (ADR 0008); every operation is forwarded there.
+    remote: Option<std::sync::Arc<crate::remote::RemoteStore>>,
 }
 
 impl TokenVault {
     pub fn new(pool: OAuthPool, key: VaultKey) -> Self {
-        Self { pool, key }
+        Self {
+            pool,
+            key,
+            remote: None,
+        }
+    }
+
+    /// A vault kept by a host. Nothing is persisted locally: the private in-memory pool and
+    /// throwaway key exist only so [`TokenVault::pool`] keeps its signature, and are never used.
+    pub async fn remote(
+        store: std::sync::Arc<crate::remote::RemoteStore>,
+    ) -> Result<Self, OAuthError> {
+        let throwaway = format!(
+            "{:?}{:?}",
+            std::time::SystemTime::now(),
+            std::thread::current().id()
+        );
+        Ok(Self {
+            pool: crate::db::open_in_memory().await?,
+            key: VaultKey::derive(&throwaway),
+            remote: Some(store),
+        })
+    }
+
+    /// Whether operations are forwarded to a host.
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
     }
 
     pub fn pool(&self) -> &OAuthPool {
@@ -136,6 +164,14 @@ impl TokenVault {
         scope: &str,
         principal_key: &str,
     ) -> Result<Option<StoredToken>, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call(
+                    "vault.get",
+                    serde_json::json!({"scope":scope,"principal":principal_key}),
+                )
+                .await;
+        }
         let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
             "SELECT nonce, ciphertext FROM oauth_tokens WHERE scope = ? AND principal_key = ?",
         )
@@ -156,6 +192,9 @@ impl TokenVault {
         token: &StoredToken,
         now_ms: u64,
     ) -> Result<(), OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote.call("vault.put", serde_json::json!({"scope":scope,"principal":principal_key,"token":token,"now":now_ms})).await;
+        }
         let (nonce, ciphertext) = self.key.seal(token)?;
         sqlx::query(
             "INSERT INTO oauth_tokens (scope, principal_key, nonce, ciphertext, expires_at, updated_at)
@@ -187,6 +226,9 @@ impl TokenVault {
         rejected: &str,
         now_ms: u64,
     ) -> Result<bool, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote.call("vault.invalidate", serde_json::json!({"scope":scope,"principal":principal_key,"rejected":rejected,"now":now_ms})).await;
+        }
         let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
             "SELECT nonce, ciphertext FROM oauth_tokens WHERE scope = ? AND principal_key = ?",
         )
@@ -226,6 +268,14 @@ impl TokenVault {
 
     /// Drops the credential for `(scope, principal_key)`.
     pub async fn delete(&self, scope: &str, principal_key: &str) -> Result<bool, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call(
+                    "vault.delete",
+                    serde_json::json!({"scope":scope,"principal":principal_key}),
+                )
+                .await;
+        }
         let result = sqlx::query("DELETE FROM oauth_tokens WHERE scope = ? AND principal_key = ?")
             .bind(scope)
             .bind(principal_key)
@@ -241,6 +291,14 @@ impl TokenVault {
         issuer: &str,
         redirect_uri: &str,
     ) -> Result<Option<RegisteredClient>, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call(
+                    "vault.get_client",
+                    serde_json::json!({"issuer":issuer,"redirect":redirect_uri}),
+                )
+                .await;
+        }
         let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
             "SELECT nonce, ciphertext FROM oauth_clients WHERE issuer = ? AND redirect_uri = ?",
         )
@@ -261,6 +319,14 @@ impl TokenVault {
         client: &RegisteredClient,
         now_ms: u64,
     ) -> Result<(), OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call(
+                    "vault.put_client",
+                    serde_json::json!({"issuer":issuer,"redirect":redirect_uri,"client":client,"now":now_ms}),
+                )
+                .await;
+        }
         let (nonce, ciphertext) = self.key.seal(client)?;
         sqlx::query(
             "INSERT INTO oauth_clients (issuer, redirect_uri, nonce, ciphertext, updated_at)

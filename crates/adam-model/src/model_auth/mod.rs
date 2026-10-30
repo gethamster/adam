@@ -83,3 +83,5 @@ impl From<ModelAuthError> for ModelError {
 
 /// Result alias for model-auth operations.
 pub type ModelAuthResult<T> = Result<T, ModelAuthError>;
+
+pub mod host_source;

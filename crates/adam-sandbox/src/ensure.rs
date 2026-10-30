@@ -184,11 +184,19 @@ impl InstalledSandboxAccess {
             slot.initialized = false;
         }
 
+        let mut tags = self.tags.clone().unwrap_or_default();
+        tags.remove("adam.ownerTurnSequence");
+        if self.owns_sandbox {
+            tags.insert(
+                "adam.ownerTurnSequence".into(),
+                self.session.turn.sequence.to_string(),
+            );
+        }
         let create_input = SandboxBackendCreateInput {
             template_key: self.template_key.clone(),
             session_key: self.session_key.clone(),
             existing_metadata: reattach.map(|r| r.metadata),
-            tags: self.tags.clone(),
+            tags: Some(tags),
             runtime_context: SandboxBackendRuntimeContext {
                 app_root: self.app_root.clone(),
             },

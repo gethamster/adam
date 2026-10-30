@@ -3,12 +3,11 @@
 //! eve has no filesystem backend for bounded memory files: outside a Vercel deployment or
 //! `eve dev`, `fileMemory()` requires an explicit backend (`public/memory/file/backends/default.ts`).
 //! adam has no Vercel Blob equivalent, so `fs` is the self-hosted default (backed by a data
-//! directory, typically under `.adam/`), matching plan decision 5 ("self-hosted single static
-//! binary + SQLite ... for durability"). One file per scope key under `root`; writes are
+//! directory, typically under `.adam/`). One file per scope key under `root`; writes are
 //! content-hash versioned and serialized per key through an in-process lock table, which is
 //! sufficient for adam's single-process deploy target. Concurrent writers from another OS process
-//! against the same file are not serialized (no cross-process advisory lock); `sqlite` is the
-//! backend to reach for when several processes share one memory store.
+//! against the same file are not serialized (no cross-process advisory lock); share memory
+//! across processes through `object_store`, or through a host memory provider.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

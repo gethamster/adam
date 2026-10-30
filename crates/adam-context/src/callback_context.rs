@@ -113,6 +113,15 @@ impl RuntimeSandboxLifecycle {
 }
 
 impl SandboxSession for RuntimeSandboxLifecycle {
+    fn acquire_operation_lease(
+        &self,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<Box<dyn adam_definitions::sandbox::SandboxOperationLease>>, BoxError>,
+    > {
+        self.sandbox.acquire_operation_lease()
+    }
+
     fn filesystem(
         &self,
     ) -> Option<Arc<dyn adam_definitions::sandbox_filesystem::SandboxFileSystem>> {
@@ -180,6 +189,12 @@ impl SandboxSession for RuntimeSandboxLifecycle {
 }
 
 impl RuntimeSandboxSession for RuntimeSandboxLifecycle {
+    fn capture_state(
+        &self,
+    ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxBackendSessionState, BoxError>>
+    {
+        self.access.capture_state()
+    }
     fn delete(&self, options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
             if !self.access.supports_delete() {

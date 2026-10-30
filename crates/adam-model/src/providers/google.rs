@@ -30,6 +30,7 @@ pub struct GoogleModel {
     base_url: String,
     vertex: bool,
     headers: BTreeMap<String, String>,
+    client: Option<reqwest::Client>,
 }
 impl std::fmt::Debug for GoogleModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -48,6 +49,7 @@ impl GoogleModel {
             base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
             vertex: false,
             headers: BTreeMap::new(),
+            client: None,
         }
     }
     pub fn with_base_url(mut self, url: impl Into<String>) -> Self {
@@ -62,6 +64,12 @@ impl GoogleModel {
     }
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.insert(name.into(), value.into());
+        self
+    }
+    /// Use a host-owned HTTP transport, including its proxy and redirect policies.
+    /// The default transport remains unchanged when this is not called.
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.client = Some(client);
         self
     }
     pub fn build_body(&self, request: &ModelRequest) -> ModelResult<JsonObject> {
@@ -150,7 +158,10 @@ impl GoogleModel {
             &self.auth,
             request.abort.as_ref(),
             |credential| {
-                let mut builder = CLIENT
+                let mut builder = self
+                    .client
+                    .as_ref()
+                    .unwrap_or(&CLIENT)
                     .clone()
                     .post(url.clone())
                     .header(

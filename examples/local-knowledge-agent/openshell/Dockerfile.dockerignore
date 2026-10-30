@@ -1,0 +1,8 @@
+.git
+**/.git
+target
+**/target
+**/.adam
+**/.env
+**/.env.*
+**/.DS_Store

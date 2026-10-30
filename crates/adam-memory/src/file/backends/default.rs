@@ -69,7 +69,7 @@ fn select_default_file_memory_backend(
     }
     Err(MemoryBackendError::message(
         "fileMemory() requires an explicit backend outside adam dev. Pass a data directory \
-         (ADAM_MEMORY_DATA_DIR, or FileMemoryOptions::backend), or configure the sqlite/object_store backend directly.",
+         (ADAM_MEMORY_DATA_DIR, or FileMemoryOptions::backend), or configure the object_store backend directly.",
     ))
 }
 

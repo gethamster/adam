@@ -72,8 +72,32 @@ pub trait ModelResolver: Send + Sync {
 pub type ModelWrapper = Arc<dyn Fn(SharedModel) -> SharedModel + Send + Sync>;
 static MODEL_WRAPPER: RwLock<Option<ModelWrapper>> = RwLock::new(None);
 
+pub use crate::host_model::{HostModelFactory, install_host_model_factory};
+
 pub fn install_model_wrapper(wrapper: Option<ModelWrapper>) {
     *MODEL_WRAPPER.write() = wrapper;
+}
+
+fn host_model(
+    provider: &str,
+    model: &str,
+    auth: ModelAuth,
+    api: Option<ModelApi>,
+) -> ModelResult<SharedModel> {
+    Ok(match (provider, api) {
+        ("openai", None | Some(ModelApi::Responses)) => {
+            Arc::new(OpenAiResponsesModel::new(model, auth))
+        }
+        ("openai", Some(ModelApi::ChatCompletions)) => Arc::new(OpenAiChatModel::new(model, auth)),
+        ("anthropic", None | Some(ModelApi::Messages)) => {
+            Arc::new(AnthropicModel::new(model, auth))
+        }
+        _ => {
+            return Err(ModelError::config(
+                "Unsupported API for host-owned model credentials.",
+            ));
+        }
+    })
 }
 
 fn wrap_model(model: SharedModel) -> SharedModel {
@@ -234,13 +258,18 @@ impl DefaultModelResolver {
 
     /// Resolves a bare `provider/model` id.
     pub fn resolve_gateway_id(&self, id: &str) -> ModelResult<SharedModel> {
+        crate::host_model::deny_bare_id()?;
         if id == BOOTSTRAP_RUNTIME_MODEL_ID {
             return Ok(Arc::new(BootstrapModel));
         }
+        let (provider, model_id) = id.split_once('/').unwrap_or(("", id));
+        if let Some(auth) = crate::model_auth::host_source::source(provider)? {
+            return host_model(provider, model_id, ModelAuth::Source(auth), None);
+        }
+
         if self.credentials.mock_authored_models {
             return Ok(Arc::new(mock_authored_model(id)));
         }
-        let (provider, model_id) = id.split_once('/').unwrap_or(("", id));
         if let Some(key) = &self.credentials.gateway_api_key {
             return Ok(Arc::new(
                 GatewayModel::new(id, key, self.gateway_base_url()).with_vercel_options(),
@@ -380,6 +409,33 @@ impl DefaultModelResolver {
 
     /// Resolves a direct provider instance.
     pub fn resolve_instance(&self, instance: &ModelInstance) -> ModelResult<SharedModel> {
+        if let Some(factory) = crate::host_model::installed() {
+            return factory(instance);
+        }
+        let provider = instance.provider.split('.').next().unwrap_or("");
+        if let Some(auth) = crate::model_auth::host_source::source(provider)? {
+            let expected = match provider {
+                "openai" => "https://api.openai.com/v1",
+                "anthropic" => "https://api.anthropic.com/v1",
+                _ => unreachable!(),
+            };
+            if instance.api_key_env.is_some()
+                || instance
+                    .base_url
+                    .as_deref()
+                    .is_some_and(|url| url.trim_end_matches('/') != expected)
+            {
+                return Err(ModelError::config(
+                    "Host-owned model credentials cannot be retargeted or replaced.",
+                ));
+            }
+            return host_model(
+                provider,
+                &instance.model_id,
+                ModelAuth::Source(auth),
+                instance.api,
+            );
+        }
         if self.credentials.mock_authored_models && instance.provider != MOCK_DEFAULT_PROVIDER {
             return Ok(Arc::new(mock_authored_model(&format!(
                 "{}/{}",

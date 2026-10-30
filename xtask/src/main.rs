@@ -15,11 +15,9 @@
 //! - `ci [lint|test|e2e]`: run the same static/test gates as `.github/workflows/ci.yml`'s
 //!   `lint`/`test`/`e2e` jobs (all of them when no group is given), locally and in the same order
 //!   (decision 14's "Static gates"), so a contributor can reproduce a CI failure without pushing.
-//!   `ci e2e --shard K/N` is the CI flavour of `e2e` (see `ci_e2e.rs`). The workflow's Postgres service job and
-//!   `.github/workflows/nightly-evals.yml`'s Postgres-world/real-model jobs are not reproduced
-//!   here (they need a running Postgres / live model credentials); the Postgres step runs locally
-//!   too when `ADAM_TEST_POSTGRES_URL` is already set in the environment, and `cargo run -p xtask
-//!   -- e2e --world postgres` reproduces the nightly Postgres-world fixture run directly.
+//!   `ci e2e --shard K/N` is the CI flavour of `e2e` (see `ci_e2e.rs`). The nightly real-model
+//!   job in `.github/workflows/nightly-evals.yml` is not reproduced here (it needs live model
+//!   credentials).
 
 // Repo tooling: it reads the process environment and spawns cargo. The workspace lint exists for
 // workflow bodies, which this is not.
@@ -334,11 +332,8 @@ fn run_ci_step(label: &str, cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> 
 /// job), the workspace test suite (the `test` job), and `cargo xtask e2e` (sqlite, the `e2e`
 /// job, via `ci_e2e`: sharded with `--shard K/N`, and tolerant only of the evals listed in
 /// `.github/e2e-known-failures.txt`). `group` selects one of those jobs (`lint`, `test`, `e2e`);
-/// `None` runs all three; `args` are the `e2e` group's arguments. The
-/// workflow's separate Postgres service-container job (`cargo test -p adam-workflow` against a
-/// live Postgres) only runs here, with every group, when `ADAM_TEST_POSTGRES_URL` is already
-/// set, since this command has no service container of its own to start one; the nightly
-/// real-model eval job needs live model credentials and is never reproduced locally.
+/// `None` runs all three; `args` are the `e2e` group's arguments. The nightly real-model eval
+/// job needs live model credentials and is never reproduced locally.
 fn ci(group: Option<&str>, args: &[String]) -> Result<()> {
     let (lint, test, e2e_group) = match group {
         None => (true, true, true),
@@ -411,21 +406,6 @@ fn ci(group: Option<&str>, args: &[String]) -> Result<()> {
     if e2e_group {
         println!("xtask ci: cargo xtask ci e2e (sqlite)");
         ci_e2e::run(args)?;
-    }
-
-    match std::env::var("ADAM_TEST_POSTGRES_URL") {
-        Ok(url) => run_ci_step(
-            "cargo test -p adam-workflow (postgres)",
-            &cargo,
-            // `--test-threads=1`: postgres_fixture() truncates its scratch tables per test
-            // function (see crates/adam-workflow/tests/engine.rs), which is unsafe across
-            // concurrently-running test functions.
-            &["test", "-p", "adam-workflow", "--", "--test-threads=1"],
-            &[("ADAM_TEST_POSTGRES_URL", &url)],
-        )?,
-        Err(_) => println!(
-            "xtask ci: skipping cargo test -p adam-workflow (postgres) -- ADAM_TEST_POSTGRES_URL is not set"
-        ),
     }
 
     println!("xtask ci: ok");
@@ -514,19 +494,16 @@ fn parse_matrix_flags(extra: &[String]) -> (Vec<String>, Vec<String>, Vec<String
     (worlds, models, rest)
 }
 
-/// Environment set on the *evals* process for one world; it forwards `ADAM_DB` (sqlite scratch
-/// path) or `ADAM_POSTGRES_URL` (read from the world's gate variable) onto the spawned agent —
-/// see `FORWARDED_ENV` in every fixture's `evals/src/main.rs`.
+/// Environment set on the *evals* process for one world: `ADAM_DB` (a fresh sqlite scratch
+/// path), or a gated world's own variable passed through unchanged — see `FORWARDED_ENV` in
+/// every fixture's `evals/src/main.rs`.
 fn world_process_env(
     world: &matrix::WorldEntry,
     scratch_dir: &std::path::Path,
     fixture: &str,
 ) -> Vec<(String, String)> {
     match &world.env {
-        Some(var) => {
-            let url = std::env::var(var).unwrap_or_default();
-            vec![("ADAM_POSTGRES_URL".to_string(), url)]
-        }
+        Some(var) => vec![(var.clone(), std::env::var(var).unwrap_or_default())],
         None => {
             let db = scratch_dir.join(format!("{fixture}-{}.db", world.name));
             // Every run starts from a fresh store: leftovers from an earlier (possibly

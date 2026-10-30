@@ -56,13 +56,13 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
- "indexmap 2.14.2",
+ "indexmap",
  "inventory",
  "libc",
  "pretty_assertions",
  "regex",
  "reqwest 0.12.28",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -793,7 +793,7 @@ dependencies = [
  "parking_lot",
  "regex",
  "reqwest 0.12.28",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -842,7 +842,7 @@ dependencies = [
  "adam-protocol",
  "chrono",
  "hex",
- "indexmap 2.14.2",
+ "indexmap",
  "insta",
  "pretty_assertions",
  "serde",
@@ -877,7 +877,7 @@ dependencies = [
  "futures",
  "hmac 0.12.1",
  "http",
- "indexmap 2.14.2",
+ "indexmap",
  "parking_lot",
  "pretty_assertions",
  "rand 0.8.8",
@@ -909,7 +909,7 @@ dependencies = [
  "bytes",
  "futures",
  "futures-core",
- "indexmap 2.14.2",
+ "indexmap",
  "inventory",
  "parking_lot",
  "pin-project-lite",
@@ -930,7 +930,7 @@ dependencies = [
  "bytes",
  "futures",
  "futures-core",
- "indexmap 2.14.2",
+ "indexmap",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -944,7 +944,7 @@ dependencies = [
  "adam-definitions",
  "adam-protocol",
  "icu_collator",
- "indexmap 2.14.2",
+ "indexmap",
  "insta",
  "pretty_assertions",
  "regex",
@@ -970,7 +970,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "indexmap 2.14.2",
+ "indexmap",
  "insta",
  "inventory",
  "libc",
@@ -994,7 +994,7 @@ dependencies = [
  "adam-context",
  "adam-definitions",
  "adam-discover",
- "indexmap 2.14.2",
+ "indexmap",
  "minijinja",
  "parking_lot",
  "pretty_assertions",
@@ -1026,7 +1026,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
- "indexmap 2.14.2",
+ "indexmap",
  "jsonschema",
  "parking_lot",
  "pretty_assertions",
@@ -1070,7 +1070,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "indexmap 2.14.2",
+ "indexmap",
  "opentelemetry",
  "opentelemetry_sdk",
  "parking_lot",
@@ -1125,7 +1125,7 @@ dependencies = [
  "adam-tracing",
  "adam-workflow",
  "futures",
- "indexmap 2.14.2",
+ "indexmap",
  "opentelemetry",
  "opentelemetry_sdk",
  "parking_lot",
@@ -1158,12 +1158,11 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
- "indexmap 2.14.2",
+ "indexmap",
  "object_store",
  "parking_lot",
  "serde_json",
  "sha2 0.10.9",
- "sqlx",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -1187,7 +1186,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "indexmap 2.14.2",
+ "indexmap",
  "parking_lot",
  "pretty_assertions",
  "regex",
@@ -1217,7 +1216,6 @@ dependencies = [
  "chrono",
  "futures",
  "oauth2",
- "openidconnect",
  "parking_lot",
  "pretty_assertions",
  "rand 0.8.8",
@@ -1260,7 +1258,7 @@ version = "0.1.29"
 dependencies = [
  "async-trait",
  "futures",
- "indexmap 2.14.2",
+ "indexmap",
  "pretty_assertions",
  "reqwest 0.12.28",
  "semver",
@@ -1273,34 +1271,6 @@ dependencies = [
  "toml_edit 0.22.27",
  "url",
  "wiremock",
-]
-
-[[package]]
-name = "adam-runs"
-version = "0.1.29"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "getrandom 0.3.4",
- "hex",
- "hmac 0.12.1",
- "http-body-util",
- "jsonwebtoken 9.3.1",
- "p256",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "subtle",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tower",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -1326,7 +1296,7 @@ dependencies = [
  "futures",
  "hex",
  "http",
- "indexmap 2.14.2",
+ "indexmap",
  "inventory",
  "jsonschema",
  "parking_lot",
@@ -1360,7 +1330,7 @@ dependencies = [
  "futures",
  "futures-core",
  "hex",
- "indexmap 2.14.2",
+ "indexmap",
  "inventory",
  "libc",
  "parking_lot",
@@ -1455,6 +1425,23 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+]
+
+[[package]]
+name = "adam-sandbox-openshell"
+version = "0.1.29"
+dependencies = [
+ "adam-definitions",
+ "adam-sandbox",
+ "bytes",
+ "futures",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1595,7 +1582,7 @@ dependencies = [
  "futures",
  "hex",
  "http",
- "indexmap 2.14.2",
+ "indexmap",
  "parking_lot",
  "pretty_assertions",
  "rand 0.9.5",
@@ -1681,7 +1668,7 @@ dependencies = [
  "futures",
  "hex",
  "http",
- "indexmap 2.14.2",
+ "indexmap",
  "parking_lot",
  "pretty_assertions",
  "reqwest 0.12.28",
@@ -1755,7 +1742,7 @@ dependencies = [
  "futures-core",
  "hex",
  "htmd 0.5.5",
- "indexmap 2.14.2",
+ "indexmap",
  "insta",
  "ipnet",
  "jsonschema",
@@ -1783,7 +1770,7 @@ dependencies = [
  "filetime",
  "futures",
  "hex",
- "indexmap 2.14.2",
+ "indexmap",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-semantic-conventions",
@@ -1875,7 +1862,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
- "indexmap 2.14.2",
+ "indexmap",
  "parking_lot",
  "pretty_assertions",
  "serde",
@@ -1993,7 +1980,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2019,7 +2006,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "base64 0.22.1",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2052,7 +2039,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2081,7 +2068,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "http",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2110,7 +2097,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -2139,7 +2126,7 @@ dependencies = [
  "adam-build",
  "adam-protocol",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2170,7 +2157,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -2194,7 +2181,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -2218,7 +2205,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -2240,7 +2227,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -2270,8 +2257,8 @@ dependencies = [
  "adam-model",
  "adam-protocol",
  "anyhow",
- "indexmap 2.14.2",
- "schemars 1.2.2",
+ "indexmap",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2298,7 +2285,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2323,7 +2310,7 @@ dependencies = [
  "adam-build",
  "adam-protocol",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2349,7 +2336,7 @@ dependencies = [
  "adam-connections",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2377,7 +2364,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -2403,7 +2390,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -2426,7 +2413,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2452,7 +2439,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2478,7 +2465,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -2507,7 +2494,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -2535,7 +2522,7 @@ dependencies = [
  "adam-build",
  "adam-protocol",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2565,7 +2552,7 @@ dependencies = [
  "anyhow",
  "e2e-config",
  "http",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2591,7 +2578,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2616,7 +2603,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2643,7 +2630,7 @@ dependencies = [
  "base64 0.22.1",
  "e2e-config",
  "futures",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2679,7 +2666,7 @@ dependencies = [
  "e2e-config",
  "http",
  "regex",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2710,7 +2697,7 @@ dependencies = [
  "anyhow",
  "e2e-config",
  "regex",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2735,7 +2722,7 @@ dependencies = [
  "adam-protocol",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2762,7 +2749,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -2795,7 +2782,7 @@ dependencies = [
  "hex",
  "http",
  "reqwest 0.12.28",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3327,12 +3314,6 @@ checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
 
 [[package]]
 name = "base64"
-version = "0.21.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d297deb1925b89f2ccc13d7635fa0714f12c87adce1c75356b39ca9b7178567"
-
-[[package]]
-name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
@@ -3405,12 +3386,6 @@ checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 dependencies = [
  "serde",
 ]
-
-[[package]]
-name = "bitflags"
-version = "1.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
 name = "bitflags"
@@ -3567,31 +3542,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
-name = "branch-agent"
-version = "0.1.0"
-dependencies = [
- "adam",
- "adam-build",
- "adam-compiler",
- "adam-context",
- "adam-harness",
- "adam-protocol",
- "adam-runs",
- "adam-web",
- "anyhow",
- "axum",
- "http",
- "reqwest 0.12.28",
- "schemars 1.2.2",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "brush-builtins"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3671,15 +3621,6 @@ dependencies = [
  "tracing",
  "utf8-chars",
  "uuid",
-]
-
-[[package]]
-name = "bs58"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
-dependencies = [
- "tinyvec",
 ]
 
 [[package]]
@@ -4140,7 +4081,7 @@ dependencies = [
  "axum",
  "e2e-config",
  "rmcp",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -4344,7 +4285,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 name = "crossterm"
 version = "0.28.1"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "crossterm_winapi",
  "futures-core",
  "mio",
@@ -4593,37 +4534,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
 
 [[package]]
-name = "defmt"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2953bfe4f93bbd20cc71198842756f77d161884c99ebbabc41d80231ded88d1"
-dependencies = [
- "bitflags 1.3.2",
- "defmt-macros",
-]
-
-[[package]]
-name = "defmt-macros"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad9c72e7ca2137e0dc3813245a0d282fd6daad32fd800af018306a9169b5fe8"
-dependencies = [
- "defmt-parser",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "defmt-parser"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10d60334b3b2e7c9d91ef8150abfb6fa4c1c39ebbcf4a81c2e346aad939fee3e"
-dependencies = [
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "delegate"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4675,9 +4585,6 @@ name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
-dependencies = [
- "serde_core",
-]
 
 [[package]]
 name = "derive-where"
@@ -4751,7 +4658,7 @@ dependencies = [
  "e2e-config",
  "gadget-extension",
  "gizmo-extension",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -4803,10 +4710,10 @@ dependencies = [
  "async-trait",
  "futures",
  "http",
- "indexmap 2.14.2",
+ "indexmap",
  "insta",
  "regex",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -5065,7 +4972,7 @@ dependencies = [
  "e2e-config",
  "gizmo-extension",
  "js-only-extension",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -5189,7 +5096,7 @@ dependencies = [
  "http",
  "parking_lot",
  "regex",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -5496,7 +5403,7 @@ dependencies = [
  "adam-macros",
  "anyhow",
  "regex",
- "schemars 1.2.2",
+ "schemars",
  "serde",
 ]
 
@@ -5591,7 +5498,7 @@ dependencies = [
  "adam-extension",
  "adam-macros",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "toml 0.8.23",
 ]
@@ -5677,18 +5584,12 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "http",
- "indexmap 2.14.2",
+ "indexmap",
  "slab",
  "tokio",
  "tokio-util",
  "tracing",
 ]
-
-[[package]]
-name = "hashbrown"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
 
 [[package]]
 name = "hashbrown"
@@ -5753,7 +5654,7 @@ dependencies = [
  "adam-client",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -6304,17 +6205,6 @@ checksum = "964de6e86d545b246d84badc0fef527924ace5134f30641c203ef52ba83f58d5"
 
 [[package]]
 name = "indexmap"
-version = "1.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd070e393353796e801d209ad339e89596eb4c8d430d18ede6a1cced8fafbd99"
-dependencies = [
- "autocfg",
- "hashbrown 0.12.3",
- "serde",
-]
-
-[[package]]
-name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
@@ -6351,7 +6241,7 @@ version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cc00ea907cab49550b7da656f80ebb97be1b997d931fbcd28d39734e17ce592"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "inotify-sys",
  "libc",
 ]
@@ -6482,15 +6372,6 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "itertools"
-version = "0.10.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
@@ -6512,60 +6393,6 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
-
-[[package]]
-name = "jiff"
-version = "0.2.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ab1baf72f08796de0260609515130699b890ac25f30e610ad894bc5856cafdb"
-dependencies = [
- "defmt",
- "jiff-core",
- "jiff-static",
- "jiff-tzdb-platform",
- "log",
- "portable-atomic",
- "portable-atomic-util",
- "serde_core",
- "windows-link",
-]
-
-[[package]]
-name = "jiff-core"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e52fe76043ccecc9005d2305ebaadf7d7fc0cc89ca6baa10a94d6bc68c7128c"
-dependencies = [
- "defmt",
- "log",
-]
-
-[[package]]
-name = "jiff-static"
-version = "0.2.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "378268a1116ad67ae6228701118ac9f491d78fda38a40a1f1a9e1348de6f7212"
-dependencies = [
- "jiff-core",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "jiff-tzdb"
-version = "0.1.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "142bd39932ad231f10513df9ab62661fead8719872150b7ad02a2df79f4e141e"
-
-[[package]]
-name = "jiff-tzdb-platform"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
-dependencies = [
- "jiff-tzdb",
-]
 
 [[package]]
 name = "jni"
@@ -6633,7 +6460,7 @@ dependencies = [
  "adam",
  "adam-build",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -6646,7 +6473,7 @@ dependencies = [
  "adam-build",
  "adam-extension",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -6820,7 +6647,7 @@ version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "libc",
 ]
 
@@ -6904,7 +6731,7 @@ checksum = "e80219388501d99b246f43b6e7d08a28f327cdd34ba630a35654d917f3e1788e"
 dependencies = [
  "anyhow",
  "camino",
- "indexmap 2.14.2",
+ "indexmap",
  "parking_lot",
  "proc-macro2",
  "quote",
@@ -6974,7 +6801,7 @@ version = "0.1.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6480ccc157a1389bb2e4891b24751b0f798ba640d22386f23143fbcc89da195a"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "libc",
  "plain",
  "redox_syscall 0.9.4",
@@ -7014,6 +6841,20 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+
+[[package]]
+name = "local-knowledge-agent"
+version = "0.1.0"
+dependencies = [
+ "adam",
+ "adam-build",
+ "anyhow",
+ "reqwest 0.12.28",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "lock_api"
@@ -7203,7 +7044,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -7312,7 +7153,7 @@ version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "cfg-if",
  "cfg_aliases",
  "libc",
@@ -7340,7 +7181,7 @@ version = "8.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4d3d07927151ff8575b7087f245456e549fea62edf0ec4e565a5ee50c8402bc3"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "fsevent-sys",
  "inotify",
  "kqueue",
@@ -7358,7 +7199,7 @@ version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42b8cfee0e339a0337359f3c88165702ac6e600dc01c0cc9579a92d62b08477a"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
 ]
 
 [[package]]
@@ -7519,7 +7360,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
 ]
 
 [[package]]
@@ -7641,35 +7482,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
-name = "openidconnect"
-version = "4.0.1"
-dependencies = [
- "base64 0.21.7",
- "chrono",
- "dyn-clone",
- "ed25519-dalek 2.2.0",
- "hmac 0.12.1",
- "http",
- "itertools 0.10.5",
- "log",
- "oauth2",
- "p256",
- "p384",
- "rand 0.8.8",
- "rsa 0.9.10",
- "serde",
- "serde-value",
- "serde_json",
- "serde_path_to_error",
- "serde_plain",
- "serde_with",
- "sha2 0.10.9",
- "subtle",
- "thiserror 1.0.69",
- "url",
-]
-
-[[package]]
 name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7761,15 +7573,6 @@ name = "or_poisoned"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c04f5d74368e4d0dfe06c45c8627c81bd7c317d52762d118fb9b3076f6420fd"
-
-[[package]]
-name = "ordered-float"
-version = "2.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68f19d67e5a2795c94e73e0bb1cc1a7edeb2e28efd39e2e1c9b7a40c1108b11c"
-dependencies = [
- "num-traits",
-]
 
 [[package]]
 name = "ordered-stream"
@@ -8253,7 +8056,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2896bade328c13f7042a297ea5ac5b0951f6cf989dea5f32c2fd98da398195cb"
 dependencies = [
  "base64 0.23.1",
- "indexmap 2.14.2",
+ "indexmap",
  "quick-xml 0.42.0",
  "serde",
  "time",
@@ -8317,21 +8120,6 @@ dependencies = [
  "cpufeatures 0.3.1",
  "universal-hash 0.6.1",
  "zeroize",
-]
-
-[[package]]
-name = "portable-atomic"
-version = "1.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
-
-[[package]]
-name = "portable-atomic-util"
-version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
-dependencies = [
- "portable-atomic",
 ]
 
 [[package]]
@@ -8494,7 +8282,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e3f4237d0e4741eb50bc5584db701f1299c85fa31ff0274dd6445e79dc42d12"
 dependencies = [
  "futures",
- "indexmap 2.14.2",
+ "indexmap",
  "nix",
  "tokio",
  "tracing",
@@ -8507,7 +8295,7 @@ version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25485360a54d6861439d60facef26de713b1e126bf015ec8f98239467a2b82f7"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "chrono",
  "flate2",
  "procfs-core",
@@ -8520,7 +8308,7 @@ version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6401bf7b6af22f78b563665d15a22e9aef27775b79b149a66ca022468a4e405"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "chrono",
  "hex",
 ]
@@ -8563,7 +8351,7 @@ version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f86ba2052aebccc42cbbb3ed234b8b13ce76f75c3551a303cb2bcffcff12bb14"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "memchr",
  "unicase",
 ]
@@ -8778,7 +8566,7 @@ version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eabd94c2f37801c20583fc49dd5cd6b0ba68c716787c2dd6ed18571e1e63117b"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "cassowary",
  "compact_str",
  "crossterm",
@@ -8862,7 +8650,7 @@ version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
 ]
 
 [[package]]
@@ -8871,7 +8659,7 @@ version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "737970939a87c6fa31e7acad13307bccbb017a073b695b6089a2c484f929e20e"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
 ]
 
 [[package]]
@@ -9080,7 +8868,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "indexmap 2.14.2",
+ "indexmap",
  "oauth2",
  "pastey",
  "pin-project-lite",
@@ -9088,7 +8876,7 @@ dependencies = [
  "rand 0.10.3",
  "reqwest 0.13.5",
  "rmcp-macros",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "sse-stream",
@@ -9215,7 +9003,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "036204edbd199552a5b3832f63c60dcdf395dc44c7f06b4af1c0e8139cc11bce"
 dependencies = [
  "aes 0.9.3",
- "bitflags 2.13.2",
+ "bitflags",
  "block-padding",
  "byteorder",
  "bytes",
@@ -9369,7 +9157,7 @@ version = "0.38.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fdb5bc1ae2baa591800df16c9ca78619bf65c0488b41b96ccec5d11220d8c154"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
@@ -9382,7 +9170,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
@@ -9527,18 +9315,6 @@ dependencies = [
 
 [[package]]
 name = "schemars"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cd191f9397d57d581cddd31014772520aa448f65ef991055d7f61582c65165f"
-dependencies = [
- "dyn-clone",
- "ref-cast",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "schemars"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "687274d293b6cdc6e73e0fee520bf2049650090d7164f87672d212a3c530cf4a"
@@ -9629,7 +9405,7 @@ version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "libc",
@@ -9682,16 +9458,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde-value"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3a1a3341211875ef120e117ea7fd5228530ae7e7036a779fdc9117be6b3282c"
-dependencies = [
- "ordered-float",
- "serde",
-]
-
-[[package]]
 name = "serde_core"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9728,7 +9494,7 @@ version = "1.0.151"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
 dependencies = [
- "indexmap 2.14.2",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -9745,15 +9511,6 @@ dependencies = [
  "itoa",
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "serde_plain"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ce1fc6db65a611022b23a0dec6975d63fb80a302cb3388835ff02c097258d50"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -9809,45 +9566,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_with"
-version = "3.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "935177bb8c0cd8ca1a4e6d1a2ac8988bea69cab4f9d3a31311e012ad27868ea4"
-dependencies = [
- "base64 0.23.1",
- "bs58",
- "chrono",
- "hex",
- "indexmap 1.9.3",
- "indexmap 2.14.2",
- "jiff",
- "schemars 0.9.0",
- "schemars 1.2.2",
- "serde_core",
- "serde_json",
- "serde_with_macros",
- "time",
-]
-
-[[package]]
-name = "serde_with_macros"
-version = "3.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d607aa01a3cb0ad757d6fd216136910db3c97b102fe686585689615a02dbcdc"
-dependencies = [
- "darling 0.24.1",
- "proc-macro2",
- "quote",
- "syn 3.0.6",
-]
-
-[[package]]
 name = "serde_yaml"
 version = "0.9.34+deprecated"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a8b1a1a2ebf674015cc02edccce75287f1a0130d394307b36743c2f5d504b47"
 dependencies = [
- "indexmap 2.14.2",
+ "indexmap",
  "itoa",
  "ryu",
  "serde",
@@ -10217,7 +9941,7 @@ dependencies = [
  "futures-util",
  "hashbrown 0.15.5",
  "hashlink",
- "indexmap 2.14.2",
+ "indexmap",
  "log",
  "memchr",
  "once_cell",
@@ -10279,7 +10003,7 @@ checksum = "aa003f0038df784eb8fecbbac13affe3da23b45194bd57dba231c8f48199c526"
 dependencies = [
  "atoi",
  "base64 0.22.1",
- "bitflags 2.13.2",
+ "bitflags",
  "byteorder",
  "bytes",
  "chrono",
@@ -10322,7 +10046,7 @@ checksum = "db58fcd5a53cf07c184b154801ff91347e4c30d17a3562a635ff028ad5deda46"
 dependencies = [
  "atoi",
  "base64 0.22.1",
- "bitflags 2.13.2",
+ "bitflags",
  "byteorder",
  "chrono",
  "crc",
@@ -10579,7 +10303,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "e2e-config",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -10692,7 +10416,7 @@ version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "core-foundation 0.9.4",
  "system-configuration-sys",
 ]
@@ -10721,7 +10445,7 @@ dependencies = [
  "either_of",
  "futures",
  "html-escape",
- "indexmap 2.14.2",
+ "indexmap",
  "itertools 0.14.0",
  "js-sys",
  "linear-map",
@@ -11026,7 +10750,7 @@ version = "0.22.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
 dependencies = [
- "indexmap 2.14.2",
+ "indexmap",
  "serde",
  "serde_spanned 0.6.9",
  "toml_datetime 0.6.11",
@@ -11040,7 +10764,7 @@ version = "0.25.15+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1340ea94a5856333492c9064b02c778b191dd2c853778d9609debdcdfea3a614"
 dependencies = [
- "indexmap 2.14.2",
+ "indexmap",
  "toml_datetime 1.1.1+spec-1.1.0",
  "toml_parser",
  "winnow 1.0.4",
@@ -11112,7 +10836,7 @@ dependencies = [
  "adam-extension",
  "adam-macros",
  "anyhow",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -11125,7 +10849,7 @@ checksum = "ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4"
 dependencies = [
  "futures-core",
  "futures-util",
- "indexmap 2.14.2",
+ "indexmap",
  "pin-project-lite",
  "slab",
  "sync_wrapper",
@@ -11143,7 +10867,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
  "async-compression",
- "bitflags 2.13.2",
+ "bitflags",
  "bytes",
  "futures-core",
  "futures-util",
@@ -11750,7 +11474,7 @@ dependencies = [
  "adam-build",
  "anyhow",
  "insta",
- "schemars 1.2.2",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -12268,7 +11992,7 @@ version = "0.36.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f3fd376f71958b862e7afb20cfe5a22830e1963462f3a17f49d82a6c1d1f42d"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "windows-sys 0.52.0",
 ]
 
@@ -12657,3 +12381,7 @@ dependencies = [
  "syn 3.0.6",
  "winnow 1.0.4",
 ]
+
+[[patch.unused]]
+name = "openidconnect"
+version = "4.0.1"

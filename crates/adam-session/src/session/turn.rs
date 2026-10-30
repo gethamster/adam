@@ -261,7 +261,13 @@ impl SessionExecution {
                         Some(runner) => runner(input).await,
                         None => Box::pin(run_session_step(&input, &deps, &workflow_ctx)).await,
                     }
-                    .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                    .map_err(|error| {
+                        // A later retry can fail for a different reason (for example,
+                        // an external workspace awaiting reconciliation). Preserve the
+                        // original attempt's diagnostic in private runtime logs.
+                        tracing::warn!(%error, "turn step attempt failed before durable checkpoint");
+                        adam_workflow::StepError::failed(error.to_string())
+                    })?;
                     // eve's turn step tags the run with the title it derived for a top-level
                     // session's first message (`setEveAttributes({ "$eve.title": title })`), which
                     // swallows a tag-write failure and only warns once per process rather than

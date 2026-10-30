@@ -23,7 +23,6 @@ use oauth2::{
 use crate::broker_tokens::{assert_server_binding, server_binding};
 pub use crate::broker_tokens::{stored_token_from_oauth2, stored_token_from_response, to_iso8601};
 use crate::clock::{Clock, system_clock};
-use crate::db::OAuthPool;
 use crate::discovery::{
     discover_authorization_server_with_transport, discover_protected_resource_with_transport,
 };
@@ -115,10 +114,6 @@ impl OAuthBroker {
 
     pub fn config(&self) -> &BrokerConfig {
         &self.config
-    }
-
-    pub fn pool(&self) -> &OAuthPool {
-        self.vault.pool()
     }
 
     fn now_ms(&self) -> u64 {
