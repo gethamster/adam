@@ -15,7 +15,7 @@ use adam_protocol::{
     SubagentInputRequestHookPayload, SubagentResult, TokenUsage, is_input_request,
 };
 use adam_tasks::inbox_token::read_task_id_from_inbox_token;
-use adam_workflow::Engine;
+use adam_workflow::{Engine, WorldError};
 use http::StatusCode;
 
 use crate::agent_handle_errors::REMOTE_AGENT_FAILED;
@@ -360,7 +360,7 @@ pub async fn handle_session_callback_request(
         Err(rejection) => rejection.into_response(),
         Ok(SessionCallbackEffect::ResumeHook(payload)) => {
             let payload = serde_json::to_value(&payload).unwrap_or(JsonValue::Null);
-            match engine.resume_hook(&token, payload).await {
+            match resume_callback_hook(engine, &token, payload).await {
                 Ok(_) => {
                     ChannelResponse::json(StatusCode::ACCEPTED, &serde_json::json!({ "ok": true }))
                 }
@@ -370,12 +370,102 @@ pub async fn handle_session_callback_request(
     }
 }
 
+// Callback capabilities belong to ordinary invocation reply hooks. System hooks have
+// predictable addresses and webhook hooks authorize a different payload contract.
+async fn resume_callback_hook(
+    engine: &Engine,
+    token: &str,
+    payload: JsonValue,
+) -> Result<(), WorldError> {
+    let hook = engine.get_hook_by_token(token).await?;
+    if hook.is_system || hook.is_webhook {
+        return Err(WorldError::HookNotFound(token.to_string()));
+    }
+    engine.resume_hook(token, payload).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     //! Port of `subagents/callback-route.test.ts`.
 
     use super::*;
     use serde_json::json;
+
+    async fn pending_hook(is_system: bool, is_webhook: bool) -> (Arc<Engine>, String, String) {
+        use adam_workflow::{
+            EngineConfig, HookOptions, MemoryStore, StartOptions, WorkflowRegistry, workflow_id,
+        };
+        let registry = WorkflowRegistry::new();
+        let id = workflow_id("adam", "callbackSecurityTest");
+        let token = if is_system {
+            adam_protocol::inbox::session_inbox_hook_token(
+                &adam_protocol::inbox::session_command_hook_token("victim"),
+            )
+        } else {
+            "opaque-invocation-capability".to_string()
+        };
+        let registered_token = token.clone();
+        registry.register_fn(id.clone(), move |ctx, _| {
+            let token = registered_token.clone();
+            Box::pin(async move {
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some(token),
+                    is_system,
+                    is_webhook,
+                    ..Default::default()
+                });
+                hook.get_conflict().await?;
+                hook.next().await
+            })
+        });
+        let engine = Engine::new(
+            Arc::new(MemoryStore::new()),
+            registry,
+            EngineConfig {
+                park_after: std::time::Duration::ZERO,
+                ..EngineConfig::for_deployment("test")
+            },
+        );
+        let run = engine
+            .start(&id, JsonValue::Null, StartOptions::default())
+            .await
+            .unwrap();
+        let run_id = run.run_id().to_string();
+        engine.execute_once(&run_id).await.unwrap();
+        (engine, run_id, token)
+    }
+
+    #[tokio::test]
+    async fn callback_cannot_resume_a_predictable_system_inbox_or_a_webhook() {
+        for (system, webhook) in [(true, false), (false, true)] {
+            let (engine, run_id, token) = pending_hook(system, webhook).await;
+            let before = engine.store().list_events(&run_id, 0, 100).await.unwrap();
+            assert!(matches!(
+                resume_callback_hook(&engine, &token, json!({"forged": true})).await,
+                Err(WorldError::HookNotFound(_))
+            ));
+            let after = engine.store().list_events(&run_id, 0, 100).await.unwrap();
+            assert_eq!(
+                before, after,
+                "a rejected callback must not enqueue a result"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn callback_capability_still_delivers_to_its_invocation_hook() {
+        let (engine, run_id, token) = pending_hook(false, false).await;
+        let payload = json!({"result": "legitimate"});
+        resume_callback_hook(&engine, &token, payload.clone())
+            .await
+            .unwrap();
+        engine.execute_once(&run_id).await.unwrap();
+        assert_eq!(
+            engine.get_run(&run_id).return_value().await.unwrap(),
+            payload
+        );
+    }
 
     fn usage() -> JsonValue {
         json!({"cacheReadTokens": 1, "cacheWriteTokens": 2, "inputTokens": 3, "outputTokens": 4})
