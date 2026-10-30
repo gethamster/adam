@@ -149,20 +149,12 @@ async fn require_session_owner(
         }
         Err(_) => return Err(denied()),
     };
-    let legacy = crate::studio_identity::legacy_identity(caller).map_err(|_| denied())?;
+    crate::studio_identity::validate_identity(caller).map_err(|_| denied())?;
     let owner = adam_channel::invocation::invocation_owner_key(Some(caller));
-    let legacy_owner = legacy
-        .as_ref()
-        .map(|auth| adam_channel::invocation::invocation_owner_key(Some(auth)));
     if run
         .attributes
         .get(adam_channel::invocation::SESSION_OWNER_ATTRIBUTE)
         != Some(&owner)
-        && !legacy_owner.as_ref().is_some_and(|owner| {
-            run.attributes
-                .get(adam_channel::invocation::SESSION_OWNER_ATTRIBUTE)
-                == Some(owner)
-        })
     {
         return Err(denied());
     }
@@ -374,7 +366,7 @@ async fn create_session_route(
             "operationId requires an authenticated principal.",
         ));
     }
-    if crate::studio_identity::legacy_identity(forwarded.auth()).is_err() {
+    if crate::studio_identity::validate_identity(forwarded.auth()).is_err() {
         return Ok(no_store(json_error(
             StatusCode::FORBIDDEN,
             "Session access denied.",
