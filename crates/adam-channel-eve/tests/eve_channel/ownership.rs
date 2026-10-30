@@ -245,3 +245,140 @@ async fn operation_id_retry_checks_the_resolved_session_owner() {
     );
     assert!(h.created.lock().is_empty());
 }
+
+fn studio_identity(namespace: &str) -> adam_protocol::SessionAuthContext {
+    crate::support::auth_context(json!({
+        "authenticator":format!("{namespace}-service"), "issuer":namespace,
+        "principalType":"service", "principalId":format!("{namespace}:org:conversation"),
+        "subject":format!("{namespace}:org:conversation"),
+        "attributes":{
+            format!("{namespace}_actor_id"):"actor",
+            format!("{namespace}_organization_id"):"org",
+            format!("{namespace}_conversation_id"):"conversation",
+            "browser_tenant_id":"tenant", "browser_project_id":"project"
+        }
+    }))
+}
+
+const LEGACY_OWNER: &str = "c0f535dde2bd772e6b02febcc2b12276b0b23a198f14182e45b8eed8942a218f";
+const LEGACY_TOKEN: &str = "eve:op:4df7ccffe68308605285b8f8b0ea9117";
+
+#[tokio::test]
+async fn studio_wire_resumes_legacy_owned_http_session_and_retries_the_original_operation() {
+    use adam_channel_auth::AuthFn;
+    let auth = AuthFn::new(|request| async move {
+        Ok(
+            (request.header("x-studio-assertion") == Some("verified-studio-fixture"))
+                .then(|| studio_identity("studio")),
+        )
+    });
+    let mut h = Harness::new(EveChannelInput::new(vec![auth]).enforce_session_ownership(true))
+        .with_active_session(SESSION_ID);
+    h.ownership_runs = Some(Arc::new(Runs {
+        owner: Some(LEGACY_OWNER.into()),
+        unavailable: false,
+        missing: false,
+    }));
+    *h.runtime.active_token_suffix.lock() = Some(LEGACY_TOKEN.into());
+    let request = crate::support::json_request(
+        "https://eve.test/eve/v1/session",
+        r#"{"message":"start","operationId":"operation-before-upgrade"}"#,
+    )
+    .with_header("x-studio-assertion", "verified-studio-fixture");
+    let response = h.fire(Method::POST, "/eve/v1/session", request).await;
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    assert_eq!(
+        crate::support::body_json(&response)["sessionId"],
+        SESSION_ID
+    );
+    assert!(
+        h.created.lock().is_empty(),
+        "a lost pre-upgrade response must not create another session"
+    );
+    assert!(h.runtime.resolved.lock()[0].ends_with(LEGACY_TOKEN));
+    let request = crate::support::json_request(
+        "https://eve.test/eve/v1/session/test-session-id",
+        r#"{"message":"continue","deliveryId":"operation-before-upgrade"}"#,
+    )
+    .with_header("x-studio-assertion", "verified-studio-fixture");
+    assert_eq!(
+        h.fire(Method::POST, "/eve/v1/session/:sessionId", request)
+            .await
+            .status,
+        StatusCode::ACCEPTED
+    );
+    let commands = h.runtime.commands();
+    let adam_protocol::SessionCommand::Send(send) = &commands[0].1 else {
+        panic!("expected send")
+    };
+    assert_eq!(
+        send.delivery_id.as_deref(),
+        Some(format!("eve:browser:{LEGACY_TOKEN}").as_str())
+    );
+    let request = ChannelRequest::new(
+        Method::GET,
+        "https://eve.test/eve/v1/session/test-session-id/stream"
+            .parse()
+            .unwrap(),
+    )
+    .with_header("x-studio-assertion", "verified-studio-fixture");
+    assert_eq!(
+        h.fire(Method::GET, "/eve/v1/session/:sessionId/stream", request)
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn studio_owner_alias_rejects_foreign_or_conflicting_scope_before_dispatch() {
+    for mutation in [
+        "principal",
+        "organization",
+        "subject",
+        "actor-alias",
+        "grant-alias",
+        "issuer",
+    ] {
+        let mut auth = studio_identity("studio");
+        match mutation {
+            "principal" => auth.principal_id = "studio:foreign:conversation".into(),
+            "organization" => {
+                auth.principal_id = "studio:foreign:conversation".into();
+                auth.subject = Some(auth.principal_id.clone());
+                auth.attributes.insert(
+                    "studio_organization_id".into(),
+                    adam_protocol::AuthAttributeValue::One("foreign".into()),
+                );
+            }
+            "subject" => auth.subject = Some("studio:other:conversation".into()),
+            "actor-alias" => {
+                auth.attributes.insert(
+                    "foundry_actor_id".into(),
+                    adam_protocol::AuthAttributeValue::One("other".into()),
+                );
+            }
+            "grant-alias" => {
+                auth.attributes.insert(
+                    "foundry_external_grant_id".into(),
+                    adam_protocol::AuthAttributeValue::One("grant-one".into()),
+                );
+                auth.attributes.insert(
+                    "studio_external_grant_id".into(),
+                    adam_protocol::AuthAttributeValue::One("grant-two".into()),
+                );
+            }
+            "issuer" => auth.issuer = Some("other".into()),
+            _ => unreachable!(),
+        }
+        let mut h = Harness::new(
+            EveChannelInput::new(vec![returning(auth)]).enforce_session_ownership(true),
+        );
+        h.ownership_runs = Some(Arc::new(Runs {
+            owner: Some(LEGACY_OWNER.into()),
+            unavailable: false,
+            missing: false,
+        }));
+        assert_blocked(&h, StatusCode::FORBIDDEN).await;
+    }
+}
