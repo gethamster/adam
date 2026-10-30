@@ -14,9 +14,9 @@
 //! Injected headers are restricted to HTTPS on port 443 unless an operator explicitly adds
 //! another trusted port in [`EgressProxyOptions`]. Every tunneled request uses the current
 //! policy, and shutting down a proxy revokes its accepted connections. Request and response
-//! bodies stream with backpressure, with limits of 256 MiB/upload, 1 GiB/download, 30 minutes
-//! per body, 32 concurrent requests, and 64 connections per proxy. Exceeding a streaming limit
-//! terminates the body; callers must treat an incomplete transfer as a failure.
+//! bodies stream with backpressure without a total-byte cap. Resource limits are 30 minutes
+//! per body, 32 concurrent requests, and 64 connections per proxy. A body deadline terminates
+//! the transfer; callers must treat an incomplete transfer as a failure.
 //!
 //! # Modules
 //!

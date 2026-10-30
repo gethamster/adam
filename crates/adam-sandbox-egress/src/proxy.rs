@@ -40,21 +40,18 @@ use crate::policy::{self, PolicyDecision};
 
 type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
 
-const MAX_REQUEST_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_RESPONSE_BYTES: u64 = 1024 * 1024 * 1024;
 const BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_IN_FLIGHT_REQUESTS: usize = 32;
 const MAX_CONNECTIONS: usize = 64;
 
 // Streams retain no complete body and hold their admission slot until consumed or dropped.
-struct BoundedBody<B> {
+struct StreamingBody<B> {
     inner: Pin<Box<B>>,
     deadline: Pin<Box<tokio::time::Sleep>>,
-    remaining: u64,
     _permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
-impl<B: Body<Data = Bytes> + Send + 'static> Body for BoundedBody<B>
+impl<B: Body<Data = Bytes> + Send + 'static> Body for StreamingBody<B>
 where
     B::Error: Into<BoxError>,
 {
@@ -69,15 +66,7 @@ where
             return Poll::Ready(Some(Err("egress body deadline exceeded".into())));
         }
         match self.inner.as_mut().poll_frame(cx) {
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Some(data) = frame.data_ref() {
-                    let Some(remaining) = self.remaining.checked_sub(data.len() as u64) else {
-                        return Poll::Ready(Some(Err("egress body byte limit exceeded".into())));
-                    };
-                    self.remaining = remaining;
-                }
-                Poll::Ready(Some(Ok(frame)))
-            }
+            Poll::Ready(Some(Ok(frame))) => Poll::Ready(Some(Ok(frame))),
             Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error.into()))),
             Poll::Ready(None) => Poll::Ready(None),
             Poll::Pending => Poll::Pending,
@@ -92,19 +81,14 @@ where
     }
 }
 
-fn bounded_body<B>(
-    body: B,
-    limit: u64,
-    permit: Option<tokio::sync::OwnedSemaphorePermit>,
-) -> ProxyBody
+fn streaming_body<B>(body: B, permit: Option<tokio::sync::OwnedSemaphorePermit>) -> ProxyBody
 where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
-    BoundedBody {
+    StreamingBody {
         inner: Box::pin(body),
         deadline: Box::pin(tokio::time::sleep(BODY_TIMEOUT)),
-        remaining: limit,
         _permit: permit,
     }
     .boxed_unsync()
@@ -576,11 +560,6 @@ async fn forward(
             .body(full_body(Bytes::new()))?);
     };
     let (mut parts, body) = req.into_parts();
-    if body.size_hint().lower() > MAX_REQUEST_BYTES {
-        return Ok(Response::builder()
-            .status(StatusCode::PAYLOAD_TOO_LARGE)
-            .body(full_body(Bytes::new()))?);
-    }
     parts.uri = uri;
     for (name, value) in &decision.inject_headers {
         if let (Ok(name), Ok(value)) = (
@@ -590,16 +569,13 @@ async fn forward(
             parts.headers.insert(name, value);
         }
     }
-    let outbound_req = Request::from_parts(parts, bounded_body(body, MAX_REQUEST_BYTES, None));
+    let outbound_req = Request::from_parts(parts, streaming_body(body, None));
     let upstream_response =
         tokio::time::timeout(BODY_TIMEOUT, state.outbound.request(outbound_req)).await??;
     let (parts, body) = upstream_response.into_parts();
-    if body.size_hint().lower() > MAX_RESPONSE_BYTES {
-        return Err("egress response byte limit exceeded".into());
-    }
     Ok(Response::from_parts(
         parts,
-        bounded_body(body, MAX_RESPONSE_BYTES, Some(permit)),
+        streaming_body(body, Some(permit)),
     ))
 }
 
@@ -937,54 +913,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn body_limits_and_cancellation_release_admission_slots() {
+    async fn body_completion_and_cancellation_release_admission_slots() {
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let permit = slots.clone().try_acquire_owned().unwrap();
-        let body = bounded_body(Full::new(Bytes::from_static(b"oversized")), 3, Some(permit));
+        let body = streaming_body(Full::new(Bytes::from_static(b"ok")), Some(permit));
         assert!(slots.clone().try_acquire_owned().is_err());
-        assert!(
-            body.collect()
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("byte limit")
-        );
+        assert_eq!(body.collect().await.unwrap().to_bytes(), "ok");
         assert_eq!(slots.available_permits(), 1);
-        let body = bounded_body(
+        let body = streaming_body(
             Full::new(Bytes::from_static(b"ok")),
-            3,
             Some(slots.clone().try_acquire_owned().unwrap()),
         );
         drop(body);
         assert_eq!(slots.available_permits(), 1);
-        assert_eq!(
-            bounded_body(Full::new(Bytes::from_static(b"ok")), 3, None)
-                .collect()
-                .await
-                .unwrap()
-                .to_bytes(),
-            "ok"
-        );
     }
 
     #[tokio::test]
-    async fn chunked_overflow_and_body_deadline_fail_closed() {
-        let frames = futures::stream::iter([
-            Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"ab"))),
-            Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"cd"))),
-        ]);
-        let body = bounded_body(http_body_util::StreamBody::new(frames), 3, None);
-        assert!(
-            body.collect()
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("byte limit")
-        );
-        let body = BoundedBody {
+    async fn body_deadline_fails_closed() {
+        let body = StreamingBody {
             inner: Box::pin(Full::new(Bytes::from_static(b"ok"))),
             deadline: Box::pin(tokio::time::sleep(Duration::ZERO)),
-            remaining: 3,
             _permit: None,
         };
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -1030,6 +978,53 @@ mod tests {
             client.get(upstream.uri()).send().await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
+        proxy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn large_declared_transfers_start_streaming_without_total_byte_caps() {
+        ensure_crypto_provider();
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = upstream.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = upstream.accept().await.unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                header.push(stream.read_u8().await.unwrap());
+            }
+            let text = String::from_utf8(header).unwrap().to_lowercase();
+            assert!(text.contains("content-length: 268435457"));
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1073741825\r\nConnection: close\r\n\r\nstreamed",
+                )
+                .await
+                .unwrap();
+        });
+        let proxy = EgressProxy::spawn(
+            "127.0.0.1:0".parse().unwrap(),
+            SandboxNetworkPolicy::ALLOW_ALL,
+            Arc::new(CertificateAuthority::generate().unwrap()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let mut client = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        client.write_all(format!("POST http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 268435457\r\nConnection: close\r\n\r\nabcdefgh").as_bytes()).await.unwrap();
+        let mut received = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !received.ends_with(b"\r\n\r\nstreamed") {
+                received.push(client.read_u8().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert!(received.starts_with(b"HTTP/1.1 200"));
+        // Deliberately cancel before transferring gigabytes; accepting both declared lengths
+        // and delivering the first response bytes proves neither path buffers to EOF or caps it.
+        drop(client);
+        task.await.unwrap();
         proxy.shutdown().await;
     }
 
