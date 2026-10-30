@@ -2,7 +2,7 @@
 
 Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
 from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
-`1fa9eb4630de5885ae521d6af3b080245a3e9965` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+`4b515bf38dc40b1d4228226b4eac6b0ebfe21e5e` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
 The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
 contains regular-file entrypoints to the same instructions.
 
@@ -46,3 +46,6 @@ they are not automatic additional gates for documentation or small unrelated fix
 Use [the existing release workflow](.github/workflows/release.yml) when a binary
 release is part of the requested outcome. Guidance-only changes publish by merge
 and do not require a new application version.
+
+Contributor-only changes use the lightweight CI path. The required check names
+remain available; application or mixed changes run the existing build/test jobs.
