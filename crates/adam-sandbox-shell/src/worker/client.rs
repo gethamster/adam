@@ -16,6 +16,23 @@ use super::{
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(unix)]
+    {
+        builder.tempdir_in("/tmp")
+    }
+    #[cfg(not(unix))]
+    {
+        builder.tempdir()
+    }
+}
+
 /// Custom hosts may provide a helper explicitly. Normal Adam entry points can re-exec
 /// themselves; other hosts can install the version-matched helper beside their executable.
 pub(crate) fn program(root: Option<&Path>) -> Result<(PathBuf, Vec<String>), BoxError> {
@@ -93,7 +110,7 @@ pub(crate) struct Worker {
 impl Worker {
     pub async fn start(root: &Path, env: &BTreeMap<String, String>) -> Result<Self, BoxError> {
         let (program, args) = program(Some(root))?;
-        let scratch = tempfile::tempdir()?;
+        let scratch = private_tempdir()?;
         let mut command = platform::launch(&program, &args, root)?;
         command
             .stdin(Stdio::piped())
@@ -220,10 +237,10 @@ pub(crate) fn available() -> bool {
     let Ok((program, args)) = program(None) else {
         return false;
     };
-    let Ok(root) = tempfile::tempdir() else {
+    let Ok(root) = private_tempdir() else {
         return false;
     };
-    let Ok(scratch) = tempfile::tempdir() else {
+    let Ok(scratch) = private_tempdir() else {
         return false;
     };
     // The child receives the same physical paths allowed by the OS policy (on
@@ -313,6 +330,40 @@ fn probe_ready(_: &mut std::process::ChildStdout) -> bool {
 
 #[cfg(test)]
 mod trust_tests {
+    #[cfg(unix)]
+    #[test]
+    fn worker_temporary_directories_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = super::private_tempdir().unwrap();
+        assert_eq!(
+            std::fs::metadata(directory.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_writable_installation_is_rejected_without_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("adam-shell-worker");
+        std::fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let error = super::trusted_program(&program, None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("directory is writable by another user")
+        );
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(super::trusted_program(&program, None).is_ok());
+    }
+
     #[test]
     fn authored_workspace_cannot_supply_its_own_helper() {
         let root = tempfile::tempdir().unwrap();

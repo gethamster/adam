@@ -10,9 +10,32 @@ use adam_sandbox_shell::ShellInterpreter;
 use futures::TryStreamExt;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = adam_sandbox::try_run_worker(&args) {
         std::process::exit(code);
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--private-installation")
+    {
+        args.remove(0);
+    } else if !args.first().is_some_and(|arg| {
+        matches!(
+            arg.as_str(),
+            "--helper-startup-tests"
+                | "--untrusted-helper"
+                | "--missing-helper"
+                | "--parent-waits"
+                | "--parent-exits"
+        )
+    }) {
+        // A CI checkout may be shared-writable. Test re-execution from the same
+        // private installation boundary required of a custom production host.
+        let status = private_installation(&args);
+        if !status.success() {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+        return;
     }
 
     // Re-executing this binary must return through the hook above. Reaching normal startup
@@ -78,6 +101,44 @@ fn main() {
                     .unwrap_or_else(|_| panic!("{mode}: worker survived its parent's exit"));
             }
         });
+}
+
+fn private_installation(args: &[String]) -> std::process::ExitStatus {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("adam-embedded-host-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    // CI owns this private parent and removes it on cancellation too.
+    let parent = std::env::var_os("ADAM_TEST_INSTALL_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/tmp".into());
+    let directory = builder.tempdir_in(parent).unwrap();
+    let executable = directory.path().join("embedded-host");
+    std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(directory.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::process::Command::new(executable)
+        .arg("--private-installation")
+        .args(args)
+        // Exercise the early re-exec hook even when the surrounding workspace
+        // suite has an explicitly installed helper for its other test binaries.
+        .env_remove("ADAM_SHELL_WORKER")
+        .status()
+        .unwrap()
 }
 
 #[cfg(unix)]

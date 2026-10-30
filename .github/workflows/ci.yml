@@ -303,7 +303,20 @@ jobs:
         run: df -h / && du -sh target
 
       - name: cargo test --workspace --no-fail-fast
-        run: cargo test --workspace --no-fail-fast
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The runner checkout may have shared writable ancestors. Install the
+          # built worker like a deployed helper; do not weaken its trust checks.
+          shell_fixture=$(mktemp -d /tmp/adam-shell-test.XXXXXXXX)
+          trap 'rm -rf -- "$shell_fixture"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          chmod 700 "$shell_fixture"
+          install -m 700 target/debug/adam-shell-worker "$shell_fixture/adam-shell-worker"
+          export ADAM_SHELL_WORKER="$shell_fixture/adam-shell-worker"
+          export ADAM_TEST_INSTALL_ROOT="$shell_fixture"
+          cargo test --workspace --no-fail-fast
 
       - name: df -h
         if: always()
