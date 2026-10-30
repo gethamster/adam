@@ -31,16 +31,9 @@ pub async fn append_env(
     values: &[(String, String)],
     options: AppendEnvOptions,
 ) -> SetupResult<AppendEnvResult> {
-    let existing = match tokio::fs::read_to_string(env_path).await {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            return Err(SetupError::io(
-                format!("read {}", env_path.display()),
-                error,
-            ));
-        }
-    };
+    let existing = adam_oauth::private_file::read_private_file(env_path)
+        .map_err(|error| SetupError::io(format!("read {}", env_path.display()), error))?
+        .unwrap_or_default();
 
     // A missing or empty file starts with no lines at all. (eve splits the
     // empty string, which leaves a leading blank line in the written file;
@@ -80,9 +73,11 @@ pub async fn append_env(
             .await
             .map_err(|error| SetupError::io(format!("create {}", parent.display()), error))?;
     }
-    tokio::fs::write(env_path, format!("{}\n", lines.join("\n")))
-        .await
-        .map_err(|error| SetupError::io(format!("write {}", env_path.display()), error))?;
+    adam_oauth::private_file::write_private_file(
+        env_path,
+        format!("{}\n", lines.join("\n")).as_bytes(),
+    )
+    .map_err(|error| SetupError::io(format!("write {}", env_path.display()), error))?;
 
     Ok(result)
 }

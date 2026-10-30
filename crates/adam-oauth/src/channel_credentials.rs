@@ -126,25 +126,22 @@ pub async fn open_app_vault(
 ) -> Result<Option<TokenVault>, OAuthError> {
     let location = AppVaultLocation::new(app_root);
     let io = |error: std::io::Error| OAuthError::Vault(error.to_string());
-    let secret = match non_empty(secret) {
-        Some(secret) => Some(secret),
-        None => non_empty(
-            std::fs::read_to_string(&location.secret_file)
-                .ok()
-                .as_deref(),
-        ),
+    let supplied_secret = non_empty(secret);
+    let persisted_secret = if supplied_secret.is_none() {
+        crate::private_file::read_private_file(&location.secret_file).map_err(io)?
+    } else {
+        None
     };
-    if !create && (secret.is_none() || !location.database.is_file()) {
+    if !create
+        && ((supplied_secret.is_none() && persisted_secret.is_none())
+            || !location.database.is_file())
+    {
         return Ok(None);
     }
-    std::fs::create_dir_all(&location.dir).map_err(io)?;
-    let secret = match secret {
+    crate::private_file::ensure_private_dir(&location.dir).map_err(io)?;
+    let secret = match supplied_secret {
         Some(secret) => secret,
-        None => {
-            let generated = crate::pkce::random_token(32);
-            std::fs::write(&location.secret_file, &generated).map_err(io)?;
-            generated
-        }
+        None => crate::private_file::load_or_create_secret(&location.secret_file).map_err(io)?,
     };
     let pool = crate::db::open_database(&location.database.to_string_lossy()).await?;
     Ok(Some(TokenVault::new(pool, VaultKey::derive(&secret))))

@@ -105,10 +105,9 @@ async fn open_oauth_store_at(
     let dir = if let Some(dir) = configured {
         private_oauth_directory(app_root, dir)?
     } else {
-        let dir = Path::new(app_root).join(".adam");
-        std::fs::create_dir_all(&dir)?;
-        dir
+        Path::new(app_root).join(".adam")
     };
+    adam_oauth::private_file::ensure_private_dir(&dir)?;
     let db_path = dir.join("oauth.db");
     let pool = open_database(&db_path.to_string_lossy()).await?;
     let secret = resolve_oauth_secret(&dir)?;
@@ -242,16 +241,9 @@ fn resolve_oauth_secret(adam_dir: &Path) -> Result<String, BoxError> {
             return Ok(trimmed.to_string());
         }
     }
-    let path = adam_dir.join("oauth.secret");
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
-        }
-    }
-    let generated = adam_oauth::pkce::random_token(32);
-    std::fs::write(&path, &generated)?;
-    Ok(generated)
+    Ok(adam_oauth::private_file::load_or_create_secret(
+        &adam_dir.join("oauth.secret"),
+    )?)
 }
 
 fn to_channel_response(response: OAuthCallbackResponse) -> ChannelResponse {

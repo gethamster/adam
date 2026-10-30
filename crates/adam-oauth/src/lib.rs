@@ -27,6 +27,7 @@ pub mod http_client;
 mod oidc_metadata;
 pub mod pending;
 pub mod pkce;
+pub mod private_file;
 pub mod provider;
 pub mod refresh;
 pub mod registration;
