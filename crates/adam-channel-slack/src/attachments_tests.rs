@@ -1234,3 +1234,98 @@ fn omits_text_part_when_text_is_empty() {
         other => panic!("expected UserContent::Parts, got {other:?}"),
     }
 }
+
+#[tokio::test]
+// This real-socket regression needs a wall-clock deadline for a malicious stream without EOF.
+#[allow(clippy::disallowed_methods)]
+async fn fetch_enforces_configured_byte_limit_on_streamed_bytes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (body, accepted) in [
+        ("Content-Length: 5\r\n\r\nabcde", false),
+        (
+            "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n1\r\ne\r\n",
+            false,
+        ),
+        (
+            "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n",
+            true,
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 8192];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            let _ = stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n{body}"
+                    )
+                    .as_bytes(),
+                )
+                .await;
+            if body.ends_with("1\r\ne\r\n") {
+                // No terminating chunk: the consumer must reject before EOF.
+                let _ = stream.read(&mut request).await;
+            }
+        });
+        let fetch = crate::attachments::create_slack_fetch_file_with_policy(
+            Some(SlackBotToken::from("synthetic-token")),
+            reqwest::Client::new(),
+            map_env(MapEnv::new()),
+            Some(format!("http://{address}")),
+            None,
+            merge_upload_policy(
+                UploadPolicyInput::Partial {
+                    max_bytes: Some(4),
+                    allowed_media_types: None,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            fetch("https://files.slack.com/file".into(), None),
+        )
+        .await
+        .expect("reject without waiting for EOF");
+        server.await.unwrap();
+        if accepted {
+            assert_eq!(result.unwrap().unwrap().bytes.as_ref(), b"abcd");
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                error.to_string().contains("upload limit of 4 bytes"),
+                "{error}"
+            );
+            assert!(
+                error
+                    .downcast_ref::<adam_channel::attachment_error::EveAttachmentError>()
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn disabled_fetch_policy_rejects_before_resolving_credentials_or_downloading() {
+    let server = MockServer::start().await;
+    let fetch = crate::attachments::create_slack_fetch_file_with_policy(
+        None,
+        reqwest::Client::new(),
+        map_env(MapEnv::new()),
+        Some(server.uri()),
+        None,
+        UploadPolicy::Disabled,
+    );
+    assert!(
+        fetch("https://files.slack.com/file".into(), None)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("disabled")
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

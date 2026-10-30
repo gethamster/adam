@@ -1406,12 +1406,13 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
     let receive_credentials = config.credentials.clone();
     let receive_transport = config.transport.clone();
 
-    let fetch_file = crate::attachments::create_slack_fetch_file(
+    let fetch_file = crate::attachments::create_slack_fetch_file_with_policy(
         config.credentials.bot_token.clone(),
         config.transport.client.clone(),
         config.transport.env.clone(),
         None,
         config.file_base_url.clone(),
+        upload_policy.clone(),
     );
 
     let definition =

@@ -205,7 +205,33 @@ pub fn create_slack_fetch_file(
 + Send
 + Sync
 + 'static {
+    create_slack_fetch_file_with_policy(
+        bot_token,
+        client,
+        env,
+        base_url_override,
+        file_base_url,
+        UploadPolicy::Config(adam_channel::upload_policy::default_upload_policy()),
+    )
+}
+
+/// Builds the resolver with the same policy used at channel ingestion.
+pub fn create_slack_fetch_file_with_policy(
+    bot_token: Option<SlackBotToken>,
+    client: reqwest::Client,
+    env: SharedEnv,
+    base_url_override: Option<String>,
+    file_base_url: Option<String>,
+    policy: UploadPolicy,
+) -> impl Fn(
+    String,
+    Option<FetchFileContext>,
+) -> crate::BoxFuture<'static, Result<Option<FetchFileResult>, BoxError>>
++ Send
++ Sync
++ 'static {
     move |url: String, context: Option<FetchFileContext>| {
+        let policy = policy.clone();
         let bot_token = bot_token.clone();
         let client = client.clone();
         let env = env.clone();
@@ -217,6 +243,14 @@ pub fn create_slack_fetch_file(
             {
                 return Ok(None);
             }
+            let max_bytes = match &policy {
+                UploadPolicy::Config(config) if !is_uploads_disabled(&policy) => config.max_bytes,
+                _ => {
+                    return Err(slack_attachment_error(
+                        "Slack file uploads are disabled.".into(),
+                    ));
+                }
+            };
             let installation_team_id = context
                 .as_ref()
                 .and_then(|context| context.state.get("installationTeamId"))
@@ -257,7 +291,7 @@ pub fn create_slack_fetch_file(
                     "Slack returned an HTML sign-in page instead of file bytes. The bot token may be missing the files:read scope. Add the scope, reinstall the Slack app, and retry.".to_string(),
                 ));
             }
-            let bytes: Bytes = response.bytes().await?;
+            let bytes = read_slack_file_bytes(response, max_bytes).await?;
             Ok(Some(FetchFileResult {
                 bytes,
                 media_type,
@@ -265,6 +299,31 @@ pub fn create_slack_fetch_file(
             }))
         })
     }
+}
+
+async fn read_slack_file_bytes(
+    mut response: reqwest::Response,
+    max_bytes: u64,
+) -> Result<Bytes, BoxError> {
+    let too_large = || {
+        slack_attachment_error(format!(
+            "Slack file exceeds the upload limit of {max_bytes} bytes."
+        ))
+    };
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes)
+    {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() as u64 > max_bytes.saturating_sub(bytes.len() as u64) {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes.into())
 }
 
 /// `isSlackFileUrl(url)`.

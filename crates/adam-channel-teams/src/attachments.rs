@@ -134,7 +134,17 @@ pub fn build_teams_turn_message(text: &str, file_parts: Vec<UserContentPart>) ->
 /// disabled or the URL host is not in `allowed_hosts`; otherwise fetches the bytes and errors on
 /// a non-2xx response.
 pub fn create_teams_fetch_file(policy: TeamsFilesPolicy, api: TeamsApiOptions) -> FetchFileFn {
-    create_teams_fetch_file_via(policy, api, std::sync::Arc::new(send_file_request))
+    let max_bytes = match &policy.upload_policy {
+        UploadPolicy::Config(config) => config.max_bytes,
+        UploadPolicy::Disabled => 0,
+    };
+    create_teams_fetch_file_via(
+        policy,
+        api,
+        std::sync::Arc::new(move |url, authorization| {
+            send_file_request_with_limit(url, authorization, max_bytes)
+        }),
+    )
 }
 
 /// One HTTP hop of a Teams file fetch: the response status, `location`, `content-type` and body.
@@ -153,9 +163,22 @@ type FileRequestFn = std::sync::Arc<
         + Sync,
 >;
 
+#[cfg(test)]
 fn send_file_request(
     url: Url,
     authorization: Option<String>,
+) -> BoxFuture<'static, Result<FileHopResponse, BoxError>> {
+    send_file_request_with_limit(
+        url,
+        authorization,
+        adam_channel::upload_policy::default_upload_policy().max_bytes,
+    )
+}
+
+fn send_file_request_with_limit(
+    url: Url,
+    authorization: Option<String>,
+    max_bytes: u64,
 ) -> BoxFuture<'static, Result<FileHopResponse, BoxError>> {
     static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         reqwest::Client::builder()
@@ -183,7 +206,7 @@ fn send_file_request(
         let bytes = if is_redirect_status(status) {
             Vec::new()
         } else {
-            response.bytes().await?.to_vec()
+            read_teams_file_bytes(response, max_bytes).await?
         };
         Ok(FileHopResponse {
             status,
@@ -192,6 +215,31 @@ fn send_file_request(
             bytes,
         })
     })
+}
+
+async fn read_teams_file_bytes(
+    mut response: reqwest::Response,
+    max_bytes: u64,
+) -> Result<Vec<u8>, BoxError> {
+    let too_large = || {
+        attachment_error(format!(
+            "Teams file exceeds the upload limit of {max_bytes} bytes."
+        ))
+    };
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes)
+    {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() as u64 > max_bytes.saturating_sub(bytes.len() as u64) {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn create_teams_fetch_file_via(
@@ -204,12 +252,23 @@ fn create_teams_fetch_file_via(
         let api = api.clone();
         let send = send.clone();
         Box::pin(async move {
-            if !policy.enabled || !is_allowed_url(&url, &policy.allowed_hosts) {
+            if !policy.enabled
+                || is_uploads_disabled(&policy.upload_policy)
+                || !is_allowed_url(&url, &policy.allowed_hosts)
+            {
                 return Ok(None);
             }
-            fetch_allowed_teams_file_via(&url, &policy.allowed_hosts, &api, &send)
-                .await
-                .map(Some)
+            let result =
+                fetch_allowed_teams_file_via(&url, &policy.allowed_hosts, &api, &send).await?;
+            if let UploadPolicy::Config(config) = &policy.upload_policy
+                && result.bytes.len() as u64 > config.max_bytes
+            {
+                return Err(attachment_error(format!(
+                    "Teams file exceeds the upload limit of {} bytes.",
+                    config.max_bytes
+                )));
+            }
+            Ok(Some(result))
         })
     })
 }
@@ -419,6 +478,95 @@ mod tests {
     use crate::api::TeamsCredentials;
     use wiremock::matchers::{header, method};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn streams_enforce_upload_limits_with_and_without_content_length() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (body, accepted) in [
+            ("Content-Length: 5\r\n\r\nabcde", false),
+            (
+                "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n1\r\ne\r\n",
+                false,
+            ),
+            (
+                "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n",
+                true,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 8192];
+                assert!(stream.read(&mut request).await.unwrap() > 0);
+                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n{body}").as_bytes()).await;
+                if body.ends_with("1\r\ne\r\n") {
+                    // No terminating chunk: the consumer must reject before EOF.
+                    let _ = stream.read(&mut request).await;
+                }
+            });
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                send_file_request_with_limit(
+                    Url::parse(&format!("http://{address}/file")).unwrap(),
+                    None,
+                    4,
+                ),
+            )
+            .await
+            .expect("reject without waiting for EOF");
+            server.await.unwrap();
+            if accepted {
+                assert_eq!(result.unwrap().bytes, b"abcd");
+            } else {
+                let Err(error) = result else {
+                    panic!("over limit")
+                };
+                assert!(teams_attachment_error_message(&error).contains("upload limit of 4 bytes"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_uses_the_configured_policy_and_disabled_policy_does_not_fetch() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let send: FileRequestFn = std::sync::Arc::new(move |_, _| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Ok(FileHopResponse {
+                    status: 200,
+                    location: None,
+                    content_type: None,
+                    bytes: b"abcde".to_vec(),
+                })
+            })
+        });
+        let mut policy = policy(vec!["files.example"]);
+        policy.upload_policy = merge_upload_policy(
+            UploadPolicyInput::Partial {
+                max_bytes: Some(4),
+                allowed_media_types: None,
+            },
+            None,
+        )
+        .unwrap();
+        let fetch = create_teams_fetch_file_via(policy.clone(), Default::default(), send.clone());
+        assert!(
+            fetch("https://files.example/file".into(), None)
+                .await
+                .is_err()
+        );
+        policy.upload_policy = UploadPolicy::Disabled;
+        let fetch = create_teams_fetch_file_via(policy, Default::default(), send);
+        assert!(
+            fetch("https://files.example/file".into(), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     fn policy(hosts: Vec<&str>) -> TeamsFilesPolicy {
         normalize_teams_files_policy(Some(TeamsFilesConfig {
