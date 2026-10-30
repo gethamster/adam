@@ -60,11 +60,11 @@ pub struct MockModelRequest {
     pub user_message_count: usize,
     pub tools: Vec<MockModelTool>,
     pub tool_results: Vec<MockModelToolResult>,
-    /// How many model calls this session made before this one, derived from the prompt alone
-    /// (adam's scripted catalog indexes its replies with it; eve's programmatic responders have
-    /// no equivalent): one per authored user turn after the first, plus one per batch of tool
-    /// results (each fed one follow-up call; parallel results are one batch). A cancelled turn
-    /// leaves no assistant or tool messages behind, so it adds nothing beyond its user turn.
+    /// History-derived position used by adam's scripted catalog; eve's programmatic responders
+    /// have no equivalent. It advances once per authored user turn after the first and once per
+    /// contiguous tool-result batch, with parallel results counted once. Retained canonical
+    /// cancellation completions count even if no model call followed, so this is not an exact
+    /// count of model invocations.
     pub prior_model_calls: usize,
 }
 
@@ -339,8 +339,8 @@ pub fn create_mock_request(request: &ModelRequest) -> MockModelRequest {
             index += 1;
             continue;
         }
-        // Every batch fed exactly one follow-up call, even when that call's output was elided
-        // from history (an `<eve-empty-delivery/>` reply) before the next authored message.
+        // Count each retained batch, including canonical cancellation completions and batches
+        // followed by an elided reply, even when no model call followed the batch.
         prior_model_calls += 1;
         index = prompt[index..]
             .iter()

@@ -449,32 +449,39 @@ pub async fn run_session_step(
             }
         } else if let Some(raw_delivery) = &raw_delivery {
             guard.set(&TURN_TASK_DELIVERY_KEY, TaskDeliveryPhase::None);
-            let has_message = raw_delivery
-                .payloads
-                .iter()
-                .any(|payload| payload.message.is_some());
-            if has_message {
+            let has_turn_input = raw_delivery.payloads.iter().any(|payload| {
+                payload.message.is_some()
+                    || payload
+                        .input_responses
+                        .as_ref()
+                        .is_some_and(|responses| !responses.is_empty())
+            });
+            if has_turn_input {
                 let ids: Vec<String> = raw_delivery
                     .delivery_metadata
                     .iter()
                     .flatten()
                     .map(|entry| entry.metadata.delivery_id.clone())
                     .collect();
-                let next = if initial_emission_state.turn_id.is_empty() {
-                    ids
-                } else {
-                    let mut merged = guard
-                        .get(&TURN_DELIVERY_IDS_KEY)
-                        .cloned()
-                        .unwrap_or_default();
-                    for id in ids {
-                        if !merged.contains(&id) {
-                            merged.push(id);
+                // A task notification continues the accepted parent answer; without its own
+                // public delivery IDs it must not replace that inherited ownership.
+                if !ids.is_empty() || raw_delivery.task_delivery_id.is_none() {
+                    let next = if initial_emission_state.turn_id.is_empty() {
+                        ids
+                    } else {
+                        let mut merged = guard
+                            .get(&TURN_DELIVERY_IDS_KEY)
+                            .cloned()
+                            .unwrap_or_default();
+                        for id in ids {
+                            if !merged.contains(&id) {
+                                merged.push(id);
+                            }
                         }
-                    }
-                    merged
-                };
-                guard.set(&TURN_DELIVERY_IDS_KEY, next);
+                        merged
+                    };
+                    guard.set(&TURN_DELIVERY_IDS_KEY, next);
+                }
             } else if !initial_emission_state.session_started
                 && let Some(delivery) = guard.get(&CHANNEL_DELIVERY_KEY).cloned()
             {
@@ -699,6 +706,7 @@ pub async fn run_session_step(
                 let refresh_threshold = effective_agent.threshold_percent;
                 let preamble_projector = history.projector();
                 let preamble_identity = runtime_identity.clone();
+                let resume_connections = lifecycles.connections().clone();
                 async move {
                     let session = if batch.first_call {
                         resolve_effective_output_schema(
@@ -751,6 +759,20 @@ pub async fn run_session_step(
                                         &STATIC_MODEL_REFERENCE_KEY,
                                         resume_static_model,
                                     );
+                                    // Restore private resources before approval work. Between
+                                    // turns the existing hook still selects each parked turn.
+                                    let connection_state =
+                                        adam_harness::emission_state::get_harness_emission_state(
+                                            session.state.as_ref(),
+                                        );
+                                    resume_connections
+                                        .rehydrate(
+                                            &resume_ctx,
+                                            &connection_state,
+                                            preamble_identity.clone(),
+                                            is_harness_between_turns(&session),
+                                        )
+                                        .await?;
                                     let session = if resume_auths {
                                         resume_authorization_turn(ResumeAuthorizationTurn {
                                             ctx: &resume_ctx,
@@ -894,7 +916,13 @@ async fn resume_authorization_turn(
     } = input;
     let mut emission_state =
         adam_harness::emission_state::get_harness_emission_state(session.state.as_ref());
-    if is_harness_between_turns(&session) {
+    // Candidate callbacks must restore the parked approval before the normal harness
+    // opens a new turn and clears its original step tool metadata.
+    if is_harness_between_turns(&session)
+        && completed_auths
+            .iter()
+            .any(|matched| matched.challenge.candidate_id.is_none())
+    {
         let (turn_input, _) = adam_harness::pending_input_batches::consume_deferred_step_input(
             &session,
             step_input.cloned(),

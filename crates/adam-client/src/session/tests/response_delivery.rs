@@ -1,0 +1,215 @@
+//! Accepted approval answers must consume their own delivery, with a legacy fallback.
+
+use super::*;
+
+fn approval_response_turn() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let meta = json!({"at":"2026-10-28T00:00:00Z","deliveryIds":["answer-delivery"]});
+    vec![
+        json!({"type":"turn.started","data":{"sequence":1,"turnId":"answer-turn"},"meta":meta}),
+        json!({"type":"approval.settled","data":{"outcome":"approved","requestId":"approval-1","responderPrincipalId":"bob","sequence":2,"stepIndex":0,"turnId":"answer-turn"},"meta":meta}),
+        json!({"type":"action.result","data":{"result":{"kind":"tool-result","callId":"approved-call","toolName":"write_note","output":{"written":"authorized note"}},"status":"completed","sequence":3,"stepIndex":0,"turnId":"answer-turn"},"meta":meta}),
+        json!({"type":"session.waiting","data":{"continuationToken":"sess_1","wait":"next-user-message"},"meta":meta}),
+    ]
+}
+
+async fn collect_approval_response(
+    accepted: serde_json::Value,
+    wire: &[serde_json::Value],
+) -> (ClientSession, MessageResponse, Vec<StreamEvent>) {
+    let lines: Vec<_> = wire.iter().map(serde_json::Value::to_string).collect();
+    let transport = ScriptedTransport::new(vec![
+        ScriptedResponse::json(202, accepted),
+        ScriptedResponse::ndjson(
+            200,
+            vec![("x-eve-stream-version".into(), "25".into())],
+            lines.iter().map(String::as_str).collect(),
+        ),
+    ]);
+    let session = ClientSession::from_state(
+        context(transport),
+        ClientSessionState {
+            session_id: "sess_1".into(),
+            stream_index: 0,
+        },
+    );
+    let response = session
+        .respond(
+            vec![InputResponse {
+                request_id: "approval-1".into(),
+                option_id: Some("approve".into()),
+                text: None,
+            }],
+            RespondTurnOptions {
+                stream_reconnect_policy: Some(StreamReconnectPolicy::Disabled),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the pending approval answer is accepted");
+    let mut stream = response.events();
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event.expect("the accepted response reaches its own turn boundary"));
+    }
+    drop(stream);
+    (session, response, events)
+}
+
+#[tokio::test]
+async fn respond_correlates_accepted_delivery_before_approval_result_and_waiting() {
+    use serde_json::json;
+    let expected = approval_response_turn();
+    let old_waiting = json!({"type":"session.waiting","data":{"continuationToken":"sess_1","wait":"next-user-message"},"meta":{"at":"2026-10-27T00:00:00Z","deliveryIds":["old-delivery"]}});
+    let mut unrelated_result = expected[2].clone();
+    unrelated_result["meta"]["deliveryIds"] = json!(["other-delivery"]);
+    unrelated_result["data"]["result"]["output"] = json!({"written":"unrelated note"});
+    let wire = vec![
+        old_waiting.clone(),
+        expected[0].clone(),
+        unrelated_result,
+        expected[1].clone(),
+        expected[2].clone(),
+        expected[3].clone(),
+        old_waiting,
+    ];
+    let (session, response, actual) = collect_approval_response(
+        json!({"sessionId":"sess_1","deliveryId":"answer-delivery"}),
+        &wire,
+    )
+    .await;
+    let expected: Vec<StreamEvent> = expected
+        .into_iter()
+        .map(|event| serde_json::from_value(event).unwrap())
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "an older waiting event cannot settle the newly accepted answer or hide its authorized tool result"
+    );
+    assert_eq!(response.delivery_id.as_deref(), Some("answer-delivery"));
+    assert_eq!(
+        session.state().stream_index,
+        6,
+        "the cursor covers skipped history and stops at this delivery's waiting boundary"
+    );
+}
+
+#[tokio::test]
+async fn respond_without_an_accepted_delivery_id_preserves_legacy_first_boundary() {
+    use serde_json::json;
+    let mut expected = approval_response_turn();
+    for event in &mut expected {
+        event["meta"].as_object_mut().unwrap().remove("deliveryIds");
+    }
+    let mut wire = expected.clone();
+    wire.push(json!({"type":"turn.started","data":{"sequence":4,"turnId":"later-turn"}}));
+    let (session, response, actual) =
+        collect_approval_response(json!({"sessionId":"sess_1"}), &wire).await;
+    let expected: Vec<StreamEvent> = expected
+        .into_iter()
+        .map(|event| serde_json::from_value(event).unwrap())
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "legacy answer acceptance still consumes the approval and result through its first waiting boundary"
+    );
+    assert_eq!(response.delivery_id, None);
+    assert_eq!(
+        session.state().stream_index,
+        4,
+        "a later turn is not consumed by the legacy response"
+    );
+}
+
+#[tokio::test]
+async fn respond_rejects_a_different_accepted_session_without_consuming_its_stream() {
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let transport = ScriptedTransport::with_handler(move |request| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(request.method, crate::transport::Method::Post);
+        assert!(request.url.ends_with("/eve/v1/session/sess_1"));
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["inputResponses"][0]["requestId"], "approval-1");
+        ScriptedResponse::json(
+            202,
+            serde_json::json!({"sessionId":"another-session","deliveryId":"answer-delivery"}),
+        )
+    });
+    let initial = ClientSessionState {
+        session_id: "sess_1".into(),
+        stream_index: 17,
+    };
+    let session = ClientSession::from_state(context(transport), initial.clone());
+    let Err(error) = session
+        .respond(
+            vec![InputResponse {
+                request_id: "approval-1".into(),
+                option_id: Some("approve".into()),
+                text: None,
+            }],
+            RespondTurnOptions::default(),
+        )
+        .await
+    else {
+        panic!("an answer accepted for a different session must not expose a response stream");
+    };
+    assert!(
+        matches!(error, SessionError::Invalid(ref message) if message == "Message route returned a different session id."),
+        "{error}"
+    );
+    assert_eq!(
+        session.state(),
+        initial,
+        "rejected acceptance cannot change session ownership or its durable cursor"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        1,
+        "only the answer POST is allowed; no event stream is opened"
+    );
+}
+
+#[tokio::test]
+async fn send_requires_a_delivery_id_even_when_legacy_approval_responses_do_not() {
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let transport = ScriptedTransport::with_handler(move |request| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(request.method, crate::transport::Method::Post);
+        assert!(request.url.ends_with("/eve/v1/session/sess_1"));
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["message"], "new request");
+        assert!(body.get("inputResponses").is_none());
+        ScriptedResponse::json(202, serde_json::json!({"sessionId":"sess_1"}))
+    });
+    let initial = ClientSessionState {
+        session_id: "sess_1".into(),
+        stream_index: 23,
+    };
+    let session = ClientSession::from_state(context(transport), initial.clone());
+    let Err(error) = session
+        .send("new request".into(), SendTurnOptions::default())
+        .await
+    else {
+        panic!(
+            "a regular message without an accepted delivery ID must not expose a response stream"
+        );
+    };
+    assert!(
+        matches!(error, SessionError::Invalid(ref message) if message == "Message route did not return a delivery id. Update the server before sending with this client."),
+        "{error}"
+    );
+    assert_eq!(
+        session.state(),
+        initial,
+        "missing delivery identity cannot advance the saved cursor"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        1,
+        "only the message POST is allowed; no event stream is opened"
+    );
+}

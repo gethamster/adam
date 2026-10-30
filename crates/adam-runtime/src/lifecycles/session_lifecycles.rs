@@ -46,9 +46,9 @@ use crate::lifecycles::dynamic_subagent_lifecycle::{
     refresh_dynamic_session_subagents_for_runtime_revision,
 };
 use crate::lifecycles::dynamic_tool_lifecycle::{
-    DispatchDynamicToolEventInput, RefreshDynamicSessionToolsInput, StepDynamicToolsInput,
-    dispatch_dynamic_tool_event, prepare_persisted_step_dynamic_tool_metadata,
-    rebind_missing_compiled_dynamic_tool_callbacks,
+    DispatchDynamicToolEventInput, RESOLVED_STEP_DYNAMIC_TOOLS_KEY,
+    RefreshDynamicSessionToolsInput, StepDynamicToolsInput, dispatch_dynamic_tool_event,
+    prepare_persisted_step_dynamic_tool_metadata, rebind_missing_compiled_dynamic_tool_callbacks,
     refresh_dynamic_session_tools_for_runtime_revision,
 };
 use crate::lifecycles::memory_event_lifecycle::{
@@ -347,6 +347,21 @@ impl SessionLifecycles {
     /// Fills in the resolver-driven hooks on a harness config.
     pub fn install(&self, config: &mut ToolLoopHarnessConfig) {
         config.on_compaction = Some(create_on_compaction_fn());
+        let connections = self.connections.clone();
+        config.prepare_approval_turn = Some(Arc::new(move |ctx, event| {
+            let connections = connections.clone();
+            Box::pin(async move {
+                connections
+                    .dispatch(&ctx, &StreamEventBody::TurnStarted(event))
+                    .await
+                    .map_err(HarnessError::from_box)?;
+                // Restoring connections can replace resources captured by warm callbacks.
+                // Re-resolve only after this actual scope refresh, retaining the step memo otherwise.
+                ctx.lock()
+                    .set_virtual_context(&RESOLVED_STEP_DYNAMIC_TOOLS_KEY, None);
+                Ok(())
+            })
+        }));
         config.resolve_step_dynamic_tools = Some(self.resolve_step_dynamic_tools_fn());
         config.dispatch_dynamic_model_event = self.dispatch_dynamic_model_event_fn();
         config.dynamic_subagent_tools = self

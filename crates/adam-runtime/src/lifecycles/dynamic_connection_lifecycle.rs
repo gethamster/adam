@@ -787,4 +787,6 @@ mod tests {
             )]
         );
     }
+
+    include!("dynamic_connection_before_session_tests.rs");
 }

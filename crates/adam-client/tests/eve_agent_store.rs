@@ -2133,3 +2133,168 @@ async fn detaches_local_transport_without_cancelling_durable_server_work() {
     assert_eq!(mock.count(), 1);
     assert_eq!(status(&store), EveAgentStoreStatus::Ready);
 }
+
+#[tokio::test]
+async fn keeps_following_background_completion_after_a_refused_approval_returns_to_waiting() {
+    let initial_events = stamp_test_events(vec![
+        body(
+            "input.requested",
+            json!({
+                "requests":[{"action":{"kind":"tool-call","callId":"save-note-3762","toolName":"save_note","input":{}},
+                    "kind":"tool-approval","requestId":"approval-3762","prompt":"Approve this note?"}],
+                "sequence":0,"stepIndex":0,"turnId":"turn-note-3762"
+            }),
+        ),
+        waiting(),
+    ]);
+    let mock = MockFetch::new();
+    let (live, response) = Controlled::new(None);
+    mock.resolve(Method::Get, response);
+    mock.resolve(
+        Method::Post,
+        json_response(
+            202,
+            json!({
+                "ok": true, "sessionId": "session_3762", "status": "accepted",
+                "deliveryId": "approval-delivery-3762"
+            }),
+        ),
+    );
+    let store = create_store(
+        &mock,
+        EveAgentStoreInit {
+            initial_events: initial_events.clone(),
+            ..attached("session_3762", initial_events.len() as i64)
+        },
+    );
+    let submission = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            store
+                .respond(
+                    vec![adam_protocol::InputResponse {
+                        request_id: "approval-3762".into(),
+                        option_id: Some("approve".into()),
+                        text: None,
+                    }],
+                    Default::default(),
+                )
+                .await
+        })
+    };
+    wait_for("response submission and the live stream", || {
+        mock.count() == 2
+    })
+    .await;
+    let refusal: Vec<_> = with_delivery(
+        stamp_test_events(vec![
+            body(
+                "approval.candidate",
+                json!({"candidateId":"attempt-3762","requestId":"approval-3762",
+            "responderPrincipalId":"alice","outcome":"rejected","reason":"Wrong responder.",
+            "sequence":0,"stepIndex":0,"turnId":"turn-note-3762"}),
+            ),
+            waiting(),
+        ]),
+        "approval-delivery-3762",
+    )
+    .iter()
+    .map(|event| renamed(event, "refusal-3762"))
+    .collect();
+    for event in &refusal {
+        live.emit(event);
+    }
+    settle(submission).await.unwrap();
+    assert_eq!(status(&store), EveAgentStoreStatus::Ready);
+
+    let background: Vec<_> = with_delivery(
+        stamp_test_events(vec![
+            turn_started(1, "turn-report-3762"),
+            completed(
+                "The background report is complete.",
+                1,
+                0,
+                "turn-report-3762",
+            ),
+            waiting(),
+        ]),
+        "background-delivery-3762",
+    )
+    .iter()
+    .map(|event| renamed(event, "background-3762"))
+    .collect();
+    live.emit(&background[0]);
+    wait_for("the same stream to resume background work", || {
+        status(&store) == EveAgentStoreStatus::Streaming
+    })
+    .await;
+    for event in &background[1..] {
+        live.emit(event);
+    }
+    let expected: Vec<_> = initial_events
+        .iter()
+        .chain(&refusal)
+        .chain(&background)
+        .cloned()
+        .collect();
+    wait_for("background completion on the retained stream", || {
+        store.snapshot().events == expected
+    })
+    .await;
+    let snapshot = store.snapshot();
+    assert_eq!(snapshot.status, EveAgentStoreStatus::Ready);
+    assert!(
+        snapshot
+            .data
+            .messages
+            .iter()
+            .flat_map(|message| &message.parts)
+            .any(|part| matches!(part,
+        EveMessagePart::Text {text,..} if text == "The background report is complete."))
+    );
+    assert_eq!(mock.count(), 2, "waiting must preserve the existing stream");
+    assert!(
+        !mock.of(Method::Get)[0]
+            .signal
+            .as_ref()
+            .unwrap()
+            .is_cancelled()
+    );
+    let replay = create_store(
+        &MockFetch::new(),
+        EveAgentStoreInit {
+            initial_events: expected.clone(),
+            ..attached("session_3762", expected.len() as i64)
+        },
+    );
+    assert_eq!(
+        snapshot.data,
+        replay.snapshot().data,
+        "reload must retain the same answerable approval"
+    );
+    let approval = snapshot
+        .data
+        .messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            EveMessagePart::DynamicTool(tool) if tool.tool_call_id == "save-note-3762" => {
+                Some(tool)
+            }
+            _ => None,
+        })
+        .expect("the original approval remains visible");
+    assert!(matches!(
+        &approval.state,
+        adam_client::message_reducer_types::ToolPartState::ApprovalRequested { .. }
+    ));
+    assert!(
+        approval
+            .tool_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.eve.as_ref())
+            .unwrap()
+            .input_response
+            .is_none()
+    );
+}

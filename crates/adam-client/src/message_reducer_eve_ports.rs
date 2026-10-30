@@ -958,10 +958,24 @@ fn keeps_an_older_approval_answerable_after_a_later_turn() {
         &json!({ "state": "approval-requested" }),
     );
 
+    let before_submission = messages_json(&data);
     let data = default_message_reducer().reduce(
         data,
         &responded(json!([{ "optionId": "approve", "requestId": "approval_1" }])),
     );
+    assert_eq!(messages_json(&data), before_submission);
+    let data = reduce_server_events(
+        data,
+        vec![ev(
+            "input.resolved",
+            json!({
+                "resolutions": [{"kind":"tool-approval", "outcome":"approved", "requestId":"approval_1",
+                    "response":{"optionId":"approve", "requestId":"approval_1"}}],
+                "sequence":0, "stepIndex":0, "turnId":"turn_1"
+            }),
+        )],
+    );
+    assert_eq!(data.messages.last().unwrap().id, "turn_2:assistant");
     assert_match(
         &find_tool_part(&data, "call_1"),
         &json!({ "state": "approval-responded" }),
@@ -1037,14 +1051,27 @@ fn closes_replayed_input_requests_that_resolve_without_a_response() {
 }
 
 #[test]
-fn marks_input_requests_as_responded_when_the_client_submits_a_response() {
+fn marks_input_requests_as_responded_only_after_authoritative_resolution() {
     let data = reduce_server_events(
         initial(),
         vec![approval_request("call_1", "deny", "turn_1")],
     );
+    let before_submission = messages_json(&data);
     let data = default_message_reducer().reduce(
         data,
         &responded(json!([{ "optionId": "deny", "requestId": "approval_1" }])),
+    );
+    assert_eq!(messages_json(&data), before_submission);
+    let data = reduce_server_events(
+        data,
+        vec![ev(
+            "input.resolved",
+            json!({
+                "resolutions": [{"kind":"tool-approval", "outcome":"denied", "requestId":"approval_1",
+                    "response":{"optionId":"deny", "requestId":"approval_1"}}],
+                "sequence":0, "stepIndex":0, "turnId":"turn_1"
+            }),
+        )],
     );
     let mut metadata = approval_tool_metadata("deny");
     metadata["eve"]["inputResponse"] = json!({ "optionId": "deny", "requestId": "approval_1" });
@@ -1153,7 +1180,6 @@ fn merges_resumed_approval_results_back_into_the_requested_tool_part() {
             "toolMetadata": {
                 "eve": {
                     "inputRequest": { "prompt": "Approve tool call: bash", "requestId": "approval_1" },
-                    "inputResponse": { "optionId": "approve", "requestId": "approval_1" },
                     "kind": "tool-call",
                     "name": "bash",
                 },
@@ -1161,6 +1187,11 @@ fn merges_resumed_approval_results_back_into_the_requested_tool_part() {
             "toolName": "bash",
             "type": "dynamic-tool",
         }),
+    );
+    assert!(
+        tool_parts[0]["toolMetadata"]["eve"]
+            .get("inputResponse")
+            .is_none()
     );
 }
 
@@ -1467,4 +1498,171 @@ fn falls_back_to_a_single_text_part_when_message_received_omits_parts() {
         user["parts"],
         json!([{ "state": "done", "text": "hello there", "type": "text" }])
     );
+}
+
+// Eve #3762 contrasts with the retained pre-port submission-acceptance tests above.
+fn response_lifecycle_request(kind: &str, request_id: &str, call_id: &str) -> StreamEventBody {
+    ev(
+        "input.requested",
+        json!({
+            "requests":[{
+                "action":{"callId":call_id,"input":{},"kind":"tool-call","toolName":if kind == "tool-approval" {"bash"} else {"ask_question"}},
+                "kind":kind,"prompt":"Choose an option","requestId":request_id,
+                "options":[{"id":"approve","label":"Approve"},{"id":"cancel","label":"Cancel"}],
+                "allowFreeform":true
+            }],"sequence":0,"stepIndex":0,"turnId":"turn-response-lifecycle"
+        }),
+    )
+}
+
+#[test]
+fn eve_3762_submitting_an_answer_does_not_accept_an_approval_question_or_session_limit() {
+    for kind in ["tool-approval", "question", "session-limit"] {
+        let before = reduce_server_events(
+            initial(),
+            vec![response_lifecycle_request(
+                kind,
+                "request-3762",
+                "call-3762",
+            )],
+        );
+        let submitted = default_message_reducer().reduce(
+            before.clone(),
+            &responded(json!([{
+                "requestId":"request-3762","optionId":"approve","text":"first answer"
+            }])),
+        );
+        assert_eq!(
+            submitted, before,
+            "{kind}: submission is not authoritative acceptance"
+        );
+        let part = find_tool_part(&submitted, "call-3762");
+        assert_eq!(
+            part["state"], "approval-requested",
+            "{kind} remains actionable"
+        );
+        assert!(
+            part["toolMetadata"]["eve"].get("inputResponse").is_none(),
+            "{kind} has no server-accepted answer yet"
+        );
+        let response =
+            json!({"requestId":"request-3762","optionId":"approve","text":"first answer"});
+        let accepted = ev(
+            "input.resolved",
+            json!({"resolutions":[{
+            "kind":kind,"outcome":if kind == "tool-approval" { "approved" } else { "answered" },
+            "requestId":"request-3762","response":response
+        }],"sequence":0,"stepIndex":0,"turnId":"turn-response-lifecycle"}),
+        );
+        let confirmed = reduce_server_events(submitted, vec![accepted.clone()]);
+        let part = find_tool_part(&confirmed, "call-3762");
+        assert_eq!(
+            part["state"], "approval-responded",
+            "{kind} accepts only the server decision"
+        );
+        assert_eq!(part["toolMetadata"]["eve"]["inputResponse"], response);
+        assert_eq!(
+            confirmed,
+            reduce_server_events(
+                initial(),
+                vec![
+                    response_lifecycle_request(kind, "request-3762", "call-3762"),
+                    accepted
+                ]
+            ),
+            "{kind} live and replayed acceptance agree"
+        );
+    }
+}
+
+#[test]
+fn eve_3762_a_refused_candidate_keeps_the_submitted_approval_answerable() {
+    for outcome in ["rejected", "failed", "timed-out", "stale"] {
+        let before = reduce_server_events(
+            initial(),
+            vec![response_lifecycle_request(
+                "tool-approval",
+                "request-3762",
+                "call-3762",
+            )],
+        );
+        let submitted = default_message_reducer().reduce(
+            before.clone(),
+            &responded(json!([{
+                "requestId":"request-3762","optionId":"approve"
+            }])),
+        );
+        let refused = reduce_server_events(
+            submitted,
+            vec![ev(
+                "approval.candidate",
+                json!({
+                    "candidateId":"candidate-3762","outcome":outcome,"requestId":"request-3762",
+                    "responderPrincipalId":"alice","reason":"Please try again.","sequence":0,"stepIndex":0,"turnId":"turn-response-lifecycle"
+                }),
+            )],
+        );
+        assert_eq!(
+            refused, before,
+            "{outcome} cannot finalize the approval card"
+        );
+        let accepted = reduce_server_events(
+            refused,
+            vec![ev(
+                "approval.settled",
+                json!({
+                    "outcome":"approved","requestId":"request-3762","responderPrincipalId":"alice",
+                    "sequence":0,"stepIndex":0,"turnId":"turn-response-lifecycle"
+                }),
+            )],
+        );
+        assert_eq!(
+            find_tool_part(&accepted, "call-3762")["state"],
+            "approval-responded"
+        );
+    }
+}
+
+#[test]
+fn eve_3762_authoritative_response_settlement_retires_only_its_matching_request() {
+    for terminal in ["input.resolved", "approval.settled"] {
+        let pending = vec![
+            response_lifecycle_request("tool-approval", "request-3762", "call-3762"),
+            response_lifecycle_request("tool-approval", "other-request", "other-call"),
+        ];
+        let before = reduce_server_events(initial(), pending.clone());
+        let accepted = if terminal == "input.resolved" {
+            ev(
+                terminal,
+                json!({"resolutions":[{
+                "kind":"tool-approval","outcome":"approved","requestId":"request-3762",
+                "response":{"requestId":"request-3762","optionId":"approve"}
+            }],"sequence":0,"stepIndex":0,"turnId":"turn-response-lifecycle"}),
+            )
+        } else {
+            ev(
+                terminal,
+                json!({"outcome":"approved","requestId":"request-3762",
+                "responderPrincipalId":"alice","sequence":0,"stepIndex":0,"turnId":"turn-response-lifecycle"}),
+            )
+        };
+        let mut replay_events = pending;
+        replay_events.push(accepted.clone());
+        let live = reduce_server_events(before, vec![accepted]);
+        assert_eq!(
+            find_tool_part(&live, "call-3762")["state"],
+            "approval-responded",
+            "{terminal} accepts the matching answer"
+        );
+        assert_eq!(
+            find_tool_part(&live, "other-call")["state"],
+            "approval-requested",
+            "{terminal} preserves a sibling request"
+        );
+        assert_eq!(
+            live,
+            reduce_server_events(initial(), replay_events),
+            "{terminal} replay and live projection agree"
+        );
+    }
 }

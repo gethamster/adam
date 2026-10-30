@@ -14,6 +14,7 @@ use adam_model::SharedModel;
 use adam_protocol::{
     DeliverHookPayload, JsonObject, JsonValue, ModelMessage, RunMode, RuntimeIdentity,
     RuntimeTraceContext, SessionCapabilities, StepStartedData, StreamEventBody, TokenUsage,
+    TurnStartedData,
 };
 use serde::{Deserialize, Serialize};
 
@@ -359,6 +360,11 @@ pub struct DispatchDynamicModelEventInput {
     pub messages: Vec<ModelMessage>,
 }
 
+/// Restores current runtime resources for an approval request's originating turn.
+pub type PrepareApprovalTurnFn = Arc<
+    dyn Fn(SharedContext, TurnStartedData) -> BoxFuture<'static, HarnessResult<()>> + Send + Sync,
+>;
+
 pub type ResolveStepDynamicToolsFn = Arc<
     dyn Fn(ResolveStepDynamicToolsInput) -> BoxFuture<'static, HarnessResult<()>> + Send + Sync,
 >;
@@ -537,6 +543,8 @@ pub struct ToolLoopHarnessConfig {
     pub mode: RunMode,
     pub tasks_enabled: Option<bool>,
     pub on_compaction: Option<OnCompactionFn>,
+    /// Restores originating turn-scoped resources before an approval policy or replay.
+    pub prepare_approval_turn: Option<PrepareApprovalTurnFn>,
     /// Resolves persisted step-scoped tools before an approval policy reads them.
     pub resolve_step_dynamic_tools: Option<ResolveStepDynamicToolsFn>,
     pub dispatch_dynamic_model_event: Option<DispatchDynamicModelEventFn>,
@@ -579,6 +587,7 @@ impl ToolLoopHarnessConfig {
             mode,
             tasks_enabled: None,
             on_compaction: None,
+            prepare_approval_turn: None,
             resolve_step_dynamic_tools: None,
             dispatch_dynamic_model_event: None,
             resolve_model,

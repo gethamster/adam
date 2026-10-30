@@ -72,6 +72,29 @@ async fn an_independent_complete_batch_runs_without_spinning_a_partially_answere
     let b = f.response("gateB", "approve");
     f.calls(&["gateB"]);
     f.drive(Some(user_input("Prepare independent B"))).await;
+    let original_batches = get_pending_input_batches(f.session.state.as_ref());
+    assert_eq!(original_batches.len(), 2);
+    let partial_batch = original_batches[0].clone();
+    let independent_turn = original_batches[1]
+        .event
+        .as_ref()
+        .expect("independent approval batch records its original turn")
+        .turn_id
+        .clone();
+    assert_ne!(
+        partial_batch.event.as_ref().unwrap().turn_id,
+        independent_turn,
+        "partial and independent batches must have distinct original turns"
+    );
+    let restored_turns = StdArc::new(PlMutex::new(Vec::new()));
+    let recorded_turns = restored_turns.clone();
+    let mut config = f.harness.config().clone();
+    config.prepare_approval_turn = Some(Arc::new(move |_, event| {
+        recorded_turns.lock().push(event.turn_id);
+        Box::pin(async { Ok(()) })
+    }));
+    config.resolve_step_dynamic_tools = Some(Arc::new(|_| Box::pin(async { Ok(()) })));
+    f.harness = ToolLoopHarness::new(config);
     let independent = f.pending().last().unwrap().request_id.clone();
     let independent = StepInput {
         input_responses: Some(vec![InputResponse {
@@ -84,6 +107,16 @@ async fn an_independent_complete_batch_runs_without_spinning_a_partially_answere
     f.answer("Independent B completed");
     let result = f.drive(Some(responses(a, independent))).await;
     assert_answer(&result, "Independent B completed");
+    assert_eq!(
+        *restored_turns.lock(),
+        vec![independent_turn],
+        "only the complete batch restores its exact originating turn"
+    );
+    assert_eq!(
+        get_pending_input_batches(f.session.state.as_ref()),
+        vec![partial_batch],
+        "the partially answered batch keeps its original requests, caller and withheld body"
+    );
     assert_eq!(*f.executions.lock(), vec!["gateB"]);
     assert_eq!(f.model.calls(), 3);
     assert_eq!(f.pending().len(), 2);

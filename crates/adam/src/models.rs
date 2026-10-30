@@ -431,17 +431,17 @@ pub mod mock {
         }
     }
 
-    /// A mock model that answers the Nth model call of a session with the Nth scripted reply,
+    /// A mock model that selects a scripted reply by its history-derived position,
     /// repeating the last one once the script runs out.
     ///
     /// The index is derived from the prompt rather than kept in a counter, so it is a pure
     /// function of the request: every session starts at reply 0 no matter how many other
     /// sessions the process has served, and a replayed durable step re-derives the same answer.
-    /// [`adam_model::mock::MockModelRequest::prior_model_calls`] counts exactly the model calls
-    /// this session has made before this one: one per authored turn after the first, plus one
-    /// per tool-result batch (parallel results are one batch; each fed one follow-up call, even
-    /// one whose output was elided). Counting assistant messages instead would miss a
-    /// cancelled step whose output the history drops.
+    /// [`adam_model::mock::MockModelRequest::prior_model_calls`] advances once per authored
+    /// turn after the first and once per contiguous tool-result batch. Parallel results count
+    /// once, and batches still count when a following reply was elided. Retained canonical
+    /// cancellation completions also advance this position even if no model call followed,
+    /// so the position is not an exact count of model invocations.
     ///
     /// Selection (which slice of the catalog this session's index counts into) is likewise a
     /// pure function of the request's own history: it never consults any other session, so one
@@ -581,6 +581,8 @@ pub mod mock {
         use adam_model::model::{LanguageModel, collect_stream};
         use adam_model::types::ModelRequest;
         use adam_protocol::ModelMessage;
+
+        mod cancellation_catalog;
 
         fn reply(text: &str) -> ScriptedReply {
             ScriptedReply {
@@ -993,8 +995,9 @@ pub mod mock {
             assert_eq!(done, "DONE");
         }
 
-        /// agent-cancellation/cancel-subagent: a cancelled step whose output the history drops
-        /// (no assistant message, no tool result) still consumed one entry per authored turn.
+        /// A synthetic history with no retained assistant or tool messages advances once per
+        /// additional authored turn. Current cancelled coordination histories retain a
+        /// tool-result batch and are covered separately.
         #[tokio::test]
         async fn a_dropped_cancelled_step_still_advances_by_the_turn() {
             let model = scripted_model(

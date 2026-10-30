@@ -64,14 +64,22 @@ impl SessionStateCursor {
         event: adam_protocol::StreamEventBody,
     ) -> SessionResult<()> {
         let writable = self.session_writable.clone();
+        let delivery_ids: Option<Vec<String>> = self
+            .serialized_context
+            .get(adam_context::keys::TURN_DELIVERY_IDS_KEY.name())
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?;
         let input = serde_json::to_value(&event)?;
         self.workflow_ctx()
             .step(step_name, input, move |_step, input| {
                 let writable = writable.clone();
+                let delivery_ids = delivery_ids.clone();
                 async move {
                     let event: adam_protocol::StreamEventBody = serde_json::from_value(input)
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
-                    let stamped = adam_protocol::stamp_message_stream_event(event, None);
+                    let stamped =
+                        adam_protocol::stamp_message_stream_event(event, delivery_ids.as_deref());
                     writable
                         .write(adam_protocol::encode_message_stream_event(&stamped))
                         .await

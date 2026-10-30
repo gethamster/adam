@@ -231,12 +231,7 @@ impl ClientSession {
                 "Message route did not return a delivery id. Update the server before sending with this client.".into(),
             ));
         }
-        let delivery_id = if has_message {
-            accepted.delivery_id
-        } else {
-            None
-        };
-        Ok(self.message_response(initial_stream_index, &payload, delivery_id))
+        Ok(self.message_response(initial_stream_index, &payload, accepted.delivery_id))
     }
 
     /// Requests cooperative cancellation of this session's active turn and optionally its tasks.
@@ -749,4 +744,6 @@ mod tests {
         drop(events);
         assert_eq!(session.state().stream_index, 3);
     }
+
+    mod response_delivery;
 }

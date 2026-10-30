@@ -9,8 +9,8 @@ use crate::hitl::approval_input_requests::{
     ResolveApprovalKeyFn, has_answered_approval_batch, resolve_approval_input_batches,
 };
 use crate::hitl::pending_input_resolution::{
-    InputDomainResolverInput, ResolutionOutcome, ResolvePendingInputResult, ResolvedStepInput,
-    compact_step_input, compact_step_input_plain,
+    FinishResolvedInput, InputDomainResolverInput, ResolutionOutcome, ResolvePendingInputResult,
+    ResolvedStepInput, compact_step_input, compact_step_input_plain, finish_resolved_input,
 };
 use crate::hitl::question_input_requests::{
     find_answered_question_batches, resolve_question_only_input_batches,
@@ -133,6 +133,29 @@ pub fn resolve_pending_input(
     // eve's `resolvePendingInput` reads the batches through the throwing accessor: a persisted
     // duplicate request id must surface, not resolve against an arbitrary batch.
     let batches = try_get_pending_input_batches(session.state.as_ref())?;
+    let route = route_pending_input(&batches)?;
+    // Finish already-approved work before another answer or turn input can hide its tail.
+    // Empty batches are an approval continuation too; question-only and limit routes retain
+    // their existing behavior, including priority for an open session-limit prompt.
+    if (batches.is_empty() || matches!(&route, PendingInputRoute::Approval { .. }))
+        && has_tail_approval_response(&base_history)
+    {
+        return Ok(finish_resolved_input(FinishResolvedInput {
+            defer_turn_input: true,
+            leftover_responses: step_input
+                .and_then(|input| input.input_responses.clone())
+                .unwrap_or_default(),
+            limit_continuation: None,
+            messages: base_history,
+            rejected_actions: Vec::new(),
+            resolved_inputs: Vec::new(),
+            resolved_step_input: step_input.cloned().map(|input| ResolvedStepInput {
+                input,
+                message_consumed: false,
+            }),
+            session: session.clone(),
+        }));
+    }
     if batches.is_empty() {
         return Ok(ResolvePendingInputResult::simple(
             ResolutionOutcome::Continue,
@@ -140,7 +163,6 @@ pub fn resolve_pending_input(
             session.clone(),
         ));
     }
-    let route = route_pending_input(&batches)?;
     let defer_turn_input = has_tail_approval_response(&base_history);
     let text_resolution_batch = match &route {
         PendingInputRoute::SessionLimit(batch) => Some(*batch),

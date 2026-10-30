@@ -27,6 +27,9 @@ struct Pin {
     tool: String,
     instance_id: Option<String>,
     changed: bool,
+    /// None is legacy metadata; Some records whether THIS original call required a response policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    response_policy_required: Option<bool>,
 }
 context_key!(static PINS:IndexMap<String,Pin>="eve.connectionApprovalPins");
 // Persist code-rebind provenance, never an approval decision or grant. A recovered
@@ -56,7 +59,13 @@ fn matches(call: &str, target: &ExecuteTarget, connection: &ConnectionSummary) -
                 && p.instance_id == connection.instance_id
         })
 }
-fn record(call: &str, target: &ExecuteTarget, connection: &ConnectionSummary, changed: bool) {
+fn record(
+    call: &str,
+    target: &ExecuteTarget,
+    connection: &ConnectionSummary,
+    changed: bool,
+    response_policy_required: Option<bool>,
+) {
     let Some(ctx) = current_context() else { return };
     let mut ctx = ctx.lock();
     let mut pins = ctx.get(&PINS).cloned().unwrap_or_default();
@@ -66,6 +75,10 @@ fn record(call: &str, target: &ExecuteTarget, connection: &ConnectionSummary, ch
     if !pins.contains_key(call) && pins.len() >= MAX_PINS {
         pins.shift_remove_index(0);
     }
+    // Rechecks may update a changed identity, never downgrade the original policy requirement.
+    let response_policy_required = pins
+        .get(call)
+        .map_or(response_policy_required, |pin| pin.response_policy_required);
     pins.insert(
         call.into(),
         Pin {
@@ -73,6 +86,7 @@ fn record(call: &str, target: &ExecuteTarget, connection: &ConnectionSummary, ch
             tool: target.tool.clone(),
             instance_id: connection.instance_id.clone(),
             changed,
+            response_policy_required,
         },
     );
     ctx.set(&PINS, pins);
@@ -113,7 +127,7 @@ async fn request(mut context: ApprovalContext) -> Result<ApprovalStatus, BoxErro
     };
     let recheck = adam_context::approval_recheck::is_approval_recheck();
     if recheck && !matches(&context.call_id, &target, &connection) {
-        record(&context.call_id, &target, &connection, true);
+        record(&context.call_id, &target, &connection, true, None);
     }
     let Some(approval) = registry.connection_approval(&target.connection) else {
         return Ok(ApprovalStatus::NotApplicable);
@@ -129,10 +143,31 @@ async fn request(mut context: ApprovalContext) -> Result<ApprovalStatus, BoxErro
     let call = context.call_id.clone();
     let status = (approval.request_policy())(context).await?;
     if !recheck && status == ApprovalStatus::UserApproval {
-        record(&call, &target, &connection, false);
+        record(
+            &call,
+            &target,
+            &connection,
+            false,
+            Some(approval.response_policy().is_some()),
+        );
     }
     Ok(status)
 }
+fn original_response_policy_required(call: &str) -> bool {
+    get_context(&PINS)
+        .ok()
+        .flatten()
+        .and_then(|pins| pins.get(call).and_then(|pin| pin.response_policy_required))
+        .unwrap_or_else(|| {
+            // Legacy pins cannot distinguish mixed connections: retain known provenance,
+            // and fail closed if the old phase marker itself is unavailable.
+            get_context(&PHASES)
+                .ok()
+                .flatten()
+                .is_none_or(|phases| phases.response)
+        })
+}
+
 async fn response(
     mut context: ApprovalResponseContext,
 ) -> Result<ApprovalResponseDecision, BoxError> {
@@ -162,6 +197,9 @@ async fn response(
         .connection_approval(&target.connection)
         .and_then(|a| a.response_policy().cloned())
     else {
+        if original_response_policy_required(&context.request.call_id) {
+            return Err("The response policy for this tool call is unavailable.".into());
+        }
         return Ok(ApprovalResponseDecision::Allowed);
     };
     context.request.tool_name = target.qualified_name();

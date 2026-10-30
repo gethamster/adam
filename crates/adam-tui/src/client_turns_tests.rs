@@ -863,3 +863,365 @@ fn child_observations_do_not_replace_or_settle_real_tool_blocks_with_colliding_i
     assert_eq!(calls, vec!["actual-tool"]);
     assert_eq!(results, vec![&json!("actual-value")]);
 }
+
+#[tokio::test]
+async fn pending_controls_stay_with_their_session_across_resume_reset_and_stale_idle() {
+    let parked = |id: &str| vec![approval_request(id), waiting()];
+    let server = server(
+        &["sess_1", "sess_3"],
+        vec![
+            (("sess_1", 0), parked("first-request")),
+            (
+                ("sess_1", 2),
+                vec![
+                    tool_result("call-1", "completed", json!("old-session")),
+                    waiting(),
+                ],
+            ),
+            (("sess_2", 0), parked("second-request")),
+            (("sess_3", 0), parked("third-request")),
+            (
+                ("sess_3", 2),
+                vec![json!({"type":"session.failed", "data":{
+                    "sessionId":"sess_3", "code":"SESSION_FAILED", "message":"Failed fixture session."
+                }})],
+            ),
+        ],
+    );
+    let source = source(server.clone());
+    stream(&source, "first").await;
+    assert_eq!(
+        source.pending_input().approvals[0].approval_id,
+        "first-request"
+    );
+    let stale_idle = source
+        .follow_idle(CancelSignal::new())
+        .expect("attached session");
+    let old_response = source
+        .stream_respond(vec![AgentTUIInputResponse {
+            request_id: "first-request".into(),
+            option_id: Some("approve".into()),
+            text: None,
+        }])
+        .expect("response created before session switch");
+    source.resume("sess_2").expect("other session");
+    assert!(
+        source.pending_input().is_empty(),
+        "different session cannot inherit an old control"
+    );
+    bounded(old_response).await;
+    assert_eq!(
+        server.posts()[1].0,
+        "/eve/v1/session/sess_1",
+        "dispatch and retained controls use the same captured session"
+    );
+    assert_eq!(source.session_id().as_deref(), Some("sess_2"));
+    assert!(source.pending_input().is_empty());
+    stream(&source, "second").await;
+    assert_eq!(
+        source.pending_input().approvals[0].approval_id,
+        "second-request"
+    );
+    let stale = stale_idle.next_turn();
+    bounded(stale.result).await;
+    assert_eq!(source.session_id().as_deref(), Some("sess_2"));
+    assert_eq!(
+        source.pending_input().approvals[0].approval_id,
+        "second-request",
+        "old idle stream cannot retire another session's same-call control"
+    );
+    source.reset().await.expect("reset");
+    assert!(source.pending_input().is_empty());
+    stream(&source, "third").await;
+    assert_eq!(
+        source.pending_input().approvals[0].approval_id,
+        "third-request"
+    );
+    bounded(source.stream_current().expect("follow attached session")).await;
+    assert!(source.recover_failed_session());
+    assert_eq!(source.session_id(), None);
+    assert!(
+        source.pending_input().is_empty(),
+        "a recovered session cannot retain failed controls"
+    );
+}
+
+#[test]
+fn reasoning_replay_cannot_reopen_a_completed_part_before_the_next_step() {
+    let started = |sequence: u64| {
+        json!({"type": "step.started", "data": {
+            "modelId": "model", "sequence": sequence, "stepIndex": 0, "turnId": "turn",
+        }})
+    };
+    let appended = |text: &str| {
+        json!({"type": "reasoning.appended", "data": {
+            "reasoningDelta": text, "sequence": 0, "stepIndex": 0, "turnId": "turn",
+        }})
+    };
+    let completed = |text: &str| {
+        json!({"type": "reasoning.completed", "data": {
+            "reasoning": text, "sequence": 0, "stepIndex": 0, "turnId": "turn",
+        }})
+    };
+    let (events, state) = translate(vec![
+        started(0),
+        appended(""),
+        appended("First thought."),
+        completed("First thought."),
+        appended("Stale replay must stay hidden."),
+        completed("A stale replacement must stay hidden."),
+        completed(""),
+        started(1),
+        appended(""),
+        appended("Second thought."),
+        completed("Second thought."),
+        started(2),
+        completed("Completion-only thought."),
+        waiting(),
+    ]);
+    assert_eq!(
+        events,
+        vec![
+            AgentTUIStreamEvent::StepStart {
+                model_id: Some("model".into()),
+            },
+            AgentTUIStreamEvent::ReasoningDelta {
+                id: "reasoning:turn:0".into(),
+                delta: "First thought.".into(),
+            },
+            AgentTUIStreamEvent::ReasoningComplete {
+                id: "reasoning:turn:0".into(),
+            },
+            AgentTUIStreamEvent::StepStart {
+                model_id: Some("model".into()),
+            },
+            AgentTUIStreamEvent::ReasoningDelta {
+                id: "reasoning:turn:0#1".into(),
+                delta: "Second thought.".into(),
+            },
+            AgentTUIStreamEvent::ReasoningComplete {
+                id: "reasoning:turn:0#1".into(),
+            },
+            AgentTUIStreamEvent::StepStart {
+                model_id: Some("model".into()),
+            },
+            AgentTUIStreamEvent::ReasoningDelta {
+                id: "reasoning:turn:0#2".into(),
+                delta: "Completion-only thought.".into(),
+            },
+            AgentTUIStreamEvent::ReasoningComplete {
+                id: "reasoning:turn:0#2".into(),
+            },
+            AgentTUIStreamEvent::Finish { usage: None },
+        ]
+    );
+    assert_eq!(
+        state.boundary_event,
+        Some(TurnBoundaryEvent::SessionWaiting)
+    );
+}
+
+#[test]
+fn authoritative_reasoning_completion_replaces_a_partial_trace_without_merging_it() {
+    let appended = |step: u64, text: &str| {
+        json!({"type": "reasoning.appended", "data": {
+            "reasoningDelta": text, "sequence": 0, "stepIndex": step, "turnId": "turn",
+        }})
+    };
+    let completed = |step: u64, text: &str| {
+        json!({"type": "reasoning.completed", "data": {
+            "reasoning": text, "sequence": 0, "stepIndex": step, "turnId": "turn",
+        }})
+    };
+    let (events, _) = translate(vec![
+        completed(0, "A completion-only trace."),
+        appended(1, "A superseded partial trace."),
+        completed(1, "The authoritative trace."),
+        appended(2, "Retain this streamed trace."),
+        completed(2, ""),
+        waiting(),
+    ]);
+    assert_eq!(
+        events,
+        vec![
+            AgentTUIStreamEvent::ReasoningDelta {
+                id: "reasoning:turn:0".into(),
+                delta: "A completion-only trace.".into(),
+            },
+            AgentTUIStreamEvent::ReasoningComplete {
+                id: "reasoning:turn:0".into(),
+            },
+            AgentTUIStreamEvent::ReasoningDelta {
+                id: "reasoning:turn:1".into(),
+                delta: "A superseded partial trace.".into(),
+            },
+            AgentTUIStreamEvent::ReasoningComplete {
+                id: "reasoning:turn:1".into(),
+            },
+            AgentTUIStreamEvent::ReasoningDelta {
+                id: "reasoning:turn:1#1".into(),
+                delta: "The authoritative trace.".into(),
+            },
+            AgentTUIStreamEvent::ReasoningComplete {
+                id: "reasoning:turn:1#1".into(),
+            },
+            AgentTUIStreamEvent::ReasoningDelta {
+                id: "reasoning:turn:2".into(),
+                delta: "Retain this streamed trace.".into(),
+            },
+            AgentTUIStreamEvent::ReasoningComplete {
+                id: "reasoning:turn:2".into(),
+            },
+            AgentTUIStreamEvent::Finish { usage: None },
+        ]
+    );
+}
+
+#[test]
+fn message_completions_preserve_reopened_generation_and_authoritative_text() {
+    let started = |sequence: u64| {
+        json!({"type": "step.started", "data": {
+            "modelId": "model", "sequence": sequence, "stepIndex": 0, "turnId": "turn",
+        }})
+    };
+    let appended = |text: &str| {
+        json!({"type": "message.appended", "data": {
+            "messageDelta": text, "sequence": 0, "stepIndex": 0, "turnId": "turn",
+        }})
+    };
+    let completed = |text: Option<&str>| {
+        json!({"type": "message.completed", "data": {
+            "finishReason": "stop", "message": text,
+            "sequence": 0, "stepIndex": 0, "turnId": "turn",
+        }})
+    };
+    let (events, _) = translate(vec![
+        started(0),
+        completed(Some("First answer.")),
+        completed(None),
+        completed(Some("Stale replacement.")),
+        appended("Stale delta."),
+        started(1),
+        completed(Some("Second answer.")),
+        started(2),
+        appended(""),
+        appended("Third answer."),
+        completed(None),
+        started(3),
+        appended("Final"),
+        completed(Some("Final answer.")),
+        completed(None),
+        waiting(),
+    ]);
+    assert_eq!(
+        events,
+        vec![
+            AgentTUIStreamEvent::StepStart {
+                model_id: Some("model".into()),
+            },
+            AgentTUIStreamEvent::AssistantComplete {
+                id: "text:turn:0".into(),
+                text: Some("First answer.".into()),
+            },
+            AgentTUIStreamEvent::StepStart {
+                model_id: Some("model".into()),
+            },
+            AgentTUIStreamEvent::AssistantComplete {
+                id: "text:turn:0#1".into(),
+                text: Some("Second answer.".into()),
+            },
+            AgentTUIStreamEvent::StepStart {
+                model_id: Some("model".into()),
+            },
+            AgentTUIStreamEvent::AssistantDelta {
+                id: "text:turn:0#2".into(),
+                delta: "Third answer.".into(),
+            },
+            AgentTUIStreamEvent::AssistantComplete {
+                id: "text:turn:0#2".into(),
+                text: None,
+            },
+            AgentTUIStreamEvent::StepStart {
+                model_id: Some("model".into()),
+            },
+            AgentTUIStreamEvent::AssistantDelta {
+                id: "text:turn:0#3".into(),
+                delta: "Final".into(),
+            },
+            AgentTUIStreamEvent::AssistantDelta {
+                id: "text:turn:0#3".into(),
+                delta: " answer.".into(),
+            },
+            AgentTUIStreamEvent::AssistantComplete {
+                id: "text:turn:0#3".into(),
+                text: None,
+            },
+            AgentTUIStreamEvent::Finish { usage: None },
+        ]
+    );
+}
+
+/// A wire resolution retires only its own approval/question; another pending control survives.
+#[test]
+fn resolving_input_retires_only_the_matched_approval_and_question() {
+    let state: SharedTurnState = Arc::default();
+    let mut translator = EveStreamTranslator::new(state.clone(), false);
+    let requests = event(json!({"type": "input.requested", "data": {
+        "requests": [
+            {"action": {"callId": "call-approval-a", "input": {"command": "deploy"}, "kind": "tool-call", "toolName": "deploy"},
+             "kind": "tool-approval", "prompt": "Deploy?", "requestId": "approval-a"},
+            {"action": {"callId": "call-approval-b", "input": {"command": "publish"}, "kind": "tool-call", "toolName": "publish"},
+             "kind": "tool-approval", "prompt": "Publish?", "requestId": "approval-b"},
+            {"action": {"callId": "call-question-a", "input": {}, "kind": "tool-call", "toolName": "ask_question"},
+             "kind": "question", "prompt": "Which city?", "requestId": "question-a", "allowFreeform": true},
+            {"action": {"callId": "call-question-b", "input": {}, "kind": "tool-call", "toolName": "ask_question"},
+             "kind": "question", "prompt": "Which region?", "requestId": "question-b",
+             "options": [{"id": "west", "label": "West"}]}
+        ], "sequence": 0, "stepIndex": 0, "turnId": "turn-controls"
+    }}));
+    let rendered = translator.push(&requests);
+    assert_eq!(
+        rendered
+            .iter()
+            .filter(|out| matches!(out, AgentTUIStreamEvent::ToolCall { .. }))
+            .count(),
+        4
+    );
+    assert_eq!(
+        rendered
+            .iter()
+            .filter(|out| matches!(out, AgentTUIStreamEvent::ToolApprovalRequest { .. }))
+            .count(),
+        2
+    );
+    let before = state.lock().pending.clone();
+    assert_eq!(before.approvals.len(), 2);
+    assert_eq!(before.questions.len(), 2);
+    assert_eq!(before.approvals[0].approval_id, "approval-a");
+    assert_eq!(before.approvals[1].approval_id, "approval-b");
+    assert_eq!(before.questions[0].request_id, "question-a");
+    assert_eq!(before.questions[1].request_id, "question-b");
+
+    let resolved = event(json!({"type": "input.resolved", "data": {
+        "resolutions": [
+            {"kind": "tool-approval", "outcome": "approved", "requestId": "approval-a"},
+            {"kind": "question", "outcome": "answered", "requestId": "question-a"}
+        ], "sequence": 0, "stepIndex": 0, "turnId": "turn-controls"
+    }}));
+    assert!(translator.push(&resolved).is_empty());
+    let remaining = state.lock().pending.clone();
+    assert_eq!(remaining.approvals, vec![before.approvals[1].clone()]);
+    assert_eq!(remaining.questions, vec![before.questions[1].clone()]);
+
+    let unrelated = event(json!({"type": "input.resolved", "data": {
+        "resolutions": [{"kind": "question", "outcome": "ignored", "requestId": "not-a-pending-request"}],
+        "sequence": 0, "stepIndex": 0, "turnId": "turn-controls"
+    }}));
+    assert!(translator.push(&unrelated).is_empty());
+    assert_eq!(state.lock().pending.approvals, remaining.approvals);
+    assert_eq!(state.lock().pending.questions, remaining.questions);
+    assert!(
+        !translator.finished(),
+        "resolving controls does not end the live turn"
+    );
+}

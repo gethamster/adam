@@ -377,3 +377,349 @@ async fn serialized_parked_approval_stays_fenced_after_pin_eviction_and_policy_r
     })
     .await;
 }
+
+fn response_policy_presence_registry(name: &str, required: bool) -> Arc<Registry> {
+    use adam_definitions::approval::*;
+    let mut registry = Registry::new(&[name], false);
+    Arc::get_mut(&mut registry).unwrap().approval = Some(Approval::Configured {
+        request: Approval::always().request_policy().clone(),
+        response: required.then(|| {
+            Arc::new(|_ctx: ApprovalResponseContext| {
+                Box::pin(async { Ok::<_, BoxError>(ApprovalResponseDecision::Allowed) })
+                    as BoxFuture<'static, Result<ApprovalResponseDecision, BoxError>>
+            }) as ApprovalResponsePolicy
+        }),
+    });
+    registry
+}
+
+async fn response_policy_presence_park(input: JsonValue, call_id: &str) {
+    let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap() else {
+        panic!("tools expected")
+    };
+    let mut request = policy_context(input, Default::default());
+    request.call_id = call_id.into();
+    assert_eq!(
+        (tools["connection_execute"]
+            .approval
+            .as_ref()
+            .unwrap()
+            .request_policy())(request)
+        .await
+        .unwrap(),
+        adam_definitions::approval::ApprovalStatus::UserApproval
+    );
+}
+
+async fn response_policy_presence_snapshot(
+    registry: Arc<Registry>,
+    input: JsonValue,
+) -> adam_protocol::JsonObject {
+    within(registry, async {
+        response_policy_presence_park(input, "parent-call").await;
+        adam_context::serialize_context(&adam_context::current_context().unwrap().lock()).unwrap()
+    })
+    .await
+}
+
+async fn response_policy_presence_resume(
+    snapshot: adam_protocol::JsonObject,
+    registry: Arc<Registry>,
+    input: JsonValue,
+) -> Result<adam_definitions::approval::ApprovalResponseDecision, BoxError> {
+    let mut restored = adam_context::deserialize_context(snapshot).await.unwrap();
+    restored.set_virtual_context(
+        &CONNECTION_REGISTRY_KEY,
+        registry as Arc<dyn ConnectionRegistryAccess>,
+    );
+    scoped(share(restored), async {
+        let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap() else {
+            panic!("tools expected")
+        };
+        let response = tools["connection_execute"]
+            .approval
+            .as_ref()
+            .unwrap()
+            .response_policy()
+            .expect("retain the originally required callback");
+        response(response_context(input)).await
+    })
+    .await
+}
+
+fn response_policy_presence_remove_new_field(snapshot: &mut adam_protocol::JsonObject) {
+    let pins = snapshot
+        .get_mut("eve.connectionApprovalPins")
+        .unwrap()
+        .as_object_mut()
+        .unwrap();
+    for pin in pins.values_mut() {
+        pin.as_object_mut()
+            .unwrap()
+            .remove("responsePolicyRequired");
+    }
+}
+
+#[tokio::test]
+async fn response_policy_presence_required_loss_is_retryable_error() {
+    let input = json!({"connection":"issues","tool":"list_issues"});
+    let snapshot = response_policy_presence_snapshot(
+        response_policy_presence_registry("issues", true),
+        input.clone(),
+    )
+    .await;
+    assert_eq!(
+        snapshot["eve.connectionApprovalCallbackPhases"]["response"],
+        true
+    );
+    let current = response_policy_presence_registry("issues", false);
+    let Err(error) = response_policy_presence_resume(snapshot, current.clone(), input).await else {
+        panic!("losing a required response policy must not return Allowed");
+    };
+    assert!(
+        error.to_string().contains("response policy") && error.to_string().contains("unavailable")
+    );
+    assert!(current.executed.lock().is_empty());
+}
+
+#[tokio::test]
+async fn response_policy_presence_request_only_survives_mixed_context() {
+    let protected = response_policy_presence_registry("issues", true);
+    let plain = response_policy_presence_registry("notes", false);
+    let input = json!({"connection":"notes","tool":"list_issues"});
+    let snapshot = within(protected, async {
+        response_policy_presence_park(
+            json!({"connection":"issues","tool":"list_issues"}),
+            "protected-call",
+        )
+        .await;
+        adam_context::current_context()
+            .unwrap()
+            .lock()
+            .set_virtual_context(
+                &CONNECTION_REGISTRY_KEY,
+                plain.clone() as Arc<dyn ConnectionRegistryAccess>,
+            );
+        response_policy_presence_park(input.clone(), "parent-call").await;
+        adam_context::serialize_context(&adam_context::current_context().unwrap().lock()).unwrap()
+    })
+    .await;
+    assert_eq!(
+        snapshot["eve.connectionApprovalCallbackPhases"]["response"],
+        true
+    );
+    assert_eq!(
+        response_policy_presence_resume(snapshot, plain.clone(), input)
+            .await
+            .unwrap(),
+        adam_definitions::approval::ApprovalResponseDecision::Allowed
+    );
+    assert!(
+        plain.executed.lock().is_empty(),
+        "authorizing never itself executes the tool"
+    );
+}
+
+#[tokio::test]
+async fn response_policy_presence_legacy_required_loss_stays_fenced() {
+    let input = json!({"connection":"issues","tool":"list_issues"});
+    let mut snapshot = response_policy_presence_snapshot(
+        response_policy_presence_registry("issues", true),
+        input.clone(),
+    )
+    .await;
+    response_policy_presence_remove_new_field(&mut snapshot);
+    let current = response_policy_presence_registry("issues", false);
+    let Err(error) = response_policy_presence_resume(snapshot, current.clone(), input).await else {
+        panic!("legacy aggregate-required provenance must fail closed");
+    };
+    assert!(
+        error.to_string().contains("response policy") && error.to_string().contains("unavailable")
+    );
+    assert!(current.executed.lock().is_empty());
+}
+
+#[tokio::test]
+async fn response_policy_presence_legacy_request_only_keeps_direct_approval() {
+    let input = json!({"connection":"notes","tool":"list_issues"});
+    let mut snapshot = response_policy_presence_snapshot(
+        response_policy_presence_registry("notes", false),
+        input.clone(),
+    )
+    .await;
+    response_policy_presence_remove_new_field(&mut snapshot);
+    assert_eq!(
+        snapshot["eve.connectionApprovalCallbackPhases"]["response"],
+        false
+    );
+    let registry = response_policy_presence_registry("notes", false);
+    let mut restored = adam_context::deserialize_context(snapshot).await.unwrap();
+    restored.set_virtual_context(
+        &CONNECTION_REGISTRY_KEY,
+        registry.clone() as Arc<dyn ConnectionRegistryAccess>,
+    );
+    scoped(share(restored), async {
+        let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap() else {
+            panic!("tools expected")
+        };
+        assert!(
+            tools["connection_execute"]
+                .approval
+                .as_ref()
+                .unwrap()
+                .response_policy()
+                .is_none(),
+            "an original request-only approval must not acquire a required response callback"
+        );
+        response_policy_presence_park(input.clone(), "parent-call").await;
+        execute(input)
+            .await
+            .expect("the trusted executor can replay the same pinned request-only call");
+        assert_eq!(registry.executed.lock().len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn response_policy_presence_recheck_serialization_retains_original_true_and_false() {
+    use adam_definitions::approval::ApprovalStatus;
+
+    for required in [true, false] {
+        let registry = response_policy_presence_registry("issues", required);
+        within(registry.clone(), async {
+            let input = json!({"connection":"issues","tool":"list_issues"});
+            response_policy_presence_park(input.clone(), "parent-call").await;
+            let before =
+                adam_context::serialize_context(&adam_context::current_context().unwrap().lock())
+                    .unwrap();
+            assert_eq!(
+                before["eve.connectionApprovalPins"]["parent-call"]["responsePolicyRequired"],
+                required
+            );
+            assert_eq!(
+                before["eve.connectionApprovalPins"]["parent-call"]["changed"],
+                false
+            );
+
+            *registry.version.lock() = 2;
+            let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap() else {
+                panic!("tools expected")
+            };
+            let request = tools["connection_execute"]
+                .approval
+                .as_ref()
+                .unwrap()
+                .request_policy();
+            assert_eq!(
+                adam_context::approval_recheck::with_approval_recheck(request(policy_context(
+                    input.clone(),
+                    Default::default(),
+                )))
+                .await
+                .unwrap(),
+                ApprovalStatus::UserApproval
+            );
+            let after =
+                adam_context::serialize_context(&adam_context::current_context().unwrap().lock())
+                    .unwrap();
+            let pin = &after["eve.connectionApprovalPins"]["parent-call"];
+            assert_eq!(pin["responsePolicyRequired"], required);
+            assert_eq!(pin["changed"], true);
+            assert_eq!(pin["connection"], "issues");
+            assert_eq!(pin["tool"], "list_issues");
+            assert_ne!(
+                pin["instanceId"],
+                before["eve.connectionApprovalPins"]["parent-call"]["instanceId"]
+            );
+            let Err(error) = execute(input).await else {
+                panic!("a rechecked changed pin must never execute")
+            };
+            assert!(error.to_string().contains("changed"));
+            assert!(registry.executed.lock().is_empty());
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn response_policy_presence_legacy_reconstruction_checks_true_false_and_missing_phases() {
+    use adam_definitions::approval::ApprovalResponseDecision;
+
+    // This generic callback reads the reconstructed current context; preparing its code
+    // must not reconstruct or overwrite the legacy snapshot's phase provenance.
+    let response = within(response_policy_presence_registry("issues", true), async {
+        let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap() else {
+            panic!("tools expected")
+        };
+        tools["connection_execute"]
+            .approval
+            .as_ref()
+            .unwrap()
+            .response_policy()
+            .unwrap()
+            .clone()
+    })
+    .await;
+
+    for legacy_phase in [Some(true), Some(false), None] {
+        let input = json!({"connection":"issues","tool":"list_issues"});
+        let mut snapshot = response_policy_presence_snapshot(
+            response_policy_presence_registry("issues", legacy_phase.unwrap_or(true)),
+            input.clone(),
+        )
+        .await;
+        response_policy_presence_remove_new_field(&mut snapshot);
+        if let Some(required_phase) = legacy_phase {
+            assert_eq!(
+                snapshot["eve.connectionApprovalCallbackPhases"]["response"],
+                required_phase
+            );
+        } else {
+            assert!(
+                snapshot
+                    .remove("eve.connectionApprovalCallbackPhases")
+                    .is_some()
+            );
+        }
+        assert!(
+            snapshot["eve.connectionApprovalPins"]["parent-call"]
+                .get("responsePolicyRequired")
+                .is_none()
+        );
+        let expected_phases = snapshot
+            .get("eve.connectionApprovalCallbackPhases")
+            .cloned();
+        let expected_pins = snapshot["eve.connectionApprovalPins"].clone();
+        let registry = response_policy_presence_registry("issues", false);
+        let mut restored = adam_context::deserialize_context(snapshot).await.unwrap();
+        restored.set_virtual_context(
+            &CONNECTION_REGISTRY_KEY,
+            registry.clone() as Arc<dyn ConnectionRegistryAccess>,
+        );
+        scoped(share(restored), async {
+            let result = response(response_context(input)).await;
+            match legacy_phase {
+                Some(false) => assert_eq!(result.unwrap(), ApprovalResponseDecision::Allowed),
+                Some(true) | None => {
+                    let Err(error) = result else {
+                        panic!("required or absent legacy provenance must fail closed")
+                    };
+                    assert!(
+                        error.to_string().contains("response policy")
+                            && error.to_string().contains("unavailable")
+                    );
+                }
+            }
+            let after =
+                adam_context::serialize_context(&adam_context::current_context().unwrap().lock())
+                    .unwrap();
+            assert_eq!(
+                after.get("eve.connectionApprovalCallbackPhases"),
+                expected_phases.as_ref()
+            );
+            assert_eq!(after["eve.connectionApprovalPins"], expected_pins);
+            assert!(registry.executed.lock().is_empty());
+        })
+        .await;
+    }
+}

@@ -61,9 +61,12 @@ Component publication records live in `releases/`. The
 [`v0.1.18` record](releases/v0.1.18.json), and
 [`v0.1.19` record](releases/v0.1.19.json) bind each immutable component release,
 source commit, asset IDs, sizes, digests, architectures and verified attestations.
-Their assembled consumer qualification remains false. A source receipt can
-reference that component release without advancing the overall shipped watermark or claiming
-the System application and external MCP-to-Horde journey have qualified.
+Those historical records retain their original consumer qualification. The
+[`v0.1.27` record](releases/v0.1.27.json) separately binds the qualified immutable
+component to its exact seven-agent System 0.1.11 consumer, published release,
+installation, and sign-in/Argon reply/reload/history acceptance. These proofs do
+not qualify a live approval/hook/upload canary, scheduled Horde completion, or a
+named external MCP client, and they do not advance the overall shipped watermark.
 
 `integration/` maps reviewed worker commits to the actual integrated commits.
 It records deliberately omitted duplicate prerequisites and coherent native
@@ -178,3 +181,7 @@ and diff checks pass. An independent integration-owner source/security review
 cleared the exact capture, builtin, argv, jail and regression boundaries; the
 reviewer did not rerun the tests. Publication and consumer qualification remain
 unset.
+
+The SDK27 completion receipts also bind the independently accepted ten-path/four-commit [Eve #3565 adaptation](receipts/eve-background-subagent-hooks-3565-completion.json). Both original partial receipts remain unchanged as historical evidence. Exact released-source tests, complete portable assertions and release/consumer proofs support the new disposition; matching source blobs alone do not.
+
+The partial [approval-response, resource-restoration, and workflow-dispatch adaptation](eve-approval-response-resource-workflows.md) records source-bound local proofs for Eve #3762, #3763, and #3983. Its [partial receipts](receipts/eve-approval-response-resource-workflows.json) keep review and release completion pending; the exact mixed-batch origin assertion now has local proof, while final coherent checks and delivery gates remain open.
