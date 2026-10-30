@@ -5,7 +5,7 @@ description: "The agent's isolated bash environment, including built-in file too
 
 The sandbox is the agent's isolated bash environment: a filesystem rooted at `/workspace` where it can run shell commands, execute scripts, and read or write files without ever touching your app runtime. Every adam agent has exactly one. The default `bash`, `read_file`, and `write_file` tools target it; you can also add the framework's `glob` and `grep` tools or access it from authored code.
 
-A working sandbox exists by default, with nothing to author. adam selects a framework-provided empty `define_sandbox` source for each local agent; `agent/sandbox.rs` replaces that source (there is no separate folder-layout indirection file — see [Seeding `/workspace`](#seeding-workspace) below for how seed files attach). Override it only to add setup, seed files, pick a backend, or lock down the network.
+The framework provides a default sandbox definition, with nothing to author. adam selects an empty `define_sandbox` source for each local agent; `agent/sandbox.rs` replaces that source (there is no separate folder-layout indirection file — see [Seeding `/workspace`](#seeding-workspace) below for how seed files attach). A live sandbox requires an available backend. Override the definition only to add setup, seed files, pick a backend, or lock down the network.
 
 The default sandbox is not a substitute for configuring network policy, credentials, retention, deletion, or other controls your application requires.
 
@@ -70,6 +70,8 @@ pub async fn run_analysis(
 `ctx.get_sandbox()` takes no arguments, is async, and only works inside authored runtime execution.
 
 `sandbox.run()` resolves with a `SandboxCommandResult { exit_code, stdout, stderr }` when the process exits, including a nonzero exit. Check `exit_code` before reporting success or using generated files. Return an `Err` from a tool to report a failed operation to the model, and error from `bootstrap` to prevent adam from caching an incomplete setup. The built-in `bash` tool returns all three fields so the model can interpret command results itself.
+
+Captured stdout and stderr share a 64 MiB byte budget. Exceeding it returns an explicit error and triggers process cleanup; a cleanup failure is also reported. Use `spawn` and consume its byte streams for larger output. Native file streams have no command-capture limit.
 
 `/workspace` is one namespace across every backend, so `/workspace/foo` points at the same file whether the backend is Docker, the dev process backend, or the pure-Rust shell backend. When you need to interpolate a path into a generated command, `sandbox.resolve_path("repo/build.py")` anchors a relative path to its absolute `/workspace/repo/build.py` form.
 
@@ -177,10 +179,16 @@ The backend decides where the sandbox runs. Per the project's plan (decision 10)
 | ---------- | ------------------------------------------------------------------------------------------------------------ |
 | `docker`   | locally in a Docker container, via the `bollard` client talking to the Docker daemon.                       |
 | `microvm`  | a lightweight local VM backend — designed in the plan, **not yet built** (no `adam-sandbox-microvm` crate exists in this workspace as of this writing; re-verify).                        |
-| `shell`    | locally in a pure-Rust bash interpreter (`brush-shell`'s core plus a POSIX builtin surface adam supplies) over a virtual, in-memory filesystem — no daemon, no real binaries, and no network access at all. adam's dependency-free fallback, the counterpart to eve's `just-bash`. |
+| `shell`    | a persistent Rust Bash interpreter (`brush-shell`'s core plus Adam's builtins) in an OS-confined worker over a real workspace directory. It runs no native programs and has no external network access. It requires the host and helper setup below. |
 | `process`  | a host subprocess jailed to a scratch directory under `.adam/sandbox/<appRoot>/sessions/<sessionKey>`, with `cap-std`-enforced path jailing. Selected only via `ADAM_SANDBOX=process` or automatically under `adam dev`; a deliberately lower-trust fallback, not a production sandbox. |
 
-With `backend` omitted, `adam_sandbox::default_backend` resolves in priority order: **docker (100) → microvm (90) → shell (10)** among whichever concrete backend crates are actually linked into the binary and report themselves available; `process` is excluded from that normal chain entirely and is used only when forced (`ADAM_SANDBOX=process`) or as a last resort under `adam dev` when nothing else is available. `ADAM_SANDBOX=<name>` forces a specific registered backend regardless of availability ranking, and fails loudly if that backend's crate isn't linked in.
+With `backend` omitted, `adam_sandbox::default_backend` resolves in priority order: **docker (100) → microvm (90) → shell (10)** among whichever concrete backend crates are actually linked into the binary and report themselves available; `process` is excluded from that normal chain entirely and is used only when forced (`ADAM_SANDBOX=process`) or as a last resort under `adam dev` when nothing else is available. `ADAM_SANDBOX=<name>` forces a specific registered backend regardless of availability ranking. Forcing `shell` does not bypass its confinement checks: startup fails if its crate, trusted worker or required OS capability is unavailable.
+
+Published Adam builds target Linux and macOS on x86_64 and ARM64. The shell worker requires user, mount, network and IPC namespaces plus seccomp on Linux, or the system Seatbelt launcher (`sandbox-exec`) on macOS. An outer container or sandbox may prohibit these operations. Availability is verified by starting a confined worker, and failure never falls back to execution in the host process. Other platforms have no qualified shell worker or unconfined fallback; this is not a claim of Windows or other-Unix execution support.
+
+The official CLI and standard Adam entry points dispatch their worker before normal application startup. A custom embedding must call `adam_sandbox::try_run_worker` at the start of `main` and exit when it returns a worker status, or install the matching `adam-shell-worker` beside its executable or select it with `ADAM_SHELL_WORKER`. Build that helper with `cargo build -p adam-sandbox-shell --bin adam-shell-worker`. The helper must be outside the writable workspace, owned by the host user or root, and installed in directories that other users cannot replace. Ambient `PATH` is not searched for worker code.
+
+Successful shell commands retain cwd, variables, aliases and functions in the worker. Timeout, cancellation and stop terminate that worker; its handle rejects later commands, while workspace files remain available for a subsequent session. Bare background jobs belong to their originating command and finish before that command completes. They do not continue across requests. On macOS, a regular file's `test -x` result reflects Seatbelt's execution denial even when its stored mode retains executable bits.
 
 On the process backend, command execution runs via `tokio::process` with the child's environment scrubbed to an explicit allow-list plus your overrides. Network policies are enforced per command with the host's own sandboxing; see [Network policy on the process backend](#network-policy-on-the-process-backend).
 
