@@ -24,6 +24,7 @@ pub mod channel;
 pub mod create_request;
 pub mod framework_routes;
 pub mod request;
+mod studio_identity;
 pub mod support;
 pub mod types;
 
