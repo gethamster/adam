@@ -42,9 +42,6 @@ pub fn derive_operation_continuation_token(
     auth: &SessionAuthContext,
     operation_id: &str,
 ) -> String {
-    // Preserve v1 operation/delivery hashes across the integration namespace rename.
-    let legacy = crate::studio_identity::legacy_identity(auth).ok().flatten();
-    let auth = legacy.as_ref().unwrap_or(auth);
     let identity = serde_json::to_string(&serde_json::json!([
         "eve:create-session:v1",
         auth.authenticator,
