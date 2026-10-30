@@ -22,8 +22,11 @@ pub fn run_worker() -> i32 {
     match run() {
         Ok(()) => 0,
         Err(error) => {
-            // Before Ready, this is only a diagnostic; the parent rejects the failed handshake.
-            eprintln!("isolated shell worker: {error}");
+            // Report startup failures through the bounded control channel. The host
+            // drains stderr, so a diagnostic there alone would become an opaque EOF.
+            let mut message = error.to_string();
+            message.truncate(message.floor_char_boundary(4096));
+            let _ = protocol::write(&mut io::stdout().lock(), &Response::Error { message });
             1
         }
     }

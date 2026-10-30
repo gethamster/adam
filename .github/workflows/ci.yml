@@ -16,9 +16,10 @@ name: CI
 #             `.github/e2e-known-failures.txt` (open gaps tracked in HANDOFF.md) are reported as
 #             XFAIL; any other failure fails the job.
 #
-# Linux jobs use Adam's repository-scoped ARC pools in horde-fleet. They do not consume the
-# team's Hamster runners. Each ephemeral Ubuntu 22.04 pod has a writable Rust toolchain and
-# a private DinD sidecar for sandbox builds.
+# Linux builds and e2e jobs use Adam's repository-scoped ARC pools in horde-fleet. Native
+# workspace tests use an Ubuntu VM because the shell worker creates its own namespaces;
+# container runner policies can prohibit them. Neither uses the team's Hamster runners.
+# Each ARC Ubuntu 22.04 pod has a writable toolchain and private DinD sidecar for sandbox builds.
 # Service images come from mirror.gcr.io to stay clear of Docker Hub pull limits.
 #
 # Every job prints its disk/CPU/memory first (.github/actions/free-disk, which on a GitHub-hosted
@@ -274,12 +275,15 @@ jobs:
     needs: changes
     if: needs.changes.outputs.application == 'true'
     name: Runtime / cargo test --workspace --no-fail-fast
-    runs-on: adam-build-x64
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
       - uses: ./.github/actions/free-disk
+
+      - name: Verify native shell namespace support
+        run: unshare --user --map-root-user --mount --net --ipc true
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

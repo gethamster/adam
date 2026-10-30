@@ -160,6 +160,7 @@ impl Worker {
                 Response::Ready { version } if version == protocol::VERSION => {
                     Ok::<_, BoxError>(())
                 }
+                Response::Error { message } => Err(message.into()),
                 _ => Err("isolated shell worker rejected its startup protocol".into()),
             }
         })
