@@ -33,8 +33,8 @@ use adam_protocol::input::{
     InputDisplay, InputOptionStyle, InputRequest, InputRequestKind, InputResponse,
 };
 use adam_protocol::message::{
-    ActionResultData, ActionResultStatus, AuthorizationCompletedData, AuthorizationRequiredData,
-    StepUsage, StreamEvent, StreamEventBody, SubagentCalledData,
+    ActionResultData, ActionResultStatus, ApprovalCandidateOutcome, AuthorizationCompletedData,
+    AuthorizationRequiredData, StepUsage, StreamEvent, StreamEventBody, SubagentCalledData,
 };
 use adam_protocol::user_content::UserContent;
 use futures::StreamExt;
@@ -83,6 +83,9 @@ pub struct TurnState {
 /// Shared per-turn state (eve mutates one `turnState` object from the translator, the cancel
 /// loop and the runner).
 pub type SharedTurnState = Arc<Mutex<TurnState>>;
+
+/// The original requests belong to a session, including while a response is being authorized.
+type SharedPendingInputRequests = Arc<Mutex<Vec<InputRequest>>>;
 
 /// The runner-side callbacks eve's `eveEventsToTUIStream` takes (`onSubagentCalled`,
 /// `onSubagentBackgrounded`, `onSubagentCompleted`, `onTurnCancelled`,
@@ -309,6 +312,7 @@ pub struct EveStreamTranslator {
     /// call id → tool name, for the registry-handoff check on the call's result.
     tool_names: HashMap<String, String>,
     observer: Option<Arc<dyn StreamObserver>>,
+    pending_requests: SharedPendingInputRequests,
 }
 
 impl EveStreamTranslator {
@@ -345,7 +349,36 @@ impl EveStreamTranslator {
             latest_step_usage: None,
             tool_names: HashMap::new(),
             observer: None,
+            pending_requests: Arc::default(),
         }
+    }
+
+    fn with_pending_requests(mut self, pending_requests: SharedPendingInputRequests) -> Self {
+        let requests = pending_requests.lock().clone();
+        for request in requests {
+            if request.kind != InputRequestKind::SessionLimit {
+                self.known_tool_calls.insert(request.action.call_id.clone());
+                self.tool_names
+                    .insert(request.action.call_id, request.action.tool_name);
+            }
+        }
+        self.pending_requests = pending_requests;
+        self
+    }
+
+    fn retire_input_requests(&mut self, request_ids: &HashSet<String>) {
+        self.pending_requests
+            .lock()
+            .retain(|request| !request_ids.contains(&request.request_id));
+        let mut state = self.turn_state.lock();
+        state
+            .pending
+            .approvals
+            .retain(|request| !request_ids.contains(&request.approval_id));
+        state
+            .pending
+            .questions
+            .retain(|request| !request_ids.contains(&request.request_id));
     }
 
     /// Whether the translator has closed the turn (a boundary arrived).
@@ -598,6 +631,7 @@ impl EveStreamTranslator {
                     {
                         continue;
                     }
+                    self.pending_requests.lock().push(request.clone());
                     let mut state = self.turn_state.lock();
                     if request.kind != InputRequestKind::ToolApproval {
                         let question = to_input_question(request);
@@ -626,6 +660,46 @@ impl EveStreamTranslator {
                     });
                 }
             }
+            StreamEventBody::ApprovalCandidate(data) => {
+                if data.outcome != ApprovalCandidateOutcome::Pending {
+                    let request = self
+                        .pending_requests
+                        .lock()
+                        .iter()
+                        .find(|request| request.request_id == data.request_id)
+                        .cloned();
+                    if let Some(request) = request
+                        && request.kind == InputRequestKind::ToolApproval
+                    {
+                        let approval = to_tool_approval_request(&request);
+                        let mut state = self.turn_state.lock();
+                        if !state
+                            .pending
+                            .approvals
+                            .iter()
+                            .any(|pending| pending.approval_id == approval.approval_id)
+                        {
+                            state.pending.approvals.push(approval);
+                        }
+                        out.push(AgentTUIStreamEvent::ToolApprovalRequest {
+                            approval_id: request.request_id,
+                            tool_call_id: request.action.call_id,
+                        });
+                    }
+                }
+            }
+            StreamEventBody::ApprovalSettled(data) => {
+                self.retire_input_requests(&HashSet::from([data.request_id.clone()]));
+            }
+            StreamEventBody::InputResolved(data) => {
+                self.retire_input_requests(
+                    &data
+                        .resolutions
+                        .iter()
+                        .map(|resolution| resolution.request_id.clone())
+                        .collect(),
+                );
+            }
             StreamEventBody::ActionResult(data) => {
                 // The TUI tool protocol has no composite child identity yet.
                 if data.result.parent_call_id().is_some() {
@@ -640,7 +714,15 @@ impl EveStreamTranslator {
                 let RuntimeActionResult::ToolResult(result) = &data.result else {
                     return out;
                 };
-                // Results for calls this turn never announced (e.g. subagent dispatches, which
+                let resolved_ids = self
+                    .pending_requests
+                    .lock()
+                    .iter()
+                    .filter(|request| request.action.call_id == result.call_id)
+                    .map(|request| request.request_id.clone())
+                    .collect();
+                self.retire_input_requests(&resolved_ids);
+                // Results for calls this session never announced (e.g. subagent dispatches, which
                 // surface through the subagent section instead) have no tool block to attach to.
                 if !self.known_tool_calls.contains(&result.call_id) {
                     return out;
@@ -776,6 +858,20 @@ struct SourceState {
     /// The session id that failed terminally; replaced before the next dispatch.
     failed_session: Option<String>,
     turn: SharedTurnState,
+    pending_requests: SharedPendingInputRequests,
+}
+
+impl SourceState {
+    fn owns_pending_requests(
+        &self,
+        session_id: &str,
+        pending: &SharedPendingInputRequests,
+    ) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.session_id() == session_id)
+            && Arc::ptr_eq(&self.pending_requests, pending)
+    }
 }
 
 /// What a dispatch sends.
@@ -903,6 +999,10 @@ impl ClientTurnSource {
             .attach(session_id, None)
             .map_err(|error| TuiError::Other(error.to_string()))?;
         let mut state = self.state.lock();
+        if state.session.as_ref().map(ClientSession::session_id) != Some(session.session_id()) {
+            state.turn = Arc::default();
+            state.pending_requests = Arc::default();
+        }
         state.session = Some(session);
         state.failed_session = None;
         Ok(())
@@ -916,14 +1016,19 @@ impl ClientTurnSource {
 
     /// eve's `#streamTurn` + `#createTUIStreamResult`.
     fn open(&self, input: TurnInput) -> AgentTUIStreamResult {
-        let turn_state: SharedTurnState = Arc::default();
-        self.state.lock().turn = turn_state.clone();
+        let (source_session, pending_requests, turn_state) = {
+            let mut state = self.state.lock();
+            let pending_requests = state.pending_requests.clone();
+            let turn_state: SharedTurnState = Arc::default();
+            state.turn = turn_state.clone();
+            (state.session.clone(), pending_requests, turn_state)
+        };
         let abort_signal = CancelSignal::new();
         let steering: Arc<Mutex<Option<SteeringStream>>> = Arc::default();
         // eve's `sourceSession`: a cancel requested before the send is accepted still reaches
         // the session the turn is being sent into.
         let dispatched: Arc<Mutex<Option<ClientSession>>> =
-            Arc::new(Mutex::new(self.state.lock().session.clone()));
+            Arc::new(Mutex::new(source_session.clone()));
 
         let events: AgentTUIEventStream = {
             let sessions = self.sessions.clone();
@@ -935,7 +1040,6 @@ impl ClientTurnSource {
             let local_hints = self.local_hints;
             let observer = self.observer.lock().clone();
             Box::pin(async_stream::stream! {
-                let source_session = state.lock().session.clone();
                 let options = SendTurnOptions {
                     signal: Some(signal.clone()),
                     ..SendTurnOptions::default()
@@ -946,7 +1050,12 @@ impl ClientTurnSource {
                         .create(UserContent::text(prompt), options)
                         .await
                         .map(|created| {
-                            state.lock().session = Some(created.session.clone());
+                            {
+                                let mut current = state.lock();
+                                if Arc::ptr_eq(&current.turn, &turn_state) {
+                                    current.session = Some(created.session.clone());
+                                }
+                            }
                             (created.response.events(), created.session)
                         })
                         .map_err(dispatch_error),
@@ -1012,6 +1121,7 @@ impl ClientTurnSource {
                 *steering.lock() = Some(merged.clone());
                 let mut wire = merged.events();
                 let mut translator = EveStreamTranslator::new(turn_state.clone(), local_hints)
+                    .with_pending_requests(pending_requests)
                     .with_observer(observer.clone());
                 while let Some(event) = wire.next().await {
                     for out in translator.push(&event) {
@@ -1250,6 +1360,7 @@ impl TurnSource for ClientTurnSource {
         let mut state = self.state.lock();
         state.session = None;
         state.turn = Arc::default();
+        state.pending_requests = Arc::default();
     }
 
     /// eve's `#recoverFailedSession`: drops the session only when it is the one that failed.
@@ -1264,6 +1375,8 @@ impl TurnSource for ClientTurnSource {
             .is_some_and(|session| session.session_id() == failed)
         {
             state.session = None;
+            state.pending_requests = Arc::default();
+            state.turn.lock().pending = PendingTurnInput::default();
             return true;
         }
         false
@@ -1325,7 +1438,10 @@ impl TurnSource for ClientTurnSource {
     }
 
     fn follow_idle(&self, signal: CancelSignal) -> Option<Box<dyn crate::runner::IdleFollow>> {
-        let session = self.state.lock().session.clone()?;
+        let (session, pending_requests) = {
+            let state = self.state.lock();
+            (state.session.clone()?, state.pending_requests.clone())
+        };
         let wire = session
             .stream(adam_client::types::StreamOptions {
                 signal: Some(signal),
@@ -1337,6 +1453,7 @@ impl TurnSource for ClientTurnSource {
             delivered: Arc::default(),
             state: self.state.clone(),
             session_id: session.session_id().to_string(),
+            pending_requests,
             observer: self.observer.lock().clone(),
             local_hints: self.local_hints,
         }))
@@ -1352,6 +1469,7 @@ struct ClientIdleFollow {
     delivered: Arc<std::sync::atomic::AtomicBool>,
     state: Arc<Mutex<SourceState>>,
     session_id: String,
+    pending_requests: SharedPendingInputRequests,
     observer: Option<Arc<dyn StreamObserver>>,
     local_hints: bool,
 }
@@ -1360,7 +1478,12 @@ impl crate::runner::IdleFollow for ClientIdleFollow {
     fn next_turn(&self) -> crate::runner::IdleTurn {
         use std::sync::atomic::{AtomicBool, Ordering};
         let turn_state: SharedTurnState = Arc::default();
-        self.state.lock().turn = turn_state.clone();
+        {
+            let mut state = self.state.lock();
+            if state.owns_pending_requests(&self.session_id, &self.pending_requests) {
+                state.turn = turn_state.clone();
+            }
+        }
         let consumed = Arc::new(AtomicBool::new(false));
         let events: AgentTUIEventStream = {
             let wire = self.wire.clone();
@@ -1369,12 +1492,17 @@ impl crate::runner::IdleFollow for ClientIdleFollow {
             let state = self.state.clone();
             let session_id = self.session_id.clone();
             let turn_state = turn_state.clone();
+            let pending_requests = self.pending_requests.clone();
             let mut translator = EveStreamTranslator::new(turn_state.clone(), self.local_hints)
+                .with_pending_requests(self.pending_requests.clone())
                 .with_observer(self.observer.clone());
             Box::pin(async_stream::stream! {
                 loop {
                     let next = { wire.lock().await.next().await };
                     let Some(event) = next else { break };
+                    if !state.lock().owns_pending_requests(&session_id, &pending_requests) {
+                        break;
+                    }
                     consumed.store(true, Ordering::SeqCst);
                     delivered.store(true, Ordering::SeqCst);
                     for out in translator.push(&event) {
@@ -1385,7 +1513,10 @@ impl crate::runner::IdleFollow for ClientIdleFollow {
                     }
                 }
                 if turn_state.lock().saw_session_failure {
-                    state.lock().failed_session = Some(session_id);
+                    let mut current = state.lock();
+                    if current.owns_pending_requests(&session_id, &pending_requests) {
+                        current.failed_session = Some(session_id);
+                    }
                 }
                 if consumed.load(Ordering::SeqCst) {
                     for out in translator.finish() {

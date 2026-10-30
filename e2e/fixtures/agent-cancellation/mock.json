@@ -54,6 +54,7 @@
       "toolCalls": [{ "id": "cancel-sleeper", "name": "workflow",
         "input": { "js": "return await ctx.agent(\"sleeper\", { message: \"Call the wait-for-cancellation tool exactly once and wait until this delegated turn is cancelled.\" });" } }] },
     { "whenUserMessageIncludes": "Return the sleeper result.", "text": "CANCELLATION-SUBAGENT-FOLLOW-UP-OK" },
+    { "whenUserMessageIncludes": "Return the sleeper result.", "text": "CANCELLATION-SUBAGENT-FOLLOW-UP-OK" },
     { "whenUserMessageIncludes": "Return the sleeper result.", "text": "{{message:[Agents]}}" },
     { "whenUserMessageIncludes": "Return the sleeper result.",
       "toolCalls": [{ "id": "resume-sleeper", "name": "workflow",
@@ -68,6 +69,7 @@
     { "whenUserMessageIncludes": "Return the race result.",
       "toolCalls": [{ "id": "race-sleepers", "name": "workflow",
         "input": { "js": "return await Promise.all([ctx.agent(\"sleeper\", { message: \"Call the wait-for-cancellation tool exactly once and wait until this delegated turn is cancelled.\" }), ctx.agent(\"remote-sleeper\", { message: \"Call the wait-for-cancellation tool exactly once and wait until this delegated turn is cancelled.\" })]);" } }] },
+    { "whenUserMessageIncludes": "Return the race result.", "text": "CANCELLATION-RACE-FOLLOW-UP-OK" },
     { "whenUserMessageIncludes": "Return the race result.", "text": "CANCELLATION-RACE-FOLLOW-UP-OK" },
 
     { "whenUserMessageIncludes": "wait until this delegated turn is cancelled",

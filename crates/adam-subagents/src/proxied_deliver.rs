@@ -15,7 +15,7 @@
 //! retries with the routes still in place. The parent's remainder keeps the envelope and its
 //! delivery metadata, reindexed onto the surviving payloads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use adam_definitions::BoxFuture;
 use adam_harness::proxy_input_requests::{
@@ -101,6 +101,23 @@ pub async fn route_proxied_deliver(
     delivery: DeliverHookPayload,
 ) -> SessionResult<RoutedDelivery> {
     let durable = read_durable_session(session_state)?;
+    // Validate the typed context slot before any child forwarding can have effects.
+    let delivery_key = adam_context::keys::TURN_DELIVERY_IDS_KEY.name();
+    let parent_delivery_ids: Vec<String> = if delivery
+        .delivery_metadata
+        .as_ref()
+        .is_some_and(|metadata| !metadata.is_empty())
+    {
+        serde_json::from_value(
+            serialized_context
+                .get(delivery_key)
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([])),
+        )
+        .map_err(|error| SessionError::message(format!("Invalid parent delivery IDs: {error}")))?
+    } else {
+        Vec::new()
+    };
     let mut session = HarnessSession {
         session_id: durable.session_id.clone(),
         continuation_token: durable.continuation_token.clone(),
@@ -202,6 +219,7 @@ pub async fn route_proxied_deliver(
     }
 
     let mut retired = false;
+    let mut forwarded_payload_indexes = BTreeSet::new();
     for child in children.into_values() {
         // A task-owned executor is addressed through its task controller. The controller
         // forwards the answer and clears `input_required` as one durable decision, so its view
@@ -235,6 +253,7 @@ pub async fn route_proxied_deliver(
                     merge_stranded_responses(&mut parent_payloads, &child, &task_id);
                 }
                 TaskAnswerDelivery::Delivered => {
+                    forwarded_payload_indexes.extend(child.source_payload_indexes.iter().copied());
                     session = retire_proxy_input_requests(&session, &child.retire_request_ids);
                     retired = true;
                 }
@@ -267,12 +286,30 @@ pub async fn route_proxied_deliver(
         }
         // Successfully forwarded request ids are retired so later deliveries cannot route
         // through stale entries.
+        forwarded_payload_indexes.extend(child.source_payload_indexes.iter().copied());
         session = retire_proxy_input_requests(&session, &child.retire_request_ids);
         retired = true;
     }
 
+    // A fully consumed answer still belongs to the public parent's accepted delivery.
+    // Keep that ownership on the durable cursor even when no parent turn step sees it.
+    let mut next_delivery_ids = parent_delivery_ids.clone();
+    for metadata in delivery.delivery_metadata.iter().flatten() {
+        if forwarded_payload_indexes
+            .iter()
+            .any(|index| metadata.payload_index == *index as u64)
+            && !next_delivery_ids.contains(&metadata.metadata.delivery_id)
+        {
+            next_delivery_ids.push(metadata.metadata.delivery_id.clone());
+        }
+    }
+    let next_context = (next_delivery_ids != parent_delivery_ids).then(|| {
+        let mut next = serialized_context.clone();
+        next.insert(delivery_key.into(), serde_json::json!(next_delivery_ids));
+        next
+    });
     let transition = SessionStateTransition {
-        serialized_context: None,
+        serialized_context: next_context,
         session_state: (retired && session.state != durable.state).then(|| {
             let mut next = durable.clone();
             next.state = session.state.clone();
@@ -987,5 +1024,210 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    fn source_metadata(index: u64, delivery_id: &str) -> JsonValue {
+        json!({
+            "channelKind": "test", "channelName": "main",
+            "deliveryId": delivery_id, "payloadIndex": index,
+        })
+    }
+
+    #[tokio::test]
+    async fn successful_proxy_answers_join_parent_delivery_ids_stably_once() {
+        let state = task_route_state("child-token", None, true);
+        let context = json!({
+            "eve.turnDeliveryIds": ["prior", "shared"],
+            "eve.auth": { "current": "unchanged" }, "unrelated": { "keep": true },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let before = context.clone();
+        let mut delivery = task_delivery();
+        delivery.delivery_metadata = Some(
+            serde_json::from_value(json!([
+                source_metadata(0, "shared"),
+                source_metadata(0, "accepted-answer"),
+                source_metadata(0, "accepted-answer"),
+            ]))
+            .unwrap(),
+        );
+        let recorder = Recorder::default();
+        let routed = route_proxied_deliver(&recorder, &context, &state, delivery)
+            .await
+            .expect("forwarded");
+        let mut expected = before.clone();
+        expected.insert(
+            "eve.turnDeliveryIds".into(),
+            json!(["prior", "shared", "accepted-answer"]),
+        );
+        assert_eq!(routed.transition().serialized_context, Some(expected));
+        assert_eq!(context, before);
+        assert_eq!(remainder(&routed), None);
+        assert!(get_proxy_input_requests(routed_state(&routed, &state).session_state()).is_empty());
+        assert_eq!(recorder.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn successful_proxy_answers_without_new_ownership_leave_context_unchanged() {
+        for metadata in [None, Some(json!([source_metadata(0, "owned")]))] {
+            let state = task_route_state("child-token", None, true);
+            let context = json!({ "eve.turnDeliveryIds": ["owned"], "unrelated": 7 })
+                .as_object()
+                .unwrap()
+                .clone();
+            let mut delivery = task_delivery();
+            delivery.delivery_metadata =
+                metadata.map(|value| serde_json::from_value(value).unwrap());
+            let recorder = Recorder::default();
+            let routed = route_proxied_deliver(&recorder, &context, &state, delivery)
+                .await
+                .expect("forwarded");
+            assert_eq!(routed.transition().serialized_context, None);
+            assert_eq!(context["eve.turnDeliveryIds"], json!(["owned"]));
+            assert_eq!(context["unrelated"], 7);
+            assert_eq!(remainder(&routed), None);
+            assert_eq!(recorder.calls().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn unreachable_or_unowned_task_answers_do_not_credit_parent_delivery_ids() {
+        for owned in [true, false] {
+            let state = task_route_state("child-token", None, owned);
+            let context = json!({ "eve.turnDeliveryIds": ["prior"] })
+                .as_object()
+                .unwrap()
+                .clone();
+            let recorder = Recorder::default();
+            recorder
+                .task_results
+                .lock()
+                .unwrap()
+                .push_back(Ok(TaskAnswerDelivery::Unreachable));
+            let mut delivery = task_delivery();
+            delivery.delivery_metadata =
+                Some(serde_json::from_value(json!([source_metadata(0, "unforwarded")])).unwrap());
+            let expected = serde_json::to_value(&delivery).unwrap();
+            let routed = route_proxied_deliver(&recorder, &context, &state, delivery)
+                .await
+                .expect("unreachable remains retryable");
+            assert_eq!(routed.transition().serialized_context, None);
+            assert_eq!(remainder(&routed), Some(expected));
+            assert_eq!(routed_state(&routed, &state), state);
+            assert_eq!(recorder.calls().len(), usize::from(owned));
+            assert_eq!(context["eve.turnDeliveryIds"], json!(["prior"]));
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_task_forwarding_does_not_adopt_ownership_until_successful_retry() {
+        let state = task_route_state("child-token", None, true);
+        let context = json!({ "eve.turnDeliveryIds": ["prior"] })
+            .as_object()
+            .unwrap()
+            .clone();
+        let state_before = serde_json::to_value(&state).unwrap();
+        let recorder = Recorder::default();
+        recorder.task_results.lock().unwrap().extend([
+            Err(SessionError::message("transient")),
+            Ok(TaskAnswerDelivery::Delivered),
+        ]);
+        let mut delivery = task_delivery();
+        delivery.delivery_metadata =
+            Some(serde_json::from_value(json!([source_metadata(0, "retry-answer")])).unwrap());
+        let error = route_proxied_deliver(&recorder, &context, &state, delivery.clone())
+            .await
+            .expect_err("failed forwarding");
+        assert!(error.to_string().contains("transient"));
+        assert_eq!(context["eve.turnDeliveryIds"], json!(["prior"]));
+        assert_eq!(serde_json::to_value(&state).unwrap(), state_before);
+        let routed = route_proxied_deliver(&recorder, &context, &state, delivery)
+            .await
+            .expect("successful retry");
+        assert_eq!(
+            routed.transition().serialized_context.as_ref().unwrap()["eve.turnDeliveryIds"],
+            json!(["prior", "retry-answer"])
+        );
+        assert_eq!(recorder.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn partial_and_multiple_payload_answers_credit_only_forwarded_source_indexes() {
+        let state = create_durable_session_state(&with_routes(
+            session(None),
+            "child-token",
+            vec![
+                (
+                    "child-a",
+                    json!({"childContinuationToken":"child-token", "kind":"tool-approval"}),
+                ),
+                (
+                    "child-b",
+                    json!({"childContinuationToken":"child-token", "kind":"tool-approval"}),
+                ),
+            ],
+        ));
+        let recorder = Recorder::default();
+        let routed = route_proxied_deliver(&recorder, &JsonObject::new(), &state,
+            deliver(json!({
+                "deliveryMetadata": [source_metadata(0, "full"), source_metadata(1, "partial"), source_metadata(2, "parent-only")],
+                "payloads": [
+                    {"inputResponses":[{"requestId":"child-a", "optionId":"approve"}]},
+                    {"inputResponses":[{"requestId":"child-b", "optionId":"approve"}, {"requestId":"local", "text":"keep"}]},
+                    {"message":"parent-only message"},
+                ],
+            })),
+        ).await.expect("both child shares forwarded");
+        assert_eq!(
+            routed.transition().serialized_context.as_ref().unwrap()["eve.turnDeliveryIds"],
+            json!(["full", "partial"])
+        );
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 1, "same child's source payloads are grouped");
+        let Call::ChildInbox { delivery, .. } = &calls[0] else {
+            panic!("expected child inbox")
+        };
+        assert_eq!(
+            delivery["deliveryMetadata"],
+            json!([source_metadata(0, "full")])
+        );
+        assert_eq!(delivery["payloads"].as_array().unwrap().len(), 2);
+        let parent = remainder(&routed).unwrap();
+        assert_eq!(
+            parent["payloads"],
+            json!([
+                {"inputResponses":[{"requestId":"local", "text":"keep"}]},
+                {"message":"parent-only message"},
+            ])
+        );
+        assert_eq!(
+            parent["deliveryMetadata"],
+            json!([
+                source_metadata(0, "partial"),
+                source_metadata(1, "parent-only")
+            ])
+        );
+        assert!(get_proxy_input_requests(routed_state(&routed, &state).session_state()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_parent_delivery_ids_fail_before_forwarding_effects() {
+        let state = task_route_state("child-token", None, true);
+        let context = json!({ "eve.turnDeliveryIds": "invalid" })
+            .as_object()
+            .unwrap()
+            .clone();
+        let recorder = Recorder::default();
+        let mut delivery = task_delivery();
+        delivery.delivery_metadata =
+            Some(serde_json::from_value(json!([source_metadata(0, "answer")])).unwrap());
+        let error = route_proxied_deliver(&recorder, &context, &state, delivery)
+            .await
+            .expect_err("typed context rejected before forwarding");
+        assert!(error.to_string().contains("Invalid parent delivery IDs"));
+        assert!(recorder.calls().is_empty());
+        assert_eq!(context["eve.turnDeliveryIds"], "invalid");
     }
 }

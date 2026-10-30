@@ -1,0 +1,183 @@
+{
+  "baseline": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
+  "purpose": "Bind released approval, background subagent and compatible-file behavior to exact protected SDK27 source and its qualified immutable component/System consumer. The whole Eve #3565 source matrix and exact released #4825 ingress verification are independently accepted. This source map supplies no new behavioral execution, watermark advance or qualification of later BatchB repairs.",
+  "releaseRecord": "docs/upstream/releases/v0.1.27.json",
+  "approvalCohort": {
+    "upstreamItems": [
+      "vercel/eve#3928",
+      "vercel/eve#3954",
+      "vercel/eve#4827",
+      "vercel/eve#4947",
+      "vercel/eve#4825"
+    ],
+    "integratedCommit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
+    "integratedTree": "888f4c53397d8f3a16e77a1a478729d1c20cbb8e",
+    "protectedMergePr": 230,
+    "requiredChecksPassed": 9,
+    "requiredChecksTreeEqualsProtectedTree": true,
+    "protectedSourceProofSha256": "31439acb03aeb5ed3955233fbedc9eb8a768a0540d9acaf4213bbb81b934952c",
+    "localQualificationReviewSha256": "8b9cd4fd489930897c19bfc6ef90625539d82dcfd3f148dcb2fedcdf351ca80c",
+    "sourceMatrices": [
+      "docs/upstream/eve-approval-requester-3928.md",
+      "docs/upstream/eve-approval-group-a.md"
+    ],
+    "mergedChangedPathOccurrences": 63,
+    "individualSourceCommits": 17,
+    "ordinaryPassingTestExecutions": 216,
+    "instrumentedPassingTestExecutions": 1037,
+    "instrumentedBinaryInvocations": 24,
+    "nativeObjects": 19,
+    "completeChangedSourceFunctions": 13,
+    "minimumCompleteFunctionLineAndRegionCoveragePercent": 80,
+    "sourceIdentities": [
+      {
+        "id": "vercel/eve#3928",
+        "mergeCommit": "5181b14f055d340d08da1e63b3b81371cdca0fa2",
+        "sourceCommits": [
+          "144c3ec8777553aaa850d7158e15655c9f964593",
+          "c44ffca2c3dc9f12379e441919d9977915062147",
+          "b966319417e2ec30637599a7569cd586fbffbb9c"
+        ]
+      },
+      {
+        "id": "vercel/eve#3954",
+        "mergeCommit": "1a5bc56e8539e0c7d555402a932a07cbd88ac4d6",
+        "sourceCommits": [
+          "b9f30042bd55d9aa7e059d94341606541d44245b",
+          "763a63f326c58ef6700992117a95a5e59f899922"
+        ]
+      },
+      {
+        "id": "vercel/eve#4827",
+        "mergeCommit": "61a693a738da049bbdedee15d335ff8b17d9331e",
+        "sourceCommits": [
+          "c6a89b6e75d9018de35f370a1ac9edae80ad25d9",
+          "4f45625cbfe184ff2953c47d6a36288fee49b012",
+          "304575ff42b01997a54f58be15102e53db79270e",
+          "759a3468ac87857a5173f3b88c751f34da85b3a1",
+          "2051fc20a733e6eabf5cc7c3c475530913f82bb4",
+          "dbd0adefee689ea10ff55a8bb46629f228e4d92a",
+          "0d123783f018c5c80d285101a8293ec66d508617"
+        ]
+      },
+      {
+        "id": "vercel/eve#4947",
+        "mergeCommit": "ce5b033c8c1548a6937808cf28a3dde4e663e29f",
+        "sourceCommits": [
+          "abce5b8b6118126ebed70066405be0c356fc40bd"
+        ]
+      },
+      {
+        "id": "vercel/eve#4825",
+        "mergeCommit": "5c53f1fc973f0872ac1e8b9054999f805861db18",
+        "sourceCommits": [
+          "f4c8723abf1ef4c65c8f961497a1e06092240824",
+          "a97e547ae45590d255ebb0f4819302a522c4bc97",
+          "6e3303549c9ddba8ad8d3ef0e218a9ae4b29376a",
+          "9accb1084372c50dd8e3befd827b14fe8582c6d9"
+        ]
+      }
+    ],
+    "aggregateSemantics": "Final #4825 imports #4827/#4947 behavior; implementation and overlapping tests are reused without multiplying execution counts. Native static callback compatibility and unchanged native epochs are adaptations, not copied TypeScript ABI claims.",
+    "postRelease4825IngressVerification": {
+      "productionSource": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
+      "testPath": "crates/adam-session/tests/approval_caller_ingress.rs",
+      "testSha256": "e2b1ef93dd6f3be2c75b86926aa16e3a360a5446a2de3723b76c3cca983ab055",
+      "testAuthoredAfterRelease": true,
+      "testClaimedInReleasedTree": false,
+      "actualPassingFunctions": 1,
+      "actualResultSha256": "3b0a44420abfeebbaaf1b65df8157f53460adc2234820480866b4f8ab4a991a4",
+      "independentRawReviewSha256": "d3b02aecdfbf64d1dad35887689b4c025423b9e80ac0bbbd5eec70addc991380",
+      "rootClosedSha256": "7223e96300369a17cd1d951130ea2a7d77d394faf626c22c7e5941e39caa979e",
+      "scope": "Actual released production passes direct and configured-policy attributed-null refusal, then Alice Approve, through SessionRuntime ingress and SQLite reopen. Earlier setup holds remain separate; no manufactured behavioral RED or later BatchB qualification is inferred."
+    }
+  },
+  "compatibleUploadedReferences": {
+    "upstreamItem": "vercel/ai#22466",
+    "reviewedImplementationCommit": "5d55346d8314d1261c8a97b955f4bdef79850027",
+    "protectedIntegrationCommit": "9a6e760dcbdcb7046668a028c93f3cfbc14147a0",
+    "qualifiedContainingReleaseCommit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
+    "exactReferencedSourceBlobsUnchanged": [
+      {
+        "path": "crates/adam-model/src/providers/chat_tool_content.rs",
+        "gitBlob": "ba52b796fd4ef3ced0fa117a5a6fcf8e7d4a72ff"
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_chat.rs",
+        "gitBlob": "9a7ba945784df6663191a84c7945434c3af74bdb"
+      },
+      {
+        "path": "crates/adam-model/tests/upstream_compatible_file_references.rs",
+        "gitBlob": "0761ceaa892ff9fb1a693f927737f054d913c56b"
+      },
+      {
+        "path": "crates/adam-model/tests/upstream_compatible_tool_content.rs",
+        "gitBlob": "fcaa58c7d1d027a146897ad7d477e1367a3d5387"
+      },
+      {
+        "path": "crates/adam-session/tests/upstream_compatible_tool_content_journey.rs",
+        "gitBlob": "60141e83e9b9da1ff4e71292cbc4f6599ef95746"
+      },
+      {
+        "path": "crates/adam-model/src/files/mod.rs",
+        "gitBlob": "a87acbd77682a0be39f0e234718c492bd8b26dfc"
+      },
+      {
+        "path": "crates/adam-model/src/files/types.rs",
+        "gitBlob": "6b860951c133bf649dea12eae937d295219b55ff"
+      },
+      {
+        "path": "crates/adam-model/src/files/media.rs",
+        "gitBlob": "9effe5280e8bdec53ebb94e5a7d30fbfbbaec674"
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_files.rs",
+        "gitBlob": "68a2b951e2eaad95d72e6b22efe7c75cd6d948ee"
+      },
+      {
+        "path": "crates/adam-model/src/providers/openai_files_multipart.rs",
+        "gitBlob": "3132f63acaa55b6fd56760481919b8e6c2174228"
+      },
+      {
+        "path": "crates/adam-model/src/model_auth/transport.rs",
+        "gitBlob": "6e6b6b6cd6141bf1591289fa9680e66144148b5f"
+      },
+      {
+        "path": "crates/adam-model/tests/upstream_file_upload.rs",
+        "gitBlob": "006851213d7970f2782f8a9e741fd0344d28df71"
+      },
+      {
+        "path": "crates/adam-model/tests/upstream_openai_file_upload.rs",
+        "gitBlob": "3df4c4e3e18d6388a29e5f2fbab2bfd9a37e0390"
+      },
+      {
+        "path": "crates/adam-model/tests/upstream_openai_file_upload/streaming.rs",
+        "gitBlob": "95e752fcc89792818938e15b7349e08582bd29f0"
+      },
+      {
+        "path": "crates/adam-session/tests/upstream_uploaded_file_reference_journey.rs",
+        "gitBlob": "449f530a05758114591e87b5877c4ac266c76c1e"
+      }
+    ],
+    "sourceReceipt": "docs/upstream/receipts/openai-compatible-review-20261022.json",
+    "scope": "Existing complete adapted receipt; release evidence addendum only. No new implementation disposition or summed overlapping coverage count."
+  },
+  "eve3565": {
+    "status": "adapted",
+    "completeReceipt": "docs/upstream/receipts/eve-background-subagent-hooks-3565-completion.json",
+    "existingPartialReceiptsRetained": true,
+    "wholeSourceAssertionMatrixIndependentAcceptanceRequired": false,
+    "acceptedSourcePaths": 10,
+    "acceptedSourceCommits": 4,
+    "portableMatrixSha256": "b4a8c5ce2fd9db11ea48dcf5797c14739e55c4989de697585af1cc102353b267",
+    "independentMatrixReviewSha256": "b28ed3d3ad1310d789cf51c4024dfb3777fb4ddd62065c791dabc93e316428ca",
+    "evidenceSourceBlobsIdenticalFrom69cfTo8f": 18,
+    "byteIdentityDoesNotCertifyWholeItem": true,
+    "freshNativeCoverageAnalysisSha256": "35495e183b7854e1959893f995ecb1d7deed7011bc70eb47aa98ff8178596d51",
+    "freshNativeCoverageIndependentReviewSha256": "be38618226728e976643f01f2c9b14f48f06df53127832cb67855f6ad09d8edb",
+    "limits": "No arbitrary-crash external-effect guarantee, unchanged Docker execution fix, live hook-provider canary, successful scheduled Horde task or named external MCP qualification."
+  },
+  "watermarksAdvanced": false,
+  "newTestsExecuted": false,
+  "historicalReleaseCountsFreshlyValidated": false
+}

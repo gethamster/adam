@@ -189,3 +189,166 @@ async fn settles_the_agent_request_once_and_treats_workflow_completion_as_an_ord
     assert_eq!(*children.cancels.lock().unwrap(), 1);
     assert_eq!(*children.releases.lock().unwrap(), 1);
 }
+
+async fn report_ownership_case(
+    ids: Option<serde_json::Value>,
+) -> (
+    tempfile::TempDir,
+    Arc<adam_workflow::Engine>,
+    serde_json::Value,
+) {
+    let directory = tempfile::tempdir().expect("SQLite fixture directory");
+    let store = Arc::new(
+        adam_workflow::SqliteStore::open(directory.path().join("reports.sqlite"))
+            .await
+            .expect("SQLite store"),
+    );
+    let engine = adam_workflow::Engine::new(
+        store,
+        adam_workflow::WorkflowRegistry::new(),
+        adam_workflow::EngineConfig {
+            park_after: std::time::Duration::ZERO,
+            ..adam_workflow::EngineConfig::for_deployment("report-ownership")
+        },
+    );
+    let (_engine, result) = support::run_ctx_on(&engine, "report-ownership", move |ctx| {
+        let ids = ids.clone();
+        async move {
+            let mut context = JsonObject::new();
+            if let Some(ids) = ids { context.insert("eve.turnDeliveryIds".into(), ids); }
+            let inbox = SessionInbox::new(ctx.clone(), "parent-session");
+            let mut cursor = SessionStateCursor::new(inbox, ctx.writable(None), context, create_durable_session_state(&blocking_run()));
+            let report = WorkflowToolRunMessage::Report(serde_json::from_value(json!({
+                "from": {"callId":"call", "toolName":"agent", "execution":"blocking", "input":{}, "runId":"run", "sequence":0, "stepIndex":0, "turnId":"turn"},
+                "update":"approval received",
+            })).expect("real workflow report"));
+            let children = RecordingChildren::default();
+            if let Err(error) = handle_workflow_tool_run_message(&ctx, &mut cursor, &children, &report).await {
+                return Ok(json!({"error":error.to_string()}));
+            }
+            let outcome = WorkflowToolRunMessage::Outcome(serde_json::from_value(json!({
+                "from": {"callId":"call", "toolName":"agent", "execution":"blocking", "input":{}, "runId":"run", "sequence":0, "stepIndex":0, "turnId":"turn"},
+                "result":{"status":"completed", "output":{"approved":true}},
+            })).expect("real workflow outcome"));
+            let outcome = handle_workflow_tool_run_message(&ctx, &mut cursor, &children, &outcome).await
+                .map_err(|error| WorkflowError::failed(error.to_string()))?;
+            let WorkflowMessageOutcome::ToolResult(RuntimeActionResult::ToolResult(result)) = outcome else {
+                panic!("recorded blocking workflow must settle as its original tool result");
+            };
+            assert_eq!(result.call_id, "call");
+            assert_eq!(result.output, json!({"approved":true}));
+            Ok(json!({"outcome":"completed", "context":cursor.serialized_context()}))
+        }
+    }).await;
+    (
+        directory,
+        engine,
+        result.expect("workflow completes or returns typed preeffect error"),
+    )
+}
+
+#[tokio::test]
+async fn durable_workflow_reports_retain_accepted_response_ownership_before_outcome() {
+    for ids in [
+        Some(json!(["accepted-answer", "coalesced-answer"])),
+        None,
+        Some(json!([])),
+    ] {
+        let (_directory, engine, outcome) = report_ownership_case(ids.clone()).await;
+        assert_eq!(outcome["outcome"], "completed");
+        let page = engine
+            .store()
+            .stream_chunks("report-ownership", "default", 0, 100)
+            .await
+            .expect("committed report stream");
+        assert_eq!(page.chunks.len(), 1);
+        let event: serde_json::Value =
+            serde_json::from_slice(&page.chunks[0]).expect("actual persisted wire event");
+        assert_eq!(event["type"], "action.partial");
+        assert_eq!(
+            event["data"]["result"],
+            json!({"callId":"call", "kind":"tool-result", "output":"approval received", "toolName":"agent"})
+        );
+        assert_eq!(event["data"]["sequence"], 0);
+        assert_eq!(event["data"]["stepIndex"], 0);
+        assert_eq!(event["data"]["turnId"], "turn");
+        match ids {
+            Some(ids) if !ids.as_array().unwrap().is_empty() => {
+                assert_eq!(event["meta"]["deliveryIds"], ids)
+            }
+            _ => assert!(event["meta"].get("deliveryIds").is_none()),
+        }
+        let steps = engine
+            .store()
+            .list_steps("report-ownership")
+            .await
+            .expect("durable steps");
+        let step = steps
+            .iter()
+            .find(|step| step.step_name == "emitWorkflowToolRunReport")
+            .expect("owning report step");
+        assert_eq!(step.status, adam_workflow::StepStatus::Completed);
+        assert_eq!(
+            step.output, None,
+            "typed Option<Value> decodes stored JSON null as None"
+        );
+        let journal = engine
+            .store()
+            .list_events("report-ownership", 0, 100)
+            .await
+            .expect("durable journal");
+        let completions: Vec<_> = journal
+            .iter()
+            .filter(|event| {
+                event.correlation_id.as_deref() == Some(step.step_id.as_str())
+                    && matches!(&event.data, adam_workflow::EventData::StepCompleted { .. })
+            })
+            .collect();
+        assert_eq!(completions.len(), 1, "exact owning step completed once");
+        let adam_workflow::EventData::StepCompleted { step_name, result } = &completions[0].data
+        else {
+            unreachable!("filtered exact completed event");
+        };
+        assert_eq!(step_name.as_deref(), Some("emitWorkflowToolRunReport"));
+        assert_eq!(
+            result,
+            &json!(null),
+            "raw durable completion result remains JSON null"
+        );
+        assert_eq!(step.input["type"], "action.partial");
+        assert_eq!(step.input["data"]["result"]["output"], "approval received");
+        assert!(
+            step.input.get("meta").is_none(),
+            "step input stays the original event body schema"
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_report_delivery_ownership_fails_before_step_or_stream_effects() {
+    for malformed in [json!("not-an-id-list"), json!([3])] {
+        let (_directory, engine, outcome) = report_ownership_case(Some(malformed.clone())).await;
+        assert!(
+            outcome["error"]
+                .as_str()
+                .is_some_and(|error| !error.is_empty()),
+            "{outcome}"
+        );
+        assert!(
+            engine
+                .store()
+                .list_streams("report-ownership")
+                .await
+                .expect("streams")
+                .is_empty()
+        );
+        assert!(
+            engine
+                .store()
+                .list_steps("report-ownership")
+                .await
+                .expect("steps")
+                .is_empty()
+        );
+    }
+}

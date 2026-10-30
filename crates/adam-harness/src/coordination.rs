@@ -3,9 +3,10 @@
 use std::collections::HashSet;
 
 use adam_protocol::{
-    JsonObject, JsonValue, ModelMessage, RuntimeActionRequest, RuntimeActionResult,
-    StreamEventBody, SubagentCompletedData, SubagentResult, ToolCallActionRequest, ToolContentPart,
-    ToolResultOutput, WorkflowTaskRequest, create_action_result_event,
+    AssistantContentPart, AssistantMessageContent, JsonObject, JsonValue, ModelMessage,
+    RuntimeActionRequest, RuntimeActionResult, StreamEventBody, SubagentCompletedData,
+    SubagentResult, ToolCallActionRequest, ToolContentPart, ToolResultOutput, WorkflowTaskRequest,
+    create_action_result_event,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,8 @@ use crate::execute_tool::{FrameworkAction, HarnessRuntimeActionDefinition, Harne
 use crate::handles::query::{find_running_agent_handle, is_result_bound_to_running_handle};
 use crate::handles::store::AgentHandle;
 use crate::handles::transitions::{SettleAgentTurnResult, settle_agent_turn};
+use crate::input_extraction::extract_historical_input_requests;
+use crate::messages::validate_harness_model_messages;
 use crate::proxy_input_requests::{
     clear_proxy_input_requests_for_child, clear_proxy_input_requests_where,
 };
@@ -90,6 +93,116 @@ pub fn has_pending_coordination_batch(state: Option<&SessionStateMap>) -> bool {
 
 pub fn clear_pending_coordination_batch(session: &HarnessSession) -> HarnessSession {
     session.without_state_entry(PENDING_COORDINATION_BATCH_KEY)
+}
+
+/// Answers a cancelled batch, including approved local siblings that have not executed.
+/// The original calls stay in history, each settled once, before coordination is cleared.
+pub fn commit_cancelled_coordination_batch(
+    session: &HarnessSession,
+) -> HarnessResult<HarnessSession> {
+    let Some(batch) = get_pending_coordination_batch(session.state.as_ref()) else {
+        return Ok(session.clone());
+    };
+    let mut settled = HashSet::new();
+    for message in &batch.response_messages {
+        match message {
+            ModelMessage::Tool { content, .. } => {
+                settled.extend(content.iter().filter_map(|part| match part {
+                    ToolContentPart::ToolResult { tool_call_id, .. } => Some(tool_call_id.clone()),
+                    _ => None,
+                }));
+            }
+            ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(parts),
+                ..
+            } => {
+                settled.extend(parts.iter().filter_map(|part| match part {
+                    AssistantContentPart::ToolResult { tool_call_id, .. } => {
+                        Some(tool_call_id.clone())
+                    }
+                    _ => None,
+                }));
+            }
+            _ => {}
+        }
+    }
+    let approval_ids: Vec<String> = match batch.response_messages.last() {
+        Some(ModelMessage::Tool { content, .. }) => content
+            .iter()
+            .filter_map(|part| match part {
+                ToolContentPart::ToolApprovalResponse {
+                    approval_id,
+                    approved: true,
+                    ..
+                } => Some(approval_id.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut history = session.history.clone();
+    history.extend(batch.response_messages.iter().cloned());
+    let requests = extract_historical_input_requests(
+        &history,
+        &approval_ids.iter().cloned().collect(),
+        &HarnessToolMap::new(),
+    )?;
+    let coordinated: HashSet<&str> = batch
+        .tasks
+        .iter()
+        .map(|task| task.call_id.as_str())
+        .chain(
+            batch
+                .runtime_actions
+                .iter()
+                .map(|action| action.call_id.as_str()),
+        )
+        .collect();
+    let mut calls: Vec<(String, String)> = approval_ids
+        .iter()
+        .filter_map(|id| requests.get(id))
+        .filter(|request| !coordinated.contains(request.action.call_id.as_str()))
+        .map(|request| {
+            (
+                request.action.call_id.clone(),
+                request.action.tool_name.clone(),
+            )
+        })
+        .collect();
+    calls.extend(
+        batch
+            .runtime_actions
+            .iter()
+            .map(|action| (action.call_id.clone(), action.tool_name.clone())),
+    );
+    calls.extend(
+        batch
+            .tasks
+            .iter()
+            .map(|task| (task.call_id.clone(), task.tool_name.clone())),
+    );
+    let mut seen = HashSet::new();
+    let results: Vec<ToolContentPart> = calls
+        .into_iter()
+        .filter(|(id, _)| !settled.contains(id) && seen.insert(id.clone()))
+        .map(|(tool_call_id, tool_name)| ToolContentPart::ToolResult {
+            tool_call_id,
+            tool_name,
+            output: ToolResultOutput::Text {
+                value: "The turn was cancelled before this call finished.".into(),
+            },
+            provider_options: None,
+        })
+        .collect();
+    if !results.is_empty() {
+        history.push(ModelMessage::Tool {
+            content: results,
+            provider_options: None,
+        });
+    }
+    Ok(clear_pending_coordination_batch(
+        &session.with_history(validate_harness_model_messages(history)?),
+    ))
 }
 
 /// Stores one pending coordination batch on the session.
@@ -334,10 +447,17 @@ pub async fn resolve_pending_coordination(
     let mut messages = next_session.history.clone();
     messages.extend(batch.response_messages.iter().cloned());
     if !tool_results.is_empty() {
-        messages.push(ModelMessage::Tool {
-            content: tool_results,
-            provider_options: None,
-        });
+        // The model adapter reads approved siblings and already-settled calls from the same
+        // tail Tool message. A separate result message would hide the approval responses.
+        match (batch.response_messages.last(), messages.last_mut()) {
+            (Some(ModelMessage::Tool { .. }), Some(ModelMessage::Tool { content, .. })) => {
+                content.extend(tool_results);
+            }
+            _ => messages.push(ModelMessage::Tool {
+                content: tool_results,
+                provider_options: None,
+            }),
+        }
     }
     Ok(ResolvePendingCoordinationResult {
         messages,

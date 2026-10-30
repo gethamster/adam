@@ -77,9 +77,8 @@ fn reduce_message_data(data: EveMessageData, event: &EveAgentReducerEvent) -> Ev
                 role: MessageRole::User,
             },
         ),
-        EveAgentReducerEvent::ClientInputResponded(e) => {
-            e.responses.iter().fold(data, respond_to_input_request)
-        }
+        // Submission is an authorization candidate, not acceptance of the pending request.
+        EveAgentReducerEvent::ClientInputResponded(_) => data,
         EveAgentReducerEvent::Server(event) => reduce_server_event(data, event),
     }
 }

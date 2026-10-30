@@ -6,10 +6,12 @@ use crate::pending_input_batches::get_pending_input_batches;
 use adam_protocol::{InputRequest, SessionAuthContext};
 use std::collections::VecDeque;
 
+mod approval_resource_origin;
 mod authorization;
 mod batches;
 mod ordinary;
 mod questions;
+mod response_lifecycle;
 mod runtime;
 mod scenarios;
 mod scheduling;
