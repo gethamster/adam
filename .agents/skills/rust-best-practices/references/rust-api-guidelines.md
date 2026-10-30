@@ -1,5 +1,11 @@
 # Rust API Guidelines (digest)
 
+This active digest is adapted for OSS Delivery. Consult it only for a concrete
+question in the changed code. [Verified delivery](../../verified-delivery/SKILL.md)
+governs scope, proof, and completion; source recommendations are not additional
+mandatory gates. Do not run every tool or refactor unrelated code to satisfy a
+catalog of suggestions.
+
 Source: https://rust-lang.github.io/api-guidelines/ (official rust-lang project).
 Read this when designing or reviewing a public API or publishing a crate. All 54
 checklist items are covered, grouped as in the original.
@@ -51,7 +57,8 @@ checklist items are covered, grouped as in the original.
   optional feature named exactly `serde`:
   `#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]`.
 - **C-SEND-SYNC**: `Send` and `Sync` are automatic; check them on types holding raw
-  pointers and lock them in with a test: `fn assert_send<T: Send>() {}` then
+  pointers when their thread-safety contract changes. A focused assertion can
+  protect that contract when useful: `fn assert_send<T: Send>() {}` then
   `assert_send::<MyType>();`.
 - **C-GOOD-ERR**: any `E` in a public `Result<T, E>` implements `std::error::Error` and
   should be `Send + Sync`. Boxed errors are `Box<dyn Error + Send + Sync + 'static>`
@@ -70,7 +77,8 @@ checklist items are covered, grouped as in the original.
   items end in `;`).
 - **C-MACRO-ATTR**: macros that emit items accept attributes on each item, so
   `#[cfg(..)]` and `#[derive(..)]` work.
-- **C-ANYWHERE**: item macros work at module and function scope; test both. Emitting
+- **C-ANYWHERE**: item macros intended for module and function scope need to work
+  in both. Check affected supported contexts when changing expansion. Emitting
   `super::U` breaks inside a function.
 - **C-MACRO-VIS**: emitted items are private unless the input says `pub`.
 - **C-MACRO-TY**: a `$t:ty` fragment accepts primitives, relative and absolute paths,
@@ -79,8 +87,8 @@ checklist items are covered, grouped as in the original.
 ## Documentation
 
 - **C-CRATE-DOC**: crate-level docs are thorough and include examples.
-- **C-EXAMPLE**: every public module, trait, struct, enum, function, method, macro, and
-  type alias has an example, within reason. Show why to use it, not mechanically how.
+- **C-EXAMPLE**: use examples where they explain an API's actual use. Do not add an
+  example to every public item mechanically or require doc tests for a bounded fix.
 - **C-QUESTION-MARK**: examples use `?`, never `try!` or `unwrap()`, because users copy
   them verbatim. Hide the scaffolding with `#` lines:
 

@@ -1,5 +1,11 @@
 # Effective Rust (digest)
 
+This active digest is adapted for OSS Delivery. Consult it only for a concrete
+question in the changed code. [Verified delivery](../../verified-delivery/SKILL.md)
+governs scope, proof, and completion; source recommendations are not additional
+mandatory gates. Do not run every tool or refactor unrelated code to satisfy a
+catalog of suggestions.
+
 Source: *Effective Rust* by David Drysdale (O'Reilly, 2024), free online at
 https://www.lurklurk.org/effective-rust/ . Thirty-five items on writing Rust well.
 Read this when weighing alternatives: generics vs trait objects, `Result` vs panic,
@@ -11,8 +17,8 @@ The book targets Rust 1.70 to 1.76; anything it calls "upcoming" has long since 
 1. **Use the type system to express your data structures.** Replace "must be (0,0,0) if
    monochrome" comments with an enum that carries the data. `Option` for absence, never
    sentinels. Fallible results are always `Result<T, E>`. An enum instead of a `bool`
-   parameter when a third option could ever arrive; a newtype when it will always be
-   boolean.
+   parameter when actual modes or ambiguous call sites justify it; keep a clear
+   boolean without inventing a type for a hypothetical future mode.
 2. **Use the type system to express common behavior.** Accept trait types rather than
    concrete ones when flexibility matters. For closures use the most general `Fn*` bound
    that works: `FnOnce` if called once, `FnMut` if it mutates, `Fn` otherwise. Prefer
@@ -36,7 +42,8 @@ The book targets Rust 1.70 to 1.76; anything it calls "upcoming" has long since 
    trait for a foreign type. Cost: inner trait impls are lost and must be re-derived or
    forwarded. `#[repr(transparent)]` keeps the layout identical.
 7. **Use builders for complex types.** `Default` with `..Default::default()` when most
-   fields have sensible defaults; a builder when there are optional or validated fields.
+   fields have sensible defaults; a builder when actual staged configuration is
+   useful. Optional or validated fields alone do not require a builder.
    Consuming builders (`fn x(self) -> Self`) are most ergonomic but can't be staged
    conditionally or reused. `&mut self` builders allow staging but need a named `let`
    binding, and a repeatable `build(&self)` must construct fresh values.
@@ -56,7 +63,8 @@ The book targets Rust 1.70 to 1.76; anything it calls "upcoming" has long since 
 
 10. **Familiarize yourself with standard traits.** Derive `Clone`, `Copy`, `Debug`,
     `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash`, `Default` when every field supports
-    them; hand-implement only where the derived behavior is wrong. Skip `Clone` for
+    them and callers need the semantics; hand-implement only where derived behavior
+    is wrong. Do not add unused traits just because they can be derived. Skip `Clone` for
     unique-access resources and secret key material; `Copy` only when a bitwise copy is
     valid and fast. Pair `Eq` with `PartialEq` (not for floats), keep `Hash` consistent
     with `Eq`, never ship `PartialOrd` without a matching `Ord`.
@@ -91,13 +99,15 @@ The book targets Rust 1.70 to 1.76; anything it calls "upcoming" has long since 
 16. **Avoid writing unsafe code.** Use std and crates.io first, where battle-tested
     `unsafe` already lives (`Rc`, `Mutex`, `Pin`, `cxx`). When unavoidable: confine it to
     a small wrapper with a safe API, document each block's preconditions in a safety
-    comment, minimize each block, enable `unsafe_op_in_unsafe_fn`, write extra tests,
-    run Miri.
+    comment and minimize each block. Establish changed safety invariants with
+    focused evidence; use Miri when it can resolve the specific unsafe-code question
+    or is required. Neither extra tests nor Miri is an automatic gate for every edit.
 17. **Be wary of shared-state parallelism.** `Send` / `Sync` and the borrow checker
     eliminate data races in safe code; deadlocks and logic races remain. Prefer message
     passing. When sharing: keep data with linked invariants under one lock, keep lock
     scopes small, never call closures while holding a lock, never return a `MutexGuard`
-    to a caller, add deadlock detection to CI. A documented lock hierarchy is a last
+    to a caller. Use deadlock detection when it addresses a demonstrated concurrency
+    risk; do not add a CI job automatically. A documented lock hierarchy is a last
     resort.
 18. **Don't panic.** Prefer `Result`; panic is for unrecoverable bugs or corrupted
     state. Rule of thumb: `panic!`, `unwrap()`, `expect()` are acceptable when you
@@ -111,7 +121,7 @@ The book targets Rust 1.70 to 1.76; anything it calls "upcoming" has long since 
     compile-time generation.
 20. **Avoid the temptation to over-optimize.** Design for usability first: a type that
     owns a `Vec<u8>` avoids lifetime propagation, and copying small data is usually fine.
-    Add allocations or clones only after benchmarks show they matter; `Rc` / `Arc` with
+    Optimize allocations or clones when measurements show a meaningful cost; `Rc` / `Arc` with
     `RefCell` / `Mutex` are legitimate tools. Exception: `Copy`. Derive it for small
     bitwise-copyable types and never for large or non-trivial ones.
 
@@ -159,31 +169,27 @@ The book targets Rust 1.70 to 1.76; anything it calls "upcoming" has long since 
     control flow visible, and bind expression arguments with `let` to avoid
     re-evaluation. Prefer a derive macro to a proc macro that emits a new type. Check
     `strum`, `enumn`, `num_enum` first.
-29. **Listen to Clippy.** Keep the code warning-free. Fix rather than suppress; where a
-    lint is genuinely wrong, a narrow `#[allow(clippy::..)]`. `cargo clippy -- -Dwarnings`
-    in CI. Read the full lint list, including default-off lints such as
-    `as_conversions`, to learn idiom.
-30. **Write more than unit tests.** Unit tests in `#[cfg(test)] mod tests` (see private
-    items); integration tests in `tests/` (public API only); doc tests; examples
-    (`cargo test --examples`). Benchmarks with `std::hint::black_box`. `cargo-fuzz` for
-    untrusted input. Write a failing test before fixing a bug. Test every feature
-    combination and platform with distinct code.
-31. **Take advantage of the tooling ecosystem.** `cargo fmt`, `check`, `clippy`, `doc`,
-    `bench`, `update`, `tree`, `metadata`; `rust-analyzer`; `cargo-expand`,
-    `cargo-tarpaulin`, `cargo-udeps`, `cargo-deny`, `cargo-semver-checks`, Miri. Wire
-    useful tools into CI; fast, false-positive-free ones into the editor.
-32. **Set up CI.** Build, run every test type, `cargo clippy -- -Dwarnings`,
-    `cargo fmt --check`, `cargo doc`, `cargo-deny`. Pin the toolchain with
-    `rust-toolchain.toml`, build every feature combination, check the MSRV, build a
-    `no_std` target, detect generated-code drift. Remove flaky tests; make every check
-    runnable locally; add a CI check for a process problem before fixing it.
+29. **Use relevant Clippy results.** Follow existing lint policy and resolve issues
+    caused by the change. Handle an inapplicable lint narrowly. Do not adopt new
+    lint groups or read the full lint catalog as part of a bounded repair.
+30. **Choose proof for the change.** Existing tests, targeted integration checks,
+    temporary reproductions, and staging smoke/evals can all establish behavior.
+    Test-first and permanent regressions are choices based on value, not defaults.
+    Exercise affected configurations; do not require every feature combination.
+31. **Use tools to answer questions.** Rust's formatter, compiler, Clippy, rustdoc,
+    profilers, fuzzers, and dependency tools serve different purposes. Choose the
+    relevant tool and reuse results; their availability is not a reason to run all.
+32. **Keep CI relevant.** Preserve actual required gates. Change the pipeline only
+    when requested or necessary for a demonstrated delivery problem. A repair does
+    not first require a new CI check, coverage target, cross-platform matrix, MSRV
+    build, or `no_std` target.
 
 ## Beyond standard Rust (Items 33-35)
 
 33. **Consider making library code `no_std` compatible.** `core` has `Option`, `Result`,
     iterators; `alloc` adds `Box`, `Rc`, `Arc`, `Vec`, `String`, `BTreeMap`. `HashMap`
     and `Mutex` need the OS. Often just `std::` path changes and `BTreeMap`. Guard with a
-    CI cross-compile (`thumbv6m-none-eabi`); expose additive `std` / `alloc` features,
+    cross-compile only for a supported target in scope; expose additive `std` / `alloc` features,
     never a `no_std` feature. Prefer `try_reserve` where memory is limited.
 34. **Control what crosses FFI boundaries.** Calls into C are `unsafe`. `extern "C"`
     blocks, `#[link]` or `build.rs`, sized types, `#[repr(C)]`, `CString` / `CStr`.
@@ -192,5 +198,5 @@ The book targets Rust 1.70 to 1.76; anything it calls "upcoming" has long since 
     `extern "C"`, `#[no_mangle]`, a unique prefix; `Box::into_raw` / `from_raw` for
     ownership transfer; never return stack pointers; stop panics with `catch_unwind`.
 35. **Prefer `bindgen` to manual FFI mappings.** Generate declarations from C headers
-    (`--allowlist-function`), `include!` the output, and fail CI if a regenerated file
-    differs. Large C APIs: a raw `xyzzy-sys` crate under a safe `xyzzy` crate. C++: `cxx`.
+    (`--allowlist-function`) and `include!` the output. Follow the owning repository
+    policy for generated bindings; add a drift check only when relevant to the work. Large C APIs: a raw `xyzzy-sys` crate under a safe `xyzzy` crate. C++: `cxx`.

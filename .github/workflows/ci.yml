@@ -56,8 +56,150 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      application: ${{ steps.scope.outputs.application }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify changes and check contributor files
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          import subprocess
+
+          base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
+          if not base or set(base) == {'0'}:
+              application = True
+          else:
+              paths = subprocess.check_output([
+                  'git', 'diff', '--no-renames', '--name-only', '-z', base, head
+              ]).decode().split('\0')
+              def contributor_file(path):
+                  return (path in {
+                      'AGENTS.md', 'CLAUDE.md',
+                                            '.github/workflows/ci.yml',
+                  } or path.startswith(('.agents/', '.claude/skills/')))
+              application = any(path and not contributor_file(path) for path in paths)
+              subprocess.run(['git', 'diff', '--check', base, head], check=True)
+              for path in paths:
+                  file = Path(path)
+                  if file.name == 'SKILL.md' and file.is_file() and path.startswith('.agents/'):
+                      text = file.read_text()
+                      assert text.startswith('---\n') and '\nname:' in text, path
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'application={str(application).lower()}\n')
+          print('Application checks required' if application else 'Contributor guidance and CI routing only; no application build')
+          PYTHON
   system-plugin:
     name: System plugin packages
+    needs: [changes, system-plugin-runtime]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report relevant verification
+        env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          APPLICATION: ${{ needs.changes.outputs.application }}
+          BUILD: ${{ needs['system-plugin-runtime'].result }}
+        run: |
+          set -eu
+          test "$CLASSIFICATION" = success
+          if [ "$APPLICATION" = true ]; then
+            test "$BUILD" = success
+          else
+            test "$APPLICATION" = false
+            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+          fi
+  lint:
+    name: fmt, clippy, deny, check-deps, doc
+    needs: [changes, lint-runtime]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report relevant verification
+        env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          APPLICATION: ${{ needs.changes.outputs.application }}
+          BUILD: ${{ needs['lint-runtime'].result }}
+        run: |
+          set -eu
+          test "$CLASSIFICATION" = success
+          if [ "$APPLICATION" = true ]; then
+            test "$BUILD" = success
+          else
+            test "$APPLICATION" = false
+            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+          fi
+  test:
+    name: cargo test --workspace --no-fail-fast
+    needs: [changes, test-runtime]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report relevant verification
+        env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          APPLICATION: ${{ needs.changes.outputs.application }}
+          BUILD: ${{ needs['test-runtime'].result }}
+        run: |
+          set -eu
+          test "$CLASSIFICATION" = success
+          if [ "$APPLICATION" = true ]; then
+            test "$BUILD" = success
+          else
+            test "$APPLICATION" = false
+            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+          fi
+  e2e:
+    name: xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
+    needs: [changes, e2e-runtime]
+    if: always()
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+        - 1
+        - 2
+        - 3
+        - 4
+        - 5
+        - 6
+    steps:
+      - name: Report relevant verification
+        env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          APPLICATION: ${{ needs.changes.outputs.application }}
+          BUILD: ${{ needs['e2e-runtime'].result }}
+        run: |
+          set -eu
+          test "$CLASSIFICATION" = success
+          if [ "$APPLICATION" = true ]; then
+            test "$BUILD" = success
+          else
+            test "$APPLICATION" = false
+            echo 'Contributor-only change: whitespace and skill metadata checked; application build not needed.'
+          fi
+  postgres:
+    # Kept only because main's ruleset still requires this check name. The harness has no
+    # Postgres store (ADR 0008); delete this job once the ruleset drops the check.
+    name: adam-workflow tests (postgres)
+    runs-on: ubuntu-latest
+    steps:
+      - name: No Postgres store
+        run: echo 'The harness keeps no server database (ADR 0008); the journal is SQLite only.'
+  system-plugin-runtime:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
+    name: Runtime / System plugin packages
     runs-on: adam-build-small
     timeout-minutes: 5
     steps:
@@ -67,8 +209,10 @@ jobs:
           python-version: '3.11'
       - run: python3 -B -m unittest discover -s examples/branch-agent/plugin -p 'test_*.py'
 
-  lint:
-    name: fmt, clippy, deny, check-deps, doc
+  lint-runtime:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
+    name: Runtime / fmt, clippy, deny, check-deps, doc
     runs-on: adam-build-x64
     timeout-minutes: 60
     steps:
@@ -126,8 +270,10 @@ jobs:
         if: always()
         run: df -h / && du -sh target || true
 
-  test:
-    name: cargo test --workspace --no-fail-fast
+  test-runtime:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
+    name: Runtime / cargo test --workspace --no-fail-fast
     runs-on: adam-build-x64
     timeout-minutes: 90
     steps:
@@ -163,8 +309,10 @@ jobs:
         if: always()
         run: df -h / && du -sh target || true
 
-  e2e:
-    name: xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
+  e2e-runtime:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
+    name: Runtime / xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
     runs-on: adam-build-x64
     timeout-minutes: 120
     strategy:

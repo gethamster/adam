@@ -1,5 +1,11 @@
 # Bevy (digest)
 
+This active digest is adapted for OSS Delivery. Consult it only for a concrete
+question in the changed code. [Verified delivery](../../verified-delivery/SKILL.md)
+governs scope, proof, and completion; source recommendations are not additional
+mandatory gates. Do not run every tool or refactor unrelated code to satisfy a
+catalog of suggestions.
+
 Sources: the Bevy 0.20 API docs (https://docs.rs/bevy/0.20.0 and
 https://docs.rs/bevy_ecs/0.20.0), Bevy's own lint configuration in its published
 `Cargo.toml`, and the migration guides at https://bevy.org/learn/migration-guides/.
@@ -40,8 +46,9 @@ wrap its queries in a custom `SystemParam` only to silence the lint; derive
 `SystemParam` when a group of parameters is reused and deserves a name.
 
 **Lints.** The BeautifulRust lints in `lints/lints.toml` turn on `rust_2018_idioms` and
-clippy's pedantic group, which flag every idiomatic system signature. In a Bevy crate,
-add these lines to the existing `[lints.rust]` and `[lints.clippy]` tables:
+clippy's pedantic group, which flag every idiomatic system signature. If those enabled lints actually flag idiomatic Bevy code,
+use the repository's lint policy; these existing-table settings are options, not
+a requirement to change lint configuration in every Bevy task:
 
 ```toml
 # under [lints.rust]
@@ -55,8 +62,8 @@ too_many_arguments = "allow"          # systems take many parameters; so does Be
 
 ## Correctness checks
 
-These are the Bevy bugs that compile cleanly. Check every system for them when writing
-or reviewing.
+These Bevy bugs can compile cleanly. Check the changed systems and their relevant
+scheduling dependencies; do not audit the whole game for an unrelated change.
 
 **Conflicting queries panic.** Two parameters of one system that could reach the same
 component mutably compile, but the system panics with error B0001 the first time it
@@ -119,7 +126,8 @@ order a reader after its writer when it must react in the same frame.
 
 ## Testing systems
 
-Drive systems through a headless `App` without `DefaultPlugins`. Insert the resources
+When a targeted system check is useful, a headless `App` without `DefaultPlugins`
+can exercise the behavior without a full game launch. Insert the resources
 the systems need, and advance `Time` by hand so the test is deterministic.
 
 ```rust
@@ -136,7 +144,7 @@ fn units_move_by_velocity() {
 }
 ```
 
-Also add one smoke test that adds the whole plugin and calls `app.update()` twice.
-Conflicting queries and missing resources only show up when a system first runs, so
-tests that add systems one at a time can all pass while the plugin panics on its first
-frame.
+For changed plugin wiring or resource/query conflicts, an existing plugin smoke
+check or a temporary `app.update()` reproduction may be useful. Individual system
+tests can miss those failures. Keep a new permanent smoke test only when it adds
+continuing value; do not require one for every Bevy edit.

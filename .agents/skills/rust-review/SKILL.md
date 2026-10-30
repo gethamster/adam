@@ -2,8 +2,7 @@
 name: rust-review
 description: >-
   Review existing Rust code for idiom, API design, error handling, safety, and
-  maintainability, and produce a prioritized report where every finding cites the rule it
-  breaks and gives a concrete fix. Use this whenever the user asks to review, audit,
+  maintainability, and report actionable findings with concrete consequences and fixes. Use this whenever the user asks to review, audit,
   critique, grade, or "check" Rust code, a crate, a module, a .rs file, a diff, or a pull
   request, or asks what is wrong with their Rust or how to make it more idiomatic, even if
   they don't say "review". Pairs with the rust-best-practices skill, which covers writing
@@ -15,6 +14,11 @@ description: >-
 Review Rust code against the same rules the `rust-best-practices` skill uses for writing
 it, and report what to change. The output is a review, not a rewrite: the reader decides
 what to fix. Only rewrite code when the user asks for that.
+
+Use this skill for a requested review or an actual repository review requirement;
+it does not add a review stage to every Rust fix. Follow
+[verified-delivery](../verified-delivery/SKILL.md) for proportional effort and the
+stopping condition. Focus on actionable consequences within the requested scope.
 
 ## 1. Decide the scope
 
@@ -32,24 +36,20 @@ what to fix. Only rewrite code when the user asks for that.
   conventions to leave alone (by-value system parameters, the prelude, plain-data
   components) and the ECS bugs to look for.
 
-## 2. Run the tools first, if you can
+## 2. Use available evidence
 
-If a Rust toolchain is available, run these from the crate root and fold the results into
-the report. They catch the mechanical issues, which leaves you free for design.
+Read existing check results before running tools. Run a targeted check only when
+it resolves a concrete uncertainty or satisfies an actual repository requirement.
+Do not automatically rerun passing tests or add all-targets, all-features,
+pedantic Clippy, benchmarks, or documentation builds to a review.
 
-```bash
-cargo fmt --check
-cargo clippy --all-targets --all-features -- -W clippy::pedantic
-cargo test
-```
-
-Don't paste raw clippy output. Group repeated warnings into one finding, and skip pedantic
-lints that don't matter for this code. If the tools aren't available, say so in the report
-and review by reading.
+Summarize relevant results and distinguish observed failures from unverified
+concerns. If execution is unavailable, review the source and state the limit.
 
 ## 3. What to look for, in priority order
 
-Work through these in order. The first two categories are where real bugs live.
+Prioritize correctness and soundness. Consult the other categories only as they
+apply to the requested scope; this is not a quota or a mandate to redesign APIs.
 
 **Correctness and soundness**
 
@@ -76,10 +76,10 @@ Work through these in order. The first two categories are where real bugs live.
   the path, line, or value that failed.
 - Panics used for expected failures, or `catch_unwind` used as control flow.
 
-**API design** (strict for libraries)
+**API design** (when it affects actual callers or the requested API review)
 
 - Parameters: `&String`, `&Vec<T>`, or `&Box<T>` instead of `&str`, `&[T]`, or `&T`; a
-  `bool` parameter in a public signature; ownership taken and then cloned, or a borrow
+  boolean whose meaning is unclear at actual call sites; ownership taken and then cloned, or a borrow
   cloned internally to get ownership.
 - Visibility: public fields that should be private, `Rc`, `RefCell`, or `Arc` in public
   signatures, or third-party types leaking into the API.
@@ -106,7 +106,8 @@ Work through these in order. The first two categories are where real bugs live.
 - Public items without docs, and docs that restate the name.
 - Missing `# Errors`, `# Panics`, or `# Safety` sections where they apply.
 - Doc examples that use `unwrap()` instead of `?`.
-- Logic with no tests, or tests that only restate constants.
+- Missing evidence for a concrete behavior at risk, or tests that only restate
+  constants. The absence of a test file alone is not a finding.
 
 The `rust-best-practices` skill and its `references/` folder hold the full rules and their
 reasoning. If it is installed, read the relevant reference when a finding needs a rule
@@ -114,64 +115,25 @@ you're unsure of. Otherwise, rely on the summary above.
 
 ## 4. Write the report
 
-Use this structure:
+Lead with actionable findings, ordered by impact. Give each finding a location,
+concrete consequence, and the smallest useful fix. Cite a technical rule when it
+helps substantiate the issue; use a short code example only when clearer than prose.
+Group repeated instances. Separate verified defects from uncertain concerns.
 
-~~~markdown
-# Rust review: <what was reviewed>
+- **Must fix:** a demonstrated bug, soundness problem, or violation of an actual
+  requirement or compatibility contract.
+- **Should fix:** a supported cost to current callers or maintainers within scope.
+- **Optional:** style or potential improvements, only when the requested review
+  includes them. They do not block an otherwise valid fix.
 
-<One paragraph: what the code does, library or application, overall verdict, and the
-single most important thing to fix. Say whether clippy and tests were run.>
+Do not invent findings, require a minimum count, or pad the report with praise.
+If there are no actionable findings, say so and give the verification limits.
+Respect deliberate behavior and focus on concrete consequences, not hypothetical
+future extensibility. Report once; another review needs changed code, new evidence,
+or an explicit request.
 
-## Must fix
-### 1. <Short title> (`src/file.rs:42`)
-**Rule:** <rule name and source, e.g. "Errors implement std::error::Error (C-GOOD-ERR,
-Rust API Guidelines)">
-**Problem:** <what is wrong and the concrete consequence, one or two sentences>
-**Fix:**
-```rust
-<the smallest code change that fixes it>
-```
+## 5. Lint configuration is separate work
 
-## Should fix
-### 2. ...
-
-## Consider
-### 3. ...
-
-## What's already good
-- <2 to 4 specific things the code does well>
-~~~
-
-How to sort findings:
-
-- **Must fix** means a bug, a soundness hole, a reachable panic, or an API mistake that
-  becomes a breaking change once published.
-- **Should fix** means it works but violates a rule with a real cost, such as worse error
-  messages, harder testing, or a confusing API.
-- **Consider** means style, naming, and polish.
-
-Rules for each finding:
-
-- **Cite a location** as `file:line` for every finding (write `whole file` for a finding
-  that has no single location, such as missing tests), and cite the rule with its source:
-  an API Guidelines code such as `C-GETTER`, an Effective Rust item number, a Microsoft
-  guideline code such as `M-PANIC-ON-BUG`, a clippy lint name, or "Google Rust Style
-  Guide". A reader should be able to look the rule up.
-- **Show the fix as code**, kept to the lines that change. Don't rewrite whole functions.
-- **Group repeats.** One finding for "eight `unwrap()` calls on parse results", listing
-  the lines, rather than eight findings.
-- **Respect intent.** If something looks deliberate, such as a documented quirk or a
-  comment explaining it, mention it under Consider with the trade-off. Don't mark it
-  Must fix.
-- **Keep it proportionate.** For a short file, five to ten findings is plenty. Don't pad
-  the list, and don't hide a real bug among style nits.
-- **"What's already good" is required.** It tells the author what to keep and makes the
-  rest credible.
-
-## 5. Offer the lints
-
-If the project lacks a `[lints]` table, end the report by suggesting the BeautifulRust
-lints config (`lints/lints.toml` and `lints/clippy.toml` in the BeautifulRust repo,
-https://github.com/morganlinton/BeautifulRust). It makes clippy catch most of the
-mechanical findings above automatically. Name two or three findings from this review that
-it would have caught.
+Recommend or change lint configuration only when requested or when it directly
+solves the demonstrated issue. A missing `[lints]` table does not automatically
+justify adopting another project's lint pack or expanding CI.

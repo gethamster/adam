@@ -15,6 +15,12 @@ description: >-
 Distilled from five Rust style and design guides, with a digest of each in `references/`.
 Where they disagree, this file says which to follow and why.
 
+Apply this guidance to the requested Rust change, not as a reason to audit or
+redesign unrelated code. [Verified delivery](../verified-delivery/SKILL.md)
+governs scope, proof, test retention, and completion. Technical recommendations
+below and in the source digests do not add mandatory gates. Preserve actual
+repository requirements and fix demonstrated correctness or safety problems.
+
 ## 1. Mindset
 
 - **Write Rust-shaped code.** Don't port C++, Java, C#, or Python constructs one-to-one.
@@ -31,27 +37,19 @@ Where they disagree, this file says which to follow and why.
 - **Let the tools do the work.** rustfmt owns formatting, clippy owns idiom checks, the
   compiler owns memory safety. Spend your attention on design.
 
-## 2. Before you hand back code
+## 2. Verify the changed behavior
 
-Run these and fix everything they report:
+Run the owning repository's required checks and the smallest relevant check for
+the changed crate, target, or feature. Reuse still-valid results. Format changed
+Rust using the repository's settings; run relevant Clippy, tests, or rustdoc when
+they answer a concrete question or are required. Do not add all-targets,
+all-features, pedantic lints, doc builds, or repeated full suites by default.
 
-```bash
-cargo fmt
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test
-cargo doc --no-deps   # libraries: catches broken doc links and missing docs
-```
-
-- Fix a lint rather than silencing it. When a lint is genuinely wrong for one item, use
-  `#[expect(clippy::name, reason = "...")]` on the narrowest item. `expect` warns when
-  the lint stops firing, so stale suppressions get cleaned up. Use `#[allow]` only in
-  generated code or macro output.
-- Never put `#![deny(warnings)]` in source: new toolchains add warnings and break the
-  build. Enforce warnings-as-errors in CI instead, with `cargo clippy -- -D warnings`.
-- Configure lints once in `Cargo.toml` (`[lints]` or `[workspace.lints]`), not with
-  scattered crate attributes. If a project has none, suggest `lints/lints.toml` and
-  `lints/clippy.toml` from https://github.com/morganlinton/BeautifulRust; the suppression
-  lints in it need `rust-version` 1.81 or later.
+Fix failures caused by the change and any failure of an actual delivery gate.
+Handle a genuinely inapplicable lint narrowly using the repository's existing
+policy. Do not introduce a lint configuration, warnings-as-errors policy, or CI
+job just because this skill mentions one. Once relevant smoke/evals and required
+checks pass, ship through verified-delivery.
 
 ## 3. Ownership and borrowing
 
@@ -146,13 +144,11 @@ implements a cheap `Clone` by wrapping its state in `Arc<Inner>` internally.
   and derive or forward the traits you need (`derive_more` cuts the boilerplate). A
   newtype that encodes an invariant (`Month`) validates in a fallible constructor
   (`TryFrom`, `FromStr`, `try_new`) and never offers an infallible `From` from the raw type.
-- **No `bool` parameters in public or shared signatures.** `report(true)` is unreadable at
-  the call site and cannot grow a third mode. Use a two-variant enum
-  (`Verbosity::Summary`, `Verbosity::Full`) or two methods (`report()`,
-  `report_verbose()`): `Widget::new(Size::Small, Shape::Round)`, not
-  `Widget::new(true, false)`. The only exception is a private helper whose call sites sit
-  a few lines away. When refactoring, an existing `bool` parameter is one of the smells to
-  remove, not a detail to preserve.
+- **Name ambiguous choices.** Use an enum or named operation when a boolean makes
+  actual call sites unclear or the domain already has several modes. A clear boolean
+  parameter is fine; do not invent types for hypothetical future modes or break an
+  existing API as incidental cleanup.
+
 - **Named fields over tuples**, except single-field newtypes and very local code.
 - **`Option` for absence, never sentinels** such as `-1` or `""`. **Data-carrying enums**
   instead of "field X is only meaningful when Y is set".
@@ -160,11 +156,12 @@ implements a cheap `Clone` by wrapping its state in `Arc<Inner>` internally.
   `NonZeroU32` internally only (keep plain integers at API boundaries).
 - **Independent flags** use the `bitflags` crate; an enum models exactly one choice.
 
-### Derive and implement the standard traits eagerly
+### Derive and implement useful standard traits
 
-Downstream crates cannot add std traits to your types (orphan rule), so you must. Derive
-whenever every field supports it: `Debug` (on every public type; hand-write it to redact
-secrets), `Clone` (except unique resources and key material), `Copy` (only small
+Downstream crates cannot add std traits to your types (orphan rule). Choose traits
+needed by callers or the established API contract; do not add a speculative API.
+Derive when the semantics and fields support it: `Debug` (useful for public types;
+hand-write it to redact secrets), `Clone` (except unique resources and key material), `Copy` (only small
 bitwise-copyable types, because the compiler copies silently), `PartialEq` / `Eq`,
 `PartialOrd` / `Ord` (never ship `PartialOrd` without `Ord` when a total order exists),
 `Hash` (consistent with `Eq`), `Default`. Implement `Display` for anything meant to be
@@ -188,26 +185,22 @@ docs which fields equality ignores.
 
 ### Constructors, builders, defaults
 
-- Provide `new()` even when `Default` exists, and make them agree (one delegates to the
-  other). Derive or implement `Default` so callers can write `..Default::default()`;
-  bag-of-options structs with public fields should always have it.
-- Up to two optional parameters: inherent constructors (`new`, `with_a`, `with_b`).
-  Beyond that, or when construction validates or has side effects, add a builder:
-  `Foo::builder()` returns `FooBuilder`, setters are named after fields (`timeout(d)`,
-  not `set_timeout`) and infallible, and `build() -> Result<Foo, Error>` does all
-  validation including cross-field checks. Prefer non-consuming setters
-  (`&mut self -> &mut Self`) unless `build` must move a value out.
-- A constructor with four or more loose arguments should group them into semantic types:
-  `Deposit::new(account, amount)` rather than four `&str` / `u64` parameters.
+- Keep constructors direct. Provide `Default` when a valid default is meaningful,
+  and keep it consistent with any zero-argument `new()`.
+- Use a builder when actual callers benefit from staged configuration or cross-field
+  validation. Optional parameters, validation, or an argument count alone do not
+  require a builder. A fallible constructor or existing options struct may suffice.
+- Group arguments into semantic types when that prevents actual confusion. Do not
+  redesign a working public constructor during an unrelated repair.
 
 ### Visibility and evolution
 
 - Private by default. Fields stay private unless the struct is passive C-style data.
   Widen to `pub(crate)` or `pub(super)` before `pub`. Making an item more public later is
   non-breaking; the reverse is breaking, and every `pub` item is a promise.
-- Mark public enums and public-field structs that cross crate boundaries
-  `#[non_exhaustive]` unless the set is a stable ontology. When matching one, list the
-  variants you handle and add a wildcard arm.
+- Consider `#[non_exhaustive]` when a new public type needs compatible future
+  extension. Adding it to an existing type can itself break callers; do not do so
+  incidentally. When matching such a type, handle known variants and a wildcard arm.
 - Seal traits you don't want implemented downstream, and say so in the docs:
 
   ```rust
@@ -267,7 +260,9 @@ docs which fields equality ignores.
   changing what a constructor takes is not; if a signature must change, show the before
   and after in the change list and say why.
 - Preserve quirks you don't understand and flag them, rather than silently "fixing" them.
-- When the module has no tests, pin the current behavior with a few before you touch it.
+- When behavior is unclear, use a focused reproduction or characterization check
+  before changing it. This can be temporary; retain it only if it protects useful
+  behavior at a reasonable maintenance cost. Missing tests do not require a new suite.
 
 ## 5. Errors and panics
 
@@ -283,7 +278,7 @@ Pick the mechanism by contract:
 input, never rely on `catch_unwind` for control flow (it does nothing under
 `panic = "abort"` and can leave state inconsistent), and never catch a panic and continue
 inside a library. Where a panicking convenience is justified, pair it with a fallible API
-(`get` / `get_unchecked`, `new` / `try_new`) and document it under `# Panics`.
+(`v[i]` / `v.get(i)`, `new` / `try_new`) and document it under `# Panics`.
 
 **Every intentional panic carries a message with the relevant values:**
 `assert!(buf.len() >= HEADER, "buffer too small: {} bytes", buf.len())`,
@@ -408,9 +403,9 @@ panic, `# Safety` for every `unsafe fn`.
 ## 9. Crates, modules, dependencies
 
 - **Prefer small, single-purpose crates** in a flat `crates/` workspace; never nest a
-  crate inside another crate's `src/`. Split when a crate grows a second purpose or a
-  subdirectory. Share versions and lints through `[workspace.dependencies]` and
-  `[workspace.lints]`.
+  crate inside another crate's `src/`. Split only for a concrete cohesion, reuse, or
+  packaging need; a subdirectory alone does not justify a new crate. Share versions
+  and lints through `[workspace.dependencies]` and `[workspace.lints]`.
 - **Modules:** name a leaf module after its primary item (`Foo` lives in `foo.rs`).
   Non-leaf modules contain only `mod` declarations and re-exports. Put the essential items
   at the crate root and group the rest by use case (`account`, `network`), not by kind
@@ -418,8 +413,9 @@ panic, `# Safety` for every `unsafe fn`.
 - **Re-export individually** (`pub use foo::{A, B};`), never with a glob.
 - **Dependencies:** every one costs compile time, binary size, and supply-chain exposure,
   including `build.rs` and proc macros. Use ranges (`"1"`, `"1.4"`), never `"*"` or a
-  needless `"="`. Commit `Cargo.lock` for binaries. Audit with `cargo tree --duplicates`,
-  `cargo deny`, `cargo udeps`, and `cargo audit`.
+  needless `"="`. Commit `Cargo.lock` for binaries. Use tools such as `cargo tree --duplicates`,
+  `cargo deny`, `cargo udeps`, or `cargo audit` for relevant dependency work or
+  required repository checks, not as extra gates for every edit.
 - **Features are additive and bare-named:** `std`, `serde`, `alloc`, `test-util`. Never
   `no-std`, `use-serde`, or a feature that removes or changes a public item. Don't
   feature-gate struct fields or trait methods. Put mocks and fakes behind `test-util`.
@@ -448,20 +444,22 @@ panic, `# Safety` for every `unsafe fn`.
   magic values, workarounds with a link. No design journals, "why we chose X" essays, or
   rule-compliance tables in code docs. Document the end state.
 
-## 11. Tests
+## 11. Tests and other proof
 
-- Unit tests in `#[cfg(test)] mod tests { use super::*; .. }` for private internals.
-  Integration tests in `tests/` for anything reachable through the public API, and prefer
-  that location when either would do. Doc examples are tests too.
-- Test observable behavior and properties (monotonic, round-trips, idempotent), not
-  restated constants or mirrored branches.
-- Write a failing test before fixing a bug. Cover each feature combination and each
-  platform-specific path.
-- Anything doing I/O, time, randomness, or network must be mockable:
-  `new_mocked() -> (Self, MockCtrl)` behind `test-util`, not a `Default` that performs I/O.
-- Fuzz parsers of untrusted input with `cargo fuzz`. Benchmark with `criterion` or `divan`
-  and `std::hint::black_box`. Run Miri over `unsafe`.
-- Assertions get context so failures read well: `assert_eq!(got, want, "input {input:?}")`.
+- Choose proof for the behavior changed: an existing regression, temporary
+  reproduction, targeted unit/integration check, or relevant staging smoke/eval.
+  Test-first can help diagnosis but is not mandatory. Keep new tests only when
+  they protect a meaningful contract or likely recurrence at reasonable cost.
+- Exercise affected features and platforms where their behavior differs. Do not
+  create a full feature/platform matrix or coverage quota for a bounded fix.
+- Use the existing test setup. Do not introduce mock constructors, test-util APIs,
+  dependency injection, or another framework solely to make a simple fix testable.
+  Add a seam only when the concrete behavior cannot otherwise be checked reliably.
+- Fuzzing, benchmarks, and Miri are tools for specific parsing, performance, or
+  unsafe-code questions and existing gates. Changed unsafe code still needs its
+  safety invariants established; a tool pass alone does not prove soundness.
+- When writing a test, assert observable behavior and include useful failure
+  context. Avoid restating constants or duplicating implementation branches.
 
 ## 12. Performance, in order
 
@@ -473,29 +471,23 @@ reservation; a faster hasher (`foldhash`, `FxHash`) only for trusted keys; batch
 instead of per-item locking; applications may set a `#[global_allocator]` such as
 `mimalloc`. Derive `Copy` for small plain types and never for large ones.
 
-## 13. Final checklist
+## 13. Finish
 
-Before returning Rust code, confirm:
+Confirm the requested behavior, relevant smoke/evals, and required repository
+checks. Address concrete correctness, soundness, and compatibility issues in the
+changed code. Preserve safety comments and caller invariants for changed unsafe
+code. These are part of implementing the fix, not another full review round.
 
-- `cargo fmt`, `cargo clippy -- -D warnings`, and `cargo test` are clean.
-- No `unwrap()` outside tests and `main`; every `expect`, `assert`, and `panic` has a
-  message with the relevant values.
-- Public functions take `&str`, `&[T]`, `impl AsRef<_>`, or `impl IntoIterator`, not
-  `&String` or `&Vec<T>`.
-- Every public type derives `Debug` and the applicable common traits; error types
-  implement `Error + Display + Send + Sync + 'static`.
-- No `bool` parameters in public signatures; no hand-written `Ord` without matching
-  `PartialEq` and `Hash`.
-- No `.clone()` whose only job is to satisfy the borrow checker.
-- No globs (bar a framework's prelude), no preludes of your own, no leaked third-party types.
-- Every `unsafe` block has a `// SAFETY:` comment; every `unsafe fn` has `# Safety` docs.
-- Public items have docs with a one-line summary and `# Errors` / `# Panics` where relevant.
-- Application code stayed simple; library code followed the API rules.
+Do not audit every public type, add unused traits, rename unrelated APIs, or
+refactor sound code to exhaust this guide. Once the evidence is sufficient,
+report it briefly and ship.
 
 ## References
 
-Read these when you need the reasoning behind a rule or a complete checklist for a task.
-Each is a condensed digest of one source.
+Read only the relevant section when a concrete technical question needs it. Each
+is an adapted digest of one source, not a mandatory checklist. Bundled evals are
+fixtures for evaluating this skill when requested; they are not gates for ordinary
+Rust work, and their task-specific requirements do not become general policy.
 
 - `references/rust-api-guidelines.md` (https://rust-lang.github.io/api-guidelines/):
   designing a public API or crate; all 54 checklist items with conventions.
