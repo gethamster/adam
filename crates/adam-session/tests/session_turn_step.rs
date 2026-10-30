@@ -2441,16 +2441,32 @@ async fn keeps_one_task_stream_open_while_hiding_a_scheduled_fallback_from_deliv
 }
 
 fn external_turn_identity(actor: &str, grant: Option<&str>) -> SessionAuthContext {
-    let mut attributes = json!({"browser_tenant_id":"org","browser_project_id":"narrow-project","foundry_actor_id":actor});
+    let mut attributes = json!({"browser_tenant_id":"org","browser_project_id":"narrow-project","studio_actor_id":actor});
     if let Some(grant) = grant {
-        attributes["foundry_external_grant_id"] = json!(grant);
+        attributes["studio_external_grant_id"] = json!(grant);
     }
-    serde_json::from_value(json!({"attributes":attributes,"authenticator":"foundry-service","principalId":"foundry:org:conversation","principalType":"service"})).unwrap()
+    serde_json::from_value(json!({"attributes":attributes,"authenticator":"studio-service","principalId":"studio:org:conversation","principalType":"service"})).unwrap()
 }
 
 /// External authority is a durable turn boundary, not a mutable latest-sender identity.
 #[tokio::test]
 async fn external_grant_authority_survives_steering_checkpoint_and_resume() {
+    external_grant_checkpoint_and_resume("studio").await;
+}
+
+#[tokio::test]
+async fn legacy_external_grant_authority_survives_steering_checkpoint_and_resume() {
+    external_grant_checkpoint_and_resume("foundry").await;
+}
+
+async fn external_grant_checkpoint_and_resume(namespace: &str) {
+    let external_turn_identity = |actor: &str, grant: Option<&str>| {
+        let canonical = external_turn_identity(actor, grant);
+        let serialized = serde_json::to_string(&canonical)
+            .unwrap()
+            .replace("studio", namespace);
+        serde_json::from_str::<SessionAuthContext>(&serialized).unwrap()
+    };
     let external = external_turn_identity("person", Some("grant-one"));
     let human = external_turn_identity("person", None);
     let reconnected = external_turn_identity("person", Some("grant-two"));
@@ -2666,7 +2682,7 @@ async fn admitted_external_turn_completes_through_owner_loop_after_foreign_steer
                 adam_session::session::turn_step_types::TurnOutcome::Done { .. }
             ));
             assert_eq!(
-                cursor.serialized_context()["eve.auth"]["attributes"]["foundry_actor_id"],
+                cursor.serialized_context()["eve.auth"]["attributes"]["studio_actor_id"],
                 json!("actor-a")
             );
             let follow_up = deliver(
