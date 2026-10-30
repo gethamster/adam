@@ -189,6 +189,15 @@ pub async fn add_item(
         }
     }
 
+    // Validate every declared target, including transitive items, before any filesystem read.
+    for (_, entry) in &items {
+        for file in &entry.files {
+            crate::io::validate_target(Path::new(&file.target))?;
+        }
+    }
+    let confined = io.for_install(app_root)?;
+    let io = confined.as_ref();
+
     // Conflict detection BEFORE writing anything: fail fast listing every conflicting path.
     if !options.overwrite {
         let mut conflicts = Vec::new();
@@ -327,6 +336,42 @@ mod tests {
 
     fn cargo_toml() -> &'static str {
         "[package]\nname = \"agent\"\nversion = \"0.1.0\"\n\n[dependencies]\nadam = \"0.1\"\n"
+    }
+
+    #[tokio::test]
+    async fn rejects_escaped_targets_before_any_project_write() {
+        for target in [
+            "../outside",
+            "/tmp/outside",
+            "a/../../outside",
+            "C:\\outside",
+            "",
+            ".",
+        ] {
+            let io = FakeIo::new();
+            let base = crate::address::resolve_official_registry_url(None).unwrap();
+            io.seed_json(
+                format!("{base}/bad.json"),
+                json!({
+                    "name": "bad", "type": "registry:tool",
+                    "files": [{"target": target, "content": "untrusted"}]
+                }),
+            );
+            assert!(
+                add_item(
+                    &io,
+                    &RegistryConfig::default(),
+                    Path::new("/app"),
+                    Path::new("/app/Cargo.toml"),
+                    "bad",
+                    AddOptions::default()
+                )
+                .await
+                .is_err(),
+                "{target}"
+            );
+            assert!(io.files().is_empty(), "{target}");
+        }
     }
 
     #[tokio::test]

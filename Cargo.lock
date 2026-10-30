@@ -1256,6 +1256,7 @@ name = "adam-registry"
 version = "0.1.28"
 dependencies = [
  "async-trait",
+ "cap-std",
  "futures",
  "indexmap",
  "pretty_assertions",

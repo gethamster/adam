@@ -19,23 +19,13 @@ pub struct Snapshot {
 /// package-manager lockfile family and no env-file convention baked into the registry).
 pub const PROJECT_INSTALL_FILES: &[&str] = &["Cargo.toml", "Cargo.lock"];
 
-fn registry_targets(app_root: &Path, item: &RegistryItem) -> Vec<PathBuf> {
+fn registry_targets(item: &RegistryItem) -> std::io::Result<Vec<PathBuf>> {
     item.files
         .iter()
-        .filter(|file| !file.target.is_empty())
-        .filter_map(|file| {
-            let absolute = app_root.join(&file.target);
-            let relative = pathdiff(&absolute, app_root)?;
-            // Traversal-escape guard: the resolved target must stay inside app_root.
-            if relative
-                .components()
-                .next()
-                .is_some_and(|component| component == std::path::Component::ParentDir)
-            {
-                None
-            } else {
-                Some(relative)
-            }
+        .map(|file| {
+            let path = Path::new(&file.target);
+            crate::io::validate_target(path)?;
+            Ok(path.to_path_buf())
         })
         .collect()
 }
@@ -76,7 +66,7 @@ pub async fn snapshot_registry_install(
     item: &RegistryItem,
 ) -> std::io::Result<Vec<Snapshot>> {
     let mut paths: Vec<PathBuf> = PROJECT_INSTALL_FILES.iter().map(PathBuf::from).collect();
-    for target in registry_targets(app_root, item) {
+    for target in registry_targets(item)? {
         if !paths.contains(&target) {
             paths.push(target);
         }
@@ -237,14 +227,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ignores_targets_that_escape_the_app_root() {
+    async fn rejects_targets_that_escape_the_app_root() {
         let io = FakeIo::new();
         let app_root = Path::new("/app");
         let item = item_with_target("../../etc/passwd");
-        let snapshot = snapshot_registry_install(&io, app_root, &item)
-            .await
-            .unwrap();
-        assert_eq!(snapshot.len(), PROJECT_INSTALL_FILES.len());
+        assert!(
+            snapshot_registry_install(&io, app_root, &item)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
