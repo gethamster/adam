@@ -1,8 +1,9 @@
 //! The proxy server itself: an HTTP CONNECT + plain-HTTP forward proxy listening on localhost.
 //!
 //! A plain (non-`CONNECT`) request is treated as classic HTTP forward-proxying: the request's
-//! absolute-form URI names the upstream directly, so it is policy-checked, header-injected, and
-//! relayed with no TLS involvement at all. A `CONNECT host:port` request is the HTTPS path: once
+//! absolute-form URI names the upstream directly. Plain HTTP is policy-checked and relayed
+//! only when the matching policy has no header transforms; broker credentials require TLS.
+//! A `CONNECT host:port` request is the HTTPS path: once
 //! the policy allows `host`, the proxy answers `200 Connection Established`, takes over the
 //! raw TCP stream (`hyper::upgrade`), terminates TLS on it itself using a certificate
 //! [`crate::cert_resolver::DynamicCertResolver`] mints for `host` on the fly, and relays each
@@ -12,13 +13,17 @@
 //! the encrypted bytes of a `CONNECT`ed HTTPS request; it cannot inject a header into it).
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use adam_definitions::BoxError;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
+use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::header::{HOST, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION};
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::Client as LegacyClient;
@@ -33,7 +38,83 @@ use crate::ca::CertificateAuthority;
 use crate::cert_resolver::DynamicCertResolver;
 use crate::policy::{self, PolicyDecision};
 
-type ProxyBody = Full<Bytes>;
+type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
+
+const MAX_REQUEST_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: u64 = 1024 * 1024 * 1024;
+const BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const MAX_IN_FLIGHT_REQUESTS: usize = 32;
+const MAX_CONNECTIONS: usize = 64;
+
+// Streams retain no complete body and hold their admission slot until consumed or dropped.
+struct BoundedBody<B> {
+    inner: Pin<Box<B>>,
+    deadline: Pin<Box<tokio::time::Sleep>>,
+    remaining: u64,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl<B: Body<Data = Bytes> + Send + 'static> Body for BoundedBody<B>
+where
+    B::Error: Into<BoxError>,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        if self.deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Some(Err("egress body deadline exceeded".into())));
+        }
+        match self.inner.as_mut().poll_frame(cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    let Some(remaining) = self.remaining.checked_sub(data.len() as u64) else {
+                        return Poll::Ready(Some(Err("egress body byte limit exceeded".into())));
+                    };
+                    self.remaining = remaining;
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error.into()))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+fn bounded_body<B>(
+    body: B,
+    limit: u64,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> ProxyBody
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<BoxError>,
+{
+    BoundedBody {
+        inner: Box::pin(body),
+        deadline: Box::pin(tokio::time::sleep(BODY_TIMEOUT)),
+        remaining: limit,
+        _permit: permit,
+    }
+    .boxed_unsync()
+}
+
+fn full_body(bytes: Bytes) -> ProxyBody {
+    Full::new(bytes)
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
 type OutboundClient = LegacyClient<hyper_rustls::HttpsConnector<HttpConnector>, ProxyBody>;
 
 /// One forwarded-or-denied request, handed to the proxy's optional logging hook.
@@ -53,6 +134,10 @@ struct SharedState {
     ca: Arc<CertificateAuthority>,
     tls_config: Arc<rustls::ServerConfig>,
     outbound: OutboundClient,
+    request_slots: Arc<tokio::sync::Semaphore>,
+    connection_slots: Arc<tokio::sync::Semaphore>,
+    stopped: tokio::sync::watch::Sender<bool>,
+    credential_ports: Vec<u16>,
     log: Option<LogFn>,
     /// When set, every accepted connection must open with `ADAM-EGRESS <token>\n` before any
     /// HTTP bytes; connections that do not are dropped unanswered.
@@ -81,6 +166,9 @@ pub struct EgressProxyOptions {
     /// `HTTP(S)_PROXY` (`http://adam:<password>@127.0.0.1:<port>`). The header is stripped
     /// before a request is forwarded upstream.
     pub proxy_password: Option<String>,
+    /// Additional HTTPS ports explicitly trusted for policy-injected headers. Port 443 is
+    /// always trusted; the default rejects credential-bearing requests to other ports.
+    pub credential_ports: Vec<u16>,
 }
 
 /// The user name paired with [`EgressProxyOptions::proxy_password`].
@@ -177,6 +265,10 @@ impl EgressProxy {
             ca,
             tls_config,
             outbound,
+            request_slots: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
+            connection_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
+            stopped: tokio::sync::watch::channel(false).0,
+            credential_ports: options.credential_ports,
             log,
             connection_token: options.connection_token,
             proxy_authorization: options
@@ -195,10 +287,19 @@ impl EgressProxy {
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, _peer)) => {
+                                let Ok(permit) = accept_state.connection_slots.clone().try_acquire_owned() else {
+                                    continue;
+                                };
                                 let state = accept_state.clone();
                                 tokio::spawn(async move {
-                                    if let Err(error) = serve_connection(stream, state).await {
-                                        tracing::debug!(%error, "egress proxy connection ended with an error");
+                                    let _permit = permit;
+                                    tokio::select! {
+                                        result = serve_connection(stream, state.clone()) => {
+                                            if let Err(error) = result {
+                                                tracing::debug!(%error, "egress proxy connection ended with an error");
+                                            }
+                                        }
+                                        _ = wait_for_shutdown(&state) => {}
                                     }
                                 });
                             }
@@ -237,15 +338,30 @@ impl EgressProxy {
         *self.state.policy.write() = policy;
     }
 
-    /// Stops accepting new connections and waits for the accept loop to exit. Already-open
-    /// connections are left to finish on their own.
+    /// Stops accepting connections and closes existing requests and TLS tunnels.
     pub async fn shutdown(mut self) {
+        *self.state.policy.write() = SandboxNetworkPolicy::DENY_ALL;
+        self.state.stopped.send_replace(true);
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
         }
         if let Some(task) = self.accept_task.take() {
             let _ = task.await;
         }
+    }
+}
+
+impl Drop for EgressProxy {
+    fn drop(&mut self) {
+        *self.state.policy.write() = SandboxNetworkPolicy::DENY_ALL;
+        self.state.stopped.send_replace(true);
+    }
+}
+
+async fn wait_for_shutdown(state: &SharedState) {
+    let mut stopped = state.stopped.subscribe();
+    if !*stopped.borrow() {
+        let _ = stopped.changed().await;
     }
 }
 
@@ -331,30 +447,38 @@ async fn handle_connect(req: Request<Incoming>, state: Arc<SharedState>) -> Resp
         return denied_response();
     }
 
+    // The upgraded tunnel outlives the outer HTTP connection task, so it retains its own slot.
+    let Ok(permit) = state.connection_slots.clone().try_acquire_owned() else {
+        return Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .body(full_body(Bytes::new()))
+            .unwrap();
+    };
     tokio::spawn(async move {
-        match hyper::upgrade::on(req).await {
-            Ok(upgraded) => {
-                if let Err(error) =
-                    relay_tls_tunnel(upgraded, host, authority, decision, state).await
-                {
+        let _permit = permit;
+        tokio::select! {
+            _ = wait_for_shutdown(&state) => {}
+            result = async {
+                let upgraded = hyper::upgrade::on(req).await?;
+                relay_tls_tunnel(upgraded, host, authority, state.clone()).await
+            } => {
+                if let Err(error) = result {
                     tracing::debug!(%error, "egress proxy TLS tunnel ended with an error");
                 }
             }
-            Err(error) => tracing::debug!(%error, "egress proxy failed to upgrade CONNECT tunnel"),
         }
     });
 
     Response::builder()
         .status(StatusCode::OK)
-        .body(ProxyBody::default())
-        .unwrap_or_else(|_| Response::new(ProxyBody::default()))
+        .body(full_body(Bytes::new()))
+        .unwrap_or_else(|_| Response::new(full_body(Bytes::new())))
 }
 
 async fn relay_tls_tunnel(
     upgraded: hyper::upgrade::Upgraded,
     host: String,
     authority: String,
-    decision: PolicyDecision,
     state: Arc<SharedState>,
 ) -> Result<(), BoxError> {
     let acceptor = tokio_rustls::TlsAcceptor::from(state.tls_config.clone());
@@ -364,13 +488,8 @@ async fn relay_tls_tunnel(
     let service = hyper::service::service_fn(move |inner_req: Request<Incoming>| {
         let host = host.clone();
         let authority = authority.clone();
-        let decision = decision.clone();
         let state = state.clone();
-        async move {
-            Ok::<_, Infallible>(
-                forward_https(inner_req, &host, &authority, &decision, &state).await,
-            )
-        }
+        async move { Ok::<_, Infallible>(forward_https(inner_req, &host, &authority, &state).await) }
     });
 
     hyper::server::conn::http1::Builder::new()
@@ -383,7 +502,6 @@ async fn forward_https(
     req: Request<Incoming>,
     host: &str,
     authority: &str,
-    decision: &PolicyDecision,
     state: &Arc<SharedState>,
 ) -> Response<ProxyBody> {
     let path = req
@@ -399,7 +517,12 @@ async fn forward_https(
         Ok(uri) => uri,
         Err(_) => return bad_gateway(),
     };
-    let response = forward(req, uri, decision, &state.outbound).await;
+    let decision = policy::evaluate(&state.policy.read(), host);
+    if !decision.allowed || !headers_allowed(&uri, &decision, state) {
+        log_entry(state, req.method().as_str(), host, &path, false, None);
+        return denied_response();
+    }
+    let response = forward(req, uri, &decision, state).await;
     let status = response.as_ref().ok().map(|r| r.status().as_u16());
     log_entry(state, "GET", host, &path, true, status);
     response.unwrap_or_else(|error| {
@@ -409,9 +532,8 @@ async fn forward_https(
 }
 
 /// Handles a plain (non-`CONNECT`) forward-proxy request: the request line already names the
-/// upstream in full (`GET http://host/path HTTP/1.1`), so this is policy-check, header-inject,
-/// forward — no TLS termination involved (there is no TLS to terminate; the client-to-proxy leg
-/// is already plaintext HTTP).
+/// upstream in full (`GET http://host/path HTTP/1.1`). Header transforms require HTTPS;
+/// ordinary HTTP without transforms remains available when policy permits it.
 async fn handle_plain(req: Request<Incoming>, state: Arc<SharedState>) -> Response<ProxyBody> {
     let host = req
         .uri()
@@ -427,13 +549,13 @@ async fn handle_plain(req: Request<Incoming>, state: Arc<SharedState>) -> Respon
     let method = req.method().to_string();
 
     let decision = policy::evaluate(&state.policy.read(), &host);
-    if !decision.allowed {
+    if !decision.allowed || !headers_allowed(req.uri(), &decision, &state) {
         log_entry(&state, &method, &host, &path, false, None);
         return denied_response();
     }
 
     let uri = req.uri().clone();
-    let response = forward(req, uri, &decision, &state.outbound).await;
+    let response = forward(req, uri, &decision, &state).await;
     let status = response.as_ref().ok().map(|r| r.status().as_u16());
     log_entry(&state, &method, &host, &path, true, status);
     response.unwrap_or_else(|error| {
@@ -446,9 +568,19 @@ async fn forward(
     req: Request<Incoming>,
     uri: Uri,
     decision: &PolicyDecision,
-    client: &OutboundClient,
+    state: &Arc<SharedState>,
 ) -> Result<Response<ProxyBody>, BoxError> {
+    let Ok(permit) = state.request_slots.clone().try_acquire_owned() else {
+        return Ok(Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .body(full_body(Bytes::new()))?);
+    };
     let (mut parts, body) = req.into_parts();
+    if body.size_hint().lower() > MAX_REQUEST_BYTES {
+        return Ok(Response::builder()
+            .status(StatusCode::PAYLOAD_TOO_LARGE)
+            .body(full_body(Bytes::new()))?);
+    }
     parts.uri = uri;
     for (name, value) in &decision.inject_headers {
         if let (Ok(name), Ok(value)) = (
@@ -458,37 +590,49 @@ async fn forward(
             parts.headers.insert(name, value);
         }
     }
-    let bytes = body.collect().await?.to_bytes();
-    let outbound_req = Request::from_parts(parts, ProxyBody::new(bytes));
-
-    let upstream_response = client.request(outbound_req).await?;
+    let outbound_req = Request::from_parts(parts, bounded_body(body, MAX_REQUEST_BYTES, None));
+    let upstream_response =
+        tokio::time::timeout(BODY_TIMEOUT, state.outbound.request(outbound_req)).await??;
     let (parts, body) = upstream_response.into_parts();
-    let bytes = body.collect().await?.to_bytes();
-    Ok(Response::from_parts(parts, ProxyBody::new(bytes)))
+    if body.size_hint().lower() > MAX_RESPONSE_BYTES {
+        return Err("egress response byte limit exceeded".into());
+    }
+    Ok(Response::from_parts(
+        parts,
+        bounded_body(body, MAX_RESPONSE_BYTES, Some(permit)),
+    ))
+}
+
+fn headers_allowed(uri: &Uri, decision: &PolicyDecision, state: &SharedState) -> bool {
+    decision.inject_headers.is_empty()
+        || (uri.scheme_str() == Some("https")
+            && uri
+                .port_u16()
+                .is_none_or(|port| port == 443 || state.credential_ports.contains(&port)))
 }
 
 fn denied_response() -> Response<ProxyBody> {
     Response::builder()
         .status(StatusCode::FORBIDDEN)
-        .body(ProxyBody::from(Bytes::from_static(
+        .body(full_body(Bytes::from_static(
             b"denied by adam sandbox network policy",
         )))
-        .unwrap_or_else(|_| Response::new(ProxyBody::default()))
+        .unwrap_or_else(|_| Response::new(full_body(Bytes::new())))
 }
 
 fn proxy_auth_required() -> Response<ProxyBody> {
     Response::builder()
         .status(StatusCode::PROXY_AUTHENTICATION_REQUIRED)
         .header(PROXY_AUTHENTICATE, "Basic realm=\"adam-egress\"")
-        .body(ProxyBody::default())
-        .unwrap_or_else(|_| Response::new(ProxyBody::default()))
+        .body(full_body(Bytes::new()))
+        .unwrap_or_else(|_| Response::new(full_body(Bytes::new())))
 }
 
 fn bad_gateway() -> Response<ProxyBody> {
     Response::builder()
         .status(StatusCode::BAD_GATEWAY)
-        .body(ProxyBody::default())
-        .unwrap_or_else(|_| Response::new(ProxyBody::default()))
+        .body(full_body(Bytes::new()))
+        .unwrap_or_else(|_| Response::new(full_body(Bytes::new())))
 }
 
 fn host_only(authority: &str) -> String {
@@ -625,8 +769,320 @@ mod tests {
         addr
     }
 
+    fn credential_policy(value: Option<&str>) -> SandboxNetworkPolicy {
+        SandboxNetworkPolicy::Allow {
+            allow: BTreeMap::from([(
+                "localhost".into(),
+                value
+                    .map(|value| {
+                        vec![DomainRule {
+                            transform: Some(vec![HeaderTransform {
+                                headers: BTreeMap::from([("authorization".into(), value.into())]),
+                            }]),
+                        }]
+                    })
+                    .unwrap_or_default(),
+            )]),
+        }
+    }
+
     #[tokio::test]
-    async fn plain_http_forwards_and_injects_headers_when_allowed() {
+    async fn existing_tls_tunnel_uses_live_permissions_and_credentials() {
+        ensure_crypto_provider();
+        let ca = Arc::new(CertificateAuthority::generate().unwrap());
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = upstream.local_addr().unwrap();
+        let config = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(DynamicCertResolver::new(ca.clone()))),
+        );
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = upstream.accept().await {
+                let config = config.clone();
+                tokio::spawn(async move {
+                    let tls = tokio_rustls::TlsAcceptor::from(config)
+                        .accept(stream)
+                        .await
+                        .unwrap();
+                    let service = hyper::service::service_fn(|req: Request<Incoming>| async move {
+                        let authorization = req
+                            .headers()
+                            .get("authorization")
+                            .map(|v| v.to_str().unwrap())
+                            .unwrap_or("none")
+                            .to_owned();
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(authorization))))
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(tls), service)
+                        .await;
+                });
+            }
+        });
+        let proxy = EgressProxy::spawn_with_options(
+            "127.0.0.1:0".parse().unwrap(),
+            credential_policy(Some("old")),
+            ca.clone(),
+            None,
+            Some(ca.ca_cert_pem()),
+            EgressProxyOptions {
+                credential_ports: vec![addr.port()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let mut stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        stream
+            .write_all(
+                format!(
+                    "CONNECT localhost:{} HTTP/1.1\r\nHost: localhost:{}\r\n\r\n",
+                    addr.port(),
+                    addr.port()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"HTTP/1.1 200"));
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in rustls_pemfile::certs(&mut ca.ca_cert_pem().as_bytes()) {
+            roots.add(cert.unwrap()).unwrap();
+        }
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(
+                rustls_pki_types::ServerName::try_from("localhost").unwrap(),
+                stream,
+            )
+            .await
+            .unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .unwrap();
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        for (policy, expected) in [
+            (credential_policy(Some("old")), "old"),
+            (credential_policy(Some("new")), "new"),
+            (credential_policy(None), "none"),
+        ] {
+            proxy.set_policy(policy);
+            let req = Request::builder()
+                .uri("/")
+                .header(HOST, "localhost")
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let response = sender.send_request(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.into_body().collect().await.unwrap().to_bytes(),
+                expected
+            );
+        }
+        proxy.set_policy(SandboxNetworkPolicy::DENY_ALL);
+        let req = Request::builder()
+            .uri("/")
+            .header(HOST, "localhost")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        assert_eq!(
+            sender.send_request(req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        proxy.shutdown().await;
+        let req = Request::builder()
+            .uri("/")
+            .header(HOST, "localhost")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        assert!(
+            sender.send_request(req).await.is_err(),
+            "shutdown must close an existing tunnel"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn credentials_are_rejected_on_unapproved_tls_ports() {
+        ensure_crypto_provider();
+        let ca = Arc::new(CertificateAuthority::generate().unwrap());
+        let upstream = spawn_tls_upstream(ca.clone(), "authorization").await;
+        let proxy = EgressProxy::spawn(
+            "127.0.0.1:0".parse().unwrap(),
+            credential_policy(Some("secret")),
+            ca.clone(),
+            None,
+            Some(ca.ca_cert_pem()),
+        )
+        .await
+        .unwrap();
+        let client =
+            reqwest_client_trusting(ca.ca_cert_pem(), &format!("http://{}", proxy.local_addr()));
+        let response = client
+            .get(format!("https://localhost:{}/", upstream.port()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        proxy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn body_limits_and_cancellation_release_admission_slots() {
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = slots.clone().try_acquire_owned().unwrap();
+        let body = bounded_body(Full::new(Bytes::from_static(b"oversized")), 3, Some(permit));
+        assert!(slots.clone().try_acquire_owned().is_err());
+        assert!(
+            body.collect()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("byte limit")
+        );
+        assert_eq!(slots.available_permits(), 1);
+        let body = bounded_body(
+            Full::new(Bytes::from_static(b"ok")),
+            3,
+            Some(slots.clone().try_acquire_owned().unwrap()),
+        );
+        drop(body);
+        assert_eq!(slots.available_permits(), 1);
+        assert_eq!(
+            bounded_body(Full::new(Bytes::from_static(b"ok")), 3, None)
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes(),
+            "ok"
+        );
+    }
+
+    #[tokio::test]
+    async fn chunked_overflow_and_body_deadline_fail_closed() {
+        let frames = futures::stream::iter([
+            Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"ab"))),
+            Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"cd"))),
+        ]);
+        let body = bounded_body(http_body_util::StreamBody::new(frames), 3, None);
+        assert!(
+            body.collect()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("byte limit")
+        );
+        let body = BoundedBody {
+            inner: Box::pin(Full::new(Bytes::from_static(b"ok"))),
+            deadline: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            remaining: 3,
+            _permit: None,
+        };
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(
+            body.collect()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("deadline")
+        );
+    }
+
+    #[tokio::test]
+    async fn saturated_request_budget_rejects_without_contacting_upstream() {
+        ensure_crypto_provider();
+        let upstream = MockServer::start().await;
+        let proxy = EgressProxy::spawn(
+            "127.0.0.1:0".parse().unwrap(),
+            SandboxNetworkPolicy::ALLOW_ALL,
+            Arc::new(CertificateAuthority::generate().unwrap()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let permits = proxy
+            .state
+            .request_slots
+            .clone()
+            .try_acquire_many_owned(MAX_IN_FLIGHT_REQUESTS as u32)
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{}", proxy.local_addr())).unwrap())
+            .build()
+            .unwrap();
+        assert_eq!(
+            client.get(upstream.uri()).send().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(upstream.received_requests().await.unwrap().is_empty());
+        drop(permits);
+        assert_eq!(
+            client.get(upstream.uri()).send().await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        proxy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn chunked_bodies_stream_in_both_directions() {
+        ensure_crypto_provider();
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = upstream.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = upstream.accept().await.unwrap();
+            let mut received = Vec::new();
+            while !received.windows(3).any(|bytes| bytes == b"abc") {
+                received.push(stream.read_u8().await.unwrap());
+            }
+            seen_tx.send(()).unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nxyz\r\n").await.unwrap();
+            finish_rx.await.unwrap();
+            stream.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+        let proxy = EgressProxy::spawn(
+            "127.0.0.1:0".parse().unwrap(),
+            SandboxNetworkPolicy::ALLOW_ALL,
+            Arc::new(CertificateAuthority::generate().unwrap()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let mut client = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        client.write_all(format!("POST http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n").as_bytes()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), seen_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        client.write_all(b"0\r\n\r\n").await.unwrap();
+        let mut received = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !received.windows(3).any(|bytes| bytes == b"xyz") {
+                received.push(client.read_u8().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        finish_tx.send(()).unwrap();
+        client.read_to_end(&mut received).await.unwrap();
+        task.await.unwrap();
+        proxy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn plain_http_rejects_header_transforms_without_contacting_upstream() {
         ensure_crypto_provider();
         let mock_server = MockServer::start().await;
         // Only the header-conditioned mock is registered: if header injection is broken, the
@@ -672,9 +1128,8 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert!(response.status().is_success());
-        let body = response.text().await.unwrap();
-        assert_eq!(body, "saw-injected-header");
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+        assert!(mock_server.received_requests().await.unwrap().is_empty());
 
         proxy.shutdown().await;
     }
@@ -727,12 +1182,16 @@ mod tests {
         );
 
         let proxy_ca = Arc::new(CertificateAuthority::generate().unwrap());
-        let proxy = EgressProxy::spawn(
+        let proxy = EgressProxy::spawn_with_options(
             "127.0.0.1:0".parse().unwrap(),
             SandboxNetworkPolicy::Allow { allow },
             proxy_ca.clone(),
             None,
             Some(upstream_ca.ca_cert_pem()),
+            EgressProxyOptions {
+                credential_ports: vec![upstream_addr.port()],
+                ..Default::default()
+            },
         )
         .await
         .unwrap();

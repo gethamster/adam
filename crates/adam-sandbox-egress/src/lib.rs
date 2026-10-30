@@ -11,6 +11,13 @@
 //! reason). Decision 10 closes that gap for every *local* backend by giving them all one shared
 //! proxy component instead of reimplementing credential brokering per backend.
 //!
+//! Injected headers are restricted to HTTPS on port 443 unless an operator explicitly adds
+//! another trusted port in [`EgressProxyOptions`]. Every tunneled request uses the current
+//! policy, and shutting down a proxy revokes its accepted connections. Request and response
+//! bodies stream with backpressure, with limits of 256 MiB/upload, 1 GiB/download, 30 minutes
+//! per body, 32 concurrent requests, and 64 connections per proxy. Exceeding a streaming limit
+//! terminates the body; callers must treat an incomplete transfer as a failure.
+//!
 //! # Modules
 //!
 //! - [`ca`]: the generated adam root CA and its per-host leaf certificate minting.
