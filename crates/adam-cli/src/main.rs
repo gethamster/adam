@@ -12,6 +12,8 @@ use adam_cli::{
     acp, bridge, build, channels, dev, eval, extension_cmd, info, init, integration, invoke, logs,
     registry_cmd, set, start, telemetry, traces,
 };
+// Retain the shell worker's inventory registration in the installed helper binary.
+use adam_sandbox_shell as _;
 use clap::{Parser, Subcommand};
 
 use bridge::{
@@ -672,13 +674,16 @@ fn track_dev_context(remote: bool, no_ui: bool) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = adam_sandbox::try_run_worker(&args) {
+        std::process::exit(code);
+    }
     // eve's namespaced logger writes `[eve:<namespace>] <message>` to `console.log`/`warn`/`error`
     // under `EVE_LOG_LEVEL`; the CLI binary's console is stdout, unfiltered here since
     // `adam_tracing::logging`'s own threshold check already gates what reaches this sink.
     adam_tracing::logging::set_console_sink(Some(std::sync::Arc::new(|_level, line, _fields| {
         println!("{line}");
     })));
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let command = telemetry::canonical_command(&args);
     let mut cli_telemetry = telemetry::CliTelemetry::new(env!("CARGO_PKG_VERSION"));
     cli_telemetry.track_command(command);

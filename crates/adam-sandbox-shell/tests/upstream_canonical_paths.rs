@@ -495,13 +495,28 @@ async fn upstream_jail_file_predicates_preserve_native_unix_test_semantics() {
             "-e", "-f", "-d", "-L", "-b", "-c", "-p", "-S", "-s", "-r", "-w", "-x", "-O", "-G",
             "-u", "-g", "-k",
         ] {
-            let reference = std::process::Command::new("/bin/test")
+            let host_reference = std::process::Command::new("/bin/test")
                 .env_clear()
                 .arg(flag)
                 .arg(fixture.root.join(operand))
                 .status()
                 .unwrap()
                 .success();
+            // Seatbelt denies executing workspace files. Darwin access(X_OK)
+            // includes that MAC policy (and returns EPERM), while this /bin/test
+            // reference runs outside the worker. Directory search permission and
+            // every other DAC/ACL predicate still use the native reference.
+            #[cfg(target_os = "macos")]
+            let reference = if flag == "-x"
+                && std::fs::metadata(fixture.root.join(operand))
+                    .is_ok_and(|metadata| metadata.is_file())
+            {
+                false
+            } else {
+                host_reference
+            };
+            #[cfg(not(target_os = "macos"))]
+            let reference = host_reference;
             for spelling in [
                 format!("test {flag} /{operand}"),
                 format!("[ {flag} {operand} ]"),
@@ -512,6 +527,15 @@ async fn upstream_jail_file_predicates_preserve_native_unix_test_semantics() {
             }
         }
     }
+    assert_eq!(
+        std::fs::metadata(fixture.root.join("regular"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o750,
+        "confinement must preserve the file's native permission metadata"
+    );
     for command in [
         "test literal = literal",
         "[ '-e' = '-e' ]",

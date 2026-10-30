@@ -38,6 +38,7 @@ pub mod skills;
 pub mod state;
 pub mod template_build;
 pub mod template_prewarm_lock;
+pub mod worker;
 pub mod workspace;
 
 pub use active_handles::{
@@ -65,6 +66,7 @@ pub use template_prewarm_lock::{
     PrewarmLockClock, SandboxTemplatePrewarmLockInput, TokioPrewarmLockClock,
     wait_for_sandbox_template_prewarm_lock, with_sandbox_template_prewarm_lock,
 };
+pub use worker::{SandboxWorkerProvider, reexec_enabled, try_run_worker};
 pub use workspace::seed_workspace;
 
 /// Explicit Unix-process Pi consumer; never a fallback from the native capability route.

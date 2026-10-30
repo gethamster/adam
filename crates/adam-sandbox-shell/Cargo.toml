@@ -32,9 +32,14 @@ brush-core.workspace = true
 brush-builtins.workspace = true
 brush-parser = "0.4"
 libc.workspace = true
+tempfile = "3"
 
 [dev-dependencies]
 adam-context.workspace = true
 pretty_assertions.workspace = true
-tempfile = "3"
 filetime = "0.2"
+
+[[test]]
+name = "embedded_host"
+path = "tests/embedded_host.rs"
+harness = false

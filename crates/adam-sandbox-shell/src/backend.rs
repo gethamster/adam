@@ -4,7 +4,7 @@
 //! closely (same scratch-directory layout, same template copy-on-create, same
 //! `SandboxTemplateNotProvisionedError` contract) — the two dependency-free backends are meant to
 //! be reviewed side by side — but every `spawn` runs through the persistent bash interpreter
-//! instead of a real subprocess.
+//! in its confined persistent worker.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -125,6 +125,7 @@ impl SandboxBackend for ShellBackend {
             }));
 
             Ok(Box::new(ShellSandboxHandle {
+                interpreter,
                 session,
                 session_dir,
                 session_key: input.session_key,
@@ -138,6 +139,11 @@ impl SandboxBackend for ShellBackend {
         input: SandboxBackendPrewarmInput,
     ) -> BoxFuture<'_, Result<SandboxBackendPrewarmResult, BoxError>> {
         Box::pin(async move {
+            if !crate::worker::client::available() {
+                return Err(
+                    "isolated shell backend is unavailable: helper or OS confinement failed".into(),
+                );
+            }
             let root = scratch_root(&input.runtime_context.app_root);
             let template_dir = root
                 .join("templates")
@@ -217,6 +223,7 @@ async fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), BoxError> {
 }
 
 struct ShellSandboxHandle {
+    interpreter: Arc<ShellInterpreter>,
     session: Arc<dyn SandboxSession>,
     session_dir: PathBuf,
     session_key: String,
@@ -262,20 +269,29 @@ impl SandboxBackendHandle for ShellSandboxHandle {
 
     fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         let session_dir = self.session_dir.clone();
+        let interpreter = self.interpreter.clone();
         Box::pin(async move {
+            interpreter.shutdown().await;
             let _ = tokio::fs::remove_dir_all(session_dir).await;
             Ok(())
         })
     }
 
-    /// The interpreter lives entirely in this process's memory (no external compute to pause),
-    /// so `stop` is a no-op, matching eve's just-bash backend.
+    /// Stops and reaps the isolated interpreter before returning.
     fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
-        Box::pin(async { Ok(()) })
+        let interpreter = self.interpreter.clone();
+        Box::pin(async move {
+            interpreter.shutdown().await;
+            Ok(())
+        })
     }
 
     fn shutdown(&self) -> BoxFuture<'_, Result<(), BoxError>> {
-        Box::pin(async { Ok(()) })
+        let interpreter = self.interpreter.clone();
+        Box::pin(async move {
+            interpreter.shutdown().await;
+            Ok(())
+        })
     }
 }
 
@@ -309,7 +325,7 @@ impl InternalSandboxSession for ShellInternalSession {
         &self,
         options: SandboxSpawnOptions,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
-        Box::pin(async move { self.interpreter.run(options).await })
+        Box::pin(async move { self.interpreter.spawn(options).await })
     }
 
     fn read_file(
