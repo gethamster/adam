@@ -1,5 +1,11 @@
 # Rust Design Patterns (digest)
 
+This active digest is adapted for OSS Delivery. Consult it only for a concrete
+question in the changed code. [Verified delivery](../../verified-delivery/SKILL.md)
+governs scope, proof, and completion; source recommendations are not additional
+mandatory gates. Do not run every tool or refactor unrelated code to satisfy a
+catalog of suggestions.
+
 Source: https://rust-unofficial.github.io/patterns/ (community book, last updated
 September 2026). Idioms, design patterns, and anti-patterns with code. Read this when you
 need a concrete pattern (builder, RAII guard, newtype, visitor, `mem::take`) or want to
@@ -161,7 +167,8 @@ unnecessary clones.
 
 **`#![deny(warnings)]`.** New compiler releases add lints that start as warnings, so the
 build breaks after a toolchain update, and it blocks extra lint tools. Use
-`RUSTFLAGS="-D warnings"` in CI or deny specific lints by name.
+the repository's established lint policy. Do not add warnings-as-errors or
+new CI gates as incidental cleanup.
 
 **Deref polymorphism.** Implementing `Deref<Target = Base>` on `Derived` to inherit
 methods is surprising: no subtyping, `Base`'s traits don't carry over in bounds, `self`

@@ -1,5 +1,11 @@
 # Google Rust Style Guide (digest)
 
+This active digest is adapted for OSS Delivery. Consult it only for a concrete
+question in the changed code. [Verified delivery](../../verified-delivery/SKILL.md)
+governs scope, proof, and completion; source recommendations are not additional
+mandatory gates. Do not run every tool or refactor unrelated code to satisfy a
+catalog of suggestions.
+
 Source: https://google.github.io/styleguide/rustguide.html . Google's internal guide,
 also adopted by Android, Chromium, and Fuchsia. It defers to the official Rust Style
 Guide and API Guidelines and adds rules on top. API-design rules are binding for library
@@ -42,7 +48,7 @@ formatting automatically.
 
 ## Formatting
 
-- Always run the formatter. Recommended rustfmt settings: `max_width = 100`,
+- Format changed Rust with the repository's settings. Source-suggested settings: `max_width = 100`,
   `hex_literal_case = Lower`, `format_macro_matchers = true`.
 - `#[rustfmt::skip]` only for deliberate manual alignment or generated code, never for
   personal style.

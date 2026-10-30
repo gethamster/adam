@@ -1,32 +1,39 @@
 # Microsoft Pragmatic Rust Guidelines (digest)
 
+This active digest is adapted for OSS Delivery. Consult it only for a concrete
+question in the changed code. [Verified delivery](../../verified-delivery/SKILL.md)
+governs scope, proof, and completion; source recommendations are not additional
+mandatory gates. Do not run every tool or refactor unrelated code to satisfy a
+catalog of suggestions.
+
 Source: https://microsoft.github.io/rust-guidelines/ (version 2026.6, MIT licensed).
 Ninety guidelines with `M-` codes, written for teams shipping Rust at scale, with a
 chapter aimed at AI coding agents. Read this for error struct design, panic policy,
 unsafe policy, async, workspace layout, performance, and what makes code easy for an
-agent to work with. "Must" guidelines are hard constraints; "should" allows judgment;
-the spirit counts over the letter.
+agent to work with. The source distinguishes "must" and "should"; those labels
+do not turn source-specific process choices into OSS Delivery gates.
 
 ## Universal
 
 - **M-UPSTREAM-GUIDELINES**: follow the Rust API Guidelines, Style Guide, Design
   Patterns, and the UB reference. Especially C-CONV, C-GETTER, C-COMMON-TRAITS, C-CTOR
   (provide `Foo::new()` even with `Default`), C-FEATURE.
-- **M-STATIC-VERIFICATION**: compiler lints, clippy, rustfmt, cargo-audit, cargo-hack,
-  cargo-udeps, and Miri as check-in gates. Enable `[lints.rust]` such as
-  `unsafe_op_in_unsafe_fn` and `missing_debug_implementations`, the clippy groups at
-  `priority = -1`, and restriction lints like `undocumented_unsafe_blocks`,
-  `allow_attributes_without_reason`, `map_err_ignore`.
+- **M-STATIC-VERIFICATION**: use relevant compiler, Clippy, and formatting results
+  and the repository's actual required gates. Tools such as cargo-audit, cargo-hack,
+  cargo-udeps, and Miri answer specific questions; do not install or run the entire
+  list, add lint groups, or change check-in policy for an unrelated fix.
+
 - **M-LINT-OVERRIDE-EXPECT**: `#[expect(clippy::x, reason = "...")]` for local
   overrides; an unfulfilled `expect` warns, so stale suppressions are caught. `#[allow]`
   only for generated code and macros.
 - **M-PUBLIC-DEBUG**: derive `Debug` on public types. Types holding secrets get a
-  hand-written `Debug` (`UserSecret(...)`) plus a unit test asserting the secret never
-  appears in output.
+  hand-written `Debug` (`UserSecret(...)`). When changing secret formatting,
+  verify the secret stays redacted; a focused regression may protect that boundary.
 - **M-PUBLIC-DISPLAY**: types meant to be read, especially errors and string wrappers,
   implement `Display`. Same redaction rules as `Debug`.
-- **M-SMALLER-CRATES**: when in doubt, split into more crates (faster builds, no cycles).
-  `web_server`, `web_client`, `web_protocols` rather than one `web` crate with modules.
+- **M-SMALLER-CRATES**: split crates for a concrete ownership, reuse, or build need.
+  More crates are not inherently better, and an unrelated repair does not require
+  reorganizing `web` into `web_server`, `web_client`, and `web_protocols`.
 - **M-WEASEL-WORDS**: no `Service`, `Manager`, `Factory` suffixes. `Bookings` or
   `BookingDispatcher`; `Builder` instead of `Factory`; disposal is `Drop`, not a manager.
   Repeatable instantiation takes `impl Fn() -> Foo`.
@@ -111,9 +118,10 @@ the spirit counts over the letter.
   integration test whenever either would do.
 - **M-LOG-NOT-PRINT**: production code uses the telemetry framework, not `println!` /
   `dbg!`. Only CLIs writing their UI to stdout are exempt.
-- **M-MOCKABLE-SYSCALLS**: types doing file, network, clock, entropy, or other
-  non-deterministic I/O must be mockable. Provide `new_mocked() -> (Self, MockCtrl)`
-  behind `test-util`; don't offer a `Default` that performs I/O.
+- **M-MOCKABLE-SYSCALLS**: use existing deterministic seams when needed for a
+  concrete check of file, network, clock, or entropy behavior. Add a mock constructor
+  or `test-util` API only when the benefit justifies it; do not redesign I/O solely
+  to create tests. Keep surprising I/O out of `Default`.
 - **M-NO-GLOB-REEXPORTS**: re-export individually (`pub use foo::{A, B, C};`). Globs
   only for platform HAL modules selected by `cfg(target_os)`.
 - **M-STRONG-TYPES**: the strongest std type (`PathBuf` / `Path` for OS data). Plain
@@ -178,7 +186,9 @@ the spirit counts over the letter.
 - **M-UNSAFE**: `unsafe` only for a novel abstraction, a benchmarked performance need, or
   FFI/platform calls. Banned: enum casts via `transmute`, `unsafe impl Send` to bypass
   bounds, `transmute` to bypass lifetimes. Each use needs plain-text safety reasoning;
-  new abstractions are tested against adversarial code and pass Miri.
+  establish a new abstraction's safety invariants against relevant adversarial use.
+  Use Miri where it answers the specific question or is an actual required check;
+  tool success alone does not establish soundness.
 - **M-UNSAFE-IMPLIES-UB**: mark a function or trait `unsafe` only when misuse risks
   undefined behavior, not for merely dangerous operations (`delete_database()`).
 - **M-UNSOUND**: a safe function that can cause UB through any safe calls is unsound.
@@ -200,8 +210,8 @@ the spirit counts over the letter.
 
 ## Performance
 
-- **M-HOTPATH**: decide early whether the crate is performance-relevant; if so, find and
-  benchmark hot paths (criterion or divan), profile regularly, document hot spots.
+- **M-HOTPATH**: benchmark or profile hot paths when performance is part of the
+  task or a demonstrated problem; do not add benchmarks for unrelated fixes.
 - **M-THROUGHPUT**: optimize for items per CPU cycle; batched APIs; no hot spinning or
   per-item work where batching is possible.
 - **M-YIELD-POINTS**: long CPU-bound async work yields (`yield_now().await`) roughly
@@ -219,8 +229,9 @@ the spirit counts over the letter.
   for untrusted input.
 - **M-INITIAL-CAPACITY**: `with_capacity` when the size is known; `collect()` over push
   loops.
-- **M-ASYNC-STACK-SIZE**: track the size of hot futures with `size_of_val` in a test;
-  shrink state held across `.await`; move setup outside the async block.
+- **M-ASYNC-STACK-SIZE**: investigate future size with `size_of_val` when it causes
+  a measured stack or memory problem; shrink state across `.await` where needed.
+  This does not require a permanent size test for every async function.
 
 ## Project
 
@@ -250,10 +261,9 @@ the spirit counts over the letter.
 ## AI (agent-specific)
 
 - **M-DESIGN-FOR-AI**: what makes an API easy for humans makes it easy for agents:
-  idiomatic design, thorough docs on every module and public item, directly usable
-  examples, strong types, APIs testable through fakes or mocks, good coverage of
-  observable behavior. The compiler's checks counterbalance an agent's limited
-  understanding.
+  idiomatic design, useful docs and examples, and direct ways to exercise
+  observable behavior. Do not redesign an API for hypothetical agent needs, add
+  mocks by default, or impose a coverage quota.
 - **M-NO-META-DESIGN-DOCUMENTATION**: no design journals, "why we picked X" essays, or
   agent self-report tables (a `Rule | Applied | Where` list) in crate or module docs.
   Document the end state. A README section on enduring architectural goals is fine.

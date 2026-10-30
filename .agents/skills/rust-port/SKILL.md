@@ -3,8 +3,8 @@ name: rust-port
 description: >-
   Port code from C, C++, Python, Go, JavaScript, or TypeScript into idiomatic Rust that
   keeps the original behavior: ownership instead of manual memory, Result instead of error
-  codes and exceptions, enums instead of flag ints and magic strings, and tests that prove
-  the port matches. Use this whenever the user asks to port, translate, convert, migrate,
+  codes and exceptions, enums instead of flag ints and magic strings, and proportionate
+  evidence that the port matches. Use this whenever the user asks to port, translate, convert, migrate,
   or rewrite code in Rust ("rewrite this in Rust", "what would this look like in Rust",
   "move this module to Rust"), even if they don't say "port". Pairs with the
   rust-best-practices skill, which covers the target code's style.
@@ -15,7 +15,9 @@ description: >-
 The goal is the Rust a Rust developer would have written to solve the same problem, with
 the same observable behavior. A line-by-line transliteration (C written in Rust syntax,
 or Python with `Box<dyn Any>`) compiles but keeps every problem the original had and adds
-the borrow checker on top. Port the behavior, not the structure.
+the borrow checker on top. Port the behavior, not the structure. Use
+[verified-delivery](../verified-delivery/SKILL.md) for scope, proof, test retention,
+and shipping. A port needs evidence of compatibility, not a new testing program.
 
 ## 1. Understand the original before writing anything
 
@@ -31,17 +33,22 @@ the borrow checker on top. Port the behavior, not the structure.
 4. If the original has a bug or an ambiguity, keep its behavior, flag it in the porting
    notes, and let the user decide. A port is not the place to silently fix things.
 
-## 2. Port the tests first
+## 2. Choose compatibility evidence
 
-Translate the original tests into Rust tests before porting the implementation. Keep one
-Rust test per original test, with a name that maps back to it, so a reader can check
-coverage. The tests are the definition of "same behavior". If the original has no tests,
-write characterization tests from the behavior list in step 1.
+Reuse the source tests and known inputs to establish the behavior that matters.
+Port tests when requested, required by the repository, or useful as durable
+regressions. A one-to-one test translation or test-first sequence is not a general
+requirement. A temporary characterization or differential check can establish
+compatibility without becoming permanent infrastructure.
+
+Preserve useful existing coverage and explicit test-porting requirements. Check
+changed boundary cases; do not add a new framework or exhaustive input matrix.
 
 ## 3. Design the Rust API, then implement it
 
 Decide the public types and signatures from the behavior list, not from the original's
-shape. Then implement against the ported tests.
+shape. Keep the design as small as existing callers and compatibility require.
+Implement and check against the chosen compatibility evidence.
 
 ### From C and C++
 
@@ -96,49 +103,30 @@ Match it on the inputs it actually receives, and use Rust's standard library for
   Rust's behavior differs only on exotic input, such as Unicode digits, non-ASCII
   whitespace, or unbounded integers, list the difference in the porting notes instead of
   coding around it. Write a compatibility shim only when the user says those inputs occur.
-- **Don't grow the API.** Port the public surface the original has, plus the standard
-  trait impls Rust callers expect (`Debug`, `Clone`, `Display`, `Error`, `FromStr`,
-  `Default`, and `IntoIterator` for collections). Skip builders, `Index` impls,
-  `FromIterator`, `Extend`, and custom iterator types unless the original's callers need
-  them.
+- **Don't grow the API.** Port the original public surface. Add standard trait impls
+  when their semantics support actual Rust callers, not as a checklist. Skip builders,
+  extra accessors, and custom iterators unless callers need them.
 - **Keep the algorithm unless it's wrong.** Swap in a different algorithm only to fix a
   real problem, such as quadratic behavior on realistic input, and say so in the notes.
-- **Check the size.** Count code lines, excluding tests, comments, and doc comments. A
-  port from C or C++ usually lands near the original's size. A port from Python or
-  JavaScript usually lands at two to three times the original, because types, error
-  enums, and their trait impls are explicit in Rust. Much more than that usually means one
-  of the three habits above.
+- **Keep the implementation proportionate.** Investigate unnecessary complexity when
+  it appears, but do not count lines or enforce language-to-language size ratios.
 
-Differential testing against the original is worth doing, but a few dozen realistic and
-edge-case inputs answer the question. A fuzzing harness over millions of inputs usually
-just finds exotic divergences that belong in the notes.
+Use representative normal and edge-case inputs when differential checking helps.
+Choose cases for the known contract and observed risks, not an arbitrary count.
+Fuzz only when it answers a concrete question or is an existing requirement.
 
-## 5. Verify
+## 5. Verify and deliver
 
-Run these if a Rust toolchain is available, and fix everything before reporting:
+Run required repository checks plus targeted Rust checks and relevant smoke/evals
+that demonstrate the port works. Reuse still-valid source and target results;
+compare representative inputs where behavior is uncertain. Do not add a default
+build/test/Clippy matrix or repeat a passing check just for reassurance.
 
-```bash
-cargo build
-cargo test
-cargo clippy --all-targets -- -D warnings
-```
+Summarize meaningful API mappings, deliberate differences, preserved quirks, and
+actual verification in the existing PR or delivery notes. Create `PORTING.md` only
+when requested or when a substantial mapping needs a durable home and no suitable
+existing document exists. Do not invent a behavior difference to fill a template.
 
-Every ported test must pass. If the original's tests can be run too, run them and compare
-results on the same inputs.
-
-## 6. Write the porting notes
-
-Alongside the code, write a short `PORTING.md` that a reviewer can check in a few
-minutes:
-
-- **API mapping:** a table from each original function or type to its Rust equivalent.
-- **Test mapping:** each original test and the Rust test that covers it.
-- **Deliberate differences:** anything that now behaves differently and why, such as an
-  out-of-memory error that no longer exists, a fixed buffer limit that's gone, or exotic
-  input where Rust's standard library behaves differently from the original's.
-- **Preserved quirks:** odd behavior kept on purpose, so nobody "fixes" it by accident.
-- **Verification:** which commands you ran and their result, or a plain statement that
-  you couldn't run them.
-
-For the style of the Rust itself, follow the `rust-best-practices` skill if it is
-installed.
+Follow [rust-best-practices](../rust-best-practices/SKILL.md) for the Rust code's
+technical conventions, scoped to the port. Once the evidence and required gates
+pass, ship.
