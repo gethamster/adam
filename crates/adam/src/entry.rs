@@ -14,6 +14,9 @@ use crate::link::linked_modules;
 /// Runs the agent binary with the process arguments.
 pub fn main(manifest: &'static LinkedManifest) {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = adam_sandbox::try_run_worker(&args) {
+        std::process::exit(code);
+    }
     let code = run(manifest, &args);
     if code != 0 {
         std::process::exit(code);
@@ -172,6 +175,9 @@ impl std::fmt::Debug for LinkedWorkspaceAgent {
 /// a single-agent binary.
 pub fn main_workspace(agents: &'static [LinkedWorkspaceAgent]) {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = adam_sandbox::try_run_worker(&args) {
+        std::process::exit(code);
+    }
     let env_app_root = std::env::var(crate::serve::APP_ROOT_ENV)
         .ok()
         .filter(|root| !root.trim().is_empty());

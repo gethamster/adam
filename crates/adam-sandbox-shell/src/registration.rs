@@ -16,9 +16,8 @@ inventory::submit! {
     SandboxBackendProvider {
         name: crate::backend::BACKEND_NAME,
         priority: SHELL_PRIORITY,
-        // A pure-Rust, dependency-free interpreter: always available, exactly like eve's
-        // just-bash backend needing no daemon or VM.
-        is_available: || true,
+        // A helper must actually enter confinement before this backend is selectable.
+        is_available: crate::worker::client::available,
         build: || Arc::new(ShellBackend) as Arc<dyn SandboxBackend>,
     }
 }

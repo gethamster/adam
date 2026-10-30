@@ -5,10 +5,13 @@
 //! live here so each backend only has to implement the byte-oriented primitives on
 //! [`InternalSandboxSession`] (already defined in `adam-definitions`, which additionally folds
 //! in `remove_path`/`set_network_policy` that eve leaves to a separate override). `run` is a
-//! thin wrapper over `spawn`: collect stdout/stderr, await `wait()`, then return the combined
-//! result.
+//! wrapper over `spawn`: collect at most 64 MiB of combined stdout/stderr, await `wait()`,
+//! then return the result. Exceeding the capture budget kills and reaps the process with
+//! a bounded cleanup wait and returns an explicit error. `spawn` and file streams remain
+//! available for large outputs.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use adam_definitions::sandbox::{
     InternalSandboxSession, SandboxCommandResult, SandboxNetworkPolicy, SandboxProcess,
@@ -18,6 +21,8 @@ use adam_definitions::sandbox::{
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
 use bytes::Bytes;
 use futures::StreamExt;
+
+const COMMAND_CAPTURE_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Builds a public [`SandboxSession`] on top of backend primitives.
 pub fn build_sandbox_session(
@@ -60,15 +65,7 @@ impl SandboxSession for BuiltSandboxSession {
     ) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
         Box::pin(async move {
             let process = self.primitives.spawn(options).await?;
-            let stdout_fut = collect_stream_to_string(process.stdout());
-            let stderr_fut = collect_stream_to_string(process.stderr());
-            let (stdout, stderr, exit_code) =
-                futures::try_join!(stdout_fut, stderr_fut, process.wait())?;
-            Ok(SandboxCommandResult {
-                exit_code,
-                stdout,
-                stderr,
-            })
+            capture_process(&*process, COMMAND_CAPTURE_LIMIT).await
         })
     }
 
@@ -176,13 +173,60 @@ pub fn bytes_to_stream(data: Bytes) -> BoxStream<'static, Result<Bytes, BoxError
     futures::stream::once(async move { Ok(data) }).boxed()
 }
 
+async fn capture_process(
+    process: &dyn SandboxProcess,
+    limit: usize,
+) -> Result<SandboxCommandResult, BoxError> {
+    let remaining = Mutex::new(limit);
+    let result = futures::try_join!(
+        collect_stream_to_string(process.stdout(), &remaining),
+        collect_stream_to_string(process.stderr(), &remaining),
+        process.wait(),
+    );
+    match result {
+        Ok((stdout, stderr, exit_code)) => Ok(SandboxCommandResult {
+            exit_code,
+            stdout,
+            stderr,
+        }),
+        Err(error) => {
+            // Real backend cleanup is I/O, outside replayed workflow bodies. A
+            // failed kill can mean the child exited concurrently, so verify wait.
+            #[allow(clippy::disallowed_methods)]
+            let cleanup = tokio::time::timeout(Duration::from_secs(5), async {
+                let _ = process.kill().await;
+                process.wait().await
+            })
+            .await;
+            match cleanup {
+                Ok(Ok(_)) => Err(error),
+                Ok(Err(cleanup)) => {
+                    Err(format!("{error}; process cleanup failed: {cleanup}").into())
+                }
+                Err(_) => Err(format!(
+                    "{error}; process cleanup was not confirmed within 5 seconds"
+                )
+                .into()),
+            }
+        }
+    }
+}
+
 async fn collect_stream_to_string(
     stream: BoxStream<'_, Result<Bytes, BoxError>>,
+    remaining: &Mutex<usize>,
 ) -> Result<String, BoxError> {
     let mut buf = Vec::new();
     let mut stream = stream;
     while let Some(chunk) = stream.next().await {
-        buf.extend_from_slice(&chunk?);
+        let chunk = chunk?;
+        {
+            let mut remaining = remaining.lock().map_err(|_| "capture budget poisoned")?;
+            *remaining = remaining.checked_sub(chunk.len()).ok_or_else(|| -> BoxError {
+                "captured command output exceeds 64 MiB limit; use streaming spawn for large output".into()
+            })?;
+        }
+        buf.extend_from_slice(&chunk);
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
@@ -273,10 +317,55 @@ fn decode_bytes(bytes: &Bytes, encoding: &str) -> Result<String, BoxError> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use adam_definitions::sandbox::SandboxRemovePathOptions;
 
     use super::*;
+
+    struct CaptureProcess {
+        killed: AtomicBool,
+    }
+
+    impl SandboxProcess for CaptureProcess {
+        fn stdout(&self) -> BoxStream<'_, Result<Bytes, BoxError>> {
+            futures::stream::once(async { Ok(Bytes::from_static(b"123456789")) }).boxed()
+        }
+        fn stderr(&self) -> BoxStream<'_, Result<Bytes, BoxError>> {
+            futures::stream::once(async { Ok(Bytes::from_static(b"abcdefgh")) }).boxed()
+        }
+        fn write_stdin(&self, _: Bytes) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn close_stdin(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn wait(&self) -> BoxFuture<'_, Result<i32, BoxError>> {
+            Box::pin(async {
+                if self.killed.load(Ordering::Acquire) {
+                    Ok(137)
+                } else {
+                    std::future::pending().await
+                }
+            })
+        }
+        fn kill(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+            self.killed.store(true, Ordering::Release);
+            // A concurrently exiting child may report a kill error. wait must
+            // still confirm termination before the capture error is returned.
+            Box::pin(async { Err("already exited".into()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_budget_is_shared_across_streams_and_waits_after_kill() {
+        let process = CaptureProcess {
+            killed: AtomicBool::new(false),
+        };
+        let error = capture_process(&process, 16).await.unwrap_err();
+        assert!(error.to_string().contains("capture") || error.to_string().contains("captured"));
+        assert!(process.killed.load(Ordering::Acquire));
+    }
 
     struct FakePrimitives {
         id: String,

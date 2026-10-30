@@ -769,6 +769,7 @@ dependencies = [
  "adam-registry",
  "adam-sandbox",
  "adam-sandbox-docker",
+ "adam-sandbox-shell",
  "adam-setup",
  "adam-source-change",
  "adam-tracing",
