@@ -382,9 +382,10 @@ No framework-native tenant object is involved. The implementation is the
 composition of route auth, `ctx.session()`, tool execution, and async
 connection auth/header resolvers.
 
-## Foundry service sessions in the branch agent
+## Host service sessions
 
-The branch-agent example accepts an `x-foundry-assertion` HS256 JWT signed with
+A host that runs adam as its harness, such as System's agent, can accept an
+`x-foundry-assertion` HS256 JWT signed with
 `ADAM_FOUNDRY_SERVICE_SECRET`. The issuer is `foundry`, the audience defaults to
 `adam-foundry` (`ADAM_FOUNDRY_SERVICE_AUDIENCE`), and its lifetime is at most 90
 seconds. Claims bind the initiating actor, organization, conversation, tenant,

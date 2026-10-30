@@ -3,7 +3,7 @@
 //!
 //! Builds and starts `agent-openapi-swagger-agent`, forwarding the world/model selection
 //! `xtask e2e` / `xtask conformance` make as environment variables (`ADAM_STORE`, `ADAM_DB`,
-//! `ADAM_POSTGRES_URL`, `ADAM_MOCK_CAPTURE`) onto the spawned server, then runs every linked
+//! `ADAM_MOCK_CAPTURE`) onto the spawned server, then runs every linked
 //! `evals/evals/*.eval.rs` against it. `ADAM_E2E_MODEL` is not in `FORWARDED_ENV` because
 //! `std::process::Command` inherits the parent's environment by default, and
 //! `agent/agent.rs`'s `e2e_config::e2e_model(...)` reads it inside the spawned process itself.
@@ -27,12 +27,7 @@ include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 /// Environment variables `xtask e2e`/`xtask conformance` set on *this* process (to select a
 /// world/model or capture mock requests) that must be forwarded onto the spawned agent process
 /// as well, since `adam::serve`/`adam::models::mock` read them there, not here.
-const FORWARDED_ENV: &[&str] = &[
-    "ADAM_STORE",
-    "ADAM_DB",
-    "ADAM_POSTGRES_URL",
-    "ADAM_MOCK_CAPTURE",
-];
+const FORWARDED_ENV: &[&str] = &["ADAM_STORE", "ADAM_DB", "ADAM_MOCK_CAPTURE"];
 
 #[tokio::main]
 async fn main() {

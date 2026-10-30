@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["vendor/crossterm", "vendor/openidconnect"]
+exclude = ["vendor/crossterm", "vendor/openidconnect", "examples/branch-agent"]
 members = [
     "crates/*",
     "xtask",
@@ -87,7 +87,6 @@ adam-extension = { path = "crates/adam-extension" }
 adam-self-modification = { path = "crates/adam-self-modification" }
 adam-setup = { path = "crates/adam-setup" }
 adam-web = { path = "crates/adam-web" }
-adam-runs = { path = "crates/adam-runs" }
 adam-test-runtime = { path = "crates/adam-test-runtime" }
 
 # serialization

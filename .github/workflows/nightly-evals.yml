@@ -1,20 +1,8 @@
 name: Nightly Evals
 
 # Eval coverage that `.github/workflows/ci.yml`'s per-PR gate doesn't run because it needs live
-# provider credentials and/or takes far longer than a PR check should — mirrors eve keeping
-# `e2e-postgres.yml`/the real-model matrix in `e2e-local.yml` out of its required-on-every-PR
-# checks and running the expensive/live-credential combinations on a schedule instead.
-#
-# Two jobs:
-#
-#   - `postgres-e2e`: runs every `e2e/fixtures/*` fixture's own integration tests plus its evals
-#     package (`cargo xtask e2e --world postgres`) against a live Postgres service container, so
-#     the `postgres` `WorldStore` backend (crates/adam-workflow) gets full fixture-level coverage
-#     nightly, not just the `postgres` job's adam-workflow unit tests in ci.yml. Mirrors eve's
-#     `e2e-postgres.yml` world suite (`@workflow/world-postgres`, `EVE_E2E_MODEL=mock`): both run
-#     the whole fixture suite against a live Postgres with deterministic models, just adam's is
-#     scheduled nightly instead of on every PR since `cargo xtask e2e` builds and runs all 30+
-#     fixtures serially and is too slow for a required PR check.
+# provider credentials — mirrors eve keeping the real-model matrix in `e2e-local.yml` out of its
+# required-on-every-PR checks. The harness has no Postgres world (ADR 0008).
 #
 #   - `real-model-evals`: the analogue of eve's `e2e-local.yml` real-model matrix
 #     (`EVE_E2E_MODEL=<matrix.model_id>`, provider credentials from `AI_GATEWAY_API_KEY`).
@@ -26,9 +14,6 @@ name: Nightly Evals
 #     still self-skips with `t.skip("eve tags this eval real-model...")` — un-skipping those is a
 #     separate concern this job does not take on; it only proves the wiring (fixture agents built
 #     against real gateway models, non-`real-model` evals scored live) works end to end.
-#
-# Run locally:
-#   ADAM_TEST_POSTGRES_URL=postgres://user:pass@host/db cargo run -p xtask -- e2e --world postgres
 
 on:
   schedule:
@@ -43,36 +28,6 @@ permissions:
   contents: read
 
 jobs:
-  postgres-e2e:
-    name: xtask e2e --world postgres (every fixture)
-    runs-on: adam-build-x64
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:16
-        env:
-          POSTGRES_USER: adam
-          POSTGRES_PASSWORD: adam
-          POSTGRES_DB: adam_e2e
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U adam"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=5
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: xtask e2e --world postgres
-        run: cargo run -p xtask -- e2e --world postgres
-        env:
-          ADAM_TEST_POSTGRES_URL: postgres://adam:adam@localhost:5432/adam_e2e
-
   real-model-evals:
     name: nightly real-model evals (anthropic, openai)
     runs-on: adam-build-x64

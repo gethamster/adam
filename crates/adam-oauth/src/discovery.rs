@@ -281,9 +281,7 @@ pub async fn discover_authorization_server_with_transport(
     }
 }
 
-/// The last-resort OpenID Connect discovery path, validated by the `openidconnect` crate: it
-/// enforces the issuer match and fetches the provider's JWKS, so a provider that answers here is
-/// a real OpenID Provider rather than an arbitrary JSON document.
+/// Metadata-only OpenID Connect fallback retaining issuer and JWKS discovery checks.
 /// Legacy custom-client entry point; the caller owns DNS, proxy and redirect safety.
 /// Prefer [`discover_oidc_provider_metadata_with_transport`] for native target pinning.
 pub async fn discover_oidc_provider_metadata(
@@ -299,36 +297,7 @@ pub async fn discover_oidc_provider_metadata_with_transport(
     http: &OAuthHttpClient,
     issuer: &str,
 ) -> Result<AuthorizationServerMetadata, OAuthError> {
-    use openidconnect::IssuerUrl;
-    use openidconnect::core::CoreProviderMetadata;
-
-    let issuer_url = IssuerUrl::new(issuer.to_string())
-        .map_err(|error| OAuthError::Discovery(format!("{issuer}: {error}")))?;
-    let metadata = CoreProviderMetadata::discover_async(issuer_url, http)
-        .await
-        .map_err(|error| OAuthError::Discovery(format!("{issuer}: {error}")))?;
-
-    Ok(AuthorizationServerMetadata {
-        issuer: metadata.issuer().to_string(),
-        authorization_endpoint: Some(metadata.authorization_endpoint().to_string()),
-        token_endpoint: metadata.token_endpoint().map(ToString::to_string),
-        registration_endpoint: metadata.registration_endpoint().map(ToString::to_string),
-        device_authorization_endpoint: None,
-        revocation_endpoint: None,
-        scopes_supported: metadata.scopes_supported().map(|scopes| {
-            scopes
-                .iter()
-                .map(|scope| scope.to_string())
-                .collect::<Vec<_>>()
-        }),
-        code_challenge_methods_supported: None,
-        grant_types_supported: metadata.grant_types_supported().map(|grants| {
-            grants
-                .iter()
-                .map(|grant| grant.as_ref().to_string())
-                .collect::<Vec<_>>()
-        }),
-    })
+    crate::oidc_metadata::discover(http, issuer).await
 }
 
 #[cfg(test)]

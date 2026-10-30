@@ -31,6 +31,15 @@ struct BuiltSandboxSession {
 }
 
 impl SandboxSession for BuiltSandboxSession {
+    fn acquire_operation_lease(
+        &self,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<Box<dyn adam_definitions::sandbox::SandboxOperationLease>>, BoxError>,
+    > {
+        self.primitives.acquire_operation_lease()
+    }
+
     fn filesystem(
         &self,
     ) -> Option<Arc<dyn adam_definitions::sandbox_filesystem::SandboxFileSystem>> {

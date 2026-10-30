@@ -1,0 +1,16 @@
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc]
+  read_write: [/tmp, /dev/null]
+landlock:
+  compatibility: hard_requirement
+network_policies:
+  system_mcp:
+    name: system_mcp
+    binaries:
+      - path: /usr/local/bin/adam
+    endpoints:
+      - host: host.docker.internal
+        port: 18784
+        tls: skip

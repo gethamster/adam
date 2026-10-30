@@ -34,6 +34,7 @@ pub struct AnthropicModel {
     model_id: String,
     auth: ModelAuth,
     base_url: String,
+    http_client: Option<reqwest::Client>,
     headers: BTreeMap<String, String>,
 }
 
@@ -52,8 +53,15 @@ impl AnthropicModel {
             model_id: model_id.into(),
             auth: api_key.into(),
             base_url: ANTHROPIC_DEFAULT_BASE_URL.to_string(),
+            http_client: None,
             headers: BTreeMap::new(),
         }
+    }
+    /// Use a host-built transport with its own trust roots and redirect policy.
+    /// Endpoint and credential ownership remain with the constructing host.
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.http_client = Some(client);
+        self
     }
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
@@ -560,12 +568,23 @@ impl LanguageModel for AnthropicModel {
             );
             let response =
                 send_authenticated(PROVIDER, &self.auth, request.abort.as_ref(), |credential| {
-                    let mut builder = http::credential_client()
+                    let mut builder = self
+                        .http_client
+                        .clone()
+                        .unwrap_or_else(http::credential_client)
                         .post(format!("{}/messages", self.base_url))
-                        .header("x-api-key", &credential.token)
                         .header("anthropic-version", ANTHROPIC_VERSION)
                         .header("accept", "text/event-stream")
                         .json(&body);
+                    builder = match credential.kind {
+                        crate::model_auth::protocol::CredentialKind::ApiKey => {
+                            builder.header("x-api-key", &credential.token)
+                        }
+                        crate::model_auth::protocol::CredentialKind::Oauth
+                        | crate::model_auth::protocol::CredentialKind::Oidc => {
+                            builder.bearer_auth(&credential.token)
+                        }
+                    };
                     for (name, value) in self.headers.iter().chain(request.headers.iter()) {
                         if !name.eq_ignore_ascii_case("anthropic-beta") {
                             builder = builder.header(name, value);

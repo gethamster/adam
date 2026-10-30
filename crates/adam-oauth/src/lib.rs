@@ -24,11 +24,13 @@ pub mod device_code;
 pub mod discovery;
 pub mod error;
 pub mod http_client;
+mod oidc_metadata;
 pub mod pending;
 pub mod pkce;
 pub mod provider;
 pub mod refresh;
 pub mod registration;
+pub mod remote;
 pub mod routes;
 mod target_policy;
 pub mod vault;
@@ -39,6 +41,7 @@ pub use db::{OAuthPool, open_database, open_in_memory};
 pub use error::OAuthError;
 pub use pending::{PendingAuthorization, PendingStore};
 pub use provider::{ProviderDefaults, provider_defaults};
+pub use remote::RemoteStore;
 pub use routes::{
     OAUTH_CALLBACK_ROUTE_PATH, OAuthCallbackResponse, handle_oauth_callback,
     oauth_callback_redirect_uri,

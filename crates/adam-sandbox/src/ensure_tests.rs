@@ -523,7 +523,10 @@ async fn does_not_pass_bootstrap_or_seed_files_to_runtime_create() {
     assert_eq!(template_key.as_deref(), Some("eve-sbx-tpl-test"));
     assert_eq!(session_key, "eve-sbx-ses-test-key");
     assert_eq!(existing_metadata, None);
-    assert_eq!(tags, None);
+    assert_eq!(
+        tags,
+        Some([("adam.ownerTurnSequence".into(), "0".into())].into())
+    );
     assert_eq!(runtime_context.app_root, "/app");
 }
 
@@ -545,7 +548,7 @@ async fn passes_a_null_template_key_for_sandboxes_with_no_bootstrap_or_seed_file
 async fn passes_runtime_tags_to_the_sandbox_backend() {
     let _guard = crate::active_handles::registry_test_lock().lock().await;
     let backend = Arc::new(MockBackend::default());
-    let tags: SandboxBackendTags = [
+    let mut tags: SandboxBackendTags = [
         ("agent", "weather-agent"),
         ("channel", "http"),
         ("sessionId", "session_1"),
@@ -554,8 +557,11 @@ async fn passes_runtime_tags_to_the_sandbox_backend() {
     .map(|(key, value)| (key.to_string(), value.to_string()))
     .collect();
     let mut input = input(backend.clone());
+    tags.insert("adam.ownerTurnSequence".into(), "999".into());
     input.tags = Some(tags.clone());
+    input.session.turn.sequence = 7;
     ensure_sandbox_access(input).get().await.unwrap();
+    tags.insert("adam.ownerTurnSequence".into(), "7".into());
     assert_eq!(backend.creates.lock()[0].tags, Some(tags));
 }
 

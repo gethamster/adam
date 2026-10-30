@@ -7,12 +7,7 @@
 #![allow(clippy::disallowed_methods)]
 include!(concat!(env!("OUT_DIR"), "/adam_evals_modules.rs"));
 
-const FORWARDED_ENV: &[&str] = &[
-    "ADAM_STORE",
-    "ADAM_DB",
-    "ADAM_POSTGRES_URL",
-    "ADAM_MOCK_CAPTURE",
-];
+const FORWARDED_ENV: &[&str] = &["ADAM_STORE", "ADAM_DB", "ADAM_MOCK_CAPTURE"];
 
 #[tokio::main]
 async fn main() {

@@ -142,6 +142,20 @@ impl AbortBoundSandboxSession {
 }
 
 impl SandboxSession for AbortBoundSandboxSession {
+    fn acquire_operation_lease(
+        &self,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<Box<dyn adam_definitions::sandbox::SandboxOperationLease>>, BoxError>,
+    > {
+        Box::pin(async {
+            if self.abort.is_cancelled() {
+                return Err("Sandbox operation cancelled".into());
+            }
+            self.sandbox.acquire_operation_lease().await
+        })
+    }
+
     fn filesystem(
         &self,
     ) -> Option<Arc<dyn adam_definitions::sandbox_filesystem::SandboxFileSystem>> {
@@ -226,6 +240,12 @@ impl SandboxSession for AbortBoundSandboxSession {
 }
 
 impl RuntimeSandboxSession for AbortBoundSandboxSession {
+    fn capture_state(
+        &self,
+    ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxBackendSessionState, BoxError>>
+    {
+        self.sandbox.capture_state()
+    }
     fn delete(&self, mut options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         options.abort = Some(self.bind(options.abort.take()));
         self.sandbox.delete(options)

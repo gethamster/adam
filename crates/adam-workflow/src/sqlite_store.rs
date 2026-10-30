@@ -118,10 +118,7 @@ pub struct SqliteStore {
     /// exactly like a hang from the outside even though every individual `busy_timeout` wait is
     /// bounded. A single async permit (tokio's semaphore is FIFO) makes every writer queue in
     /// arrival order and always win the SQLite write lock on its first attempt once it holds the
-    /// permit, so `busy_timeout`/SQLITE_BUSY never has anything left to arbitrate. This does not
-    /// apply to `PostgresStore`: Postgres uses row-level MVCC locking (no single global writer)
-    /// and its own deadlock detector aborts a genuine lock cycle instead of hanging, so it has no
-    /// equivalent hazard.
+    /// permit, so `busy_timeout`/SQLITE_BUSY never has anything left to arbitrate.
     write_lock: Arc<Semaphore>,
 }
 

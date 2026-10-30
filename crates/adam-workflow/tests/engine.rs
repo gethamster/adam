@@ -21,40 +21,12 @@ struct Fixture {
     _tempdir: Option<tempfile::TempDir>,
 }
 
-/// The env var that gates Postgres-backed tests: unset (the default everywhere except a
-/// developer machine or CI job with a scratch database) means every `fixtures()`-driven test
-/// still runs fully against `memory` and `sqlite`, just not `postgres`. Point it at a disposable
-/// database (`postgres://user:pass@host/db`); `PostgresStore::connect` creates its own tables via
-/// embedded migrations, and every `postgres_fixture()` call truncates them before handing the
-/// store back, so each test function starts from an empty database the same way a fresh tempdir
-/// gives `sqlite` one and a fresh `MemoryStore` gives `memory` one. That truncation makes
-/// concurrent test functions unsafe (one could wipe another's in-progress run), so run with
-/// `ADAM_TEST_POSTGRES_URL=... cargo test -p adam-workflow -- --test-threads=1`. Never point this
-/// at a database you care about: its tables get truncated, not just written to.
-const POSTGRES_URL_ENV: &str = "ADAM_TEST_POSTGRES_URL";
-
-async fn postgres_fixture() -> Option<Fixture> {
-    let url = std::env::var(POSTGRES_URL_ENV).ok()?;
-    let store = PostgresStore::connect(&url)
-        .await
-        .expect("connect to ADAM_TEST_POSTGRES_URL");
-    sqlx::query("TRUNCATE runs, events, steps, hooks, waits, streams, stream_chunks")
-        .execute(store.pool())
-        .await
-        .expect("truncate ADAM_TEST_POSTGRES_URL scratch tables");
-    Some(Fixture {
-        name: "postgres",
-        store: Arc::new(store),
-        _tempdir: None,
-    })
-}
-
 async fn fixtures() -> Vec<Fixture> {
     let tempdir = tempfile::tempdir().unwrap();
     let sqlite = SqliteStore::open(tempdir.path().join("world.db"))
         .await
         .unwrap();
-    let mut fixtures = vec![
+    vec![
         Fixture {
             name: "memory",
             store: Arc::new(MemoryStore::new()),
@@ -65,9 +37,7 @@ async fn fixtures() -> Vec<Fixture> {
             store: Arc::new(sqlite),
             _tempdir: Some(tempdir),
         },
-    ];
-    fixtures.extend(postgres_fixture().await);
-    fixtures
+    ]
 }
 
 fn config() -> EngineConfig {
@@ -506,7 +476,7 @@ async fn sleeps_durably_and_resumes_after_the_deadline() {
         registry.register_fn(workflow_id("adam", "sleeper"), |ctx, _input| {
             Box::pin(async move {
                 // The fixtures run on the system clock and the test asserts the wait is *not*
-                // due right after parking, so the sleep must outlast a slow (CI Postgres)
+                // due right after parking, so the sleep must outlast a slow (CI)
                 // park + list_waits round trip; 120ms did not.
                 let before = ctx.now();
                 ctx.sleep(chrono::Duration::milliseconds(1_000)).await?;
@@ -1473,7 +1443,7 @@ async fn clock_fixtures(
         .with_retention_ttl(retention_ttl);
     let memory_clock = Arc::new(ManualClock::new(start));
     let memory = MemoryStore::with_clock(memory_clock.clone()).with_retention_ttl(retention_ttl);
-    let mut fixtures = vec![
+    vec![
         ClockFixture {
             name: "memory",
             store: Arc::new(memory),
@@ -1486,27 +1456,7 @@ async fn clock_fixtures(
             clock: sqlite_clock,
             _tempdir: Some(tempdir),
         },
-    ];
-    if let Ok(url) = std::env::var(POSTGRES_URL_ENV) {
-        let store = PostgresStore::connect(&url)
-            .await
-            .expect("connect to ADAM_TEST_POSTGRES_URL");
-        sqlx::query("TRUNCATE runs, events, steps, hooks, waits, streams, stream_chunks")
-            .execute(store.pool())
-            .await
-            .expect("truncate ADAM_TEST_POSTGRES_URL scratch tables");
-        let postgres_clock = Arc::new(ManualClock::new(start));
-        let store = store
-            .with_clock(postgres_clock.clone())
-            .with_retention_ttl(retention_ttl);
-        fixtures.push(ClockFixture {
-            name: "postgres",
-            store: Arc::new(store),
-            clock: postgres_clock,
-            _tempdir: None,
-        });
-    }
-    fixtures
+    ]
 }
 
 #[tokio::test]
@@ -1695,17 +1645,14 @@ async fn worker_shutdown_is_cooperative_not_an_abort() {
 /// with a live in-process guard around every step body, not inferred after the fact -- no two
 /// workers are ever executing the same run's step at the same time. `MemoryStore` is excluded:
 /// two `Worker`s over one `Arc<MemoryStore>` only exercise the same in-process lease code path
-/// `SqliteStore`/`PostgresStore` do with real cross-connection contention, so it adds nothing here.
+/// `SqliteStore` does with real cross-connection contention, so it adds nothing here.
 #[tokio::test]
 async fn two_workers_share_one_store_without_double_executing_a_run() {
-    let mut fixtures: Vec<Fixture> = fixtures()
+    let fixtures: Vec<Fixture> = fixtures()
         .await
         .into_iter()
         .filter(|f| f.name != "memory")
         .collect();
-    if let Some(postgres) = postgres_fixture().await {
-        fixtures.push(postgres);
-    }
     for fixture in fixtures {
         let runs_n: i64 = 16;
         // Guards the "no two workers execute the same run's step concurrently" property directly:

@@ -21,24 +21,11 @@ agent setting can group several sequential model-and-tool cycles into one
 durable step. This reduces checkpoint overhead but makes the entire group one
 replay unit.
 
-`adam-workflow` is not tied to any hosting platform. Every run owns an append-only, slot-addressed event log (`run_*`, `step_*`, `hook_*`, `wait_*`, `attr_set`) and named per-run byte streams; a workflow body is an ordinary `async fn` over a `WorkflowCtx`, and every effect it performs (steps, hooks, sleeps, attributes, streams) is journaled. Steps run at least once and are memoized by correlation id, so a body replayed from its log observes exactly the sequence it observed live. Stores implement a common `WorldStore` trait: `MemoryStore` serves tests and development, `SqliteStore` is the durable single-binary default (`adam dev`/`adam start`), and `PostgresStore` is the multi-worker deployment store. Select the store with `experimental.workflow.world` in `agent.rs`:
-
-```rust title="agent/agent.rs"
-adam::agent! {
-    model: "anthropic/claude-opus-4.8",
-    experimental: {
-        workflow: {
-            world: "postgres",
-        },
-    },
-}
-```
-
-(Compiled version: `docs/snippets/src/concepts/execution_model_and_durability.rs`, module `select_postgres_world`.)
+`adam-workflow` is not tied to any hosting platform. Every run owns an append-only, slot-addressed event log (`run_*`, `step_*`, `hook_*`, `wait_*`, `attr_set`) and named per-run byte streams; a workflow body is an ordinary `async fn` over a `WorkflowCtx`, and every effect it performs (steps, hooks, sleeps, attributes, streams) is journaled. Steps run at least once and are memoized by correlation id, so a body replayed from its log observes exactly the sequence it observed live. Stores implement a common `WorldStore` trait: `MemoryStore` serves tests and development (`ADAM_STORE=memory`), and `SqliteStore` is the durable default (`adam dev`/`adam start`, `ADAM_DB` overrides the path). The SQLite file is the harness's execution journal: memoized steps, paused sessions, stream chunks and run leases. adam has no server database. A host that needs durable records, such as conversation transcripts, copies them out of the session stream into its own store.
 
 Keep secrets and deployment-specific options (connection strings, credentials) in runtime environment variables, not in `agent.rs`.
 
-adam is designed to be self-hosted: a single static binary plus SQLite or Postgres, with no dependency on a specific hosting platform. `adam-workflow`'s streams outlive the run that wrote them, so a session keeps its original event stream. A worker process owns a session through a native store lease. After that lease lapses, another worker admitted for the run's deployment can resume its journal.
+adam is designed to be self-hosted: a single static binary plus its SQLite journal, with no dependency on a specific hosting platform. `adam-workflow`'s streams outlive the run that wrote them, so a session keeps its original event stream. A worker process owns a session through a native store lease. After that lease lapses, another worker admitted for the run's deployment can resume its journal.
 
 ## Production deployment compatibility
 

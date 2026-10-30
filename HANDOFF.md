@@ -3,7 +3,7 @@
 `adam` is a Rust reimplementation of Vercel's `eve` agent framework (https://github.com/vercel/eve), built in this
 cargo workspace to the plan in `docs/PLAN.md`. Non-negotiable constraints from the project owner: **full feature
 parity with eve, zero TypeScript in the repo, wire names stay `eve`** (`/eve/v1/*`, `x-eve-*`, context keys `eve.*`,
-workflow ids `workflow//eve//…`), self-hosted single binary with SQLite or Postgres, one crate per eve component.
+workflow ids `workflow//eve//…`), self-hosted single binary with a SQLite execution journal (no server database, ADR 0008), one crate per eve component.
 
 **Repo:** https://github.com/gethamster/adam (private), `main` branch. README.md has the crate map, install and
 quick start. Status documents:
@@ -153,16 +153,15 @@ cargo xtask ci e2e      # every fixture's cargo test + sqlite/mock evals; CI sha
 cargo xtask ci          # all three in order
 ```
 
-The postgres CI job (`cargo test -p adam-workflow` against a live Postgres) only runs locally when
-`ADAM_TEST_POSTGRES_URL` is set. `nightly-evals.yml` runs `cargo xtask e2e --world postgres` and the real-model
-conformance job at 03:00 UTC.
+`nightly-evals.yml` runs the real-model conformance job at 03:00 UTC. The harness has no server
+database (ADR 0008), so there is no Postgres world or CI job.
 
 Other entry points:
 
 ```bash
 cargo xtask check-deps                         # crate DAG / import-direction rules (PLAN.md decision 14)
 cargo xtask parity-summary [--check]           # --check: validate TEST-PARITY.md rows; bare: write TEST-PARITY-SUMMARY.md
-cargo xtask e2e [--fixture <f>] [--world postgres] [--model <id>]
+cargo xtask e2e [--fixture <f>] [--world sqlite] [--model <id>]
 cargo xtask conformance --fixture <f>          # re-record / compare e2e/goldens
 cargo xtask soak --minutes 5
 cargo xtask check-release-version --tag vX.Y.Z
