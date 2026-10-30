@@ -390,14 +390,15 @@ A host that runs adam as its harness, such as System's agent, can accept an
 `adam-studio` (`ADAM_STUDIO_SERVICE_AUDIENCE`), and its lifetime is at most 90
 seconds. Claims bind the initiating actor, organization, conversation, tenant,
 and project. The tenant and project must match the request headers and an
-explicit contributor entry for subject `studio` in `ADAM_STUDIO_GRANTS_JSON`.
+configured organization entry in `ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON`,
+including its tenant, project, application ID, and immutable application revision.
 The assertion cannot be combined with browser cookies or bearer authorization.
 Existing session ownership checks still apply to the conversation principal.
 
-`read_document` and `edit_document` use verified session attributes to call
-`ADAM_STUDIO_TOOLS_URL`. They can address only the document attached to that
-conversation. Edits require the current sequence and an operation ID; Studio
-checks live actor permissions and rejects stale changes. Message history includes
+Application tools use verified session attributes to call
+`ADAM_STUDIO_TOOLS_URL`. Studio revalidates the actor, audience, and any external
+or automation grant before each operation. Writes preserve operation IDs and
+current resource versions so stale or repeated requests cannot bypass policy. Message history includes
 the verified initiating human as the optional `authorId` field.
 
 For a ChatGPT subscription owned by another service, set
@@ -418,3 +419,11 @@ settle it before switching namespaces. Resume a new turn with a fresh canonical
 assertion. Conflicting old/new actor or organization attributes fail closed.
 The Studio service and agent assertion/header/configuration changes must ship
 together; legacy wire assertions are not accepted by the new agent.
+
+The Eve HTTP channel accepts an existing legacy session owner hash only through
+its exact corresponding Studio service identity. The stored owner is not rewritten.
+Create-operation and browser-delivery tokens retain their historical v1 derivation,
+so retrying an operation after the rename resolves its original session. Foreign
+conversation principals, inconsistent principal attributes, and conflicting aliases
+are rejected before dispatch. Host authentication and live Studio policy continue
+to enforce actor, organization, project, and grant scope.

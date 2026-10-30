@@ -97,6 +97,8 @@ pub struct MockRuntime {
     pub resolved: Mutex<Vec<String>>,
     /// Session id that owns every continuation (eve's `activeSessionId`).
     pub active_session: Mutex<Option<String>>,
+    /// When present, only this persisted token suffix resolves to the active session.
+    pub active_token_suffix: Mutex<Option<String>>,
     /// Every `get_event_stream` options argument.
     pub stream_calls: Mutex<Vec<GetEventStreamOptions>>,
     /// The session id of every `get_event_stream` call.
@@ -210,6 +212,14 @@ impl Runtime for MockRuntime {
         continuation_token: &str,
     ) -> Result<Option<ResolvedContinuation>, BoxError> {
         self.resolved.lock().push(continuation_token.to_string());
+        if self
+            .active_token_suffix
+            .lock()
+            .as_ref()
+            .is_some_and(|suffix| !continuation_token.ends_with(suffix))
+        {
+            return Ok(None);
+        }
         Ok(self
             .active_session
             .lock()
