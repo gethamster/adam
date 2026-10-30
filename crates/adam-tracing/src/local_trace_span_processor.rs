@@ -187,13 +187,12 @@ impl SpanProcessor for LocalTraceSpanProcessor {
             return;
         };
         let directory = resolve_local_trace_segments_directory(&self.app_root, &trace_id);
-        let handle = tokio::spawn(async move {
-            let write = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let handle = tokio::task::spawn_blocking(move || {
+            let write = (|| -> std::io::Result<()> {
                 std::fs::create_dir_all(&directory)?;
                 atomic_write_file(&directory.join(format!("{span_id}.json")), &payload)
-            })
-            .await;
-            if let Ok(Err(error)) = write {
+            })();
+            if let Err(error) = write {
                 tracing::warn!(%error, "local trace persistence failed");
             }
         });
@@ -203,14 +202,13 @@ impl SpanProcessor for LocalTraceSpanProcessor {
     fn force_flush(&self) -> OTelSdkResult {
         let handles: Vec<_> = std::mem::take(&mut *self.pending.lock().expect("not poisoned"));
         // `force_flush`/`shutdown` are synchronous SDK entry points; blocking on the pending
-        // writes here (rather than returning a future) matches the trait's own signature and
-        // eve's own guarantee that `forceFlush` has settled every write it queued.
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
-                for handle in handles {
-                    let _ = handle.await;
-                }
-            });
+        // writes matches the trait's guarantee. Writes run directly on the blocking pool,
+        // so joining them does not need to drive the caller's runtime or block_in_place,
+        // which would panic on a current-thread runtime.
+        futures::executor::block_on(async {
+            for handle in handles {
+                let _ = handle.await;
+            }
         });
         Ok(())
     }
@@ -225,6 +223,29 @@ impl SpanProcessor for LocalTraceSpanProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn flush_persists_spans_on_a_current_thread_runtime() {
+        use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
+
+        let root = tempfile::tempdir().unwrap();
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+            .with_span_processor(LocalTraceSpanProcessor::new(root.path()))
+            .build();
+        let mut span = provider
+            .tracer("test")
+            .start("persist before flush returns");
+        let trace_id = format!("{:032x}", span.span_context().trace_id());
+        let span_id = format!("{:016x}", span.span_context().span_id());
+        span.end();
+        provider.force_flush().unwrap();
+
+        let path = resolve_local_trace_segments_directory(root.path(), &trace_id)
+            .join(format!("{span_id}.json"));
+        let segment: LocalSpanSegment =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(segment.name, "persist before flush returns");
+    }
 
     #[test]
     fn segments_directory_follows_the_v1_layout() {

@@ -96,9 +96,8 @@ fn find<'a>(spans: &'a [SpanData], name: &str) -> &'a SpanData {
         })
 }
 
-// `LocalTraceSpanProcessor::force_flush` blocks on its pending writes with
-// `tokio::task::block_in_place`, which only a multi-threaded runtime supports; a single worker
-// thread keeps the OTel `Context` thread-local (`delivery_context.attach()`) intact across every
+// A single worker thread keeps the OTel `Context` thread-local
+// (`delivery_context.attach()`) intact across every
 // `.await` the same way `flavor = "current_thread"` does in `span_tree.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn persists_the_agent_trace_hierarchy_in_local_trace_segments() {

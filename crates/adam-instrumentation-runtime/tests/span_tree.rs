@@ -411,8 +411,6 @@ fn a_production_process_with_no_declared_instrumentation_installs_nothing() {
 /// [`boot_instrumentation`] directly with one authored destination and `development: true`, and
 /// checks the pipeline-merge behavior it stands in for: both the authored exporter and the local
 /// `.adam/traces` store receive the same span.
-// `LocalTraceSpanProcessor::force_flush` blocks on its pending writes with
-// `tokio::task::block_in_place`, which only a multi-threaded runtime supports.
 #[tokio::test(flavor = "multi_thread")]
 async fn combines_local_traces_with_an_authored_destination_in_development() {
     use adam_tracing::local_trace_reader::list_local_trace_ids;

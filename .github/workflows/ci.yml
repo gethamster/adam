@@ -285,6 +285,9 @@ jobs:
       - name: Verify native shell namespace support
         run: unshare --user --map-root-user --mount --net --ipc true
 
+      - name: Install native search test dependency
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
