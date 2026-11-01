@@ -13,9 +13,8 @@ pub(crate) fn validate_identity(auth: &SessionAuthContext) -> Result<(), ()> {
     };
     let issuer = auth.issuer.as_deref().filter(|v| valid(v)).ok_or(())?;
     let subject = auth.subject.as_deref().filter(|v| valid(v)).ok_or(())?;
-    if auth.principal_type != "service"
-        || auth.principal_id != serde_json::json!([issuer, subject]).to_string()
-    {
+    let canonical = serde_json::to_string(&[issuer, subject]).map_err(|_| ())?;
+    if auth.principal_type != "service" || auth.principal_id != canonical {
         return Err(());
     }
     let one = |key: &str| match auth.attributes.get(key) {
