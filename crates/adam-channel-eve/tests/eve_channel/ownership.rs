@@ -357,12 +357,16 @@ async fn studio_owner_rejects_foreign_or_malformed_scope_before_dispatch() {
                 auth.attributes.remove("studio_actor_id");
             }
             "other-actor" => {
-                auth.attributes.insert("studio_actor_id".into(),
-                    adam_protocol::AuthAttributeValue::One("other-actor".into()));
+                auth.attributes.insert(
+                    "studio_actor_id".into(),
+                    adam_protocol::AuthAttributeValue::One("other-actor".into()),
+                );
             }
             "other-conversation" => {
-                auth.attributes.insert("studio_conversation_id".into(),
-                    adam_protocol::AuthAttributeValue::One("other-conversation".into()));
+                auth.attributes.insert(
+                    "studio_conversation_id".into(),
+                    adam_protocol::AuthAttributeValue::One("other-conversation".into()),
+                );
             }
             "conversation" => {
                 auth.attributes.insert(
@@ -383,7 +387,10 @@ async fn studio_owner_rejects_foreign_or_malformed_scope_before_dispatch() {
             missing: false,
         }));
         assert_blocked(&h, StatusCode::FORBIDDEN).await;
-        if !matches!(mutation, "organization" | "other-actor" | "other-conversation") {
+        if !matches!(
+            mutation,
+            "organization" | "other-actor" | "other-conversation"
+        ) {
             assert_eq!(
                 h.create(json!({"message":"start"})).await.status,
                 StatusCode::FORBIDDEN,
