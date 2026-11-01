@@ -4,7 +4,7 @@ description = "Publishes the agent as a stateless MCP Streamable-HTTP server (pu
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

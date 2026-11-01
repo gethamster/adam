@@ -11,7 +11,7 @@ name = "adam-sandbox-microvm-guest"
 description = "Guest-resident agent for the adam-sandbox-microvm Firecracker backend: listens on a vsock port inside the VM and serves the run/read_file/write_file/remove_path/ping protocol (a hand-kept copy of ../src/guest_agent/{protocol,server}.rs's wire format — see this crate's module docs for why it isn't a shared dependency instead)."
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license-file = "../../../LICENSE"
 
 [[bin]]
 name = "adam-guest-agent"
