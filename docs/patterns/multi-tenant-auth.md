@@ -411,8 +411,9 @@ account normally; an operator exports only the access fields into this file.
 Compile frozen Docker artifacts with build argument `ADAM_MODEL_PROVIDER=chatgpt`.
 The default provider remains Anthropic. No credential file belongs in Git or the image.
 
-Studio identity rollout: new signed sessions use `studio-service`, issuer `studio`,
-`studio:` conversation principals, and `studio_*` attributes. Existing external
+Studio identity rollout: signed sessions use `studio-service` and `studio_*`
+attributes. The installation supplies the issuer and subject; the principal ID
+is the canonical JSON pair `[issuer, subject]`. Existing external
 turns retain their original stored grant and identity; settle a turn before
 switching identity namespaces. Resume a new turn with a fresh canonical assertion.
 Message authors derive from the authenticated service namespace and its matching

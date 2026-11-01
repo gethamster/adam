@@ -146,7 +146,7 @@ to make a client demo pass.
 
 Set `ADAM_STUDIO_TOOLS_URL` to the private Studio origin and
 `ADAM_STUDIO_SERVICE_SECRET` to the service credential matching Studio's
-`STUDIO_ADAM_SERVICE_SECRET`. Set `ADAM_EXTERNAL_MCP_RESOURCE` to the full public
+`STUDIO_HARNESS_SERVICE_SECRET`. Set `ADAM_EXTERNAL_MCP_RESOURCE` to the full public
 Adam MCP URL and `ADAM_STUDIO_PUBLIC_ORIGIN` to the browser-facing Studio origin.
 The protected resource advertises Studio and scope `system:access`; the agent
 never authenticates against a provider account or stores an external access token.
