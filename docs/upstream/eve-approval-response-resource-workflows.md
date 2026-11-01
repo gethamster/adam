@@ -258,7 +258,7 @@ previously pending mixed-batch origin check. The remaining delivery gates are
 required remote CI and normal protected integration. The broader delivery still
 requires a qualified immutable component release, an exact qualified System consumer,
 and a supported preserved-state upgrade. Existing SDK27, whole #3565, and AI #22466 receipts remain evidence for
-released `8f1527e09477d4bc0e516dd4e9ce1e551705e330` and System 0.1.11; they do not
+released `8f1527e09477d4bc0e516dd4e9ce1e551705e330`; they do not
 qualify these later source changes. This partial candidate receipt leaves the
 canonical 1,710 / 333 / 1,377 / 98 collection/evidence/pending/release counts intact.
 External authenticated MCP/Horde, natural nightly protected-PR delivery, and its

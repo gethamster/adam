@@ -4,23 +4,26 @@ use adam_protocol::SessionAuthContext;
 
 fn external(auth: &SessionAuthContext) -> bool {
     auth.authenticator == "external-agent"
-        || auth.attributes.contains_key("studio_external_grant_id")
-        || auth.attributes.contains_key("foundry_external_grant_id")
+        || auth
+            .attributes
+            .keys()
+            .any(|key| key.ends_with("_external_grant_id"))
 }
 
-// Read aliases as one scope only when both names agree. Never let a canonical
-// attribute hide a different legacy actor or organization in a stored context.
-fn same_attribute(previous: &SessionAuthContext, incoming: &SessionAuthContext, key: &str) -> bool {
-    let legacy = key.replacen("studio_", "foundry_", 1);
-    let read = |auth: &SessionAuthContext| {
-        let canonical = auth.attributes.get(key);
-        let old = auth.attributes.get(&legacy);
-        if canonical.is_some() && old.is_some() && canonical != old {
-            return Err(());
-        }
-        Ok(canonical.or(old).cloned())
-    };
-    matches!((read(previous), read(incoming)), (Ok(a), Ok(b)) if a == b)
+fn scope_attribute(key: &str) -> bool {
+    matches!(key, "browser_tenant_id" | "browser_project_id")
+        || (key.ends_with("_actor_id") && !key.ends_with("_initiating_actor_id"))
+        || key.ends_with("_organization_id")
+}
+
+fn unambiguous_scope(auth: &SessionAuthContext) -> bool {
+    ["_actor_id", "_organization_id"].iter().all(|suffix| {
+        auth.attributes
+            .keys()
+            .filter(|key| key.ends_with(suffix) && !key.ends_with("_initiating_actor_id"))
+            .count()
+            <= 1
+    })
 }
 
 fn same_actor_and_scope(previous: &SessionAuthContext, incoming: &SessionAuthContext) -> bool {
@@ -29,14 +32,16 @@ fn same_actor_and_scope(previous: &SessionAuthContext, incoming: &SessionAuthCon
         && previous.principal_type == incoming.principal_type
         && previous.principal_id == incoming.principal_id
         && previous.subject == incoming.subject
-        && [
-            "studio_actor_id",
-            "studio_organization_id",
-            "browser_tenant_id",
-            "browser_project_id",
-        ]
-        .iter()
-        .all(|key| same_attribute(previous, incoming, key))
+        && unambiguous_scope(previous)
+        && unambiguous_scope(incoming)
+        && previous
+            .attributes
+            .iter()
+            .filter(|(key, _)| scope_attribute(key))
+            .eq(incoming
+                .attributes
+                .iter()
+                .filter(|(key, _)| scope_attribute(key)))
 }
 
 pub(super) fn delivery_auth(
@@ -98,8 +103,8 @@ mod tests {
     }
 
     #[test]
-    fn canonical_and_legacy_external_turns_keep_the_original_grant() {
-        for namespace in ["studio", "foundry"] {
+    fn external_turns_keep_the_original_grant_for_each_namespace() {
+        for namespace in ["studio", "previous"] {
             let previous = identity(namespace, Some("grant-one"));
             for incoming in [
                 identity(namespace, None),
@@ -115,7 +120,7 @@ mod tests {
 
     #[test]
     fn actor_organization_project_and_ambiguous_aliases_cannot_borrow_authority() {
-        for namespace in ["studio", "foundry"] {
+        for namespace in ["studio", "previous"] {
             let previous = identity(namespace, Some("grant"));
             for key in [
                 format!("{namespace}_actor_id"),
@@ -130,7 +135,7 @@ mod tests {
             }
             let mut ambiguous = previous.clone();
             let other_namespace = if namespace == "studio" {
-                "foundry"
+                "previous"
             } else {
                 "studio"
             };
@@ -143,8 +148,26 @@ mod tests {
     }
 
     #[test]
+    fn audit_initiator_does_not_add_an_actor_scope_or_replace_stored_authority() {
+        let mut previous = identity("studio", Some("grant-one"));
+        previous.attributes.insert(
+            "studio_initiating_actor_id".into(),
+            AuthAttributeValue::One("initiating-actor".into()),
+        );
+        let mut incoming = previous.clone();
+        incoming.attributes.insert(
+            "studio_initiating_actor_id".into(),
+            AuthAttributeValue::One("different-initiator".into()),
+        );
+        assert_eq!(
+            delivery_auth(Some(&previous), Some(incoming), false).unwrap(),
+            Some(previous)
+        );
+    }
+
+    #[test]
     fn identity_namespace_changes_require_a_turn_boundary() {
-        let previous = identity("foundry", Some("legacy-grant"));
+        let previous = identity("previous", Some("legacy-grant"));
         let incoming = identity("studio", None);
         assert!(delivery_auth(Some(&previous), Some(incoming.clone()), false).is_err());
         assert_eq!(

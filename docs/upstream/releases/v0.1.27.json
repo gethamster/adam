@@ -80,39 +80,9 @@
   "releaseAttestationVerified": true,
   "assetAttestationsPending": false,
   "assetAttestationsVerified": 9,
-  "assembledConsumerQualified": true,
   "verifierEvidenceSha256": "664eb469ae717fbbee555c3454797ee3fe55b3b3ffc3e51df49d551250c8483e",
   "independentComponentReviewSha256": "c8facbb65de59677ad6ea0910cc71c78fcd65af0b090c50013f593b679f1dfc7",
   "protectedSourceProofSha256": "31439acb03aeb5ed3955233fbedc9eb8a768a0540d9acaf4213bbb81b934952c",
-  "consumer": {
-    "repository": "gethamster/system",
-    "sourceCommit": "a737318171f809c7e244849c1372bd4a689219ef",
-    "sourceTree": "78dba9bc0a448de13adfabd5a419353285114e23",
-    "exactNativeAgentNodes": 7,
-    "initialConsumerQualificationSha256": "58de22c374379c68435331917e4cf278086a54936032979bae4ad45c1e5c8730",
-    "independentConsumerReviewSha256": "34ef4d17b6a0902b6f40baaa534ef0bd1c16a9218afec9853b745ff1470a7c0b",
-    "version": "0.1.11",
-    "release": "https://github.com/gethamster/system/releases/tag/v0.1.11",
-    "releaseId": 425576432,
-    "immutable": true,
-    "releaseAssets": 103,
-    "signedSubjectsIncludingTag": 104,
-    "candidateManifestSha256": "5ef5a70634a4514e60e4cc494403d3c7d52938d739de04585fa6ef8fd625db35",
-    "installedManifestSha256": "dd3bb160482d88f8a02746968e63784154a5dee754472ca46753c1e86bfdee8f",
-    "installedAndAuditedManifestParsedEqual": true,
-    "installedReady": true,
-    "healthyServices": 13,
-    "durableVolumes": 11,
-    "allPriorCutoffChunksPreserved": 280,
-    "originalInstallationReaderWindowCompleted": false,
-    "separateFreshReadOnlyQualificationPassed": true,
-    "normalGoogleSsoNewArgonReplyAndDurableReloadQualified": true,
-    "retainedSdk26HistoryRecovered": true,
-    "retainedSdk20RoutineAuthorityPreserved": true,
-    "independentPostinstallReviewSha256": "83cae634ae60b3669cbb6412a30007ffdd06a31adfd08858acc2ab818678aafc",
-    "independentLiveReviewSha256": "13fe160f2578fbda395e2855fdb849e8b7e80dd4f7f75c3c06227d38f8034a53",
-    "independentPublishedAdoptionReviewSha256": "f8f50d41fe95fb9b1417e51b1ede2a9d733da9c975f17baf7c54627555b7e3a7"
-  },
   "limits": {
     "x64ExecutionQualified": false,
     "liveApprovalHookOrUploadSpecificCanaryQualified": false,
@@ -120,7 +90,7 @@
     "namedExternalMcpClientQualified": false,
     "historical98ReleaseDeclarationsFreshlyRevalidated": false
   },
-  "scope": "Immutable Adam0.1.27 artifacts and the exact seven-agent System consumer, followed by independently qualified System0.1.11 publication, preserved-state installation and normal sign-in/new Argon reply/reload/retained SDK26 history. Local approval and upload/reference behavioral qualifications remain scoped to their retained native tests and coverage. This record does not certify every historical ledger declaration, live approval/hook/upload canaries, successful scheduled Horde work or named external MCP clients.",
+  "scope": "Immutable Adam 0.1.27 artifacts. Local approval and upload/reference behavioral qualifications remain scoped to their retained native tests and coverage. This record does not certify every historical ledger declaration or live approval/hook/upload canary.",
   "postReleaseApprovalIngressVerification": {
     "productionSource": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
     "testPath": "crates/adam-session/tests/approval_caller_ingress.rs",
@@ -141,6 +111,6 @@
     "sourcePaths": 10,
     "sourceCommits": 4,
     "completeReceipt": "docs/upstream/receipts/eve-background-subagent-hooks-3565-completion.json",
-    "scope": "Complete portable-source matrix independently accepted with retained fresh native qualification, CI and exact release/consumer proofs. Byte continuity alone is not the acceptance basis."
+    "scope": "Complete portable-source matrix independently accepted with retained fresh native qualification, CI and exact release proofs. Byte continuity alone is not the acceptance basis."
   }
 }

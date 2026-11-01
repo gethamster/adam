@@ -74,8 +74,7 @@
   "releaseAttestationVerified": true,
   "assetAttestationsPending": false,
   "assetAttestationsVerified": 9,
-  "assembledConsumerQualified": false,
   "verificationRecovery": "Original full verifier completed archive, architecture and all ten attestation checks; Linux version probe encountered stopped OrbStack. Restarted existing daemon, reran both native version probes and reconciled unchanged release/asset identities.",
   "sourceTree": "cca0a8fc9bdc27ebfeda960bcaa530da2b9019a9",
-  "scope": "Verified immutable Adam component publication. System assembled consumer, external authenticated MCP-to-Horde journey, historical catch-up and nightly occurrence remain unqualified."
+  "scope": "Verified immutable Adam component publication."
 }

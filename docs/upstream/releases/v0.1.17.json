@@ -84,7 +84,6 @@
   "tagPeeledCommitVerified": true,
   "assetAttestationsPending": false,
   "assetAttestationsVerified": 9,
-  "assembledConsumerQualified": false,
   "finalTagChainVerified": {
     "tagRefObjectUnchanged": true,
     "tagChain": [
@@ -107,5 +106,5 @@
     "assetAttestationsVerified": 9
   },
   "sourceTree": "26ffc182bc9ccd8f63bc96ca8c32f6da12a7b62e",
-  "scope": "Verified immutable Adam component publication only. Assembled System consumer, external authenticated MCP-to-Horde journey, historical catch-up and nightly occurrence remain unqualified."
+  "scope": "Verified immutable Adam component publication only."
 }

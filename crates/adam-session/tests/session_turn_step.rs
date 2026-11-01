@@ -2458,8 +2458,8 @@ async fn external_grant_authority_survives_steering_checkpoint_and_resume() {
 }
 
 #[tokio::test]
-async fn legacy_external_grant_authority_survives_steering_checkpoint_and_resume() {
-    external_grant_checkpoint_and_resume("foundry").await;
+async fn opaque_external_grant_authority_survives_steering_checkpoint_and_resume() {
+    external_grant_checkpoint_and_resume("previous").await;
 }
 
 async fn external_grant_checkpoint_and_resume(namespace: &str) {

@@ -238,6 +238,23 @@ fn ledger() -> Ledger {
     }
 }
 #[test]
+fn retained_ledger_items_do_not_require_copied_descriptions() {
+    let original = item();
+    let mut retained = serde_json::to_value(&original).unwrap();
+    retained.as_object_mut().unwrap().remove("body");
+    let restored: Item = serde_json::from_value(retained).unwrap();
+    assert_eq!(restored.id, original.id);
+    assert_eq!(restored.source_url, original.source_url);
+    assert!(restored.body.is_empty());
+    assert!(
+        serde_json::to_value(restored)
+            .unwrap()
+            .get("body")
+            .is_none()
+    );
+}
+
+#[test]
 fn partial_receipts_never_certify_whole_prs() {
     let path = directory();
     let receipt = json!({"schema_version":1,"receipts":[{"id":"vercel/ai#1","source_merge_commit":"2222222222222222222222222222222222222222","coverage":"partial","review":{"status":"pending","reason":"One crate covered; others unfinished","evidence":["docs/upstream-models.md"],"adam_commit":null,"release":null}}]});

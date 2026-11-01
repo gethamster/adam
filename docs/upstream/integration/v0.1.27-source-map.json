@@ -1,6 +1,6 @@
 {
   "baseline": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
-  "purpose": "Bind released approval, background subagent and compatible-file behavior to exact protected SDK27 source and its qualified immutable component/System consumer. The whole Eve #3565 source matrix and exact released #4825 ingress verification are independently accepted. This source map supplies no new behavioral execution, watermark advance or qualification of later BatchB repairs.",
+  "purpose": "Bind released approval, background subagent and compatible-file behavior to exact protected SDK27 source and its qualified immutable component. The whole Eve #3565 source matrix and exact released #4825 ingress verification are independently accepted. This source map supplies no new behavioral execution, watermark advance or qualification of later BatchB repairs.",
   "releaseRecord": "docs/upstream/releases/v0.1.27.json",
   "approvalCohort": {
     "upstreamItems": [

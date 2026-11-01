@@ -182,7 +182,7 @@ async fn azure_typed_history_and_part_namespace_survive_projection() {
 }
 
 #[test]
-fn foundry_keeps_typed_history_items_and_only_types_ordinary_messages() {
+fn azure_project_keeps_typed_history_items_and_only_types_ordinary_messages() {
     let model = AzureOpenAiProvider::new(
         AzureProviderSettings {
             base_url: Some("https://fixture.services.ai.azure.com/api/projects/test".into()),

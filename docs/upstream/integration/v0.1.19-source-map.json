@@ -517,12 +517,9 @@
       "exactPatchSha256": "5cef052e33675a9b98e58cf2f702bb6651dec7321fa8eb4a740ac145b086907b",
       "exactPatchBytesMatch": true,
       "paths": [
-        "docs/upstream/openai-api-foundation-review-20261022.json",
-        "docs/upstream/openai-api-foundation-review-20261022.md",
         "docs/upstream/openai-cohort-source-index-20261022.json",
         "docs/upstream/openai-cohort-source-index-20261022.md",
-        "docs/upstream/openai-error-chat-scope-correction-20261022.json",
-        "docs/upstream/receipts/openai-api-foundation-review-20261022.json"
+        "docs/upstream/openai-error-chat-scope-correction-20261022.json"
       ]
     },
     {

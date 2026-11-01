@@ -59,12 +59,12 @@ operations and actual decision requirements below.
 ## Authorize the connection
 
 System exposes `/eve/v1/mcp` through its authenticated Adam host. It uses the
-organization's Foundry member identity, not a new identity derived from the AI provider.
+organization's Studio member identity, not a new identity derived from the AI provider.
 Choose a project in System and authorize the client. A credential grants access
 only to that project and is rechecked on every MCP request. Revoking it prevents
 future requests; it does not cancel accepted work.
 
-OAuth-capable clients discover the Foundry authorization server from the MCP
+OAuth-capable clients discover the Studio authorization server from the MCP
 401 challenge. Operators must register the exact client ID and redirect URI with
 the instance before use; arbitrary dynamic client registration is not supported.
 The installed host must be tested with that registration before it is advertised
@@ -125,17 +125,17 @@ host still needs its own lifecycle and permission qualification.
 ## Delivery contract
 
 The durable MCP tools are `agent_start`, `agent_get`, `agent_update`, and
-`agent_cancel`; `system_workflow` exposes direct workspace operations. The direct `system_workflow` tool calls Foundry’s workspace APIs without an inner model. The server agent can also delegate durable work.
+`agent_cancel`; `system_workflow` exposes direct workspace operations. The direct `system_workflow` tool calls Studio’s workspace APIs without an inner model. The server agent can also delegate durable work.
 A unique `idempotencyKey` plus unchanged start arguments recovers the same task
 after a lost response. Save the `invocationId` and obey `pollAfterMs`. Use the
 skill for input requests, errors, and evidence-based delivery reporting.
 
 The directly exposed `system_workflow` tool supplies project threads, documents,
-checkpoints, conversations, and revision-bound command requests through Foundry.
+checkpoints, conversations, and revision-bound command requests through Studio.
 Use `operation` and `arguments` from the tool schema. Mutations carry a stable
 `operationId`; document edits include the last-read `expectedSequence`. Responses
 include `httpStatus` and the unchanged owner payload as `data`. Non-2xx responses
-are rejected or uncertain, never success. Foundry rechecks membership, grant
+are rejected or uncertain, never success. Studio rechecks membership, grant
 revocation and resource policy on every operation. Approval and promotion require the user's
 explicit decision on the exact preview and commit, plus server-side permissions.
 Qualify this complete workflow in each installed host before advertising support.
@@ -144,11 +144,11 @@ to make a client demo pass.
 
 ## Operator configuration
 
-Set `ADAM_FOUNDRY_TOOLS_URL` to the private Foundry origin and
-`ADAM_FOUNDRY_SERVICE_SECRET` to the service credential matching Foundry's
-`FOUNDRY_ADAM_SERVICE_SECRET`. Set `ADAM_EXTERNAL_MCP_RESOURCE` to the full public
-Adam MCP URL and `ADAM_FOUNDRY_PUBLIC_ORIGIN` to the browser-facing Foundry origin.
-The protected resource advertises Foundry and scope `system:access`; the agent
+Set `ADAM_STUDIO_TOOLS_URL` to the private Studio origin and
+`ADAM_STUDIO_SERVICE_SECRET` to the service credential matching Studio's
+`STUDIO_HARNESS_SERVICE_SECRET`. Set `ADAM_EXTERNAL_MCP_RESOURCE` to the full public
+Adam MCP URL and `ADAM_STUDIO_PUBLIC_ORIGIN` to the browser-facing Studio origin.
+The protected resource advertises Studio and scope `system:access`; the agent
 never authenticates against a provider account or stores an external access token.
 These environment values are deployment inputs, not values to put in this package.
 Local cleartext transport is limited to loopback; `host.docker.internal` additionally

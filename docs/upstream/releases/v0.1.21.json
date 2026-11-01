@@ -85,8 +85,7 @@
   "tagPeeledCommitVerified": true,
   "assetAttestationsPending": false,
   "assetAttestationsVerified": 9,
-  "assembledConsumerQualified": false,
   "sourceTree": "d97dfcd8c85686569935b934c26ee09cba77b49c",
   "verifierEvidenceSha256": "a568919c252de7e99e8ceeeb29e7542e0ce234640fbf1b1d46a55681a5eb64ff",
-  "scope": "Component publication only. All nine protected-source CI groups passed; all nine immutable assets/checksums and their attestations are qualified. Native Darwin ARM64 and Linux ARM64 binaries reported 0.1.21. The separately qualified private seven-agent System consumer is not installed SDK21 adoption. Installed System 0.1.4 remains on SDK20; actual nightly occurrence, protected-PR credential authorization, automatic-merge/package qualification and external MCP-to-Horde journey remain separate gates."
+  "scope": "Component publication only. All nine protected-source CI groups passed; all nine immutable assets/checksums and their attestations are qualified. Native Darwin ARM64 and Linux ARM64 binaries reported 0.1.21."
 }

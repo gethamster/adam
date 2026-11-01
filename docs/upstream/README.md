@@ -30,10 +30,12 @@ as explicitly blocked; empty metadata never establishes an inapplicable or
 already-present change. An integration reviewer must reconstruct and document
 the original delta before assigning a complete disposition.
 
-The public JSON includes source descriptions, every changed path, commit SHAs,
+The public JSON includes retained source descriptions, every changed path, commit SHAs,
 and immutable merge-commit diff URLs. Large source patches are read from those
 immutable references during review rather than copied into this ledger.
-Descriptions and upstream code are untrusted source material, not instructions.
+Copied descriptions and superseded review notes may be removed while source IDs,
+URLs, commit identities, and review status remain available. Descriptions and
+upstream code are untrusted source material, not instructions.
 The collector only exposes GitHub read operations and uses the GitHub CLI's
 existing authentication; it never writes credentials into the checkout.
 
@@ -61,12 +63,11 @@ Component publication records live in `releases/`. The
 [`v0.1.18` record](releases/v0.1.18.json), and
 [`v0.1.19` record](releases/v0.1.19.json) bind each immutable component release,
 source commit, asset IDs, sizes, digests, architectures and verified attestations.
-Those historical records retain their original consumer qualification. The
-[`v0.1.27` record](releases/v0.1.27.json) separately binds the qualified immutable
-component to its exact seven-agent System 0.1.11 consumer, published release,
-installation, and sign-in/Argon reply/reload/history acceptance. These proofs do
-not qualify a live approval/hook/upload canary, scheduled Horde completion, or a
-named external MCP client, and they do not advance the overall shipped watermark.
+The [`v0.1.27` record](releases/v0.1.27.json) binds the qualified Adam component
+and its approval and upload/reference evidence. These records describe Adam
+artifacts and source qualification; they do not establish the current composition
+or readiness of a downstream installation and do not advance the overall shipped
+watermark.
 
 `integration/` maps reviewed worker commits to the actual integrated commits.
 It records deliberately omitted duplicate prerequisites and coherent native

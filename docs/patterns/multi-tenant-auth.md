@@ -411,14 +411,14 @@ account normally; an operator exports only the access fields into this file.
 Compile frozen Docker artifacts with build argument `ADAM_MODEL_PROVIDER=chatgpt`.
 The default provider remains Anthropic. No credential file belongs in Git or the image.
 
-Studio identity rollout: new signed sessions use `studio-service`, issuer `studio`,
-`studio:` conversation principals, and `studio_*` attributes. Existing serialized
-`foundry-service` sessions still receive author attribution and external-turn
-protection. An active external turn keeps its original grant and identity;
-settle it before switching namespaces. Resume a new turn with a fresh canonical
-assertion. Conflicting old/new actor or organization attributes fail closed.
-The Studio service and agent assertion/header/configuration changes must ship
-together; legacy wire assertions are not accepted by the new agent.
+Studio identity rollout: signed sessions use `studio-service` and `studio_*`
+attributes. The installation supplies the issuer and subject; the principal ID
+is the canonical JSON pair `[issuer, subject]`. Existing external
+turns retain their original stored grant and identity; settle a turn before
+switching identity namespaces. Resume a new turn with a fresh canonical assertion.
+Message authors derive from the authenticated service namespace and its matching
+actor attribute. Multiple actor or organization scopes fail closed. The Studio
+service and agent assertion/header/configuration changes must ship together.
 
 The Eve HTTP channel accepts an existing legacy session owner hash only through
 its exact corresponding Studio service identity. The stored owner is not rewritten.
