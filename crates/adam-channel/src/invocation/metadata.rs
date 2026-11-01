@@ -42,13 +42,19 @@ pub fn invocation_owner_key(auth: Option<&SessionAuthContext>) -> String {
     };
     // Project-scoped external-agent credentials must not read the same member's private
     // invocation in another project. Connection IDs rotate; they are not part of ownership.
-    let encoded = match auth.filter(|auth| auth.authenticator == "external-agent") {
-        Some(auth) => serde_json::to_string(&(
+    let encoded = match auth {
+        Some(auth) if auth.authenticator == "external-agent" => serde_json::to_string(&(
             principal,
             auth.attributes.get("browser_tenant_id"),
             auth.attributes.get("browser_project_id"),
         )),
-        None => serde_json::to_string(&principal),
+        Some(auth) if auth.authenticator == "studio-service" => serde_json::to_string(&(
+            principal,
+            auth.attributes.get("studio_organization_id"),
+            auth.attributes.get("studio_conversation_id"),
+            auth.attributes.get("studio_actor_id"),
+        )),
+        _ => serde_json::to_string(&principal),
     }
     .expect("principal and scope attributes always serialize");
     sha256_hex(&encoded)
