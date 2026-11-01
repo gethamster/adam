@@ -86,7 +86,7 @@ jobs:
               def contributor_file(path):
                   return (path in {
                       'AGENTS.md', 'CLAUDE.md',
-                                            '.github/workflows/ci.yml',
+                      '.github/workflows/ci.yml', '.github/workflows/release.yml',
                   } or path.startswith(('.agents/', '.claude/skills/')))
               application = any(path and not contributor_file(path) for path in paths)
               subprocess.run(['git', 'diff', '--check', base, head], check=True)

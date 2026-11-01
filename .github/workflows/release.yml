@@ -7,6 +7,9 @@ name: Release
 #   1. Set `[workspace.package] version = "X.Y.Z"` in Cargo.toml, commit, and merge to main.
 #   2. `cargo run -p xtask -- check-release-version --tag vX.Y.Z` (the `verify` job re-runs it).
 #   3. `git tag vX.Y.Z && git push origin vX.Y.Z`.
+# Resume an unpublished tag after a runner or workflow repair with
+# `gh workflow run release.yml --ref main -f tag=vX.Y.Z`; every build still
+# checks out that exact tag. Never move a release tag to repair its workflow.
 # The tag matters beyond this workflow: projects scaffolded by `adam init` depend on
 # `adam = { git = "https://github.com/gethamster/adam", tag = "vX.Y.Z" }`, with the tag taken from
 # the CLI's own version, so the tag must exist and match the crate versions it was built from.
@@ -18,12 +21,19 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing unpublished release tag to build
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   verify:
@@ -31,31 +41,35 @@ jobs:
     runs-on: adam-build-small
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: xtask check-release-version
-        run: cargo run -p xtask -- check-release-version --tag "$GITHUB_REF_NAME"
+        run: cargo run -p xtask -- check-release-version --tag "$RELEASE_TAG"
 
   build:
     name: Build ${{ matrix.target }}
     needs: verify
-    runs-on: ${{ fromJSON('{"macos-14":"macos-14","ubuntu-22.04":"adam-build-x64","ubuntu-22.04-arm":"adam-build-arm64"}')[matrix.os] }}
+    runs-on: ${{ fromJSON('{"macos-15":"macos-15","ubuntu-22.04":"adam-build-x64","ubuntu-22.04-arm":"adam-build-arm64"}')[matrix.os] }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-15
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -75,7 +89,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          name="adam-${GITHUB_REF_NAME}-${TARGET}"
+          name="adam-${RELEASE_TAG}-${TARGET}"
           mkdir -p "dist/${name}"
           cp "target/${TARGET}/release/adam" "dist/${name}/adam"
           cp README.md LICENSE "dist/${name}/"
@@ -115,10 +129,10 @@ jobs:
         run: |
           set -euo pipefail
           prerelease=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" \
+          if [[ "$RELEASE_TAG" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" \
+            --title "$RELEASE_TAG" \
             --generate-notes \
             --verify-tag \
             "${prerelease[@]}" \
