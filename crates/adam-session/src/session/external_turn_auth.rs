@@ -12,7 +12,7 @@ fn external(auth: &SessionAuthContext) -> bool {
 
 fn scope_attribute(key: &str) -> bool {
     matches!(key, "browser_tenant_id" | "browser_project_id")
-        || key.ends_with("_actor_id")
+        || (key.ends_with("_actor_id") && !key.ends_with("_initiating_actor_id"))
         || key.ends_with("_organization_id")
 }
 
@@ -20,7 +20,7 @@ fn unambiguous_scope(auth: &SessionAuthContext) -> bool {
     ["_actor_id", "_organization_id"].iter().all(|suffix| {
         auth.attributes
             .keys()
-            .filter(|key| key.ends_with(suffix))
+            .filter(|key| key.ends_with(suffix) && !key.ends_with("_initiating_actor_id"))
             .count()
             <= 1
     })
@@ -145,6 +145,24 @@ mod tests {
             );
             assert!(delivery_auth(Some(&ambiguous), Some(ambiguous.clone()), false).is_err());
         }
+    }
+
+    #[test]
+    fn audit_initiator_does_not_add_an_actor_scope_or_replace_stored_authority() {
+        let mut previous = identity("studio", Some("grant-one"));
+        previous.attributes.insert(
+            "studio_initiating_actor_id".into(),
+            AuthAttributeValue::One("initiating-actor".into()),
+        );
+        let mut incoming = previous.clone();
+        incoming.attributes.insert(
+            "studio_initiating_actor_id".into(),
+            AuthAttributeValue::One("different-initiator".into()),
+        );
+        assert_eq!(
+            delivery_auth(Some(&previous), Some(incoming), false).unwrap(),
+            Some(previous)
+        );
     }
 
     #[test]

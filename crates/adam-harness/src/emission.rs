@@ -54,7 +54,7 @@ fn service_message_author(auth: &adam_protocol::SessionAuthContext) -> Option<St
     if auth
         .attributes
         .keys()
-        .filter(|key| key.ends_with("_actor_id"))
+        .filter(|key| key.ends_with("_actor_id") && !key.ends_with("_initiating_actor_id"))
         .count()
         != 1
     {
@@ -93,6 +93,32 @@ mod service_author_tests {
             AuthAttributeValue::One("actor".into()),
         );
         assert_eq!(service_message_author(&auth).as_deref(), Some("actor"));
+    }
+    #[test]
+    fn automation_authors_use_the_current_actor_not_the_audit_initiator() {
+        let mut auth: SessionAuthContext = serde_json::from_value(serde_json::json!({
+            "authenticator":"studio-service",
+            "principalId":"[\"https://identity.example\",\"runtime\"]",
+            "principalType":"service", "issuer":"https://identity.example", "subject":"runtime",
+            "attributes":{
+                "studio_actor_id":"current-actor",
+                "studio_organization_id":"organization",
+                "studio_conversation_id":"conversation",
+                "studio_automation_grant_id":"automation",
+                "studio_invocation_id":"invocation",
+                "studio_initiating_actor_id":"initiating-actor"
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            service_message_author(&auth).as_deref(),
+            Some("current-actor")
+        );
+        auth.attributes.insert(
+            "other_actor_id".into(),
+            AuthAttributeValue::One("other".into()),
+        );
+        assert_eq!(service_message_author(&auth), None);
     }
 }
 
