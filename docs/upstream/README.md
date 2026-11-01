@@ -63,12 +63,11 @@ Component publication records live in `releases/`. The
 [`v0.1.18` record](releases/v0.1.18.json), and
 [`v0.1.19` record](releases/v0.1.19.json) bind each immutable component release,
 source commit, asset IDs, sizes, digests, architectures and verified attestations.
-Those historical records retain their original consumer qualification. The
-[`v0.1.27` record](releases/v0.1.27.json) separately binds the qualified immutable
-component to its exact seven-agent System 0.1.11 consumer, published release,
-installation, and sign-in/Argon reply/reload/history acceptance. These proofs do
-not qualify a live approval/hook/upload canary, scheduled Horde completion, or a
-named external MCP client, and they do not advance the overall shipped watermark.
+The [`v0.1.27` record](releases/v0.1.27.json) binds the qualified Adam component
+and its approval and upload/reference evidence. These records describe Adam
+artifacts and source qualification; they do not establish the current composition
+or readiness of a downstream installation and do not advance the overall shipped
+watermark.
 
 `integration/` maps reviewed worker commits to the actual integrated commits.
 It records deliberately omitted duplicate prerequisites and coherent native

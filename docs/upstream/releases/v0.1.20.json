@@ -85,8 +85,7 @@
   "tagPeeledCommitVerified": true,
   "assetAttestationsPending": false,
   "assetAttestationsVerified": 9,
-  "assembledConsumerQualified": false,
   "sourceTree": "62a88cf7802560610e9ae56b744437eb4d3102fe",
   "verifierEvidenceSha256": "111786ed341edb4df482657a371efa2c5b68c6d3aa988c26beacbb29db72330f",
-  "scope": "Component publication only. All nine required protected-source CI groups passed. Assembled and installed System consumer qualification, the external MCP-to-Horde journey, historical catch-up completion and operational nightly upkeep remain separate."
+  "scope": "Component publication only. All nine required protected-source CI groups passed; historical catch-up completion and operational nightly upkeep remain separate."
 }

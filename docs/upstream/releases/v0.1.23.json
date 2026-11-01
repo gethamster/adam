@@ -78,8 +78,7 @@
   "releaseAttestationVerified": true,
   "assetAttestationsPending": false,
   "assetAttestationsVerified": 9,
-  "assembledConsumerQualified": false,
   "sourceTree": "4cbec8e6db5af8a37e3aa9bc2daf521cbd3b158c",
   "verifierEvidenceSha256": "8c23377f4bdc0625ad49ec87f0476e19b8cc1c6833bfd754a3de85a0f59d42b0",
-  "scope": "Component publication only. All nine source CI groups and the exact private native System SDK23 consumer passed; all nine immutable release assets/checksums/attestations and four architecture headers are verified, with Darwin/Linux ARM64 native version23 probes. Consumer proof e23dac006f35cac6c9dc3f7e7cc01e3924ea3f3bcbf651c3a2a0fb659c061d9e compiles all seven agents without diagnostics. Installed System0.1.4 remains SDK20; protected System0.1.5 source8a4bb3f9cd5630c2cc19822dc678fab6294d76e3 awaits artifact assembly and the supported upgrade. Whole Chat1005, nightly occurrence/automatic shipping and external MCP-Horde qualification remain pending."
+  "scope": "Component publication only. All nine source CI groups passed; all nine immutable release assets/checksums/attestations and four architecture headers are verified, with Darwin/Linux ARM64 native version 23 probes. Whole Chat #1005 and nightly occurrence qualification remain separate."
 }

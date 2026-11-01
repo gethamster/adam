@@ -78,10 +78,9 @@
   "releaseAttestationVerified": true,
   "assetAttestationsPending": false,
   "assetAttestationsVerified": 9,
-  "assembledConsumerQualified": false,
   "sourceTree": "8d4f8549c9e8b12ac99e717995bb697e62fa59af",
   "qualifiedCandidate": "e25b155cfe94bb01d5e043687d306fb925091048",
   "qualifiedCandidateTreeIdentical": true,
   "verifierEvidenceSha256": "9b8887cd477bbd783681096c5387d75a60c10fc63c2533be0fdc52d25d22f620",
-  "scope": "Component publication only. Full required merged-candidate CI passed; no assembled System consumer, installed external MCP-to-Horde journey, historical catch-up completion or nightly occurrence qualification."
+  "scope": "Component publication only. Full required merged-candidate CI passed; historical catch-up completion and nightly occurrence qualification remain separate."
 }

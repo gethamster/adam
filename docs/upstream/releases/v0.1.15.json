@@ -52,9 +52,8 @@
   },
   "releaseAttestationVerified": true,
   "assetAttestationsVerified": 9,
-  "assembledConsumerQualified": false,
   "sourceTree": "3a5d0fd5275887d58ee5537bb310a8dff78486b4",
-  "scope": "Verified Adam component publication. System assembled consumer, installed MCP-to-Horde journey, historical catch-up, and nightly occurrence remain unqualified.",
+  "scope": "Verified Adam component publication.",
   "platforms": {
     "aarch64-apple-darwin": {
       "binarySha256": "33d60795322a5c04acb639cf3bad4ffb8342a9ebc4fbb56e5fbf092d1128f504",

@@ -78,8 +78,7 @@
   "releaseAttestationVerified": true,
   "assetAttestationsPending": false,
   "assetAttestationsVerified": 9,
-  "assembledConsumerQualified": false,
   "sourceTree": "70bb9b934a83454164806986b821aff32afdc49e",
   "verifierEvidenceSha256": "5a1909d3b15307cb386eb00d1aa22c699cd0a54da12a72ff03c973687e241d28",
-  "scope": "Component publication only. All9required source CI groups passed; all9 immutable assets/checksums and attestations verified,4architectureheaders and nativeDarwin/LinuxARM64 versions22 executed. Separate private exact SDK22 Systemconsumer compiled all7agents without diagnostics (4ec6e64d21a3a57db9c56ffbf7b43540d4d0190e602339f443f6dc985b00ea3c); installed System0.1.4 remains SDK20. WholeAI20989 remains partial/pending for uncompleted portable behavior; this release does not qualify a nightly occurrence, automatic shipping or external MCP-to-Horde journey."
+  "scope": "Component publication only. All nine required source CI groups passed; all nine immutable assets/checksums and attestations, four architecture headers, and native Darwin/Linux ARM64 version 22 probes are verified. Whole AI #20989 remains partial for uncompleted portable behavior."
 }
