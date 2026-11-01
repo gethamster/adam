@@ -248,9 +248,9 @@ async fn operation_id_retry_checks_the_resolved_session_owner() {
 
 fn studio_identity() -> adam_protocol::SessionAuthContext {
     crate::support::auth_context(json!({
-        "authenticator":"studio-service", "issuer":"studio",
-        "principalType":"service", "principalId":"studio:org:conversation",
-        "subject":"studio:org:conversation",
+        "authenticator":"studio-service", "issuer":"https://identity.example",
+        "principalType":"service", "principalId":"[\"https://identity.example\",\"studio\"]",
+        "subject":"studio",
         "attributes":{
             "studio_actor_id":"actor",
             "studio_organization_id":"org",
@@ -260,8 +260,8 @@ fn studio_identity() -> adam_protocol::SessionAuthContext {
     }))
 }
 
-const STUDIO_OWNER: &str = "5bb22fb7bab44182131e5078dded519fa64bf4178db99f6510fca5feb17c37bf";
-const OPERATION_TOKEN: &str = "eve:op:9cd133ca7c86767f6c10065ac077b8f8";
+const STUDIO_OWNER: &str = "18300fba9d936471b5e5dbc9a01314e48ebe8fb81beff6807ba999314a80a9dd";
+const OPERATION_TOKEN: &str = "eve:op:e5ab1fa11533ef63ac048b840e8bd649";
 
 #[tokio::test]
 async fn studio_owner_and_operation_identity_use_canonical_scope() {
@@ -337,6 +337,8 @@ async fn studio_owner_rejects_foreign_or_malformed_scope_before_dispatch() {
         "organization",
         "subject",
         "actor",
+        "other-actor",
+        "other-conversation",
         "conversation",
         "principal-type",
         "issuer",
@@ -345,8 +347,6 @@ async fn studio_owner_rejects_foreign_or_malformed_scope_before_dispatch() {
         match mutation {
             "principal" => auth.principal_id = "studio:foreign:conversation".into(),
             "organization" => {
-                auth.principal_id = "studio:foreign:conversation".into();
-                auth.subject = Some(auth.principal_id.clone());
                 auth.attributes.insert(
                     "studio_organization_id".into(),
                     adam_protocol::AuthAttributeValue::One("foreign".into()),
@@ -355,6 +355,18 @@ async fn studio_owner_rejects_foreign_or_malformed_scope_before_dispatch() {
             "subject" => auth.subject = Some("studio:other:conversation".into()),
             "actor" => {
                 auth.attributes.remove("studio_actor_id");
+            }
+            "other-actor" => {
+                auth.attributes.insert(
+                    "studio_actor_id".into(),
+                    adam_protocol::AuthAttributeValue::One("other-actor".into()),
+                );
+            }
+            "other-conversation" => {
+                auth.attributes.insert(
+                    "studio_conversation_id".into(),
+                    adam_protocol::AuthAttributeValue::One("other-conversation".into()),
+                );
             }
             "conversation" => {
                 auth.attributes.insert(
@@ -375,7 +387,10 @@ async fn studio_owner_rejects_foreign_or_malformed_scope_before_dispatch() {
             missing: false,
         }));
         assert_blocked(&h, StatusCode::FORBIDDEN).await;
-        if mutation != "organization" {
+        if !matches!(
+            mutation,
+            "organization" | "other-actor" | "other-conversation"
+        ) {
             assert_eq!(
                 h.create(json!({"message":"start"})).await.status,
                 StatusCode::FORBIDDEN,

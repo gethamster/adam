@@ -42,14 +42,22 @@ pub fn derive_operation_continuation_token(
     auth: &SessionAuthContext,
     operation_id: &str,
 ) -> String {
-    let identity = serde_json::to_string(&serde_json::json!([
-        "eve:create-session:v1",
-        auth.authenticator,
-        auth.issuer,
-        auth.principal_type,
-        auth.principal_id,
-        operation_id,
-    ]))
+    let identity = if auth.authenticator == "studio-service" {
+        serde_json::to_string(&serde_json::json!([
+            "eve:create-session:v2",
+            adam_channel::invocation::invocation_owner_key(Some(auth)),
+            operation_id,
+        ]))
+    } else {
+        serde_json::to_string(&serde_json::json!([
+            "eve:create-session:v1",
+            auth.authenticator,
+            auth.issuer,
+            auth.principal_type,
+            auth.principal_id,
+            operation_id,
+        ]))
+    }
     .expect("serializable identity");
     let digest = Sha256::digest(identity.as_bytes());
     format!("eve:op:{}", &hex::encode(digest)[..32])
