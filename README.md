@@ -285,3 +285,12 @@ failing adam test should point at a concrete eve behavior that broke.
 - [`docs/PARITY.md`](docs/PARITY.md) — feature-by-feature parity checklist against eve: what's ported, what's
   partial (with the exact gap), what's missing, and what's in progress.
 - [`HANDOFF.md`](HANDOFF.md) — current session-to-session status: what's done, what's fixed, what's still broken.
+
+## License
+
+Hamster-authored work and modifications are source-available under the
+[Apache License 2.0 with Commons Clause License Condition v1.0](LICENSE).
+The Commons Clause restricts selling the software as defined in that license;
+this combination is not an OSI-approved open source license. Separately licensed
+upstream and third-party materials retain their existing licenses and notices.
+Licenses already granted for earlier versions remain in effect.

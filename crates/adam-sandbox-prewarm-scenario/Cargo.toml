@@ -4,7 +4,7 @@ description = "Test-only compiled app for the sandbox prewarm scenario tests (ex
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 publish = false
 

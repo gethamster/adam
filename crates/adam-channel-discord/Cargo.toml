@@ -4,7 +4,7 @@ description = "The Discord channel: ed25519 interaction verification, applicatio
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

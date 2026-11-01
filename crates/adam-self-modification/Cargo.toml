@@ -4,7 +4,7 @@ description = "The agent edits its own source: a git workspace in a sandbox, age
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

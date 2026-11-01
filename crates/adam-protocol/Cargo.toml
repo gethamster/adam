@@ -4,7 +4,7 @@ description = "Wire vocabulary of the /eve/v1 protocol: stream events (v25), com
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]
