@@ -4,7 +4,7 @@ description = "Sandbox backend over Firecracker microVMs: driving the Unix-socke
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

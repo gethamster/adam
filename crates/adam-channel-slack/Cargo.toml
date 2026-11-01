@@ -4,7 +4,7 @@ description = "The Slack channel: Web API client with rate-limit handling, v0 re
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

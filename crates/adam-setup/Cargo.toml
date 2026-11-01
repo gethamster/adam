@@ -4,7 +4,7 @@ description = "Interactive and headless setup wizard: boxes, flows, integrations
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

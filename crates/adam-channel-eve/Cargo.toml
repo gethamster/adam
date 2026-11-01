@@ -4,7 +4,7 @@ description = "The canonical eve HTTP channel: /eve/v1 session create/send/cance
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

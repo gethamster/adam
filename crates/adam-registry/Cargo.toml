@@ -4,7 +4,7 @@ description = "shadcn-style registry client: install, search, list and view regi
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

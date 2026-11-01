@@ -4,7 +4,7 @@ description = "adam's OAuth broker: the stable /eve/v1/oauth/callback redirect w
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

@@ -4,7 +4,7 @@ description = "Sandbox backend over a Docker daemon (bollard): container lifecyc
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]

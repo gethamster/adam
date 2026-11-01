@@ -4,7 +4,7 @@ description = "The ChatAdapter trait replacing the chat/@chat-adapter/* npm fami
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]
