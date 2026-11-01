@@ -246,7 +246,6 @@
       "additions": 1072,
       "deletions": 255,
       "diff_sha256": "92b0768ed8d548023608817d7ea7f9ef272bcaf446da4f0e8b7dae2435e691d7",
-      "source_review": "docs/upstream/openai-api-foundation-review-20261022.json",
       "coverage": "partial",
       "status": "pending"
     },
@@ -403,7 +402,6 @@
       "additions": 812,
       "deletions": 7,
       "diff_sha256": "222f5cc5afcc808f7a5800113c4d2e890f473224afc6e24f87e7aa3c7f1947f2",
-      "source_review": "docs/upstream/openai-api-foundation-review-20261022.json",
       "coverage": "partial",
       "status": "pending"
     },
@@ -455,7 +453,6 @@
       "additions": 633,
       "deletions": 2,
       "diff_sha256": "2fee83062197f63dfb121e78e6fd9a433f23d8ebcbcd3f94e0695b653ca4736e",
-      "source_review": "docs/upstream/openai-api-foundation-review-20261022.json",
       "coverage": "partial",
       "status": "pending"
     },
@@ -481,7 +478,6 @@
       "additions": 306,
       "deletions": 29,
       "diff_sha256": "2433fb0a97ef97f4c870ed68c41f0153801b167ed46b762187c66b42f9825402",
-      "source_review": "docs/upstream/openai-api-foundation-review-20261022.json",
       "coverage": "partial",
       "status": "pending"
     },
@@ -647,10 +643,6 @@
     {
       "path": "docs/upstream/openai-custom-input-review-20261022.json",
       "sha256": "875dbf5aa2539573ec546f720b22e3d80a317208d281e4a4381fc0806427b180"
-    },
-    {
-      "path": "docs/upstream/openai-api-foundation-review-20261022.json",
-      "sha256": "fcdc866d6b190008a4284def756328cb6c0f5936a7488cb2c7ce60359ca06f2d"
     }
   ],
   "integration_follow_up": {

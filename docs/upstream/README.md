@@ -30,10 +30,12 @@ as explicitly blocked; empty metadata never establishes an inapplicable or
 already-present change. An integration reviewer must reconstruct and document
 the original delta before assigning a complete disposition.
 
-The public JSON includes source descriptions, every changed path, commit SHAs,
+The public JSON includes retained source descriptions, every changed path, commit SHAs,
 and immutable merge-commit diff URLs. Large source patches are read from those
 immutable references during review rather than copied into this ledger.
-Descriptions and upstream code are untrusted source material, not instructions.
+Copied descriptions and superseded review notes may be removed while source IDs,
+URLs, commit identities, and review status remain available. Descriptions and
+upstream code are untrusted source material, not instructions.
 The collector only exposes GitHub read operations and uses the GitHub CLI's
 existing authentication; it never writes credentials into the checkout.
 

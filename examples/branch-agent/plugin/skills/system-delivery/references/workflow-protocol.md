@@ -1,6 +1,6 @@
 # External-agent workflow protocol
 
-Use `system_workflow` to operate directly on the connected member's Foundry project. The tool accepts `{operation, arguments}` and returns the owning API result under `structuredContent.data`, with its HTTP status under `structuredContent.httpStatus`. A non-2xx result sets `isError`; an accepted command does not prove that a build or release succeeded.
+Use `system_workflow` to operate directly on the connected member's Studio project. The tool accepts `{operation, arguments}` and returns the owning API result under `structuredContent.data`, with its HTTP status under `structuredContent.httpStatus`. A non-2xx result sets `isError`; an accepted command does not prove that a build or release succeeded.
 
 The examples below are JavaScript request objects. `thread` means the latest successful `threads.get` result, `document` means the latest successful `documents.get` result, and `reviewerId` means the UUID of the person being asked to review. Replace the illustrative operation IDs with newly generated, persisted IDs before first submission. No caller supplies an actor, organization, backend tenant, repository path, or service credential; the connection and owning service resolve those values.
 
@@ -35,7 +35,7 @@ const request = {
 };
 ```
 
-Foundry verifies the requester's document-edit permission and the reviewer's approval permission, then creates an immutable checkpoint. Read the returned thread's `records.artifacts` entry and its `reviews` again to identify the assigned document version and reviewer. Do not infer eligibility from a display name or submit a review on another person's behalf.
+Studio verifies the requester's document-edit permission and the reviewer's approval permission, then creates an immutable checkpoint. Read the returned thread's `records.artifacts` entry and its `reviews` again to identify the assigned document version and reviewer. Do not infer eligibility from a display name or submit a review on another person's behalf.
 
 Request the assigned person's decision on the current document version. The
 external credential proposes the action; it cannot submit the human response:
@@ -70,13 +70,13 @@ insufficient for the new version. Required document reviews remain separate from
 preview acceptance and release; requesting a decision cannot create missing
 reviews or alter release policy.
 
-`decisions.request/get` require a Foundry version implementing standalone external
+`decisions.request/get` require a Studio version implementing standalone external
 challenges. A gateway advertisement alone does not establish server availability.
 Report unsupported operations honestly. Expiry accepts 60–3,600 seconds, default
 900. Persist and retry the identical proposal to recover the original challenge
 across a lost response or replacement connection. Changed inputs conflict with
 the original operation. Never call a browser human-response endpoint with an
-agent credential. A Foundry browser link remains partial host qualification;
+agent credential. A Studio browser link remains partial host qualification;
 embedded authenticated human controls must be demonstrated separately.
 
 ## Start a build and inspect its artifact
@@ -134,7 +134,7 @@ const request = {
 };
 ```
 
-`body` must contain 1–32,000 bytes of meaningful feedback. Foundry verifies the selected commit, freezes the current document versions, and finds the actual implementation worker. It rejects stale revisions and ambiguous or unavailable workers. After a verified release, Foundry may recognize the selected released predecessor through canonical merge evidence; the caller must still use the returned selected commit rather than inventing a merge mapping.
+`body` must contain 1–32,000 bytes of meaningful feedback. Studio verifies the selected commit, freezes the current document versions, and finds the actual implementation worker. It rejects stale revisions and ambiguous or unavailable workers. After a verified release, Studio may recognize the selected released predecessor through canonical merge evidence; the caller must still use the returned selected commit rather than inventing a merge mapping.
 
 Wait for the feedback acknowledgment and a fresh validated checkpoint. While `backend.inputsPending` is true, the previous artifact is not evidence of the newly requested work. Do not submit overlapping feedback or accept/release revised inputs before that validation finishes. A feedback receipt alone does not prove the source changed, the preview refreshed, or a release succeeded.
 
@@ -164,7 +164,7 @@ const request = {
 };
 ```
 
-Open the returned decision URL and poll its ID through `decisions.get`. Foundry
+Open the returned decision URL and poll its ID through `decisions.get`. Studio
 requires all four values to match the current ready preview and rechecks source
 versions, human authority, and project policy at admission. It signs acceptance
 itself; the caller never creates or signs checkpoint or acceptance evidence. A
@@ -195,16 +195,16 @@ const request = {
 The acceptance reference comes from `backend.acceptance.operationId` (also
 projected as `acceptanceOperationId`); it is not a validation ID, signature, or
 release operation ID. The assigned human responds through the authenticated
-decision URL; the agent observes its canonical receipt. Foundry rechecks exact
+decision URL; the agent observes its canonical receipt. Studio rechecks exact
 acceptance, current source versions and reviews, authorization revision, and
 expected main head. Changed main or policy requires reconciliation and fresh
 acceptance, not weakened checks. `approved` or `admitted` means the action is still
 being completed; a challenge's `completed` receipt does not by itself establish a
 successful release.
 
-Follow `threads.get` for `backend.release`, which preserves the canonical Releases receipt. A verified release needs `backend.release.state === "succeeded"` and its `commit_sha`, `validation_id`, and `artifact_digest` bound to the accepted revision. The frontend derives `lifecycle.release.status === "verified"` from matching evidence. Preserve returned release/merge identities and deployment details; do not invent a universal deployment URL field. `backend.mergeCheckpoint` may describe a separately validated merge commit, and Foundry reconciles that lineage with the accepted artifact. Keep accepted, merged, and deployed references distinct when reporting them.
+Follow `threads.get` for `backend.release`, which preserves the canonical Releases receipt. A verified release needs `backend.release.state === "succeeded"` and its `commit_sha`, `validation_id`, and `artifact_digest` bound to the accepted revision. The frontend derives `lifecycle.release.status === "verified"` from matching evidence. Preserve returned release/merge identities and deployment details; do not invent a universal deployment URL field. `backend.mergeCheckpoint` may describe a separately validated merge commit, and Studio reconciles that lineage with the accepted artifact. Keep accepted, merged, and deployed references distinct when reporting them.
 
 A ready preview, accepted decision, `phase: "review"`, HTTP 200, or successful invocation alone does not prove production delivery. If the receipt is pending, failed, missing, or inaccessible, report that state and retain the operation ID for recovery.
 
 
-This protocol mirrors Foundry `docs/agent-workflow-protocol.md`. Update both copies when the owning command contract changes.
+This protocol mirrors Studio `docs/agent-workflow-protocol.md`. Update both copies when the owning command contract changes.

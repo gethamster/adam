@@ -8,8 +8,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-const ENDPOINT: &str =
-    "https://aiplatform.googleapis.com/v1/projects/oss-foundry/locations/global/publishers/google";
+const ENDPOINT: &str = "https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/google";
 
 #[test]
 fn host_model_factory_is_exclusive_and_still_uses_the_model_wrapper() {

@@ -907,11 +907,7 @@
       "reviewedPatchSha256": "a6c2ed26b5f39408cacbac6080c8829c1b85d64c162da3a9a384480d68acd30b",
       "integratedPatchSha256": "a6c2ed26b5f39408cacbac6080c8829c1b85d64c162da3a9a384480d68acd30b",
       "exactPatchBytesMatch": true,
-      "paths": [
-        "docs/upstream/azure-replay-completion-20261023.json",
-        "docs/upstream/azure-replay-completion-20261023.md",
-        "docs/upstream/receipts/azure-replay-completion-20261023.json"
-      ],
+      "paths": [],
       "patchMethod": "git diff --binary --full-index <commit>^ <commit>",
       "pathsMethod": "git diff --name-only --no-renames <commit>^ <commit>"
     },
@@ -921,10 +917,7 @@
       "reviewedPatchSha256": "9eb1e73f0ac9b7c67a04811952da537f90e5a6260fc569ace7c2d98676a141e0",
       "integratedPatchSha256": "9eb1e73f0ac9b7c67a04811952da537f90e5a6260fc569ace7c2d98676a141e0",
       "exactPatchBytesMatch": true,
-      "paths": [
-        "docs/upstream/azure-replay-completion-20261023.json",
-        "docs/upstream/azure-replay-completion-20261023.md"
-      ],
+      "paths": [],
       "patchMethod": "git diff --binary --full-index <commit>^ <commit>",
       "pathsMethod": "git diff --name-only --no-renames <commit>^ <commit>"
     }

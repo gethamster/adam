@@ -33,10 +33,10 @@ The linked reports contain the exact remaining implementation partitions:
 | Module responsibility | Rows and prerequisites | Detailed scope |
 | --- | --- | --- |
 | Shared stream errors and native Chat | #21348, #22427 interim hold; model_ports owns native Chat/helper integration and retry metadata | [Correction](openai-error-chat-scope-correction-20261022.json) |
-| Native Decisions API | #22192 before #22287 image option; additive probability/distribution contracts alongside legacy evaluation | [API foundations](openai-api-foundation-review-20261022.json) |
-| Azure provider and model identity | #23463 foundation before #21178, #21421, #22475 and Azure branch of #23291; deployment/capability identities, routing and legacy Completion | [API foundations](openai-api-foundation-review-20261022.json) |
-| Ordered Responses tools | #23291; strict per-result definitions, eager-wire omission with full local executable registry, choice restrictions and exact replay | [API foundations](openai-api-foundation-review-20261022.json) |
-| Hosted Responses shell | #23441; shell item/output JSON/SSE projection and replay before optional execution controls; separate from native terminal owner | [API foundations](openai-api-foundation-review-20261022.json) |
+| Native Decisions API | #22192 before #22287 image option; additive probability/distribution contracts alongside legacy evaluation | API foundations |
+| Azure provider and model identity | #23463 foundation before #21178, #21421, #22475 and Azure branch of #23291; deployment/capability identities, routing and legacy Completion | API foundations |
+| Ordered Responses tools | #23291; strict per-result definitions, eager-wire omission with full local executable registry, choice restrictions and exact replay | API foundations |
+| Hosted Responses shell | #23441; shell item/output JSON/SSE projection and replay before optional execution controls; separate from native terminal owner | API foundations |
 | Custom tools and tool output shaping | #21353, #22209 before #22535/#22536/#23407 final raw-text encoding/persist/resume; reuse existing ModelTool output_schema | [Portable prerequisites](openai-portable-prerequisites-20261022.json), [custom input](openai-custom-input-review-20261022.json) |
 | Reasoning and authored option normalization | #21418/#21421/#21422, #21518, #22304; post-system-removal deduplication, continuation filtering, invalid effort rejection and logprobs mapping | [Reasoning](openai-reasoning-review-20261022.json) |
 | Compatible content/files and image API | #21857, #22466, #23403/#23405; lossless default output, file-reference resolver, image transport and full redirect/header isolation controls | [Compatible providers](openai-compatible-review-20261022.json) |

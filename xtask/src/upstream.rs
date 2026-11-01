@@ -50,6 +50,7 @@ pub(super) struct Item {
     pub kind: String,
     pub number: Option<u64>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub body: String,
     pub source_url: String,
     pub diff_url: String,

@@ -15,7 +15,7 @@ pub(super) struct AzureTransport {
     auth: AzureAuthentication,
     azure_host: bool,
     versioned: bool,
-    foundry: bool,
+    project_endpoint: bool,
 }
 impl std::fmt::Debug for AzureTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -63,7 +63,7 @@ impl AzureTransport {
         .any(|suffix| host.ends_with(suffix));
         let path = base.path().trim_end_matches('/');
         let versioned = azure_host && path.to_ascii_lowercase().ends_with("/openai/v1");
-        let foundry =
+        let project_endpoint =
             host.ends_with(".services.ai.azure.com") && path.starts_with("/api/projects/");
         headers(&settings.headers)?;
         Ok(Self {
@@ -72,11 +72,11 @@ impl AzureTransport {
             auth,
             azure_host,
             versioned,
-            foundry,
+            project_endpoint,
         })
     }
     pub(super) fn explicit_message_item_type(&self) -> bool {
-        self.foundry
+        self.project_endpoint
     }
     pub(super) fn auth(&self) -> ModelAuth {
         match &self.auth {
@@ -101,7 +101,7 @@ impl AzureTransport {
         }
         url.set_path(&format!("{path}{}", api.path()));
         if self.settings.use_deployment_based_urls
-            || self.azure_host && !self.versioned && !self.foundry
+            || self.azure_host && !self.versioned && !self.project_endpoint
         {
             let pairs: Vec<_> = url
                 .query_pairs()
@@ -259,7 +259,7 @@ mod tests {
     }
     #[test]
     fn azure_and_gateway_url_modes_keep_source_owned_prefix_and_versioning() {
-        for (base, prefix, query, foundry) in [
+        for (base, prefix, query, project_endpoint) in [
             (
                 None,
                 "https://resource.openai.azure.com/openai/v1",
@@ -298,7 +298,7 @@ mod tests {
             ),
         ] {
             let transport = transport(base, false);
-            assert_eq!(transport.explicit_message_item_type(), foundry);
+            assert_eq!(transport.explicit_message_item_type(), project_endpoint);
             for api in [AzureApi::Responses, AzureApi::Chat, AzureApi::Completion] {
                 let url = transport.url(api, "deployment").unwrap();
                 assert_eq!(
