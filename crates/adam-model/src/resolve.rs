@@ -42,6 +42,14 @@ context_key!(
 /// Environment variables holding provider keys (`internal/model-auth/api-key.ts`).
 pub const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+/// API key for the built-in OpenRouter provider.
+pub const OPENROUTER_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
+/// API key for the built-in Tuara provider.
+pub const TUARA_API_KEY_ENV: &str = "TUARA_API_KEY";
+/// OpenRouter’s OpenAI-compatible API root.
+pub const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+/// Tuara’s OpenAI-compatible inference root.
+pub const TUARA_BASE_URL: &str = "https://tuara.com/router/v1";
 pub const GROQ_API_KEY_ENV: &str = "GROQ_API_KEY";
 pub const MISTRAL_API_KEY_ENV: &str = "MISTRAL_API_KEY";
 pub const DEEPSEEK_API_KEY_ENV: &str = "DEEPSEEK_API_KEY";
@@ -243,12 +251,24 @@ impl DefaultModelResolver {
     /// [`DirectKeySource`] (`createDirectModelFetch`: the dev host's broker, then a key saved by
     /// `/login`).
     fn direct_auth(&self, env: &str) -> Option<ModelAuth> {
+        if self.credentials.development {
+            let provider = match env {
+                OPENROUTER_API_KEY_ENV => Some(ModelKeyProvider::OpenRouter),
+                TUARA_API_KEY_ENV => Some(ModelKeyProvider::Tuara),
+                _ => None,
+            };
+            if let Some(provider) = provider {
+                return Some(ModelAuth::Source(Arc::new(DirectKeySource::new(provider))));
+            }
+        }
         if let Some(key) = self.credentials.var(env) {
             return Some(ModelAuth::ApiKey(key));
         }
         let provider = match env {
             OPENAI_API_KEY_ENV => ModelKeyProvider::OpenAi,
             ANTHROPIC_API_KEY_ENV => ModelKeyProvider::Anthropic,
+            OPENROUTER_API_KEY_ENV => ModelKeyProvider::OpenRouter,
+            TUARA_API_KEY_ENV => ModelKeyProvider::Tuara,
             _ => return None,
         };
         self.credentials
@@ -269,6 +289,16 @@ impl DefaultModelResolver {
 
         if self.credentials.mock_authored_models {
             return Ok(Arc::new(mock_authored_model(id)));
+        }
+        if matches!(provider, "openrouter" | "tuara") {
+            return self.resolve_router(provider, model_id, None);
+        }
+        if let Some(selected @ ("openrouter" | "tuara")) = self
+            .credentials
+            .var(crate::model_auth::env::MODEL_CONNECTION_ENV)
+            .as_deref()
+        {
+            return self.resolve_router(selected, id, None);
         }
         if let Some(key) = &self.credentials.gateway_api_key {
             return Ok(Arc::new(
@@ -332,6 +362,61 @@ impl DefaultModelResolver {
                 "Model \"{id}\" routes through an AI gateway. Set {AI_GATEWAY_API_KEY_ENV} (and optionally {GATEWAY_BASE_URL_ENV}) in the server environment."
             ))),
         }
+    }
+
+    fn resolve_router(
+        &self,
+        provider: &str,
+        model_id: &str,
+        instance: Option<&ModelInstance>,
+    ) -> ModelResult<SharedModel> {
+        if model_id.is_empty()
+            || model_id
+                .split('/')
+                .any(|part| part.is_empty() || part != part.trim())
+        {
+            return Err(ModelError::config(
+                "A router model id must not be empty or padded.",
+            ));
+        }
+        if instance.is_some_and(|instance| {
+            !matches!(
+                instance.provider.as_str(),
+                "openrouter" | "openrouter.chat" | "tuara" | "tuara.chat"
+            ) || instance
+                .api
+                .is_some_and(|api| api != ModelApi::ChatCompletions)
+        }) {
+            return Err(ModelError::config(
+                "OpenRouter and Tuara require the ChatCompletions API.",
+            ));
+        }
+        let (env, default_url) = match provider {
+            "openrouter" => (OPENROUTER_API_KEY_ENV, OPENROUTER_BASE_URL),
+            "tuara" => (TUARA_API_KEY_ENV, TUARA_BASE_URL),
+            _ => unreachable!("only built-in routers reach this branch"),
+        };
+        let selected_env = instance
+            .and_then(|instance| instance.api_key_env.as_deref())
+            .unwrap_or(env);
+        let auth = match instance.and_then(|instance| instance.api_key_env.as_deref()) {
+            Some(env) => self.credentials.var(env).map(ModelAuth::ApiKey),
+            None => self.direct_auth(env),
+        }
+        .ok_or_else(|| self.missing_key(provider, selected_env))?;
+        let base_url = instance
+            .and_then(|instance| instance.base_url.as_deref())
+            .unwrap_or(default_url);
+        let compatible_content = instance
+            .map(compatible_tool_content)
+            .transpose()?
+            .unwrap_or(false);
+        Ok(Arc::new(
+            OpenAiChatModel::new(model_id, auth)
+                .with_base_url(base_url)
+                .with_provider(format!("{provider}.chat"), provider)
+                .with_compatible_tool_content(compatible_content),
+        ))
     }
 
     /// Resolves Azure OpenAI without sending deployment/settings fields to OpenAI adapters.
@@ -496,6 +581,9 @@ impl DefaultModelResolver {
             ));
         }
         let provider = instance.provider.split('.').next().unwrap_or("");
+        if matches!(provider, "openrouter" | "tuara") {
+            return self.resolve_router(provider, &instance.model_id, Some(instance));
+        }
         Ok(match provider {
             // An explicit-base Mistral descriptor already means generic Chat. Preserve that
             // path, credentials, suffix handling and replay; only add the missing default route.

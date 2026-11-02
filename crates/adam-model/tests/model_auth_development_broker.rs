@@ -69,6 +69,7 @@ struct Mocks {
     gateway_default: Mutex<Option<ModelAuthResult<DevelopmentModelCredential>>>,
     gateway_calls: Mutex<Vec<Option<String>>>,
     key_calls: Mutex<usize>,
+    key_providers: Mutex<Vec<ModelKeyProvider>>,
     chatgpt: Mutex<Vec<ChatGptToken>>,
     chatgpt_calls: Mutex<Vec<TokenReason>>,
     requests: Mutex<Vec<(String, Option<String>)>>,
@@ -127,9 +128,10 @@ impl DevelopmentCredentialSources for Sources {
     fn api_key<'a>(
         &'a self,
         _ctx: &'a ModelAuthContext,
-        _provider: ModelKeyProvider,
+        provider: ModelKeyProvider,
     ) -> BoxFuture<'a, ModelAuthResult<String>> {
         *self.0.key_calls.lock() += 1;
+        self.0.key_providers.lock().push(provider);
         Box::pin(async { Ok("key-token".to_string()) })
     }
     fn chatgpt(&self, reason: TokenReason) -> BoxFuture<'_, ModelAuthResult<ChatGptToken>> {
@@ -270,6 +272,27 @@ async fn rejects_unauthenticated_and_invalid_requests_before_reading_any_credent
     assert_eq!(*mocks.environment.lock(), 0);
     assert!(mocks.gateway_calls.lock().is_empty());
     assert_eq!(*mocks.key_calls.lock(), 0);
+}
+
+#[tokio::test]
+async fn router_broker_requests_select_separate_provider_credentials() {
+    let (mocks, origin) = setup().await;
+    let env = worker_env(&origin);
+    for provider in [
+        DevelopmentModelProvider::OpenRouter,
+        DevelopmentModelProvider::Tuara,
+    ] {
+        let credential = read_development_model_credential(&env, provider, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(credential.kind, CredentialKind::ApiKey);
+    }
+    assert_eq!(
+        *mocks.key_providers.lock(),
+        vec![ModelKeyProvider::OpenRouter, ModelKeyProvider::Tuara]
+    );
+    assert!(mocks.gateway_calls.lock().is_empty());
 }
 
 /// "reads current host credentials and teams without restarting workers"

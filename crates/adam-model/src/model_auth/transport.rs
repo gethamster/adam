@@ -230,6 +230,8 @@ impl ModelCredentialSource for DirectKeySource {
             let broker = match self.provider {
                 ModelKeyProvider::OpenAi => DevelopmentModelProvider::OpenAi,
                 ModelKeyProvider::Anthropic => DevelopmentModelProvider::Anthropic,
+                ModelKeyProvider::OpenRouter => DevelopmentModelProvider::OpenRouter,
+                ModelKeyProvider::Tuara => DevelopmentModelProvider::Tuara,
                 ModelKeyProvider::AiGatewayKey => DevelopmentModelProvider::Gateway,
             };
             if let Some(credential) =

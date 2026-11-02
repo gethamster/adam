@@ -458,6 +458,8 @@ pub enum ModelHelper {
     Chatgpt,
     Openai,
     Anthropic,
+    Openrouter,
+    Tuara,
 }
 
 pub struct ModelHelperInfo {
@@ -468,10 +470,12 @@ pub struct ModelHelperInfo {
 }
 
 impl ModelHelper {
-    pub const ALL: [ModelHelper; 3] = [
+    pub const ALL: [ModelHelper; 5] = [
         ModelHelper::Chatgpt,
         ModelHelper::Openai,
         ModelHelper::Anthropic,
+        ModelHelper::Openrouter,
+        ModelHelper::Tuara,
     ];
 
     pub fn info(self) -> ModelHelperInfo {
@@ -488,6 +492,18 @@ impl ModelHelper {
                 default_model: "gpt-5.6-luna-fast",
                 provider: "openai",
             },
+            ModelHelper::Openrouter => ModelHelperInfo {
+                module: "adam::models::openrouter",
+                prefix: "openrouter/",
+                default_model: "openai/gpt-oss-120b",
+                provider: "openrouter",
+            },
+            ModelHelper::Tuara => ModelHelperInfo {
+                module: "adam::models::tuara",
+                prefix: "tuara/",
+                default_model: "openai/gpt-oss-120b",
+                provider: "tuara",
+            },
             ModelHelper::Anthropic => ModelHelperInfo {
                 module: "adam::models::anthropic",
                 prefix: "anthropic-api/",
@@ -501,6 +517,8 @@ impl ModelHelper {
             ModelHelper::Chatgpt => "chatgpt",
             ModelHelper::Openai => "openai",
             ModelHelper::Anthropic => "anthropic",
+            ModelHelper::Openrouter => "openrouter",
+            ModelHelper::Tuara => "tuara",
         }
     }
 }
@@ -512,7 +530,10 @@ pub fn parse_model_helper(selection: &str) -> Option<(ModelHelper, &str)> {
         if let Some(id) = selection.strip_prefix(prefix)
             && !id.is_empty()
             && id == id.trim()
-            && !id.contains('/')
+            && (!id.contains('/') || matches!(helper, ModelHelper::Openrouter | ModelHelper::Tuara))
+            && id
+                .split('/')
+                .all(|part| !part.is_empty() && part == part.trim())
         {
             return Some((helper, id));
         }
@@ -799,6 +820,27 @@ mod tests {
 
     /// eve `shared/chatgpt-model.test.ts`: "parses only a bare OpenAI id after the setup
     /// prefix". `parseChatGptModelSelection` is a `chatgpt`-only specialization of
+    #[test]
+    fn parses_namespaced_router_models_without_loosening_native_helpers() {
+        for (prefix, helper) in [
+            ("openrouter", ModelHelper::Openrouter),
+            ("tuara", ModelHelper::Tuara),
+        ] {
+            assert_eq!(
+                parse_model_helper(&format!("{prefix}/openai/gpt-oss-120b")),
+                Some((helper, "openai/gpt-oss-120b"))
+            );
+            for invalid in [
+                format!("{prefix}//model"),
+                format!("{prefix}/openai/"),
+                format!("{prefix}/ openai/model"),
+            ] {
+                assert_eq!(parse_model_helper(&invalid), None);
+            }
+        }
+        assert_eq!(parse_model_helper("openai-api/openai/gpt-oss-120b"), None);
+    }
+
     /// `parseModelHelper`, ported here as `parse_model_helper` filtered to
     /// `ModelHelper::Chatgpt`.
     #[test]
