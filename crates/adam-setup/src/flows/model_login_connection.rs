@@ -41,6 +41,8 @@ pub const CONNECTION_OPTIONS: &[(ProviderSelection, &str)] = &[
     (ProviderSelection::GatewayKey, "AI Gateway API Key"),
     (ProviderSelection::OpenAi, "OpenAI API Key"),
     (ProviderSelection::Anthropic, "Anthropic API Key"),
+    (ProviderSelection::OpenRouter, "OpenRouter API Key"),
+    (ProviderSelection::Tuara, "Tuara API Key"),
 ];
 
 pub fn connection_label(selected: ProviderSelection) -> &'static str {
@@ -106,6 +108,8 @@ pub fn direct_provider(selected: ProviderSelection) -> Option<DirectModelProvide
     match selected {
         ProviderSelection::OpenAi => Some(DirectModelProvider::OpenAi),
         ProviderSelection::Anthropic => Some(DirectModelProvider::Anthropic),
+        ProviderSelection::OpenRouter => Some(DirectModelProvider::OpenRouter),
+        ProviderSelection::Tuara => Some(DirectModelProvider::Tuara),
         _ => None,
     }
 }
@@ -114,6 +118,8 @@ fn key_provider(provider: DirectModelProvider) -> ModelKeyProvider {
     match provider {
         DirectModelProvider::OpenAi => ModelKeyProvider::OpenAi,
         DirectModelProvider::Anthropic => ModelKeyProvider::Anthropic,
+        DirectModelProvider::OpenRouter => ModelKeyProvider::OpenRouter,
+        DirectModelProvider::Tuara => ModelKeyProvider::Tuara,
     }
 }
 
@@ -209,7 +215,10 @@ pub async fn reuse_model_connection(
             Ok(matches!(validation, GatewayKeyValidation::Valid)
                 .then_some(ValidatedModelConnection::new(selected)))
         }
-        ProviderSelection::OpenAi | ProviderSelection::Anthropic => {
+        ProviderSelection::OpenAi
+        | ProviderSelection::Anthropic
+        | ProviderSelection::OpenRouter
+        | ProviderSelection::Tuara => {
             let Some(provider) = direct_provider(selected) else {
                 return Ok(None);
             };
@@ -305,7 +314,10 @@ pub async fn authenticate_model_connection(
             )?;
             Ok(ValidatedModelConnection::new(selected))
         }
-        ProviderSelection::OpenAi | ProviderSelection::Anthropic => {
+        ProviderSelection::OpenAi
+        | ProviderSelection::Anthropic
+        | ProviderSelection::OpenRouter
+        | ProviderSelection::Tuara => {
             let Some(provider) = direct_provider(selected) else {
                 return Err(SetupError::message("Choose a model connection."));
             };

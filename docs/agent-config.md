@@ -42,6 +42,22 @@ adam::agent! {
 }
 ```
 
+OpenRouter and Tuara are separate built-in providers. Choose either in `/login`, or use its helper explicitly:
+
+```rust title="agent.rs"
+adam::agent! {
+    model: adam::models::openrouter("openai/gpt-oss-120b"),
+    // Alternatively: adam::models::tuara("openai/gpt-oss-120b")
+}
+```
+
+OpenRouter uses `OPENROUTER_API_KEY` and `https://openrouter.ai/api/v1`;
+Tuara uses `TUARA_API_KEY` and `https://tuara.com/router/v1`. Both use Chat
+Completions and preserve the complete provider model ID, including its namespace.
+Their `::default()` helpers select `openai/gpt-oss-120b`. Under `adam dev`, `/login`
+saves each key separately and `/model` lists the selected provider's models.
+Deployments need the corresponding environment variable. No custom base URL is required.
+
 Model use is subject to the terms, data-processing commitments, retention behavior, and available controls of the selected provider and routing path. Review the provider's terms when you configure a direct model.
 
 For every OpenAI or Anthropic model call, adam fills the provider's end-user

@@ -96,6 +96,11 @@ request is retried once. Credentials are never written to logs, URLs, or request
   A key always ranks above OIDC.
 - **Direct OpenAI and Anthropic models** use `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. If the key
   is not set, they fall back to the key `/login` saved for the project.
+- **OpenRouter and Tuara** are separate choices in `/login`, using `OPENROUTER_API_KEY`
+  and `TUARA_API_KEY`, respectively, or their separately saved keys. Selecting one routes
+  gateway-style model IDs through that service; `/model` loads its model catalog. Explicit
+  `adam::models::openrouter(id)` and `adam::models::tuara(id)` helpers select that provider
+  directly. Model IDs retain their namespace, such as `openai/gpt-oss-120b`.
 - **ChatGPT subscription models** (`codex` routing) use the `codex` CLI's own login when `codex`
   is installed. Otherwise they use adam's ChatGPT sign-in from the token vault, refreshing it when
   it expires. `adam info` and `/eve/v1/info` report the sign-in state as the model's `chatgpt`

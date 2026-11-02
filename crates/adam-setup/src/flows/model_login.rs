@@ -145,7 +145,12 @@ async fn inferred_default(
     if resolution != ResolvedCredentialStore::Unresolved {
         return ProviderSelection::GatewayKey;
     }
-    for selection in [ProviderSelection::OpenAi, ProviderSelection::Anthropic] {
+    for selection in [
+        ProviderSelection::OpenAi,
+        ProviderSelection::Anthropic,
+        ProviderSelection::OpenRouter,
+        ProviderSelection::Tuara,
+    ] {
         if let Some(provider) = direct_provider(selection)
             && env
                 .var(direct_key_env_var(provider))
@@ -281,6 +286,8 @@ fn selection_id(selection: ProviderSelection) -> &'static str {
         ProviderSelection::GatewayKey => "gateway-key",
         ProviderSelection::OpenAi => "openai",
         ProviderSelection::Anthropic => "anthropic",
+        ProviderSelection::OpenRouter => "openrouter",
+        ProviderSelection::Tuara => "tuara",
     }
 }
 
@@ -291,6 +298,8 @@ fn parse_selection_id(id: &str) -> Option<ProviderSelection> {
         "gateway-key" => Some(ProviderSelection::GatewayKey),
         "openai" => Some(ProviderSelection::OpenAi),
         "anthropic" => Some(ProviderSelection::Anthropic),
+        "openrouter" => Some(ProviderSelection::OpenRouter),
+        "tuara" => Some(ProviderSelection::Tuara),
         _ => None,
     }
 }

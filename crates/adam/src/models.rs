@@ -4,7 +4,11 @@
 //! `shared/chatgpt-model.ts`'s `normalizeChatGptModelId`.
 
 pub mod azure;
+pub mod openrouter;
+pub mod tuara;
 pub use azure::{Azure, azure};
+pub use openrouter::openrouter;
+pub use tuara::tuara;
 
 use adam_definitions::agent::{ModelApi, ModelInstance, StaticModel};
 
@@ -128,6 +132,23 @@ pub fn ollama(model: &str) -> StaticModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn router_helpers_keep_namespaced_ids_and_distinct_providers() {
+        for (model, provider) in [
+            (openrouter("openai/gpt-oss-120b"), "openrouter"),
+            (tuara("openai/gpt-oss-120b"), "tuara"),
+        ] {
+            let StaticModel::Instance(instance) = model else {
+                panic!("router helpers must produce direct instances");
+            };
+            assert_eq!(instance.provider, provider);
+            assert_eq!(instance.model_id, "openai/gpt-oss-120b");
+            assert_eq!(instance.api, Some(ModelApi::ChatCompletions));
+            assert!(instance.base_url.is_none());
+            assert!(instance.api_key_env.is_none());
+        }
+    }
 
     #[test]
     fn helpers_build_instances() {

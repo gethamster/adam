@@ -32,6 +32,8 @@ use crate::{SetupError, SetupResult};
 pub enum ProviderConnection {
     ChatGpt,
     Claude,
+    OpenRouter,
+    Tuara,
     GatewayKey,
     External,
 }
@@ -59,6 +61,8 @@ pub fn external_provider_instructions() -> Vec<String> {
 pub enum ProviderPickerChoice {
     ChatGpt,
     Claude,
+    OpenRouter,
+    Tuara,
     External,
     GatewayKey {
         key: String,
@@ -132,6 +136,18 @@ fn provider_options(
             checked: selection_explicit && selected_provider == ProviderSelection::GatewayKey,
         },
         ProviderPickerOption {
+            value: ProviderConnection::OpenRouter,
+            label: "OpenRouter".to_string(),
+            hint: current(selected_provider == ProviderSelection::OpenRouter),
+            checked: selection_explicit && selected_provider == ProviderSelection::OpenRouter,
+        },
+        ProviderPickerOption {
+            value: ProviderConnection::Tuara,
+            label: "Tuara".to_string(),
+            hint: current(selected_provider == ProviderSelection::Tuara),
+            checked: selection_explicit && selected_provider == ProviderSelection::Tuara,
+        },
+        ProviderPickerOption {
             value: ProviderConnection::External,
             label: "Other providers".to_string(),
             hint: "Connect directly to a model provider via OPENAI_API_KEY or ANTHROPIC_API_KEY."
@@ -146,6 +162,8 @@ fn provider_options(
 pub enum ProviderFlowResult {
     ChatGpt,
     Claude,
+    OpenRouter,
+    Tuara,
     GatewayKey,
     ExternalProvider,
     Cancelled,
@@ -164,6 +182,8 @@ pub async fn run_provider_flow(
     let initial_value = match selected_provider {
         ProviderSelection::ChatGpt => ProviderConnection::ChatGpt,
         ProviderSelection::Claude => ProviderConnection::Claude,
+        ProviderSelection::OpenRouter => ProviderConnection::OpenRouter,
+        ProviderSelection::Tuara => ProviderConnection::Tuara,
         ProviderSelection::GatewayKey => ProviderConnection::GatewayKey,
         ProviderSelection::OpenAi | ProviderSelection::Anthropic => ProviderConnection::External,
     };
@@ -188,6 +208,8 @@ pub async fn run_provider_flow(
         }
         ProviderPickerChoice::ChatGpt => Ok(ProviderFlowResult::ChatGpt),
         ProviderPickerChoice::Claude => Ok(ProviderFlowResult::Claude),
+        ProviderPickerChoice::OpenRouter => Ok(ProviderFlowResult::OpenRouter),
+        ProviderPickerChoice::Tuara => Ok(ProviderFlowResult::Tuara),
         ProviderPickerChoice::GatewayKey { key, validation } => {
             let key = key.trim().to_string();
             signal.throw_if_aborted()?;

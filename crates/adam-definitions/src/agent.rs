@@ -530,6 +530,8 @@ pub fn parse_model_helper(selection: &str) -> Option<(ModelHelper, &str)> {
         if let Some(id) = selection.strip_prefix(prefix)
             && !id.is_empty()
             && id == id.trim()
+            && (!matches!(helper, ModelHelper::Openrouter | ModelHelper::Tuara)
+                || !id.chars().any(char::is_whitespace))
             && (!id.contains('/') || matches!(helper, ModelHelper::Openrouter | ModelHelper::Tuara))
             && id
                 .split('/')

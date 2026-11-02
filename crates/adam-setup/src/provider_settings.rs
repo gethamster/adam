@@ -43,6 +43,11 @@ pub enum ProviderSelection {
     /// An Anthropic API key: `ANTHROPIC_API_KEY` or the saved `anthropic-key`
     /// secret (eve `anthropic`).
     Anthropic,
+    /// OpenRouter API key (`OPENROUTER_API_KEY`).
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    /// Tuara API key (`TUARA_API_KEY`).
+    Tuara,
 }
 
 /// Where the gateway key lives (eve `ProviderSettings["keySource"]`).
@@ -65,7 +70,12 @@ pub fn provider_settings_path(app_root: &Path) -> PathBuf {
 /// ChatGPT and Claude are always offered (both are OAuth sign-ins); the
 /// gateway key rung only appears once a key is detectable somewhere.
 pub async fn resolve_available_providers(app_root: &Path, env: &dyn Env) -> Vec<ProviderSelection> {
-    let mut available = vec![ProviderSelection::ChatGpt, ProviderSelection::Claude];
+    let mut available = vec![
+        ProviderSelection::ChatGpt,
+        ProviderSelection::Claude,
+        ProviderSelection::OpenRouter,
+        ProviderSelection::Tuara,
+    ];
     let has_env_key = env
         .var(GATEWAY_API_KEY_ENV_VAR)
         .is_some_and(|value| !value.trim().is_empty());
@@ -151,6 +161,8 @@ impl ProviderSelection {
             Self::GatewayKey => Some("ai-gateway-key"),
             Self::OpenAi => Some("openai"),
             Self::Anthropic => Some("anthropic"),
+            Self::OpenRouter => Some("openrouter"),
+            Self::Tuara => Some("tuara"),
             Self::Claude => None,
         }
     }
@@ -163,13 +175,18 @@ impl ProviderSelection {
             "ai-gateway-key" => Some(Self::GatewayKey),
             "openai" => Some(Self::OpenAi),
             "anthropic" => Some(Self::Anthropic),
+            "openrouter" => Some(Self::OpenRouter),
+            "tuara" => Some(Self::Tuara),
             _ => None,
         }
     }
 
     /// Whether this connection is an API key (and so records a `keySource`).
     pub fn is_key_connection(self) -> bool {
-        matches!(self, Self::GatewayKey | Self::OpenAi | Self::Anthropic)
+        matches!(
+            self,
+            Self::GatewayKey | Self::OpenAi | Self::Anthropic | Self::OpenRouter | Self::Tuara
+        )
     }
 }
 
@@ -226,6 +243,24 @@ mod tests {
     use crate::env::MapEnv;
 
     #[tokio::test]
+    async fn router_providers_are_available_before_any_key_is_configured() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let providers = resolve_available_providers(dir.path(), &MapEnv::new()).await;
+        assert!(providers.contains(&ProviderSelection::OpenRouter));
+        assert!(providers.contains(&ProviderSelection::Tuara));
+        for (provider, connection) in [
+            (ProviderSelection::OpenRouter, "openrouter"),
+            (ProviderSelection::Tuara, "tuara"),
+        ] {
+            write_provider_selection(dir.path(), provider, Some(KeySource::Secret))
+                .await
+                .expect("save selection");
+            assert_eq!(read_provider_selection(dir.path()).await, Some(provider));
+            assert_eq!(provider.model_connection(), Some(connection));
+        }
+    }
+
+    #[tokio::test]
     async fn resolves_available_providers_independently_from_the_stored_selection() {
         let dir = tempfile::tempdir().expect("tempdir");
         tokio::fs::write(dir.path().join(".env.local"), "AI_GATEWAY_API_KEY=key\n")
@@ -239,6 +274,8 @@ mod tests {
             vec![
                 ProviderSelection::ChatGpt,
                 ProviderSelection::Claude,
+                ProviderSelection::OpenRouter,
+                ProviderSelection::Tuara,
                 ProviderSelection::GatewayKey
             ]
         );
@@ -254,6 +291,8 @@ mod tests {
             vec![
                 ProviderSelection::ChatGpt,
                 ProviderSelection::Claude,
+                ProviderSelection::OpenRouter,
+                ProviderSelection::Tuara,
                 ProviderSelection::GatewayKey
             ]
         );

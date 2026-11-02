@@ -186,6 +186,11 @@ including Vercel AI Gateway by URL — adam has no built-in AI Gateway default t
 since adam has no Vercel dependency; every model is either a bare catalog id or one of these
 explicit helpers.
 
+`adam::models::openrouter(model)` and `adam::models::tuara(model)` use their separate
+built-in Chat Completions endpoints and `OPENROUTER_API_KEY` / `TUARA_API_KEY`.
+Pass the full model ID, such as `openai/gpt-oss-120b`; each provider's `::default()`
+selects that model. See [provider setup](../agent-config#set-the-model).
+
 ## Read next
 
 - [Agents](../agent-config): the `agent.rs` config these helpers configure.

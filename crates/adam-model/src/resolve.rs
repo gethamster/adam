@@ -371,6 +371,7 @@ impl DefaultModelResolver {
         instance: Option<&ModelInstance>,
     ) -> ModelResult<SharedModel> {
         if model_id.is_empty()
+            || model_id.chars().any(char::is_whitespace)
             || model_id
                 .split('/')
                 .any(|part| part.is_empty() || part != part.trim())
