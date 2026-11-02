@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   regenerate:
-    runs-on: adam-build-small
+    runs-on: oss-linux-small
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
