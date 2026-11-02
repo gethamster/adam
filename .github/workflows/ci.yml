@@ -5,7 +5,7 @@ name: CI
 # `cargo doc` intra-doc-link gate, and `cargo xtask e2e` (sqlite-backed).
 #
 # They are split across parallel jobs, each on its own runner, because the ~40 fixture crates'
-# test binaries do not fit on one `ubuntu-latest` disk (a single job holding the clippy, test, doc
+# test binaries do not fit on one `oss-ubuntu24-x64` disk (a single job holding the clippy, test, doc
 # and e2e artifacts died with "No space left on device"), and running every fixture serially
 # takes over two hours:
 #
@@ -16,11 +16,10 @@ name: CI
 #             `.github/e2e-known-failures.txt` (open gaps tracked in HANDOFF.md) are reported as
 #             XFAIL; any other failure fails the job.
 #
-# Linux builds and e2e jobs use Adam's repository-scoped ARC pools in horde-fleet. Native
-# workspace tests use an Ubuntu VM because the shell worker creates its own namespaces;
-# container runner policies can prohibit them. Neither uses the team's Hamster runners.
-# Each ARC Ubuntu 22.04 pod has a writable toolchain and private DinD sidecar for sandbox builds.
-# Service images come from mirror.gcr.io to stay clear of Docker Hub pull limits.
+# Linux builds and e2e jobs use the shared OSS ARC pools. Native workspace tests
+# use a disposable OSS VM because the shell worker creates its own namespaces.
+# Release-compatible heavy runners use Ubuntu 22.04 with a private DinD sidecar.
+# Lightweight reporting jobs use Ubuntu 24.04. Service images come from mirror.gcr.io.
 #
 # Every job prints its disk/CPU/memory first (.github/actions/free-disk, which on a GitHub-hosted
 # runner also deletes the preinstalled toolchains), builds without debuginfo or incremental state,
@@ -58,7 +57,7 @@ permissions:
 
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     outputs:
       application: ${{ steps.scope.outputs.application }}
     steps:
@@ -103,7 +102,7 @@ jobs:
     name: System plugin packages
     needs: [changes, system-plugin-runtime]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     steps:
       - name: Report relevant verification
         env:
@@ -123,7 +122,7 @@ jobs:
     name: fmt, clippy, deny, check-deps, doc
     needs: [changes, lint-runtime]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     steps:
       - name: Report relevant verification
         env:
@@ -143,7 +142,7 @@ jobs:
     name: cargo test --workspace --no-fail-fast
     needs: [changes, test-runtime]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     steps:
       - name: Report relevant verification
         env:
@@ -163,7 +162,7 @@ jobs:
     name: xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
     needs: [changes, e2e-runtime]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     strategy:
       fail-fast: false
       matrix:
@@ -193,7 +192,7 @@ jobs:
     # Kept only because main's ruleset still requires this check name. The harness has no
     # Postgres store (ADR 0008); delete this job once the ruleset drops the check.
     name: adam-workflow tests (postgres)
-    runs-on: ubuntu-latest
+    runs-on: oss-linux-small
     steps:
       - name: No Postgres store
         run: echo 'The harness keeps no server database (ADR 0008); the journal is SQLite only.'
@@ -201,7 +200,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.application == 'true'
     name: Runtime / System plugin packages
-    runs-on: adam-build-small
+    runs-on: oss-linux-small
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -214,7 +213,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.application == 'true'
     name: Runtime / fmt, clippy, deny, check-deps, doc
-    runs-on: adam-build-x64
+    runs-on: oss-ubuntu22-x64
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -275,7 +274,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.application == 'true'
     name: Runtime / cargo test --workspace --no-fail-fast
-    runs-on: ubuntu-22.04
+    runs-on: oss-ubuntu22-native-x64
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -333,7 +332,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.application == 'true'
     name: Runtime / xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
-    runs-on: adam-build-x64
+    runs-on: oss-ubuntu22-x64
     timeout-minutes: 120
     strategy:
       fail-fast: false

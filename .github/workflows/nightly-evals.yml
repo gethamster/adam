@@ -30,7 +30,7 @@ permissions:
 jobs:
   real-model-evals:
     name: nightly real-model evals (anthropic, openai)
-    runs-on: adam-build-x64
+    runs-on: oss-ubuntu22-x64
     steps:
       - uses: actions/checkout@v4
 
