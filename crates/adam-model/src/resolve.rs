@@ -1,6 +1,8 @@
 //! Resolving model references into live clients (`runtime/agent/resolve-model.ts`,
 //! `internal/model-auth/transport.ts`).
 
+mod provider_instances;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
@@ -25,8 +27,7 @@ use crate::model_auth::transport::{
 };
 use crate::providers::gateway::AI_GATEWAY_OPENAI_COMPAT_URL;
 use crate::providers::{
-    AnthropicModel, AzureApi, AzureAuthentication, AzureLanguageModelSettings, AzureOpenAiProvider,
-    AzureProviderSettings, DeepSeekModel, GatewayModel, GoogleModel, GroqModel, MistralChatModel,
+    AnthropicModel, DeepSeekModel, GatewayModel, GoogleModel, GroqModel, MistralChatModel,
     OpenAiChatModel, OpenAiResponsesModel,
 };
 
@@ -42,6 +43,14 @@ context_key!(
 /// Environment variables holding provider keys (`internal/model-auth/api-key.ts`).
 pub const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+/// API key for the built-in OpenRouter provider.
+pub const OPENROUTER_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
+/// API key for the built-in Tuara provider.
+pub const TUARA_API_KEY_ENV: &str = "TUARA_API_KEY";
+/// OpenRouter’s OpenAI-compatible API root.
+pub const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+/// Tuara’s OpenAI-compatible inference root.
+pub const TUARA_BASE_URL: &str = "https://tuara.com/router/v1";
 pub const GROQ_API_KEY_ENV: &str = "GROQ_API_KEY";
 pub const MISTRAL_API_KEY_ENV: &str = "MISTRAL_API_KEY";
 pub const DEEPSEEK_API_KEY_ENV: &str = "DEEPSEEK_API_KEY";
@@ -243,12 +252,24 @@ impl DefaultModelResolver {
     /// [`DirectKeySource`] (`createDirectModelFetch`: the dev host's broker, then a key saved by
     /// `/login`).
     fn direct_auth(&self, env: &str) -> Option<ModelAuth> {
+        if self.credentials.development {
+            let provider = match env {
+                OPENROUTER_API_KEY_ENV => Some(ModelKeyProvider::OpenRouter),
+                TUARA_API_KEY_ENV => Some(ModelKeyProvider::Tuara),
+                _ => None,
+            };
+            if let Some(provider) = provider {
+                return Some(ModelAuth::Source(Arc::new(DirectKeySource::new(provider))));
+            }
+        }
         if let Some(key) = self.credentials.var(env) {
             return Some(ModelAuth::ApiKey(key));
         }
         let provider = match env {
             OPENAI_API_KEY_ENV => ModelKeyProvider::OpenAi,
             ANTHROPIC_API_KEY_ENV => ModelKeyProvider::Anthropic,
+            OPENROUTER_API_KEY_ENV => ModelKeyProvider::OpenRouter,
+            TUARA_API_KEY_ENV => ModelKeyProvider::Tuara,
             _ => return None,
         };
         self.credentials
@@ -269,6 +290,16 @@ impl DefaultModelResolver {
 
         if self.credentials.mock_authored_models {
             return Ok(Arc::new(mock_authored_model(id)));
+        }
+        if matches!(provider, "openrouter" | "tuara") {
+            return self.resolve_router(provider, model_id, None);
+        }
+        if let Some(selected @ ("openrouter" | "tuara")) = self
+            .credentials
+            .var(crate::model_auth::env::MODEL_CONNECTION_ENV)
+            .as_deref()
+        {
+            return self.resolve_router(selected, id, None);
         }
         if let Some(key) = &self.credentials.gateway_api_key {
             return Ok(Arc::new(
@@ -332,79 +363,6 @@ impl DefaultModelResolver {
                 "Model \"{id}\" routes through an AI gateway. Set {AI_GATEWAY_API_KEY_ENV} (and optionally {GATEWAY_BASE_URL_ENV}) in the server environment."
             ))),
         }
-    }
-
-    /// Resolves Azure OpenAI without sending deployment/settings fields to OpenAI adapters.
-    fn resolve_azure(&self, instance: &ModelInstance) -> ModelResult<SharedModel> {
-        let api = match (instance.provider.as_str(), instance.api) {
-            ("azure", None | Some(ModelApi::Responses))
-            | ("azure.responses", None | Some(ModelApi::Responses)) => AzureApi::Responses,
-            ("azure", Some(ModelApi::ChatCompletions))
-            | ("azure.chat", None | Some(ModelApi::ChatCompletions)) => AzureApi::Chat,
-            ("azure", Some(ModelApi::Completions))
-            | ("azure.completion", None | Some(ModelApi::Completions)) => AzureApi::Completion,
-            _ => {
-                return Err(ModelError::config(
-                    "Unsupported Azure OpenAI provider/API pair.",
-                ));
-            }
-        };
-        let config = instance
-            .provider_options
-            .as_ref()
-            .and_then(|options| options.get("azure"));
-        let mut settings: AzureProviderSettings = serde_json::from_value(
-            config
-                .cloned()
-                .map(serde_json::Value::Object)
-                .unwrap_or_else(|| serde_json::json!({})),
-        )
-        .map_err(|_| ModelError::config("Invalid Azure provider settings."))?;
-        settings.base_url = instance.base_url.clone().or(settings.base_url);
-        settings.resource_name = settings
-            .resource_name
-            .or_else(|| self.credentials.var("AZURE_RESOURCE_NAME"));
-        let string = |name: &str| -> ModelResult<Option<String>> {
-            match config
-                .and_then(|options| options.get(name))
-                .filter(|value| !value.is_null())
-            {
-                None => Ok(None),
-                Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
-                Some(_) => Err(ModelError::config(
-                    "Invalid Azure model or authentication setting.",
-                )),
-            }
-        };
-        let deployment = string("deploymentId")?.unwrap_or_else(|| instance.model_id.clone());
-        let model_id = string("modelId")?.unwrap_or_else(|| instance.model_id.clone());
-        let auth = if let Some(env) = string("tokenEnv")? {
-            if instance.api_key_env.is_some() {
-                return Err(ModelError::config(
-                    "Choose one Azure authentication method.",
-                ));
-            }
-            AzureAuthentication::EntraToken(
-                self.credentials
-                    .var(&env)
-                    .map(ModelAuth::ApiKey)
-                    .ok_or_else(|| self.missing_key("Azure", &env))?,
-            )
-        } else {
-            let env = instance.api_key_env.as_deref().unwrap_or(AZURE_API_KEY_ENV);
-            AzureAuthentication::ApiKey(
-                self.direct_auth(env)
-                    .ok_or_else(|| self.missing_key("Azure", env))?,
-            )
-        };
-        let model = AzureOpenAiProvider::new(settings, auth)?.create(
-            &deployment,
-            Some(AzureLanguageModelSettings {
-                model_id: Some(model_id),
-            }),
-            api,
-        )?;
-        Ok(Arc::new(model))
     }
 
     /// Resolves a direct provider instance.
@@ -496,6 +454,9 @@ impl DefaultModelResolver {
             ));
         }
         let provider = instance.provider.split('.').next().unwrap_or("");
+        if matches!(provider, "openrouter" | "tuara") {
+            return self.resolve_router(provider, &instance.model_id, Some(instance));
+        }
         Ok(match provider {
             // An explicit-base Mistral descriptor already means generic Chat. Preserve that
             // path, credentials, suffix handling and replay; only add the missing default route.

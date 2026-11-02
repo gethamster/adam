@@ -136,11 +136,15 @@ async fn hands_the_dev_tui_one_menu() {
             ProviderConnection::ChatGpt,
             ProviderConnection::Claude,
             ProviderConnection::GatewayKey,
+            ProviderConnection::OpenRouter,
+            ProviderConnection::Tuara,
             ProviderConnection::External,
         ]
     );
     assert_eq!(options[0].label, "ChatGPT subscription");
-    assert_eq!(options[3].label, "Other providers");
+    assert_eq!(options[3].label, "OpenRouter");
+    assert_eq!(options[4].label, "Tuara");
+    assert_eq!(options[5].label, "Other providers");
     assert_eq!(initial, ProviderConnection::GatewayKey);
 }
 

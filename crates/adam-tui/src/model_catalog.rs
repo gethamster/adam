@@ -71,6 +71,8 @@ pub fn helper_model_choices(
         adam_definitions::agent::ModelHelper::Chatgpt => "ChatGPT",
         adam_definitions::agent::ModelHelper::Openai => "OpenAI",
         adam_definitions::agent::ModelHelper::Anthropic => "Anthropic",
+        adam_definitions::agent::ModelHelper::Openrouter => "OpenRouter",
+        adam_definitions::agent::ModelHelper::Tuara => "Tuara",
     };
     ids.iter()
         .map(|id| ModelChoice {
@@ -255,6 +257,20 @@ mod tests {
     use adam_model::gateway_models::GatewayCatalogPricing;
 
     /// eve `runModelFlow`: a helper connection's ids are offered as `prefix + id`, labelled by id.
+    #[test]
+    fn router_catalog_choices_keep_full_ids_and_separate_provider_names() {
+        use adam_definitions::agent::ModelHelper;
+        for (helper, prefix, label) in [
+            (ModelHelper::Openrouter, "openrouter", "OpenRouter"),
+            (ModelHelper::Tuara, "tuara", "Tuara"),
+        ] {
+            let choices = helper_model_choices(helper, &["openai/gpt-oss-120b".to_string()]);
+            assert_eq!(choices[0].id, format!("{prefix}/openai/gpt-oss-120b"));
+            assert_eq!(choices[0].name, "openai/gpt-oss-120b");
+            assert_eq!(choices[0].provider, label);
+        }
+    }
+
     #[test]
     fn offers_helper_connection_models_with_their_prefix() {
         let choices = helper_model_choices(

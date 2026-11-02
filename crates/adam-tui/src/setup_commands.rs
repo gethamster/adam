@@ -1358,7 +1358,22 @@ const AGENT_CONFIG_LOGICAL_PATH: &str = "agent.rs";
 fn read_current_model_id(app_root: &str) -> Option<String> {
     let path = std::path::Path::new(app_root).join(AGENT_CONFIG_LOGICAL_PATH);
     let source = std::fs::read_to_string(path).ok()?;
-    adam_source_change::read_model_selection_from_source(&source)
+    let model = adam_source_change::read_model_selection_from_source(&source)?;
+    if adam_definitions::agent::parse_model_helper(&model).is_some() {
+        return Some(model);
+    }
+    let settings =
+        std::fs::read_to_string(std::path::Path::new(app_root).join(".adam/provider.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    match settings
+        .as_ref()
+        .and_then(|value| value.get("selected"))
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(provider @ ("openrouter" | "tuara")) => Some(format!("{provider}/{model}")),
+        _ => Some(model),
+    }
 }
 
 /// eve's `runModelFlow`, narrowed as described in the module doc: the model page lists the AI
@@ -1698,6 +1713,39 @@ mod tests {
                 SetupFlowInterrupt::Escape
             })
         }
+    }
+
+    #[test]
+    fn selected_router_catalog_follows_login_without_overriding_explicit_helpers() {
+        let root = std::env::temp_dir().join(format!("adam-router-catalog-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(".adam")).expect("create test app");
+        let app_root = root.to_str().expect("test path");
+        for provider in ["openrouter", "tuara"] {
+            std::fs::write(
+                root.join(".adam/provider.json"),
+                format!(r#"{{"selected":"{provider}","key_source":"secret"}}"#),
+            )
+            .expect("save selection");
+            std::fs::write(
+                root.join("agent.rs"),
+                r#"adam::agent! { model: "openai/gpt-oss-120b" }"#,
+            )
+            .expect("save agent");
+            assert_eq!(
+                read_current_model_id(app_root),
+                Some(format!("{provider}/openai/gpt-oss-120b"))
+            );
+            std::fs::write(
+                root.join("agent.rs"),
+                r#"adam::agent! { model: adam::models::anthropic("claude-sonnet-5") }"#,
+            )
+            .expect("save direct agent");
+            assert_eq!(
+                read_current_model_id(app_root).as_deref(),
+                Some("anthropic-api/claude-sonnet-5")
+            );
+        }
+        std::fs::remove_dir_all(root).expect("remove test app");
     }
 
     fn model_override(result: ModelFlowResult) -> ModelFlowOverride {

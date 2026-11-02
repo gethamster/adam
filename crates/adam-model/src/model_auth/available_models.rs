@@ -29,6 +29,10 @@ pub const CODEX_CATALOG_CLIENT_VERSION: &str = "0.148.0";
 pub struct ModelCatalogEndpoints {
     pub openai: String,
     pub anthropic: String,
+    pub openrouter: String,
+    pub openrouter_key: String,
+    pub tuara: String,
+    pub tuara_key: String,
     pub chatgpt: String,
 }
 
@@ -37,6 +41,10 @@ impl Default for ModelCatalogEndpoints {
         Self {
             openai: "https://api.openai.com/v1/models".into(),
             anthropic: "https://api.anthropic.com/v1/models?limit=1000".into(),
+            openrouter: format!("{}/models", crate::resolve::OPENROUTER_BASE_URL),
+            openrouter_key: format!("{}/key", crate::resolve::OPENROUTER_BASE_URL),
+            tuara: format!("{}/models", crate::resolve::TUARA_BASE_URL),
+            tuara_key: "https://tuara.com/account/api/v1/auth/introspect".into(),
             chatgpt: format!(
                 "https://chatgpt.com/backend-api/codex/models?client_version={CODEX_CATALOG_CLIENT_VERSION}"
             ),
@@ -49,6 +57,8 @@ impl Default for ModelCatalogEndpoints {
 pub enum DirectModelProvider {
     OpenAi,
     Anthropic,
+    OpenRouter,
+    Tuara,
 }
 
 impl DirectModelProvider {
@@ -56,6 +66,8 @@ impl DirectModelProvider {
         match self {
             Self::OpenAi => ModelKeyProvider::OpenAi,
             Self::Anthropic => ModelKeyProvider::Anthropic,
+            Self::OpenRouter => ModelKeyProvider::OpenRouter,
+            Self::Tuara => ModelKeyProvider::Tuara,
         }
     }
 }
@@ -76,8 +88,39 @@ pub async fn available_direct_models_at(
     key: &str,
     abort: Option<&CancelToken>,
 ) -> ModelAuthResult<Vec<String>> {
+    // Both routers expose public model catalogs; validate the credential separately.
+    let key_endpoint = match provider {
+        DirectModelProvider::OpenRouter => Some(&endpoints.openrouter_key),
+        DirectModelProvider::Tuara => Some(&endpoints.tuara_key),
+        _ => None,
+    };
+    if let Some(endpoint) = key_endpoint {
+        let value = auth_json(
+            auth_client().get(endpoint).bearer_auth(key),
+            super::http_json::AUTH_JSON_MAX_BYTES,
+            AUTH_JSON_TIMEOUT,
+            abort,
+        )
+        .await?;
+        let valid = value
+            .get("data")
+            .and_then(JsonValue::as_object)
+            .is_some_and(|data| {
+                data.get("active") != Some(&JsonValue::Bool(false))
+                    && data.get("disabled") != Some(&JsonValue::Bool(true))
+            });
+        if !valid {
+            return Err(ModelAuthError::message(
+                "The provider could not validate this key. Check it and retry /login.",
+            ));
+        }
+    }
     let request = match provider {
         DirectModelProvider::OpenAi => auth_client().get(&endpoints.openai).bearer_auth(key),
+        DirectModelProvider::OpenRouter => {
+            auth_client().get(&endpoints.openrouter).bearer_auth(key)
+        }
+        DirectModelProvider::Tuara => auth_client().get(&endpoints.tuara).bearer_auth(key),
         DirectModelProvider::Anthropic => auth_client()
             .get(&endpoints.anthropic)
             .header("x-api-key", key)
@@ -118,6 +161,8 @@ pub async fn available_helper_models_at(
     let direct = match helper {
         ModelHelper::Openai => Some(DirectModelProvider::OpenAi),
         ModelHelper::Anthropic => Some(DirectModelProvider::Anthropic),
+        ModelHelper::Openrouter => Some(DirectModelProvider::OpenRouter),
+        ModelHelper::Tuara => Some(DirectModelProvider::Tuara),
         ModelHelper::Chatgpt => None,
     };
     if let Some(provider) = direct {
@@ -218,10 +263,95 @@ mod tests {
         ModelCatalogEndpoints {
             openai: format!("{}/v1/models", server.uri()),
             anthropic: format!("{}/v1/models?limit=1000", server.uri()),
+            openrouter: format!("{}/openrouter/models", server.uri()),
+            openrouter_key: format!("{}/openrouter/key", server.uri()),
+            tuara: format!("{}/tuara/models", server.uri()),
+            tuara_key: format!("{}/tuara/key", server.uri()),
             chatgpt: format!(
                 "{}/backend-api/codex/models?client_version={CODEX_CATALOG_CLIENT_VERSION}",
                 server.uri()
             ),
+        }
+    }
+
+    #[tokio::test]
+    async fn inactive_router_keys_are_rejected_before_listing_models() {
+        for metadata in [json!({"active": false}), json!({"disabled": true})] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/tuara/key"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": metadata})))
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert!(
+                available_direct_models_at(
+                    &endpoints(&server),
+                    DirectModelProvider::Tuara,
+                    "inactive-key",
+                    None
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn router_catalogs_validate_the_key_before_returning_public_model_ids() {
+        for (provider, prefix) in [
+            (DirectModelProvider::OpenRouter, "openrouter"),
+            (DirectModelProvider::Tuara, "tuara"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path(format!("/{prefix}/key")))
+                .and(header("authorization", "Bearer router-key"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"data": {"kind": "api"}})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/{prefix}/models")))
+                .and(header("authorization", "Bearer router-key"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"data": [{"id": "openai/gpt-oss-120b"}]})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert_eq!(
+                available_direct_models_at(&endpoints(&server), provider, "router-key", None)
+                    .await
+                    .unwrap(),
+                vec!["openai/gpt-oss-120b"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_router_keys_never_fall_through_to_the_public_catalog() {
+        for (provider, prefix) in [
+            (DirectModelProvider::OpenRouter, "openrouter"),
+            (DirectModelProvider::Tuara, "tuara"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path(format!("/{prefix}/key")))
+                .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "invalid"})))
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert!(
+                available_direct_models_at(&endpoints(&server), provider, "bad-key", None)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
         }
     }
 

@@ -171,6 +171,12 @@ async fn switches_every_connection_while_keeping_keys_out_of_project_files() {
     for (id, selection, secret_name) in [
         ("openai", ProviderSelection::OpenAi, "openai-key"),
         ("anthropic", ProviderSelection::Anthropic, "anthropic-key"),
+        (
+            "openrouter",
+            ProviderSelection::OpenRouter,
+            "openrouter-key",
+        ),
+        ("tuara", ProviderSelection::Tuara, "tuara-key"),
     ] {
         let (prompter, out) = PlainPrompter::scripted([id, "entered-secret"]);
         let result = run_model_login(ModelLoginInput {

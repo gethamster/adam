@@ -67,6 +67,32 @@ mod tests {
 
     /// "uses explicit server keys without reading the machine secret store"
     #[tokio::test]
+    async fn routers_resolve_their_selected_saved_key_separately_from_shell_keys() {
+        let store = Arc::new(MemoryModelSecretStore::new());
+        store.insert("openrouter-key", "saved-openrouter");
+        store.insert("tuara-key", "saved-tuara");
+        let secrets = ModelSecrets::new(store);
+        for (provider, name) in [
+            (ModelKeyProvider::OpenRouter, "openrouter"),
+            (ModelKeyProvider::Tuara, "tuara"),
+        ] {
+            let env = ModelAuthEnv::from_map([
+                ("EVE_DEV", "1"),
+                ("EVE_MODEL_CONNECTION", name),
+                ("EVE_MODEL_KEY_SOURCE", "secret"),
+                ("OPENROUTER_API_KEY", "shell-openrouter"),
+                ("TUARA_API_KEY", "shell-tuara"),
+            ]);
+            assert_eq!(
+                resolve_model_api_key(provider, &env, &secrets)
+                    .await
+                    .unwrap(),
+                format!("saved-{name}")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn uses_explicit_server_keys_without_reading_the_machine_secret_store() {
         let (store, secrets) = secrets();
         store.fail(true);

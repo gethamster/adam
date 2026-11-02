@@ -58,6 +58,8 @@ fn imported_helper(file: &syn::File, local: &str) -> Option<ModelHelper> {
             || joined.ends_with("::adam::models")
             || joined == "adam::models::anthropic"
             || joined == "adam::models::openai"
+            || joined == "adam::models::openrouter"
+            || joined == "adam::models::tuara"
     }
     let mut found = None;
     for item in &file.items {
@@ -85,7 +87,13 @@ fn callee_helper(file: &syn::File, callee: &Expr) -> Option<ModelHelper> {
         .collect();
     match segments.as_slice() {
         [single] => imported_helper(file, single),
-        [.., models, name] if models == "models" || models == "openai" || models == "anthropic" => {
+        [.., models, name]
+            if models == "models"
+                || models == "openai"
+                || models == "anthropic"
+                || models == "openrouter"
+                || models == "tuara" =>
+        {
             let joined = segments.join("::");
             if joined.contains("adam::models") {
                 helper_by_name(name)
@@ -123,11 +131,17 @@ fn current_selection(parsed: &ParsedAgentConfig, value: &ConfigValue) -> Option<
                 ModelHelper::Chatgpt => "openai/",
                 ModelHelper::Openai => "openai/",
                 ModelHelper::Anthropic => "anthropic/",
+                ModelHelper::Openrouter | ModelHelper::Tuara => "",
             };
             let id = text.value();
             let id = id.trim();
             let id = id.strip_prefix(strip).unwrap_or(id);
-            if id.is_empty() || id.contains('/') {
+            if id.is_empty()
+                || id.chars().any(char::is_whitespace)
+                || id.split('/').any(str::is_empty)
+                || (id.contains('/')
+                    && !matches!(helper, ModelHelper::Openrouter | ModelHelper::Tuara))
+            {
                 return None;
             }
             Some(format!("{}{id}", spec.prefix))
@@ -290,6 +304,30 @@ pub fn apply_model_selection_to_source(source: &str, selection: &str) -> SourceE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn router_selections_preserve_namespaced_model_ids() {
+        for provider in ["openrouter", "tuara"] {
+            let selection = format!("{provider}/openai/gpt-oss-120b");
+            let source = "adam::agent! { model: \"openai/gpt-5.5\" }";
+            let SourceEdit::Applied { next_source, .. } =
+                apply_model_selection_to_source(source, &selection)
+            else {
+                panic!("router selection should be editable");
+            };
+            assert!(next_source.contains(&format!(
+                "adam::models::{provider}(\"openai/gpt-oss-120b\")"
+            )));
+            assert_eq!(
+                read_model_selection_from_source(&next_source),
+                Some(selection.clone())
+            );
+            let imported = format!(
+                "use adam::models::{provider}::{provider};\nadam::agent! {{ model: {provider}(\"openai/gpt-oss-120b\") }}"
+            );
+            assert_eq!(read_model_selection_from_source(&imported), Some(selection));
+        }
+    }
 
     #[test]
     fn reads_selections() {

@@ -168,6 +168,16 @@ pub fn validate_model_slug(slug: &str) -> Option<String> {
             "`{slug}` isn't a provider/model id (e.g. anthropic/claude-sonnet-5)."
         ));
     }
+    if matches!(
+        adam_definitions::agent::parse_model_helper(slug),
+        Some((
+            adam_definitions::agent::ModelHelper::Openrouter
+                | adam_definitions::agent::ModelHelper::Tuara,
+            _
+        ))
+    ) {
+        return None;
+    }
     if crate::models::find_model(slug).is_none() {
         return Some(format!(
             "I couldn't confirm `{slug}` in adam's model catalog, so I didn't change agent.rs."

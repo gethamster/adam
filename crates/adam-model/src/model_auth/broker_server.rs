@@ -165,11 +165,16 @@ pub async fn handle_development_model_credential_request(
                     account_label: token.account_label,
                 }
             }
-            DevelopmentModelProvider::OpenAi | DevelopmentModelProvider::Anthropic => {
-                let key_provider = if provider == DevelopmentModelProvider::OpenAi {
-                    ModelKeyProvider::OpenAi
-                } else {
-                    ModelKeyProvider::Anthropic
+            DevelopmentModelProvider::OpenAi
+            | DevelopmentModelProvider::Anthropic
+            | DevelopmentModelProvider::OpenRouter
+            | DevelopmentModelProvider::Tuara => {
+                let key_provider = match provider {
+                    DevelopmentModelProvider::OpenAi => ModelKeyProvider::OpenAi,
+                    DevelopmentModelProvider::Anthropic => ModelKeyProvider::Anthropic,
+                    DevelopmentModelProvider::OpenRouter => ModelKeyProvider::OpenRouter,
+                    DevelopmentModelProvider::Tuara => ModelKeyProvider::Tuara,
+                    _ => unreachable!("only direct providers reach this branch"),
                 };
                 DevelopmentModelCredential::new(
                     CredentialKind::ApiKey,

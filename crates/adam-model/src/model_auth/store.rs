@@ -238,6 +238,8 @@ fn write_error() -> ModelAuthError {
 pub enum ModelKeyProvider {
     OpenAi,
     Anthropic,
+    OpenRouter,
+    Tuara,
     AiGatewayKey,
 }
 
@@ -247,6 +249,8 @@ impl ModelKeyProvider {
         match self {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::OpenRouter => "openrouter",
+            Self::Tuara => "tuara",
             Self::AiGatewayKey => "ai-gateway-key",
         }
     }
@@ -255,6 +259,8 @@ impl ModelKeyProvider {
         match self {
             Self::OpenAi => crate::resolve::OPENAI_API_KEY_ENV,
             Self::Anthropic => crate::resolve::ANTHROPIC_API_KEY_ENV,
+            Self::OpenRouter => crate::resolve::OPENROUTER_API_KEY_ENV,
+            Self::Tuara => crate::resolve::TUARA_API_KEY_ENV,
             Self::AiGatewayKey => crate::resolve::AI_GATEWAY_API_KEY_ENV,
         }
     }
@@ -265,13 +271,22 @@ pub fn model_key_secret_name(provider: ModelKeyProvider) -> &'static str {
     match provider {
         ModelKeyProvider::OpenAi => "openai-key",
         ModelKeyProvider::Anthropic => "anthropic-key",
+        ModelKeyProvider::OpenRouter => "openrouter-key",
+        ModelKeyProvider::Tuara => "tuara-key",
         ModelKeyProvider::AiGatewayKey => "ai-gateway-key",
     }
 }
 
-/// The five `/login` connections (`CONNECTIONS`).
-pub const MODEL_CONNECTIONS: [&str; 5] =
-    ["chatgpt", "vercel", "ai-gateway-key", "openai", "anthropic"];
+/// The supported model-auth connections (`CONNECTIONS`).
+pub const MODEL_CONNECTIONS: [&str; 7] = [
+    "chatgpt",
+    "vercel",
+    "ai-gateway-key",
+    "openai",
+    "anthropic",
+    "openrouter",
+    "tuara",
+];
 
 /// `isModelConnection`.
 pub fn is_model_connection(value: &str) -> bool {

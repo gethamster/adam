@@ -176,6 +176,12 @@ async fn connects_a_model_api_key_and_returns_directly_to_chat() {
     for (id, selection, secret) in [
         ("openai", ProviderSelection::OpenAi, "openai-key"),
         ("anthropic", ProviderSelection::Anthropic, "anthropic-key"),
+        (
+            "openrouter",
+            ProviderSelection::OpenRouter,
+            "openrouter-key",
+        ),
+        ("tuara", ProviderSelection::Tuara, "tuara-key"),
     ] {
         let harness = Harness::new().await;
         let keyring = FakeKeyring::new();

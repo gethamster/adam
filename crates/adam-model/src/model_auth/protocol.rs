@@ -22,6 +22,8 @@ pub enum DevelopmentModelProvider {
     Gateway,
     OpenAi,
     Anthropic,
+    OpenRouter,
+    Tuara,
     ChatGpt,
 }
 
@@ -32,6 +34,8 @@ impl DevelopmentModelProvider {
             Self::Gateway => "gateway",
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::OpenRouter => "openrouter",
+            Self::Tuara => "tuara",
             Self::ChatGpt => "chatgpt",
         }
     }
@@ -42,6 +46,8 @@ impl DevelopmentModelProvider {
             "gateway" => Self::Gateway,
             "openai" => Self::OpenAi,
             "anthropic" => Self::Anthropic,
+            "openrouter" => Self::OpenRouter,
+            "tuara" => Self::Tuara,
             "chatgpt" => Self::ChatGpt,
             _ => return None,
         })
