@@ -38,7 +38,7 @@ async fn mixed_runtime_action_approval(
         SubagentCallMatchOptions {
             count: Some(1.into()),
             status: Some(SubagentStatus::Working),
-        ..Default::default()
+            ..Default::default()
         },
     );
     parked.event_order([
@@ -59,25 +59,43 @@ async fn mixed_runtime_action_approval(
         ..Default::default()
     })?;
 
+    let before_approval = session.client_state().stream_index;
     let resumed = session.respond_all("approve").await?;
     resumed.expect_ok()?;
-    let completed = if resumed
-        .message
-        .as_deref()
-        .is_some_and(|message| message.contains(COLLISION_MARKER))
-    {
+    // The response stream can skip an intervening background delivery. Recover from the
+    // pre-approval cursor when the child completion has not been observed yet.
+    let has_completed_child = |session: &adam_evals::EvalSession| {
+        session
+            .snapshot()
+            .derived
+            .subagent_calls
+            .iter()
+            .any(|call| {
+                call.call_id.as_deref() == Some("collision-child-call")
+                    && call.status == SubagentStatus::Completed
+            })
+    };
+    let has_completed_result = |turn: &adam_evals::EvalTurn| {
+        turn.message
+            .as_deref()
+            .is_some_and(|message| message.contains(COLLISION_MARKER))
+            && has_completed_child(&turn.session)
+    };
+    let completed = if has_completed_result(&resumed) {
         resumed
     } else {
         let mut found_turn = None;
         let mut cursor = resumed.session.clone();
+        let mut index = if has_completed_child(&cursor) {
+            cursor.client_state().stream_index
+        } else {
+            before_approval
+        };
         for _ in 0..5 {
-            let index = cursor.client_state().stream_index;
             let turn = cursor.watch_turn(Some(index))?.result().await?;
+            index += turn.events.len() as i64;
             turn.no_failed_actions();
-            let matched = turn
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains(COLLISION_MARKER));
+            let matched = has_completed_result(&turn);
             cursor = turn.session.clone();
             if matched {
                 found_turn = Some(turn);
@@ -105,7 +123,7 @@ async fn mixed_runtime_action_approval(
         SubagentCallMatchOptions {
             count: Some(1.into()),
             status: Some(SubagentStatus::Completed),
-        ..Default::default()
+            ..Default::default()
         },
     );
     t.event(
