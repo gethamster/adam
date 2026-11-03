@@ -110,6 +110,20 @@ impl SessionHandleMetadata {
     }
 }
 
+/// A delivery's channel metadata, carrying the caller's delivery ID when it gave one.
+fn delivery_metadata(
+    handle: &SessionHandleMetadata,
+    delivery_id: Option<&str>,
+) -> Option<adam_protocol::ChannelDeliveryMetadata> {
+    handle.delivery_source().map(|source| {
+        let mut metadata = create_channel_delivery_metadata(&source);
+        if let Some(id) = delivery_id {
+            metadata.delivery_id = id.to_owned();
+        }
+        metadata
+    })
+}
+
 /// Immutable-ID handle for one exact durable session.
 #[derive(Clone)]
 pub struct Session {
@@ -129,10 +143,14 @@ impl Session {
         &self.runtime
     }
 
-    fn create_delivery(&self) -> Option<adam_protocol::ChannelDeliveryMetadata> {
-        self.metadata
-            .delivery_source()
-            .map(|source| create_channel_delivery_metadata(&source))
+    /// The delivery's identity. A caller's own delivery ID (the deduplicated key a client can
+    /// retry with) is the one its events carry in `meta.deliveryIds`, so the client can find the
+    /// turn it started; without one, Adam mints an opaque ID.
+    fn create_delivery(
+        &self,
+        delivery_id: Option<&str>,
+    ) -> Option<adam_protocol::ChannelDeliveryMetadata> {
+        delivery_metadata(&self.metadata, delivery_id)
     }
 
     /// Sends a message to this exact session ID without creating or following a replacement.
@@ -144,7 +162,7 @@ impl Session {
         adam_protocol::session::validate_delivery_idempotency_key(
             options.delivery.idempotency_key.as_deref(),
         )?;
-        let delivery = self.create_delivery();
+        let delivery = self.create_delivery(options.delivery.delivery_id.as_deref());
         let caller = session_callback_to_turn_caller(
             options.delivery.callback.clone(),
             options.delivery.activity_observer.clone(),
@@ -196,7 +214,7 @@ impl Session {
             options.callback.clone(),
             options.activity_observer.clone(),
         );
-        let delivery = self.create_delivery();
+        let delivery = self.create_delivery(options.delivery_id.as_deref());
         let mut extra = JsonObject::new();
         attach_client_context(&mut extra, options.client_context.as_deref());
         let payload = DeliverPayload {
@@ -447,6 +465,22 @@ mod tests {
             guard.get(&CONTINUATION_HOOK_TOKENS_KEY).unwrap(),
             &vec!["slack:thread-1".to_string(), "slack:thread-2".to_string()]
         );
+    }
+
+    #[test]
+    fn events_carry_the_callers_delivery_id() {
+        let source = ChannelDeliverySource {
+            channel_kind: "http".into(),
+            channel_name: "eve".into(),
+            ..Default::default()
+        };
+        let handle = SessionHandleMetadata::from_source(Some(&source), None);
+        let given = delivery_metadata(&handle, Some("eve:browser:eve:op:abc")).unwrap();
+        assert_eq!(given.delivery_id, "eve:browser:eve:op:abc");
+        assert_eq!(given.channel_name, "eve");
+        let minted = delivery_metadata(&handle, None).unwrap();
+        assert_ne!(minted.delivery_id, given.delivery_id);
+        assert!(delivery_metadata(&SessionHandleMetadata::default(), Some("x")).is_none());
     }
 
     #[test]
