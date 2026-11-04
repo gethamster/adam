@@ -20,6 +20,9 @@ impl TokenVault {
         replacement: &StoredToken,
         now_ms: u64,
     ) -> Result<bool, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote.call("vault.save_refreshed_generation", serde_json::json!({"scope":scope,"principal":principal,"attempted":attempted,"replacement":replacement,"now":now_ms})).await;
+        }
         let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
             "SELECT nonce, ciphertext FROM oauth_tokens WHERE scope = ? AND principal_key = ?",
         )
@@ -50,6 +53,9 @@ impl TokenVault {
         retained_binding: Option<&AuthorizationServerBinding>,
         now_ms: u64,
     ) -> Result<bool, OAuthError> {
+        if let Some(remote) = &self.remote {
+            return remote.call("vault.retire_generation", serde_json::json!({"scope":scope,"principal":principal,"attempted":attempted,"retained_binding":retained_binding,"now":now_ms})).await;
+        }
         let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
             "SELECT nonce, ciphertext FROM oauth_tokens WHERE scope = ? AND principal_key = ?",
         )

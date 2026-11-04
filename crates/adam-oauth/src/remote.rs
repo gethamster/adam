@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::error::OAuthError;
 use crate::pending::{PendingAuthorization, PendingStore};
 use crate::registration::RegisteredClient;
-use crate::vault::{StoredToken, TokenVault};
+use crate::vault::{AuthorizationServerBinding, StoredToken, TokenVault};
 
 /// Request body for one forwarded operation.
 #[derive(Debug, Serialize, Deserialize)]
@@ -163,6 +163,36 @@ async fn dispatch(
                 .invalidate_access_token(&s("scope")?, &s("principal")?, &s("rejected")?, n("now")?)
                 .await?
         ),
+        "vault.save_refreshed_generation" => {
+            let attempted: StoredToken = arg(a, "attempted")?;
+            let replacement: StoredToken = arg(a, "replacement")?;
+            json!(
+                vault
+                    .save_refreshed_generation(
+                        &s("scope")?,
+                        &s("principal")?,
+                        &attempted,
+                        &replacement,
+                        n("now")?
+                    )
+                    .await?
+            )
+        }
+        "vault.retire_generation" => {
+            let attempted: StoredToken = arg(a, "attempted")?;
+            let retained: Option<AuthorizationServerBinding> = arg(a, "retained_binding")?;
+            json!(
+                vault
+                    .retire_generation(
+                        &s("scope")?,
+                        &s("principal")?,
+                        &attempted,
+                        retained.as_ref(),
+                        n("now")?
+                    )
+                    .await?
+            )
+        }
         "vault.delete" => json!(vault.delete(&s("scope")?, &s("principal")?).await?),
         "vault.get_client" => json!(vault.get_client(&s("issuer")?, &s("redirect")?).await?),
         "vault.put_client" => {
@@ -298,6 +328,56 @@ mod tests {
             Err(OAuthError::UnknownState(state)) if state == "missing-state"
         ));
         assert_eq!(pending.len().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn remote_refresh_compare_and_swap_reaches_the_host() {
+        let (url, host_vault) = host("binding-key").await;
+        let store = RemoteStore::new(&url, "binding-key", vec![], None).unwrap();
+        let vault = TokenVault::remote(store).await.unwrap();
+        vault.put("github", "alice", &token("a1"), 1).await.unwrap();
+
+        assert!(
+            vault
+                .save_refreshed_generation("github", "alice", &token("a1"), &token("a2"), 2)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            host_vault
+                .get("github", "alice")
+                .await
+                .unwrap()
+                .unwrap()
+                .access_token,
+            "a2",
+            "the host holds the refreshed generation"
+        );
+        assert!(
+            !vault
+                .save_refreshed_generation("github", "alice", &token("a1"), &token("a3"), 3)
+                .await
+                .unwrap(),
+            "a stale generation cannot replace the current one"
+        );
+
+        let binding = AuthorizationServerBinding {
+            issuer: "https://github.example".into(),
+            token_endpoint: "https://github.example/token".into(),
+        };
+        assert!(
+            vault
+                .retire_generation("github", "alice", &token("a2"), Some(&binding), 4)
+                .await
+                .unwrap()
+        );
+        let retired = host_vault.get("github", "alice").await.unwrap().unwrap();
+        assert!(retired.access_token.is_empty() && retired.refresh_token.is_none());
+        assert_eq!(
+            retired.authorization_server,
+            Some(binding),
+            "the retained binding survives the hop"
+        );
     }
 
     #[tokio::test]
