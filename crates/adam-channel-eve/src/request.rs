@@ -33,6 +33,9 @@ use crate::activity_observer_request::{
 use crate::create_request::{
     MessageFreeCreateInput, ParsedCreateBody, validate_message_free_create,
 };
+use crate::host_context::{
+    neutralize_host_context_prefix, neutralize_input_responses, parse_durable_context_field,
+};
 
 const SESSION_STREAM_HEARTBEAT: Duration = Duration::from_secs(10);
 const SESSION_STREAM_LEASE: Duration = Duration::from_secs(60);
@@ -76,6 +79,7 @@ pub fn parse_create_body(payload: &JsonObject) -> Result<ParsedCreateBody, Chann
     }
     let message = parse_message_field(payload.get("message"))?;
     let context = parse_client_context_field(payload.get("clientContext"))?;
+    let durable_context = parse_durable_context_field(payload.get("context"))?;
     let callback = parse_callback_field(payload.get("callback"))?;
     let capabilities = parse_capabilities_field(payload.get("capabilities"))?;
     let activity_observer = parse_activity_observer_field(payload.get("activityObserver"))?;
@@ -93,6 +97,7 @@ pub fn parse_create_body(payload: &JsonObject) -> Result<ParsedCreateBody, Chann
         activity_observer: activity_observer.as_ref(),
         callback: callback.as_ref(),
         has_client_context: payload.contains_key("clientContext"),
+        has_durable_context: payload.get("context").is_some_and(|value| !value.is_null()),
         has_message_field: payload.contains_key("message"),
         message: message.as_ref(),
         mode,
@@ -117,6 +122,7 @@ pub fn parse_create_body(payload: &JsonObject) -> Result<ParsedCreateBody, Chann
         message,
         mode,
         context,
+        durable_context,
         operation_id,
         output_schema,
     })
@@ -130,7 +136,10 @@ pub struct ParsedSessionMessageBody {
     pub callback: Option<SessionCallback>,
     pub message: Option<UserContent>,
     pub input_responses: Option<Vec<InputResponse>>,
+    /// Turn-scoped `clientContext` messages (already prefixed).
     pub context: Option<Vec<String>>,
+    /// Durable `context` entries, appended after the `on_message` hook's context.
+    pub durable_context: Option<Vec<String>>,
     pub output_schema: Option<JsonObject>,
     pub turn_policy: Option<TurnPolicy>,
     pub task_delivery_policy: Option<TaskDeliveryPolicy>,
@@ -151,6 +160,7 @@ pub fn parse_session_message_body(
     }
     let input_responses = parse_input_responses_field(payload.get("inputResponses"))?;
     let context = parse_client_context_field(payload.get("clientContext"))?;
+    let durable_context = parse_durable_context_field(payload.get("context"))?;
     let task_delivery_policy =
         parse_task_delivery_policy_field(payload.get("taskDeliveryPolicy"), message.as_ref())?;
     let output_schema = parse_output_schema_field(payload.get("outputSchema"))?;
@@ -177,6 +187,7 @@ pub fn parse_session_message_body(
         message,
         input_responses,
         context,
+        durable_context,
         output_schema,
         turn_policy,
         task_delivery_policy,
@@ -427,7 +438,14 @@ fn parse_turn_policy_field(
     }
 }
 
+/// Parses the user's `message`, neutralising the reserved host-context tag in its text.
 fn parse_message_field(value: Option<&JsonValue>) -> Result<Option<UserContent>, ChannelResponse> {
+    Ok(parse_raw_message_field(value)?.map(neutralize_host_context_prefix))
+}
+
+fn parse_raw_message_field(
+    value: Option<&JsonValue>,
+) -> Result<Option<UserContent>, ChannelResponse> {
     match value {
         None => Ok(None),
         Some(JsonValue::String(text)) => {
@@ -600,7 +618,7 @@ fn parse_input_responses_field(
         .map_err(|_| {
             bad_request("Expected every 'inputResponses' entry to match the HITL response schema.")
         })?;
-    Ok(Some(responses))
+    Ok(Some(neutralize_input_responses(responses)))
 }
 
 const CLIENT_CONTEXT_PREFIX: &str = "Client context:\n";

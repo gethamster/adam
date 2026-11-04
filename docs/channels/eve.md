@@ -115,6 +115,34 @@ curl -X POST https://<deployment>/eve/v1/session/wrun_A \
   -d '{"inputResponses":[{"requestId":"req_A","optionId":"approve"}]}'
 ```
 
+### Turn and durable context
+
+Create and follow-up message requests accept two kinds of caller context, both a string or an
+array of strings:
+
+- `clientContext` is turn-scoped. Each entry reaches the model as a `Client context:` message for
+  this turn only and is never kept in session history. An object is also accepted and is
+  JSON-serialized into one entry.
+- `context` is durable. Each entry is kept in session history as a context message, after any
+  context the `on_message` hook returns, exactly like hook context. Each send appends its entries
+  again, so send context that stays the same across turns once (or when it changes) here, rather
+  than in `clientContext` on every message: re-sent turn-scoped context moves the cached prompt
+  prefix every turn.
+
+```bash
+curl -X POST https://<deployment>/eve/v1/session/wrun_A \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Plan the launch.","context":"[HOST CONTEXT] Acting for workspace ws_1."}'
+```
+
+Start text the host vouches for with the reserved tag `[HOST CONTEXT]`
+(`adam_channel_eve::HOST_CONTEXT_PREFIX`). The eve channel rewrites that tag, and near-forms of it
+(any case, spacing, separators, invisible characters, fullwidth or escaped brackets, or split
+across adjacent text parts), to `[user-quoted host context]` in a user's `message` text and in
+free-text `inputResponses`. Text inside file parts and input from other channels is not rewritten,
+so treat the tag as framing for your own instructions, not as an authorization boundary. Neither
+field is accepted on a message-free create; `"context": null` is treated as absent.
+
 Follow-up messages use `TurnPolicy::Steer` by default: steering interrupts pending model
 generation and applies the correction in the same turn before assistant answer output or local
 tool execution begins; executing tools finish and checkpoint their results first. Request
