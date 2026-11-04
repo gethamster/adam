@@ -202,7 +202,8 @@ input.requested, session.failed/completed/waiting, authorization.required/comple
   session.completed/failed/started/waiting, result.completed, subagent.called/event/completed/started,
   actions.requested, input.requested/resolved, action.partial/result, step.completed/failed/started,
   turn.cancelled/completed/failed/started. `data` carries `{sequence, stepIndex?, turnId}` almost everywhere.
-  Request body: `{message: string|UserContent, clientContext?, outputSchema?} | {inputResponses: InputResponse[], ...}`.
+  Request body: `{message: string|UserContent, clientContext?, context?, outputSchema?} | {inputResponses: InputResponse[], ...}`. `context` (adam addition) is durable caller context;
+  `[HOST CONTEXT]` is neutralised in eve user `message` text and free-text `inputResponses`.
   Action types (`shared/action-types.ts`): requests `load-skill | remote-agent-call | subagent-call | tool-call |
   workflow-tool-call`; results `load-skill-result | subagent-result (child|dispatch-failure) | tool-result`.
   Input requests (`shared/input.ts`): `{kind: question|session-limit|tool-approval, action, prompt, requestId, display?:
