@@ -63,6 +63,41 @@ impl Reasoning {
 pub struct ModelOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, JsonObject>>,
+    /// How long Anthropic keeps this agent's cached prompt prefix. Unset means the provider
+    /// default (five minutes). Only the Anthropic-direct cache path reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl: Option<PromptCacheTtl>,
+}
+
+/// Lifetime of an Anthropic prompt-cache entry (`cache_control.ttl`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PromptCacheTtl {
+    /// Five minutes, the provider default. Cache writes cost 1.25x base input.
+    #[default]
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    /// One hour, for agents whose turns arrive minutes apart. Cache writes cost 2x base input.
+    #[serde(rename = "1h")]
+    OneHour,
+}
+
+impl PromptCacheTtl {
+    /// The wire value Anthropic accepts in `cache_control.ttl`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FiveMinutes => "5m",
+            Self::OneHour => "1h",
+        }
+    }
+
+    /// Parses the authored value (`"5m"` or `"1h"`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "5m" => Some(Self::FiveMinutes),
+            "1h" => Some(Self::OneHour),
+            _ => None,
+        }
+    }
 }
 
 /// How an agent's model is reached at runtime, decided at compile time from the authored value.

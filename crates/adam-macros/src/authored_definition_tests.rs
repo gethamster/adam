@@ -48,6 +48,34 @@ fn accepts_provider_agnostic_reasoning_effort() {
     assert!(tokens.contains("Reasoning :: parse (\"high\")"), "{tokens}");
 }
 
+/// adam: `model_options.prompt_cache_ttl` accepts the two Anthropic cache lifetimes.
+#[test]
+fn accepts_a_prompt_cache_ttl_in_model_options() {
+    let tokens = agent_tokens(quote!(
+        model: "anthropic/claude-opus-5",
+        model_options: { prompt_cache_ttl: "1h" },
+    ));
+    assert!(tokens.contains("PromptCacheTtl :: OneHour"), "{tokens}");
+    let tokens = agent_tokens(quote!(
+        model: "anthropic/claude-opus-5",
+        model_options: { prompt_cache_ttl: "5m" },
+    ));
+    assert!(tokens.contains("PromptCacheTtl :: FiveMinutes"), "{tokens}");
+}
+
+/// adam: any other `prompt_cache_ttl` literal is a compile error.
+#[test]
+fn rejects_an_unsupported_prompt_cache_ttl() {
+    let error = agent_error(quote!(
+        model: "anthropic/claude-opus-5",
+        model_options: { prompt_cache_ttl: "24h" },
+    ));
+    assert!(
+        error.contains("invalid prompt_cache_ttl \"24h\""),
+        "{error}"
+    );
+}
+
 /// eve: "rejects unsupported reasoning effort".
 #[test]
 fn rejects_unsupported_reasoning_effort() {

@@ -61,9 +61,13 @@ pub fn compile_agent_config(
     };
     let definition = normalize_agent_definition(loaded.as_ref(), &message)?;
 
+    let prompt_cache_ttl = definition
+        .model_options
+        .as_ref()
+        .and_then(|options| options.prompt_cache_ttl);
     let model = match &definition.model {
-        AgentModel::Static(value) => {
-            Some(normalize_authored_model_reference(NormalizeModelInput {
+        AgentModel::Static(value) => Some(
+            normalize_authored_model_reference(NormalizeModelInput {
                 model_catalog: env.model_catalog,
                 purpose: "the primary compaction trigger model",
                 context_window_tokens: definition.model_context_window_tokens,
@@ -74,8 +78,12 @@ pub fn compile_agent_config(
                 source: Some(config_module),
                 source_path: Some(&config_module_path),
                 value,
-            })?)
-        }
+            })
+            .map(|model| CompiledRuntimeModelReference {
+                prompt_cache_ttl,
+                ..model
+            })?,
+        ),
         AgentModel::Dynamic(_) => None,
     };
 
@@ -287,6 +295,7 @@ pub fn normalize_authored_model_reference(
                 context_window_tokens: None,
                 max_output_tokens: None,
                 provider_options,
+                prompt_cache_ttl: None,
                 source: None,
             };
             with_compiled_runtime_model_limits(model, &input)
@@ -331,6 +340,7 @@ pub fn normalize_authored_model_reference(
                 context_window_tokens: None,
                 max_output_tokens: None,
                 provider_options,
+                prompt_cache_ttl: None,
                 source: Some(CompiledModelSourceRef {
                     export_name: source.export_name.clone(),
                     source_kind: Default::default(),

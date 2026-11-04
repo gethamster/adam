@@ -349,6 +349,7 @@ async fn rehydrates_a_source_backed_model_whose_module_uses_a_node_next_typescri
             )]
             .into(),
         ),
+        prompt_cache_ttl: None,
     });
     let app = App::new()
         .agent("agent.ts", definition)

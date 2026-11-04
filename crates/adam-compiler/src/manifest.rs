@@ -3,7 +3,7 @@
 //! Field order in every struct is the key order eve's compiler emits so serialized artifacts
 //! compare byte-for-byte; `deny_unknown_fields` reproduces the strict zod object schemas.
 
-use adam_definitions::agent::{ModelRouting, Reasoning, WorkflowRetention};
+use adam_definitions::agent::{ModelRouting, PromptCacheTtl, Reasoning, WorkflowRetention};
 use adam_definitions::channel::{ChannelRouteMethod, NormalizedChannelCorsOptions};
 use adam_definitions::connection::ConnectionProtocol;
 use adam_definitions::instructions::InstructionsRole;
@@ -95,6 +95,9 @@ pub struct CompiledRuntimeModelReference {
     pub max_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<IndexMap<String, JsonObject>>,
+    /// Authored `model_options.prompt_cache_ttl`; unset keeps the provider default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl: Option<PromptCacheTtl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<CompiledModelSourceRef>,
 }

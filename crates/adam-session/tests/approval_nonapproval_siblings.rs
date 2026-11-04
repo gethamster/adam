@@ -221,6 +221,7 @@ async fn the_actual_harness_delivers_the_attributed_question_answer_to_the_next_
             context_window_tokens: Some(100_000),
             max_output_tokens: None,
             provider_options: None,
+            prompt_cache_ttl: None,
             source: None,
         },
         reasoning: None,

@@ -89,6 +89,7 @@ pub(super) fn bundle(effects: Arc<Mutex<Vec<String>>>, denied: bool) -> BundledC
             context_window_tokens: Some(200_000),
             max_output_tokens: None,
             provider_options: None,
+            prompt_cache_ttl: None,
             source: None,
         }),
         dynamic_model: None,

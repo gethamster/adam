@@ -1,5 +1,6 @@
 //! Prompt caching strategy per model (`harness/prompt-cache.ts`).
 
+use adam_definitions::agent::PromptCacheTtl;
 use adam_protocol::{JsonObject, JsonValue, ModelMessage};
 use serde_json::json;
 
@@ -18,8 +19,20 @@ pub enum PromptCachePath {
 /// namespaces because Anthropic models are reachable through providers that read different
 /// provider-option keys.
 pub fn anthropic_cache_marker() -> JsonObject {
+    anthropic_cache_marker_with_ttl(None)
+}
+
+/// [`anthropic_cache_marker`] with an authored cache lifetime. `1h` adds `ttl: "1h"` to the
+/// Anthropic `cacheControl`; `5m` or unset keep the provider default and emit no `ttl`, so the
+/// request bytes match the plain marker. Every breakpoint in a request carries the same marker,
+/// which satisfies Anthropic's rule that longer-lived entries precede shorter-lived ones.
+pub fn anthropic_cache_marker_with_ttl(ttl: Option<PromptCacheTtl>) -> JsonObject {
+    let cache_control = match ttl {
+        Some(PromptCacheTtl::OneHour) => json!({ "type": "ephemeral", "ttl": "1h" }),
+        Some(PromptCacheTtl::FiveMinutes) | None => json!({ "type": "ephemeral" }),
+    };
     let marker = json!({
-        "anthropic": { "cacheControl": { "type": "ephemeral" } },
+        "anthropic": { "cacheControl": cache_control },
         "bedrock": { "cachePoint": { "type": "default" } }
     });
     match marker {
@@ -302,6 +315,28 @@ mod eve_port_tests {
 
     /// eve freezes the shared marker; adam hands out a fresh owned copy, so mutating one cannot
     /// leak into the next.
+    #[test]
+    fn a_one_hour_ttl_marks_anthropic_cache_control() {
+        assert_eq!(
+            JsonValue::Object(anthropic_cache_marker_with_ttl(Some(
+                PromptCacheTtl::OneHour
+            ))),
+            json!({
+                "anthropic": { "cacheControl": { "type": "ephemeral", "ttl": "1h" } },
+                "bedrock": { "cachePoint": { "type": "default" } },
+            })
+        );
+    }
+
+    #[test]
+    fn a_five_minute_ttl_keeps_the_default_marker_bytes() {
+        assert_eq!(
+            anthropic_cache_marker_with_ttl(Some(PromptCacheTtl::FiveMinutes)),
+            marker()
+        );
+        assert_eq!(anthropic_cache_marker_with_ttl(None), marker());
+    }
+
     #[test]
     fn returns_a_deeply_frozen_object() {
         let mut first = marker();

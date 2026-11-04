@@ -476,3 +476,38 @@ fn uses_authored_compaction_model_context_window_tokens_and_skips_the_ai_gateway
     );
     assert_eq!(catalog.lookups(), 0);
 }
+
+#[test]
+fn compiles_the_authored_prompt_cache_ttl_onto_the_primary_model_only() {
+    let catalog = gateway(&[
+        ("example/primary-model", "primary-model", 123_456, 32_000),
+        ("example/summary-model", "summary-model", 65_536, 8_192),
+    ]);
+    let mut definition = with_compaction(
+        config(id("example/primary-model")),
+        "example/summary-model",
+        None,
+    );
+    definition.model_options = Some(adam_definitions::agent::ModelOptions {
+        prompt_cache_ttl: Some(adam_definitions::agent::PromptCacheTtl::OneHour),
+        ..Default::default()
+    });
+    let config = compiled_config(compile("prompt-cache-ttl", definition, &catalog));
+    assert_eq!(config["model"]["promptCacheTtl"], json!("1h"));
+    assert!(
+        config["compaction"]["model"]
+            .get("promptCacheTtl")
+            .is_none()
+    );
+}
+
+#[test]
+fn omits_the_prompt_cache_ttl_when_unset() {
+    let catalog = gateway(&[("example/primary-model", "primary-model", 123_456, 32_000)]);
+    let config = compiled_config(compile(
+        "no-prompt-cache-ttl",
+        config(id("example/primary-model")),
+        &catalog,
+    ));
+    assert!(config["model"].get("promptCacheTtl").is_none());
+}

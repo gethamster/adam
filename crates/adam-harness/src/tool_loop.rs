@@ -17,10 +17,10 @@ use adam_context::{
 };
 use adam_definitions::context::CancelToken;
 use adam_model::{
-    PromptCachePath, SharedModel, SystemMessage, anthropic_cache_marker,
-    apply_conversation_cache_control, apply_last_tool_cache_breakpoint,
-    apply_system_cache_breakpoint, detect_prompt_cache_path, extract_gateway_cost_usd,
-    is_gateway_provider, merge_gateway_auto_caching, read_gateway_generation_id,
+    PromptCachePath, SharedModel, SystemMessage, anthropic_cache_marker_with_ttl,
+    apply_conversation_cache_control, apply_last_tool_cache_breakpoint, detect_prompt_cache_path,
+    extract_gateway_cost_usd, is_gateway_provider, merge_gateway_auto_caching,
+    read_gateway_generation_id,
 };
 use adam_protocol::{
     ActionResultData, ActionResultStatus, ApprovalCandidateData, ApprovalCandidateOutcome,
@@ -106,7 +106,8 @@ use crate::messages::{
     resolve_assistant_step_text, validate_harness_model_messages,
 };
 use crate::model_call::{
-    ModelCallSettings, ModelToolSet, merge_system_instructions, run_model_step,
+    ModelCallSettings, ModelToolSet, layout_system_instructions, merge_system_instructions,
+    run_model_step,
 };
 use crate::model_call_error::{
     ModelCallErrorClass, UpstreamRejectionSummary, classify_model_call_error,
@@ -1549,7 +1550,15 @@ impl<'a> StepExecution<'a> {
         session = resolved_model.session;
         let model = resolved_model.model;
         let cache_path = detect_prompt_cache_path(model.as_ref());
-        let marker = (cache_path == PromptCachePath::AnthropicDirect).then(anthropic_cache_marker);
+        let marker = (cache_path == PromptCachePath::AnthropicDirect).then(|| {
+            anthropic_cache_marker_with_ttl(
+                session
+                    .agent
+                    .model_reference
+                    .as_ref()
+                    .and_then(|reference| reference.model.prompt_cache_ttl),
+            )
+        });
         let attribution_headers = build_gateway_attribution_headers(&model, config);
         projected_messages =
             validate_harness_model_messages(normalize_model_messages(&prepare_history.project(
@@ -2188,28 +2197,21 @@ impl<'a> ModelCallState<'a> {
         current
     }
 
+    /// The system blocks for one model call: the static base prompt first, then everything that
+    /// can change between requests (see [`layout_system_instructions`]).
     fn prepare_model_instructions(
         &self,
         current: &CurrentMessages,
         extra_system_note: Option<&str>,
-    ) -> Option<SystemMessage> {
-        let mut raw: Vec<SystemMessage> = Vec::new();
-        if let Some(note) = extra_system_note {
-            raw.push(SystemMessage::new(note));
-        }
-        if !self.session.agent.system.is_empty() {
-            raw.push(SystemMessage::new(self.session.agent.system.clone()));
-        }
-        let system_messages = current.system_messages();
-        if system_messages.is_empty() && extra_system_note.is_none() {
-            return (!self.session.agent.system.is_empty())
-                .then(|| SystemMessage::new(self.session.agent.system.clone()));
-        }
-        raw.extend(system_messages);
-        if let Some(marker) = &self.marker {
-            apply_system_cache_breakpoint(&mut raw, marker);
-        }
-        merge_system_instructions(&raw)
+    ) -> Vec<SystemMessage> {
+        let base = (!self.session.agent.system.is_empty())
+            .then(|| SystemMessage::new(self.session.agent.system.clone()));
+        let dynamic: Vec<SystemMessage> = extra_system_note
+            .map(SystemMessage::new)
+            .into_iter()
+            .chain(current.system_messages())
+            .collect();
+        layout_system_instructions(base, &dynamic, self.marker.as_ref())
     }
 
     fn finish_steered_step(&mut self) -> HarnessResult<StepResult> {
@@ -2345,7 +2347,7 @@ impl<'a> ModelCallState<'a> {
             self.prepare_model_instructions(&current, opts.extra_system_note.as_deref());
         self.request_envelope_tokens = estimate_request_envelope(
             &self.projected_messages,
-            instructions.as_ref(),
+            merge_system_instructions(&instructions).as_ref(),
             &with_trailing_user_note(
                 current.non_system_messages(),
                 opts.trailing_user_note.as_deref(),
@@ -2403,7 +2405,7 @@ impl<'a> ModelCallState<'a> {
                 self.prepare_model_instructions(&current, opts.extra_system_note.as_deref());
             self.request_envelope_tokens = estimate_request_envelope(
                 &self.projected_messages,
-                instructions.as_ref(),
+                merge_system_instructions(&instructions).as_ref(),
                 &with_trailing_user_note(
                     current.non_system_messages(),
                     opts.trailing_user_note.as_deref(),
@@ -2445,11 +2447,11 @@ impl<'a> ModelCallState<'a> {
             Some(instrumentation) => instrumentation
                 .resolve_runtime_context(&crate::types::RuntimeContextInput {
                     emission_state: self.emission_state.clone(),
-                    instructions: instructions.as_ref().map(|i| i.content.clone()),
+                    instructions: merge_system_instructions(&instructions).map(|i| i.content),
                     message_count: call_messages.len(),
-                    model_input: instrumentation.captures_model_input().then(|| {
-                        instrumentation_model_input(instructions.as_ref(), &call_messages)
-                    }),
+                    model_input: instrumentation
+                        .captures_model_input()
+                        .then(|| instrumentation_model_input(&instructions, &call_messages)),
                     session_id: self.session.session_id.clone(),
                 })
                 .unwrap_or_else(|error| {
@@ -2478,7 +2480,7 @@ impl<'a> ModelCallState<'a> {
 
         let settings = ModelCallSettings {
             model: self.model.clone(),
-            instructions: instructions.clone().into_iter().collect(),
+            instructions: instructions.clone(),
             tools: prepared.effective_tools.clone(),
             headers: self.attribution_headers.clone(),
             reasoning: model_reference.reasoning.or(self.session.agent.reasoning),
@@ -2930,22 +2932,27 @@ impl<'a> ModelCallState<'a> {
     }
 }
 
-/// eve's `modelInput` snapshot: the prepared instructions (a bare string, or a system message
-/// when it carries provider options) and the exact messages sent to the model.
+/// eve's `modelInput` snapshot: the prepared instructions (a bare string, a system message when
+/// it carries provider options, or an array of system messages when the cache layout splits the
+/// base prompt from per-request text) and the exact messages sent to the model.
 fn instrumentation_model_input(
-    instructions: Option<&SystemMessage>,
+    instructions: &[SystemMessage],
     messages: &[ModelMessage],
 ) -> JsonValue {
-    let instructions = match instructions {
-        None => JsonValue::Null,
-        Some(message) if message.provider_options.is_none() => {
-            JsonValue::String(message.content.clone())
-        }
-        Some(message) => serde_json::json!({
+    fn system_message(message: &SystemMessage) -> JsonValue {
+        serde_json::json!({
             "content": message.content,
             "providerOptions": message.provider_options,
             "role": "system",
-        }),
+        })
+    }
+    let instructions = match instructions {
+        [] => JsonValue::Null,
+        [message] if message.provider_options.is_none() => {
+            JsonValue::String(message.content.clone())
+        }
+        [message] => system_message(message),
+        many => JsonValue::Array(many.iter().map(system_message).collect()),
     };
     let mut input = JsonObject::new();
     if !instructions.is_null() {
@@ -3782,6 +3789,7 @@ mod tests {
                 context_window_tokens: None,
                 max_output_tokens: None,
                 provider_options: None,
+                prompt_cache_ttl: None,
                 source: None,
             },
             reasoning: None,

@@ -207,6 +207,7 @@ async fn loads_resolver_only_definitions_and_normalizes_explicit_metadata() {
                 model_context_window_tokens: Some(128_000),
                 model_options: Some(ModelOptions {
                     provider_options: Some([("gateway".to_string(), gateway)].into()),
+                    prompt_cache_ttl: None,
                 }),
             })
         },

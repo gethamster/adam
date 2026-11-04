@@ -186,6 +186,10 @@ pub async fn resolve_runtime_model_selection(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         });
+    let prompt_cache_ttl = selection
+        .model_options
+        .as_ref()
+        .and_then(|options| options.prompt_cache_ttl);
     let reasoning = selection.reasoning;
     match &selection.model {
         StaticModel::Id(selected) => {
@@ -208,6 +212,7 @@ pub async fn resolve_runtime_model_selection(
                         context_window_tokens: Some(metadata.context_window_tokens),
                         max_output_tokens: metadata.max_output_tokens,
                         provider_options,
+                        prompt_cache_ttl,
                         source: None,
                     },
                     reasoning,
@@ -262,6 +267,7 @@ pub async fn resolve_runtime_model_selection(
                         context_window_tokens: Some(metadata.context_window_tokens),
                         max_output_tokens: metadata.max_output_tokens,
                         provider_options,
+                        prompt_cache_ttl,
                         source: None,
                     },
                     reasoning,

@@ -140,6 +140,30 @@ the agent-level setting for that selection. Omitting it inherits the agent setti
 
 Run `adam set --reasoning high` to update this field from the command line.
 
+## Prompt cache lifetime
+
+On a direct Anthropic model, adam marks up to four cache breakpoints per
+request: the last tool, the static base system prompt, the last message, and the
+previous assistant message. Cached entries expire after five minutes by default.
+When an agent's turns usually arrive more than five minutes apart, set
+`model_options.prompt_cache_ttl` to `"1h"` so the cached prefix survives the gap:
+
+```rust title="agent/agent.rs"
+adam::agent! {
+    model: adam::models::anthropic("claude-opus-5"),
+    model_options: {
+        prompt_cache_ttl: "1h", // "5m" (default) or "1h"
+    },
+}
+```
+
+A one-hour cache write costs twice the base input price instead of 1.25×, so it
+pays off only when a later request would otherwise miss the five-minute cache.
+The option applies to every breakpoint in the agent's requests, and only to
+Anthropic's `cache_control`; gateway, Bedrock cache points and other providers
+ignore it. A dynamic model selection can return the same
+`model_options.prompt_cache_ttl`.
+
 ## Compaction
 
 Compaction summarizes older turns as you approach the context window. It's on by default, so you only tune when it kicks in. adam adds the estimated fixed checkpoint-prompt envelope to the trigger count, so compaction starts sooner than the conversation-only estimate. Lower `threshold_percent` to compact sooner:
@@ -290,7 +314,7 @@ The `agent!` macro takes a few more fields, all optional. For the exact struct, 
 | ------------------ | ----------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `description`      | `String`                                  | none              | What this agent does. Required for a subagent (it becomes the parent-visible tool description); optional and informational on the root agent.                                                                                                           |
 | `reasoning`        | reasoning effort string                   | provider default | Provider-agnostic reasoning effort forwarded to the agent's turn model calls.                                                                                                                                                                             |
-| `model_options`    | provider option overrides                 | none              | Provider option overrides forwarded to the model call.                                                                                                                                                                                                    |
+| `model_options`    | `{ provider_options?, prompt_cache_ttl? }` | none              | Provider option overrides forwarded to the model call, and the Anthropic prompt-cache lifetime (`"5m"` or `"1h"`, see [Prompt cache lifetime](#prompt-cache-lifetime)).                                                                                 |
 | `limits`           | `{ session_timeout_ms, max_input_tokens_per_session, max_output_tokens_per_session, max_token_cost_usd_per_session }` | field-specific   | Framework-owned runtime limits. Sessions complete after 30 idle days by default; usage-limit defaults and inheritance are described above. Set a limit to `false` to disable it.                                                                               |
 | `experimental`     | `{ workflow? }`                           | unset             | Unstable opt-ins. `workflow.world` selects the durable backend on the root agent; `workflow.model_calls_per_step` batches sequential model calls into a wider replay unit; `workflow.retention` controls how long the durable runtime keeps run data. |
 | `output_schema`    | a JSON Schema object                      | none              | Structured return type for function-like invocations such as a subagent turn, schedule, or remote job. Ordinary interactive turns ignore it unless the client supplies a per-message schema.                                                              |
