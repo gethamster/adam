@@ -23,6 +23,7 @@ mod manual_compaction;
 mod model_call_options;
 mod nested_actions;
 mod open_turn;
+mod prompt_cache_layout;
 mod provider_search;
 mod recovery;
 mod runtime_context;
@@ -3401,6 +3402,9 @@ async fn routes_dynamic_instruction_messages_from_durable_keys_into_instructions
     );
 }
 
+/// adam diverges from eve here: the static base prompt keeps its own breakpoint and the
+/// turn-scoped instruction follows it in a second, unmarked block, so per-turn system text does
+/// not rewrite the cached base prompt.
 #[tokio::test]
 async fn preserves_the_anthropic_system_cache_breakpoint_when_merging_instructions() {
     let model = ScriptedModel::with_provider("anthropic.messages", |_, _| {
@@ -3415,13 +3419,16 @@ async fn preserves_the_anthropic_system_cache_breakpoint_when_merging_instructio
     let system = last_request(&model).system;
     assert_eq!(
         serde_json::to_value(&system).unwrap(),
-        json!([{
-            "content": "test\n\ndynamic-system-instruction",
-            "providerOptions": {
-                "anthropic": { "cacheControl": { "type": "ephemeral" } },
-                "bedrock": { "cachePoint": { "type": "default" } },
+        json!([
+            {
+                "content": "test",
+                "providerOptions": {
+                    "anthropic": { "cacheControl": { "type": "ephemeral" } },
+                    "bedrock": { "cachePoint": { "type": "default" } },
+                },
             },
-        }])
+            { "content": "dynamic-system-instruction" },
+        ])
     );
 }
 

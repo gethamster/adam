@@ -99,6 +99,7 @@ fn turn_agent() -> RuntimeTurnAgent {
             context_window_tokens: Some(200_000),
             max_output_tokens: None,
             provider_options: None,
+            prompt_cache_ttl: None,
             source: None,
         }),
     }

@@ -6,7 +6,7 @@ use crate::types::{HarnessInstrumentation, PrepareAttemptInput, RuntimeContextIn
 
 /// eve's `createGatewayUnsupportedToolError`: a gateway 400 whose routing attempts name the
 /// provider tool types the upstream rejected.
-fn unsupported_tool_error() -> ModelError {
+pub(super) fn unsupported_tool_error() -> ModelError {
     let body = json!({
         "error": { "message": "Bad Request", "type": "AI_APICallError" },
         "providerMetadata": {
@@ -49,7 +49,7 @@ fn empty_other() -> Vec<ModelStreamPart> {
     vec![finish(FinishReason::Other, ModelUsage::default())]
 }
 
-fn web_search_tool() -> HarnessToolDefinition {
+pub(super) fn web_search_tool() -> HarnessToolDefinition {
     let mut tool = HarnessToolDefinition::new("web_search", "Web search.", object(json!({})));
     tool.behavior = Some(crate::execute_tool::PreparedToolBehavior {
         availability: Vec::new(),

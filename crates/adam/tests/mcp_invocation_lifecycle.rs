@@ -132,6 +132,7 @@ fn install_bundle_snapshot() {
             context_window_tokens: Some(32_000),
             max_output_tokens: None,
             provider_options: None,
+            prompt_cache_ttl: None,
             source: None,
         }),
         dynamic_model: None,

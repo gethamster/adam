@@ -768,6 +768,29 @@ mod tests {
         assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
     }
 
+    #[test]
+    fn renders_a_cached_base_system_block_before_an_uncached_dynamic_block() {
+        let model = AnthropicModel::new("claude-sonnet-5", "k");
+        let mut request = ModelRequest::new(vec![ModelMessage::user_text("hi")]);
+        let mut base = SystemMessage::new("base prompt");
+        base.provider_options = Some(crate::prompt_cache::anthropic_cache_marker_with_ttl(Some(
+            adam_definitions::agent::PromptCacheTtl::OneHour,
+        )));
+        request.system = vec![base, SystemMessage::new("retry note")];
+        let body = model.build_body(&request).unwrap();
+        assert_eq!(
+            body["system"],
+            json!([
+                {
+                    "type": "text",
+                    "text": "base prompt",
+                    "cache_control": { "type": "ephemeral", "ttl": "1h" },
+                },
+                { "type": "text", "text": "retry note" },
+            ])
+        );
+    }
+
     #[tokio::test]
     async fn surfaces_a_stream_error_event_with_its_provider_error_type() {
         use futures::StreamExt;

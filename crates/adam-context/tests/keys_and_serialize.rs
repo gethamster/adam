@@ -26,6 +26,7 @@ fn reference(id: &str) -> RuntimeModelReference {
             context_window_tokens: None,
             max_output_tokens: None,
             provider_options: None,
+            prompt_cache_ttl: None,
             source: None,
         },
         reasoning: None,

@@ -483,6 +483,7 @@ fn redacts_credential_shaped_provider_options() {
         context_window_tokens: None,
         max_output_tokens: None,
         provider_options: Some(provider_options.into_iter().collect()),
+        prompt_cache_ttl: None,
         source: None,
     };
     let sanitized = adam_host::agent_info::sanitize_provider_options(&reference.provider_options);

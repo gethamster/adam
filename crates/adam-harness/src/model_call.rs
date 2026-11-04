@@ -1252,6 +1252,40 @@ async fn project_model_output(
     }
 }
 
+/// Lays out the system blocks for one model call so the stable base prompt is a cacheable prefix.
+///
+/// Without a cache marker, everything is merged into one block, base prompt first. With the
+/// Anthropic-direct marker, the base prompt is its own block carrying the marker, and every entry
+/// that can change between requests (a retry note, turn-scoped dynamic instructions, pending
+/// approvals) is merged into a second, unmarked block after it. That second block is still
+/// covered by the conversation breakpoints, so the per-request breakpoints stay at four: last
+/// tool, base system block, last message, previous assistant message. With no base prompt the
+/// merged block takes the marker instead.
+pub fn layout_system_instructions(
+    base: Option<SystemMessage>,
+    dynamic: &[SystemMessage],
+    marker: Option<&JsonObject>,
+) -> Vec<SystemMessage> {
+    let Some(marker) = marker else {
+        let all: Vec<SystemMessage> = base.into_iter().chain(dynamic.iter().cloned()).collect();
+        return merge_system_instructions(&all).into_iter().collect();
+    };
+    let dynamic = merge_system_instructions(dynamic);
+    match base {
+        Some(base) => {
+            let mut blocks = vec![base];
+            adam_model::prompt_cache::apply_system_cache_breakpoint(&mut blocks, marker);
+            blocks.extend(dynamic);
+            blocks
+        }
+        None => {
+            let mut blocks: Vec<SystemMessage> = dynamic.into_iter().collect();
+            adam_model::prompt_cache::apply_system_cache_breakpoint(&mut blocks, marker);
+            blocks
+        }
+    }
+}
+
 /// Merges system instruction blocks into one (`mergeSystemInstructions`).
 pub fn merge_system_instructions(instructions: &[SystemMessage]) -> Option<SystemMessage> {
     match instructions {
@@ -2032,6 +2066,28 @@ mod tests {
         .expect("merged instructions");
         assert!(merged.content.contains("one"));
         assert!(merged.content.contains("two"));
+    }
+
+    #[test]
+    fn lays_out_one_merged_block_base_first_without_a_cache_marker() {
+        use adam_model::types::SystemMessage;
+        let layout = layout_system_instructions(
+            Some(SystemMessage::new("base")),
+            &[SystemMessage::new("note"), SystemMessage::new("dynamic")],
+            None,
+        );
+        assert_eq!(layout, vec![SystemMessage::new("base\n\nnote\n\ndynamic")]);
+        assert!(layout_system_instructions(None, &[], None).is_empty());
+    }
+
+    #[test]
+    fn marks_the_dynamic_block_when_there_is_no_base_prompt() {
+        use adam_model::types::SystemMessage;
+        let marker = adam_model::prompt_cache::anthropic_cache_marker();
+        let layout = layout_system_instructions(None, &[SystemMessage::new("note")], Some(&marker));
+        assert_eq!(layout.len(), 1);
+        assert_eq!(layout[0].provider_options.as_ref(), Some(&marker));
+        assert!(layout_system_instructions(None, &[], Some(&marker)).is_empty());
     }
 
     #[tokio::test]

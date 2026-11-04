@@ -35,6 +35,7 @@ fn model(id: &str, context_window_tokens: Option<u64>) -> CompiledRuntimeModelRe
         context_window_tokens,
         max_output_tokens: None,
         provider_options: None,
+        prompt_cache_ttl: None,
         source: None,
     }
 }

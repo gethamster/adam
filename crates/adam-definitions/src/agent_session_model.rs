@@ -46,6 +46,7 @@ where
     Ok(
         Option::<Options>::deserialize(deserializer)?.map(|options| ModelOptions {
             provider_options: options.provider_options,
+            prompt_cache_ttl: None,
         }),
     )
 }

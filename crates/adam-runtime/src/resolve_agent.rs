@@ -316,6 +316,7 @@ pub fn create_resolved_agent_config(config: &CompiledAgentDefinition) -> Resolve
                 context_window_tokens: None,
                 max_output_tokens: None,
                 provider_options: None,
+                prompt_cache_ttl: None,
                 source: None,
             })
         }

@@ -115,6 +115,32 @@ fn reasoning_expr(value: Option<&ConfigValue>) -> syn::Result<TokenStream> {
     })
 }
 
+/// `prompt_cache_ttl = "5m" | "1h"`, checked at compile time; any other expression is used
+/// verbatim as an `adam::PromptCacheTtl`.
+fn prompt_cache_ttl_expr(value: Option<&ConfigValue>) -> syn::Result<TokenStream> {
+    Ok(match value {
+        None => quote!(::std::option::Option::None),
+        Some(value) => match value.as_str_lit() {
+            Some(lit) => match lit.value().as_str() {
+                "5m" => quote!(::std::option::Option::Some(
+                    ::adam::PromptCacheTtl::FiveMinutes
+                )),
+                "1h" => quote!(::std::option::Option::Some(::adam::PromptCacheTtl::OneHour)),
+                text => {
+                    return Err(syn::Error::new(
+                        lit.span(),
+                        format!("invalid prompt_cache_ttl {text:?}; expected \"5m\" or \"1h\""),
+                    ));
+                }
+            },
+            None => {
+                let expr = value.expr()?;
+                quote!(::std::option::Option::Some(#expr))
+            }
+        },
+    })
+}
+
 fn limit_expr(value: Option<&ConfigValue>) -> syn::Result<TokenStream> {
     Ok(match value {
         None => quote!(::std::option::Option::None),
@@ -278,7 +304,7 @@ fn build_expr(object: &ConfigObject) -> syn::Result<TokenStream> {
 }
 
 fn model_options_expr(object: &ConfigObject) -> syn::Result<TokenStream> {
-    object.reject_unknown(&["provider_options"], "model_options")?;
+    object.reject_unknown(&["provider_options", "prompt_cache_ttl"], "model_options")?;
     let provider_options = match object.get("provider_options") {
         None => quote!(::std::option::Option::None),
         Some(ConfigValue::Object(options)) => {
@@ -290,8 +316,10 @@ fn model_options_expr(object: &ConfigObject) -> syn::Result<TokenStream> {
             quote!(::std::option::Option::Some(#expr))
         }
     };
+    let prompt_cache_ttl = prompt_cache_ttl_expr(object.get("prompt_cache_ttl"))?;
     Ok(quote!(::adam::ModelOptions {
         provider_options: #provider_options,
+        prompt_cache_ttl: #prompt_cache_ttl,
     }))
 }
 
