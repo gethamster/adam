@@ -46,7 +46,7 @@ curl -X POST http://127.0.0.1:3000/eve/v1/session
 adam starts the durable workflow, establishes its inbox, and waits for the first message before
 running session-scoped initialization or emitting `session.started`. The first message sent to the
 returned `sessionId` remains `turn_0`. Message-free creation supports conversation mode only and
-does not accept turn-scoped `clientContext`, `outputSchema`, callbacks, or activity observers.
+does not accept turn-scoped `clientContext`, durable `context`, `outputSchema`, callbacks, or activity observers.
 
 To create the session and start its first turn in one request, include the message:
 

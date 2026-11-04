@@ -47,6 +47,7 @@ use crate::framework_routes::{
     FrameworkRoute, WORKFLOW_WEBHOOK_ROUTE_PATTERN, dispatch_framework_route,
     handle_expired_legacy_authorization,
 };
+use crate::host_context::merge_durable_context;
 use crate::request::*;
 use crate::support::*;
 use crate::types::{EveAudience, EveChannelInput};
@@ -479,7 +480,10 @@ async fn create_session_route(
             .map(|initiator| Some(initiator.clone())),
         input: RunInputMessage {
             message: body.message.clone(),
-            context: message_result.context.clone(),
+            context: merge_durable_context(
+                message_result.context.clone(),
+                body.durable_context.as_ref(),
+            ),
             output_schema: body.output_schema.clone(),
             client_context: body.context.clone(),
             state: None,
@@ -568,7 +572,7 @@ async fn session_message_route(
         activity_observer: body.activity_observer.clone(),
         auth: dispatch_auth,
         callback: body.callback.clone(),
-        context,
+        context: merge_durable_context(context, body.durable_context.as_ref()),
         output_schema: body.output_schema.clone(),
         client_context: body.context.clone(),
     };

@@ -15,8 +15,10 @@ pub struct ParsedCreateBody {
     pub capabilities: Option<SessionCapabilities>,
     pub message: Option<UserContent>,
     pub mode: Option<RunMode>,
-    /// Client context messages (already prefixed).
+    /// Turn-scoped `clientContext` messages (already prefixed).
     pub context: Option<Vec<String>>,
+    /// Durable `context` entries, appended after the `on_message` hook's context.
+    pub durable_context: Option<Vec<String>>,
     pub operation_id: Option<String>,
     pub output_schema: Option<JsonObject>,
 }
@@ -26,6 +28,7 @@ pub struct MessageFreeCreateInput<'a> {
     pub activity_observer: Option<&'a ActivityObserverConfig>,
     pub callback: Option<&'a SessionCallback>,
     pub has_client_context: bool,
+    pub has_durable_context: bool,
     pub has_message_field: bool,
     pub message: Option<&'a UserContent>,
     pub mode: Option<RunMode>,
@@ -47,6 +50,12 @@ pub fn validate_message_free_create(input: MessageFreeCreateInput<'_>) -> Option
         return Some(json_error(
             StatusCode::BAD_REQUEST,
             "Task sessions require a non-empty 'message'.",
+        ));
+    }
+    if input.has_durable_context {
+        return Some(json_error(
+            StatusCode::BAD_REQUEST,
+            "Creating a session without a message does not accept 'context'.",
         ));
     }
     if input.has_client_context
