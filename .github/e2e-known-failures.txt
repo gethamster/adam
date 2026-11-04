@@ -1,9 +1,0 @@
-# Fixture evals with known failures, listed explicitly below.
-# ("Known gaps / next work"). `cargo xtask ci e2e` (the CI `e2e` jobs) reports these as XFAIL
-# instead of failing the gate; any failure NOT listed here fails CI, and a listed eval that passes
-# is reported as XPASS so its line can be deleted. Fix the gap, then delete the line.
-#
-# Format: <e2e/fixtures dir> <eval id>   (`cargo-test` = the fixture's own `cargo test -p <agent>`,
-# `evals-report` = the evals process printed no JSON report).
-#
-# Empty: agent-background-tools was fixed by #65, and the fixture-tasks timeouts by #77.
