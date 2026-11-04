@@ -13,7 +13,7 @@ name: CI
 #   - `test`: cargo test --workspace --no-fail-fast (`cargo xtask ci test`)
 #   - `e2e`:  every fixture's tests + sqlite/mock evals, in 6 shards
 #             (`cargo xtask ci e2e --shard K/6`; see xtask/src/ci_e2e.rs). Evals listed in
-#             `.github/e2e-known-failures.txt` (open gaps tracked in HANDOFF.md) are reported as
+#             `.github/e2e-known-failures.txt` are reported as
 #             XFAIL; any other failure fails the job.
 #
 # Linux builds and e2e jobs use the shared OSS ARC pools. Native workspace tests
