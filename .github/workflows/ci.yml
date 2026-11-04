@@ -11,9 +11,9 @@ name: CI
 #
 #   - `lint`: fmt, clippy, deny, check-deps, doc  (`cargo xtask ci lint`)
 #   - `test`: cargo test --workspace --no-fail-fast (`cargo xtask ci test`)
-#   - `e2e`:  every fixture's tests + sqlite/mock evals, in 6 shards
-#             (`cargo xtask ci e2e --shard K/6`; see xtask/src/ci_e2e.rs). Any failed test
-#             or eval fails the job.
+#   - `e2e`:  sqlite/mock fixture evals, in 6 shards (unit tests run in `test`)
+#             (`cargo xtask ci e2e --shard K/6`; see xtask/src/ci_e2e.rs). Any failed
+#             eval fails the job.
 #
 # Linux builds and e2e jobs use the shared OSS ARC pools. Native workspace tests
 # use a disposable OSS VM because the shell worker creates its own namespaces.

@@ -1,5 +1,6 @@
 //! Sharded CI execution of the SQLite/mock fixture suite.
-//! Every failed test or eval is reported, and any failure fails the run.
+//! Fixture unit tests run in the workspace test job; this job runs their evals.
+//! Every failed eval is reported, and any failure fails the run.
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::MetadataCommand;
@@ -92,17 +93,6 @@ pub fn run(args: &[String]) -> Result<()> {
     };
 
     for fixture in &fixtures {
-        println!(
-            "::group::xtask ci e2e: cargo test -p {}",
-            fixture.agent_package
-        );
-        let status = std::process::Command::new(&cargo)
-            .args(["test", "-p", &fixture.agent_package])
-            .status()
-            .with_context(|| format!("running the {} e2e tests", fixture.agent_package))?;
-        println!("::endgroup::");
-        classify(&fixture.dir, "cargo-test", !status.success());
-
         let Some(evals_package) = &fixture.evals_package else {
             continue;
         };
