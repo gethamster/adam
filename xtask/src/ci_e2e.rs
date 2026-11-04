@@ -1,60 +1,10 @@
-//! `cargo xtask ci e2e [--shard K/N]`: the CI flavour of `cargo xtask e2e` (sqlite world, mock
-//! model).
-//!
-//! It differs from the strict `e2e` command in three ways, all so the per-PR gate can be green
-//! while main still carries documented fixture gaps (HANDOFF.md "Known gaps"):
-//!
-//! - `--shard K/N` runs every N-th fixture (sorted by directory, 1-based K), so CI can spread the
-//!   ~40 fixtures over parallel runners (each fixture costs ~3-4 minutes of build + run).
-//! - It keeps going after a failing fixture and prints one summary at the end.
-//! - A failing eval listed in `.github/e2e-known-failures.txt` is reported as `XFAIL` instead of
-//!   failing the run; any other failing eval (or a failing fixture `cargo test`, or an evals
-//!   process that produced no JSON report) fails the run. A listed eval that now passes is
-//!   reported as `XPASS` so the entry can be deleted.
-
-use std::collections::BTreeSet;
-use std::path::Path;
+//! Sharded CI execution of the SQLite/mock fixture suite.
+//! Every failed test or eval is reported, and any failure fails the run.
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::MetadataCommand;
 
 use crate::{discover_fixtures, extension_fixtures, matrix, run_fixture_evals};
-
-/// Path (relative to the workspace root) of the known-failures list.
-const KNOWN_FAILURES: &str = ".github/e2e-known-failures.txt";
-
-/// The pseudo eval id that marks a fixture's own `cargo test -p <agent>` as known-failing.
-const CARGO_TEST: &str = "cargo-test";
-
-/// The pseudo eval id that marks a fixture's evals process as known to print no JSON report.
-const EVALS_REPORT: &str = "evals-report";
-
-/// `(fixture dir, eval id)` pairs parsed from [`KNOWN_FAILURES`]: one `<fixture-dir> <eval-id>`
-/// per line, `#` starts a comment.
-fn load_known_failures(root: &Path) -> Result<BTreeSet<(String, String)>> {
-    let path = root.join(KNOWN_FAILURES);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-    };
-    let mut known = BTreeSet::new();
-    for (index, line) in text.lines().enumerate() {
-        let line = line.split('#').next().unwrap_or_default().trim();
-        if line.is_empty() {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let (Some(fixture), Some(eval), None) = (parts.next(), parts.next(), parts.next()) else {
-            bail!(
-                "{KNOWN_FAILURES}:{}: expected `<fixture-dir> <eval-id>`",
-                index + 1
-            );
-        };
-        known.insert((fixture.to_string(), eval.to_string()));
-    }
-    Ok(known)
-}
 
 /// Parses `--shard K/N` into a zero-based `(index, count)`.
 fn parse_shard(args: &[String]) -> Result<Option<(usize, usize)>> {
@@ -106,7 +56,6 @@ pub fn run(args: &[String]) -> Result<()> {
     let shard = parse_shard(args)?;
     let meta = MetadataCommand::new().exec().context("cargo metadata")?;
     let root = meta.workspace_root.clone().into_std_path_buf();
-    let known = load_known_failures(&root)?;
     let mut fixtures = discover_fixtures(&meta)?;
     fixtures.sort_by(|a, b| a.dir.cmp(&b.dir));
     let fixtures: Vec<_> = fixtures
@@ -136,16 +85,9 @@ pub fn run(args: &[String]) -> Result<()> {
     std::fs::create_dir_all(&scratch_dir).ok();
 
     let mut unexpected: Vec<String> = Vec::new();
-    let mut xfail: Vec<String> = Vec::new();
-    let mut xpass: Vec<String> = Vec::new();
     let mut classify = |fixture: &str, eval: &str, failed: bool| {
-        let key = (fixture.to_string(), eval.to_string());
-        let label = format!("{fixture} {eval}");
-        match (failed, known.contains(&key)) {
-            (true, true) => xfail.push(label),
-            (true, false) => unexpected.push(label),
-            (false, true) => xpass.push(label),
-            (false, false) => {}
+        if failed {
+            unexpected.push(format!("{fixture} {eval}"));
         }
     };
 
@@ -159,7 +101,7 @@ pub fn run(args: &[String]) -> Result<()> {
             .status()
             .with_context(|| format!("running the {} e2e tests", fixture.agent_package))?;
         println!("::endgroup::");
-        classify(&fixture.dir, CARGO_TEST, !status.success());
+        classify(&fixture.dir, "cargo-test", !status.success());
 
         let Some(evals_package) = &fixture.evals_package else {
             continue;
@@ -180,8 +122,6 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("::endgroup::");
         match parse_report(&stdout) {
             Some(results) => {
-                // The report itself arrived: a listed `evals-report` entry reports XPASS.
-                classify(&fixture.dir, EVALS_REPORT, false);
                 for (id, verdict) in &results {
                     // `scored` = every gate held, only a soft threshold was missed.
                     let failed = !matches!(verdict.as_str(), "passed" | "scored" | "skipped");
@@ -192,21 +132,15 @@ pub fn run(args: &[String]) -> Result<()> {
             None => {
                 eprintln!("{stderr}");
                 eprintln!("xtask ci e2e: {evals_package} exited with {status} and no report");
-                classify(&fixture.dir, EVALS_REPORT, true);
+                classify(&fixture.dir, "evals-report", true);
             }
         }
     }
 
     println!("xtask ci e2e: summary");
-    for label in &xfail {
-        println!("  XFAIL  {label}");
-    }
-    for label in &xpass {
-        println!("  XPASS  {label}  (passes now; delete it from {KNOWN_FAILURES})");
-    }
     for label in &unexpected {
         println!("  FAIL   {label}");
-        println!("::error::e2e {label} failed (not listed in {KNOWN_FAILURES})");
+        println!("::error::e2e {label} failed");
     }
     if !unexpected.is_empty() {
         bail!("{} unexpected e2e failure(s)", unexpected.len());

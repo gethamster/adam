@@ -320,8 +320,8 @@ fn run_ci_step(label: &str, cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> 
 /// Runs the same static/test gates as `.github/workflows/ci.yml`, in the same order: fmt,
 /// clippy, `cargo deny check`, `cargo xtask check-deps`, the `cargo doc` lint gate (the `lint`
 /// job), the workspace test suite (the `test` job), and `cargo xtask e2e` (sqlite, the `e2e`
-/// job, via `ci_e2e`: sharded with `--shard K/N`, and tolerant only of the evals listed in
-/// `.github/e2e-known-failures.txt`). `group` selects one of those jobs (`lint`, `test`, `e2e`);
+/// job, via `ci_e2e`: sharded with `--shard K/N`). `group` selects one of those jobs
+/// (`lint`, `test`, `e2e`);
 /// `None` runs all three; `args` are the `e2e` group's arguments. The nightly real-model eval
 /// job needs live model credentials and is never reproduced locally.
 fn ci(group: Option<&str>, args: &[String]) -> Result<()> {
