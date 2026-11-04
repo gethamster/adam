@@ -126,6 +126,18 @@ fn emit(quiet: bool, line: &str) {
     }
 }
 
+/// The manifest a build script watches. Cargo reruns a script on every build while a watched
+/// path is missing, so a definition directory without its own `Cargo.toml` (an agent built with
+/// `BuildOptions::manifest_dir`) watches the directory instead, which still notices one appear.
+fn watched_manifest(manifest_dir: &Path) -> PathBuf {
+    let manifest = manifest_dir.join("Cargo.toml");
+    if manifest.is_file() {
+        manifest
+    } else {
+        manifest_dir.to_path_buf()
+    }
+}
+
 /// Runs discovery and writes `adam_modules.rs`.
 pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> {
     let manifest_dir = canonical_dir(match &options.manifest_dir {
@@ -175,7 +187,7 @@ pub fn agent_with(options: BuildOptions) -> Result<GeneratedSource, BuildError> 
         options.quiet,
         &format!(
             "cargo:rerun-if-changed={}",
-            manifest_dir.join("Cargo.toml").display()
+            watched_manifest(&manifest_dir).display()
         ),
     );
     for root in packages.values() {
@@ -247,7 +259,7 @@ fn agent_workspace(
         quiet,
         &format!(
             "cargo:rerun-if-changed={}",
-            manifest_dir.join("Cargo.toml").display()
+            watched_manifest(manifest_dir).display()
         ),
     );
     for root in packages.values() {
@@ -317,7 +329,7 @@ pub fn extension_with(options: BuildOptions) -> Result<GeneratedSource, BuildErr
         options.quiet,
         &format!(
             "cargo:rerun-if-changed={}",
-            manifest_dir.join("Cargo.toml").display()
+            watched_manifest(&manifest_dir).display()
         ),
     );
     emit(

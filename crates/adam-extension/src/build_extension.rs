@@ -207,7 +207,14 @@ fn copy_source_tree(source_root: &Path, dist_root: &Path) -> std::io::Result<()>
 /// output), not eve's full temp-transaction-root dance (`mkdtemp` + rename-swap of the whole
 /// staged output tree). Acceptable for adam-extension's much smaller "write one or two small JSON
 /// files" case; noted as a deliberate simplification.
+///
+/// Leaves an identical file untouched. `build_extension` runs from build scripts that watch the
+/// directory it writes into, so rewriting unchanged bytes made every `cargo build` rerun the
+/// script and recompile the crate and its dependents.
 fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|existing| existing == contents) {
+        return Ok(());
+    }
     let tmp_path = path.with_extension("tmp");
     std::fs::write(&tmp_path, contents)?;
     std::fs::rename(&tmp_path, path)
@@ -348,5 +355,21 @@ mod tests {
         std::fs::create_dir_all(root.join("extension")).unwrap();
         let error = build_extension(root).unwrap_err();
         assert!(error.to_string().contains("extension.rs"));
+    }
+
+    #[test]
+    fn atomic_write_leaves_identical_contents_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_manifest.json");
+        atomic_write(&path, b"{}\n").unwrap();
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        atomic_write(&path, b"{}\n").unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before
+        );
+        atomic_write(&path, b"[]\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"[]\n");
     }
 }
