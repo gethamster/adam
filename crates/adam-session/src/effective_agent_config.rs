@@ -105,9 +105,23 @@ pub fn resolve_effective_agent_runtime_with_overrides(
     let Some(overrides) = overrides else {
         return Ok(effective);
     };
+    // The override picks the model; the target agent's own cache lifetime still applies unless
+    // the override sets one, the same way `reasoning` falls back.
+    let target_prompt_cache_ttl = match &effective.turn_agent.model {
+        RuntimeTurnAgentModel::Static(model) => model.prompt_cache_ttl,
+        _ => None,
+    };
+    let model = adam_compiler::manifest::CompiledRuntimeModelReference {
+        prompt_cache_ttl: overrides
+            .model
+            .model
+            .prompt_cache_ttl
+            .or(target_prompt_cache_ttl),
+        ..overrides.model.model.clone()
+    };
     Ok(EffectiveAgentRuntime {
         turn_agent: RuntimeTurnAgent {
-            model: RuntimeTurnAgentModel::Static(overrides.model.model.clone()),
+            model: RuntimeTurnAgentModel::Static(model),
             reasoning: overrides.model.reasoning.or(effective.turn_agent.reasoning),
             ..effective.turn_agent
         },
@@ -298,5 +312,44 @@ mod tests {
             assert_eq!(changed.limits, base.limits);
             assert_eq!(changed.threshold_percent, base.threshold_percent);
         }
+    }
+
+    #[test]
+    fn a_model_override_keeps_the_target_agents_prompt_cache_ttl() {
+        use adam_definitions::agent::PromptCacheTtl;
+        let turn_agent = RuntimeTurnAgent {
+            available_skills: Vec::<AvailableSkillDescription>::new(),
+            id: "child".into(),
+            instructions: Vec::new(),
+            initial_messages: Vec::new(),
+            compaction_model: None,
+            node_id: None,
+            output_schema: None,
+            reasoning: None,
+            tools: Vec::new(),
+            workspace_spec: WorkspaceRuntimeSpec::default(),
+            model: RuntimeTurnAgentModel::Static(CompiledRuntimeModelReference {
+                prompt_cache_ttl: Some(PromptCacheTtl::OneHour),
+                ..model("anthropic/claude-opus-5")
+            }),
+        };
+        let overrides = adam_context::keys::AgentSessionRuntimeOverrides {
+            model: RuntimeModelReference {
+                model: model("anthropic/claude-sonnet-5"),
+                reasoning: None,
+            },
+        };
+        let effective = resolve_effective_agent_runtime_with_overrides(
+            None,
+            turn_agent,
+            None,
+            Some(&overrides),
+        )
+        .unwrap();
+        let RuntimeTurnAgentModel::Static(selected) = effective.turn_agent.model else {
+            panic!("expected a static model");
+        };
+        assert_eq!(selected.id, "anthropic/claude-sonnet-5");
+        assert_eq!(selected.prompt_cache_ttl, Some(PromptCacheTtl::OneHour));
     }
 }

@@ -1270,7 +1270,7 @@ pub fn layout_system_instructions(
         let all: Vec<SystemMessage> = base.into_iter().chain(dynamic.iter().cloned()).collect();
         return merge_system_instructions(&all).into_iter().collect();
     };
-    let dynamic = merge_system_instructions(dynamic);
+    let dynamic = merge_system_instructions(dynamic).map(without_cache_markers);
     match base {
         Some(base) => {
             let mut blocks = vec![base];
@@ -1283,6 +1283,32 @@ pub fn layout_system_instructions(
             adam_model::prompt_cache::apply_system_cache_breakpoint(&mut blocks, marker);
             blocks
         }
+    }
+}
+
+/// Drops cache markers from the per-request block so it can never add a fifth breakpoint or a
+/// shorter-lived entry ahead of the conversation breakpoints. Other provider options survive.
+fn without_cache_markers(message: SystemMessage) -> SystemMessage {
+    let provider_options = message.provider_options.and_then(|options| {
+        let stripped: JsonObject = options
+            .into_iter()
+            .filter_map(|(namespace, value)| match (namespace.as_str(), value) {
+                ("anthropic", JsonValue::Object(mut inner)) => {
+                    inner.remove("cacheControl");
+                    (!inner.is_empty()).then(|| (namespace, JsonValue::Object(inner)))
+                }
+                ("bedrock", JsonValue::Object(mut inner)) => {
+                    inner.remove("cachePoint");
+                    (!inner.is_empty()).then(|| (namespace, JsonValue::Object(inner)))
+                }
+                (_, value) => Some((namespace, value)),
+            })
+            .collect();
+        (!stripped.is_empty()).then_some(stripped)
+    });
+    SystemMessage {
+        provider_options,
+        ..message
     }
 }
 
@@ -2078,6 +2104,28 @@ mod tests {
         );
         assert_eq!(layout, vec![SystemMessage::new("base\n\nnote\n\ndynamic")]);
         assert!(layout_system_instructions(None, &[], None).is_empty());
+    }
+
+    #[test]
+    fn strips_authored_cache_markers_from_the_dynamic_block() {
+        use adam_model::types::SystemMessage;
+        let marker = adam_model::prompt_cache::anthropic_cache_marker();
+        let mut dynamic = SystemMessage::new("note");
+        dynamic.provider_options = Some(object(json!({
+            "anthropic": { "cacheControl": { "type": "ephemeral" }, "effort": "low" },
+            "bedrock": { "cachePoint": { "type": "default" } },
+            "openai": { "store": false },
+        })));
+        let layout =
+            layout_system_instructions(Some(SystemMessage::new("base")), &[dynamic], Some(&marker));
+        assert_eq!(layout[0].provider_options.as_ref(), Some(&marker));
+        assert_eq!(
+            layout[1].provider_options,
+            Some(object(json!({
+                "anthropic": { "effort": "low" },
+                "openai": { "store": false },
+            })))
+        );
     }
 
     #[test]
