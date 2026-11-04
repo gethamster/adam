@@ -231,7 +231,7 @@ A tag with a pre-release suffix (`v0.2.0-rc.1`) publishes a pre-release.
 
 ## Gates
 
-Run these before trusting a change (see `HANDOFF.md` for current status of each):
+Use the checks relevant to the changed behavior:
 
 ```bash
 cargo run -p xtask -- prepare-extensions  # (re)build extension fixtures' dist/ after editing their source
@@ -240,7 +240,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
 cargo run -p xtask -- check-deps      # import-direction guard
-cargo run -p xtask -- parity-summary --check   # docs/TEST-PARITY.md summary matches its rows (drop --check to regenerate)
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test -p docs-snippets           # compile-checks every Rust sample in docs/
 cargo run -p xtask -- e2e             # builds every e2e/fixtures/* agent and runs its evals
@@ -284,7 +283,7 @@ failing adam test should point at a concrete eve behavior that broke.
   engine, sandbox backend chain, OAuth broker, wire-name preservation, import-direction guards, …).
 - [`docs/PARITY.md`](docs/PARITY.md) — feature-by-feature parity checklist against eve: what's ported, what's
   partial (with the exact gap), what's missing, and what's in progress.
-- [`HANDOFF.md`](HANDOFF.md) — current session-to-session status: what's done, what's fixed, what's still broken.
+- [Historical porting handoff](https://github.com/gethamster/oss-adam/blob/f03866d7/HANDOFF.md) — retained evidence from the completed porting campaign.
 
 ## License
 

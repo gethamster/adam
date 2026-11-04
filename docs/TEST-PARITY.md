@@ -188,16 +188,6 @@ immutable publication and exact System consumer qualification.
 Whole #3565 remains partial/pending with a null release and unchanged ledger counts.
 No arbitrary-crash exactly-once guarantee for authored external side effects is claimed.
 
-## Summary
-
-The per-area totals live in [TEST-PARITY-SUMMARY.md](TEST-PARITY-SUMMARY.md), generated from the per-file map
-below by `cargo xtask parity-summary`. It opens with a headline (`N of M eve cases determined (X%): P ported, E
-eve-only, U undecided.`) and gives, per area and overall, the file count per status and the `cases`, `matched`,
-`eve-only` and `undecided` totals. A workflow regenerates it after every push to `main`, so PRs edit only the
-per-file rows and never the summary. The `lint` CI job runs `cargo xtask parity-summary --check`, which validates
-the rows: seven columns, numeric counts, `matched + eve-only <= cases`, a known status that agrees with the counts
-(`complete` and `adapted` need undecided = 0, and `complete` at least one matched case; `ported`, `partial` and
-`missing` need undecided > 0), and no stale "Cheapest next ports" entry.
 
 ## Determinations
 
