@@ -37,7 +37,6 @@ use adam_harness::types::{
 };
 use adam_protocol::JsonObject;
 use adam_runtime::bootstrap::{RuntimeTurnAgent, RuntimeTurnAgentModel};
-use adam_runtime::skills::format_available_skills_section;
 
 use crate::durable_session_store::{DurableCompaction, DurableSession, DurableSessionAgent};
 use crate::error::{SessionError, SessionResult};
@@ -283,12 +282,10 @@ fn create_session_agent(
     }
 }
 
+/// Joins the composed base prompt. `compose_runtime_base_prompt` already ends with the
+/// available-skills section, so it is not appended again here.
 fn create_session_system_prompt(turn_agent: &RuntimeTurnAgent) -> String {
-    let mut blocks = turn_agent.instructions.clone();
-    if let Some(section) = format_available_skills_section(&turn_agent.available_skills, None) {
-        blocks.push(section);
-    }
-    blocks.join("\n\n")
+    turn_agent.instructions.join("\n\n")
 }
 
 fn create_session_tool_definitions(turn_agent: &RuntimeTurnAgent) -> Vec<SessionToolDefinition> {
@@ -430,6 +427,62 @@ mod tests {
         assert!(durable.compaction.is_none());
         let hydrated = hydrate_durable_session(&durable, &turn_agent(), None).unwrap();
         assert_eq!(hydrated, session);
+    }
+
+    /// A turn agent built the way `create_resolved_runtime_turn_agent` builds one: the composed
+    /// base prompt already carries the skill list, and `available_skills` mirrors it.
+    fn turn_agent_with_skill() -> RuntimeTurnAgent {
+        use adam_compiler::manifest::CompiledSkillSourceKind;
+        use adam_compiler::source_graph::AgentSourceOwner;
+        use adam_runtime::prompt::{ComposeRuntimeBasePromptInput, compose_runtime_base_prompt};
+        use adam_runtime::skills::AvailableSkillDescription;
+        use adam_runtime::types::ResolvedSkillDefinition;
+
+        let skill = ResolvedSkillDefinition {
+            name: "triage".into(),
+            description: "Sort incoming issues.".into(),
+            markdown: "Triage steps.".into(),
+            license: None,
+            metadata: None,
+            owner: AgentSourceOwner::Application,
+            logical_path: "skills/triage/SKILL.md".into(),
+            source_id: "skills/triage/SKILL.md".into(),
+            source_kind: CompiledSkillSourceKind::Markdown,
+            skill_id: None,
+            skill_file_path: None,
+            root_path: None,
+        };
+        RuntimeTurnAgent {
+            available_skills: vec![AvailableSkillDescription {
+                description: skill.description.clone(),
+                name: skill.name.clone(),
+                has_files: None,
+            }],
+            instructions: compose_runtime_base_prompt(ComposeRuntimeBasePromptInput {
+                skills: std::slice::from_ref(&skill),
+                ..Default::default()
+            }),
+            ..turn_agent()
+        }
+    }
+
+    #[test]
+    fn the_available_skills_section_appears_once() {
+        let session = create_session(
+            &CreateSessionInput {
+                session_id: "sess_1".into(),
+                ..Default::default()
+            },
+            &turn_agent_with_skill(),
+        )
+        .unwrap();
+        assert_eq!(
+            session.agent.system.matches("Available skills").count(),
+            1,
+            "{}",
+            session.agent.system
+        );
+        assert_eq!(session.agent.system.matches("- triage: ").count(), 1);
     }
 
     #[test]

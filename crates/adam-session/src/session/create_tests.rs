@@ -12,7 +12,7 @@ use adam_definitions::agent::{ModelRouting, Reasoning};
 use adam_harness::types::{CompactionConfig, SessionLimits};
 use adam_protocol::{JsonObject, ModelMessage};
 use adam_runtime::bootstrap::{RuntimeTurnAgent, RuntimeTurnAgentModel};
-use adam_runtime::skills::AvailableSkillDescription;
+use adam_runtime::skills::{AvailableSkillDescription, format_available_skills_section};
 use adam_runtime::turn::PreparedRuntimeTool;
 use adam_runtime::workspace::WorkspaceRuntimeSpec;
 use serde_json::json;
@@ -209,14 +209,19 @@ fn creates_a_session_with_correct_agent_configuration() {
 
 #[test]
 fn renders_canonical_symbolic_paths_for_static_skills() {
+    // `compose_runtime_base_prompt` renders the skill list into `instructions`; the session
+    // carries it through unchanged.
+    let skills = vec![AvailableSkillDescription {
+        description: "Research topics.".into(),
+        name: "research".into(),
+        has_files: None,
+    }];
+    let section = format_available_skills_section(&skills, None).expect("a skills section");
     let session = create_session(
         &root_input(),
         &RuntimeTurnAgent {
-            available_skills: vec![AvailableSkillDescription {
-                description: "Research topics.".into(),
-                name: "research".into(),
-                has_files: None,
-            }],
+            available_skills: skills,
+            instructions: vec![section],
             ..test_turn_agent()
         },
     )
