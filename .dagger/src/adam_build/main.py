@@ -16,7 +16,7 @@ class AdamBuild:
             raise ValueError("Use the native worker for macOS artifacts")
         toolchain = dag.container(platform=dagger.Platform(platform)).from_(RUST)
         result = (dag.container(platform=dagger.Platform(platform)).from_(UBUNTU)
-                  .with_exec(["sh", "-ec", "apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates git python3 cmake ninja-build pkg-config libclang-dev libssl-dev && rm -rf /var/lib/apt/lists/*"])
+                  .with_exec(["sh", "-ec", "apt-get update && apt-get install -y --no-install-recommends build-essential clang ca-certificates git python3 cmake ninja-build pkg-config libclang-dev libssl-dev && rm -rf /var/lib/apt/lists/*"])
                   .with_directory("/usr/local/rustup", toolchain.directory("/usr/local/rustup"))
                   .with_directory("/usr/local/cargo", toolchain.directory("/usr/local/cargo"))
                   .with_env_variable("PATH", "/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
@@ -29,10 +29,11 @@ class AdamBuild:
                   .with_env_variable("RUSTUP_TOOLCHAIN", "1.98.0")
                   .with_env_variable("CARGO_BUILD_JOBS", "2")
                   .with_env_variable("CARGO_INCREMENTAL", "0")
+                  .with_env_variable("CC", "clang")
                   .with_directory("/source", source, exclude=["target", ".git", "dist"])
                   .with_workdir("/source"))
         for name, value in json.loads(variables).items():
-            if name in {"CARGO_TARGET_DIR", "CARGO_HOME", "RUSTUP_TOOLCHAIN", "RUSTUP_HOME", "CARGO_BUILD_JOBS", "CARGO_INCREMENTAL", "PATH", "HOME"}:
+            if name in {"CARGO_TARGET_DIR", "CARGO_HOME", "RUSTUP_TOOLCHAIN", "RUSTUP_HOME", "CARGO_BUILD_JOBS", "CARGO_INCREMENTAL", "PATH", "HOME", "CC"}:
                 raise ValueError("Build variable conflicts with the pinned worker settings")
             result = result.with_env_variable(name, value)
         return result
