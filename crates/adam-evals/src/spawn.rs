@@ -288,6 +288,12 @@ fn start_server(
 }
 
 async fn build_agent(options: &SpawnTargetOptions, package: &str) -> Result<PathBuf, String> {
+    // CI distributes the agents alongside their eval executables. An explicitly
+    // prepared run must use that artifact rather than rebuilding each target.
+    if let Some(directory) = std::env::var_os("ADAM_EVAL_BIN_DIR") {
+        return std::fs::canonicalize(PathBuf::from(directory).join(package))
+            .map_err(|error| format!("cannot locate prepared agent {package}: {error}"));
+    }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut command = Command::new(&cargo);
     command
