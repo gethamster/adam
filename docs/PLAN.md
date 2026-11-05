@@ -491,8 +491,8 @@ fixture) ticked.
 - **Scenarios:** dev-server rebuild/drain/chaos/generations, TUI scripted screens, ACP JSON-RPC transcripts, docker/minio/
   firecracker-gated sandbox and memory tests, kill-and-resume with stateful channels, security tests (signature replay,
   skew, body caps, OAuth state replay, egress deny-by-default).
-- **Static gates:** `cargo deny`, clippy `-D warnings`, `xtask check-deps` (DAG + import-direction rules), schema-drift
-  test over compiled-manifest key sets, `cargo doc` for every `define_*`.
+- **Static gates:** `cargo deny`, clippy `-D warnings`, `xtask check-deps` (DAG + import-direction rules), the protocol
+  event inventory, `cargo doc` for every `define_*`.
 
 ## First implementation steps (Phase 0, concrete)
 
