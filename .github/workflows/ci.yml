@@ -18,7 +18,8 @@ name: CI
 # Linux builds and e2e jobs use the shared OSS ARC pools. Native workspace tests
 # use a disposable OSS VM because the shell worker creates its own namespaces.
 # Release-compatible heavy runners use Ubuntu 22.04 with a private DinD sidecar.
-# Lightweight reporting jobs use Ubuntu 24.04. Service images come from mirror.gcr.io.
+# Classification and status reporting use GitHub-hosted runners; they need no custom tools.
+# Service images come from mirror.gcr.io.
 #
 # Every job prints its disk/CPU/memory first (.github/actions/free-disk, which on a GitHub-hosted
 # runner also deletes the preinstalled toolchains), builds without debuginfo or incremental state,
@@ -56,7 +57,7 @@ permissions:
 
 jobs:
   changes:
-    runs-on: oss-linux-small
+    runs-on: ubuntu-latest
     outputs:
       application: ${{ steps.scope.outputs.application }}
     steps:
@@ -101,7 +102,7 @@ jobs:
     name: System plugin packages
     needs: [changes, system-plugin-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: ubuntu-latest
     steps:
       - name: Report relevant verification
         env:
@@ -121,7 +122,7 @@ jobs:
     name: fmt, clippy, deny, check-deps, doc
     needs: [changes, lint-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: ubuntu-latest
     steps:
       - name: Report relevant verification
         env:
@@ -141,7 +142,7 @@ jobs:
     name: cargo test --workspace --no-fail-fast
     needs: [changes, test-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: ubuntu-latest
     steps:
       - name: Report relevant verification
         env:
@@ -161,7 +162,7 @@ jobs:
     name: xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
     needs: [changes, e2e-runtime]
     if: always()
-    runs-on: oss-linux-small
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -191,7 +192,7 @@ jobs:
     # Kept only because main's ruleset still requires this check name. The harness has no
     # Postgres store (ADR 0008); delete this job once the ruleset drops the check.
     name: adam-workflow tests (postgres)
-    runs-on: oss-linux-small
+    runs-on: ubuntu-latest
     steps:
       - name: No Postgres store
         run: echo 'The harness keeps no server database (ADR 0008); the journal is SQLite only.'
