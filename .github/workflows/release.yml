@@ -95,15 +95,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          name="adam-${RELEASE_TAG}-${TARGET}"
-          mkdir -p "dist/${name}"
-          cp "target/${TARGET}/release/adam" "dist/${name}/adam"
-          cp README.md LICENSE "dist/${name}/"
-          mkdir -p "dist/${name}/licenses"
-          cp vendor/crossterm/LICENSE "dist/${name}/licenses/crossterm-LICENSE"
-          cp vendor/openidconnect/LICENSE "dist/${name}/licenses/openidconnect-LICENSE"
-          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
-          (cd dist && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          python3 scripts/package-release.py --binary "target/${TARGET}/release/adam" --target "$TARGET"
 
       - uses: actions/upload-artifact@v4
         with:
