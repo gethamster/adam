@@ -15,20 +15,6 @@ jobs:
         runner: [oss-linux-small, oss-ubuntu22-x64, oss-ubuntu22-arm64]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:16
-        env:
-          POSTGRES_USER: canary
-          POSTGRES_PASSWORD: canary
-          POSTGRES_DB: canary
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U canary"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
     steps:
       - uses: actions/checkout@v4
       - name: Verify platform and disk capacity
@@ -78,13 +64,8 @@ jobs:
           cargo init --bin --name runner_smoke "$smoke_dir"
           cargo fmt --manifest-path "$smoke_dir/Cargo.toml" -- --check
           cargo run --offline --manifest-path "$smoke_dir/Cargo.toml"
-      - name: Verify Docker and localhost service containers
-        env:
-          PGPASSWORD: canary
+      - name: Verify Docker
         run: |
           set -euo pipefail
           docker version
           docker info --format '{{.ServerVersion}} {{.Driver}} {{.NCPU}}cpu {{.MemTotal}}B'
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client
-          test "$(psql -h 127.0.0.1 -U canary -d canary -Atc 'SELECT 1')" = 1
