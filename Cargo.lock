@@ -789,7 +789,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "insta",
  "libc",
  "notify",
  "parking_lot",
