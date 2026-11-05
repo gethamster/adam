@@ -11,7 +11,8 @@ name: CI
 #
 #   - `lint`: fmt, clippy, deny, check-deps, doc  (`cargo xtask ci lint`)
 #   - `test`: cargo test --workspace --no-fail-fast (`cargo xtask ci test`)
-#   - `e2e`:  sqlite/mock fixture evals, in 6 shards (unit tests run in `test`)
+#   - `e2e`: build shared binaries and the sandbox image once, then run sqlite/mock
+#             fixture evals in 6 shards (unit tests run in `test`)
 #             (`cargo xtask ci e2e --shard K/6`; see xtask/src/ci_e2e.rs). Any failed
 #             eval fails the job.
 #
@@ -20,7 +21,7 @@ name: CI
 # Classification and status reporting use GitHub-hosted runners; they need no custom tools.
 # Service images come from mirror.gcr.io.
 #
-# Every job prints its disk/CPU/memory first (.github/actions/free-disk, which on a GitHub-hosted
+# Build jobs print their disk/CPU/memory first (.github/actions/free-disk, which on a GitHub-hosted
 # runner also deletes the preinstalled toolchains), builds without debuginfo or incremental state,
 # and prints `df -h` around each heavy step.
 # The harness has no server database (ADR 0008); the execution journal is SQLite only.
@@ -324,16 +325,12 @@ jobs:
         if: always()
         run: df -h / && du -sh target || true
 
-  e2e-runtime:
+  e2e-build:
     needs: changes
     if: needs.changes.outputs.application == 'true'
-    name: Runtime / xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
+    name: Build shared eval artifacts
     runs-on: ubuntu-22.04
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
 
@@ -349,18 +346,58 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Sandbox evals use the Docker daemon on the runner VM.
-      - name: docker info
-        run: docker version && docker info --format '{{.ServerVersion}} {{.Driver}} {{.NCPU}}cpu {{.MemTotal}}B'
+      - name: Build shared eval binaries and extension fixtures
+        run: cargo run --locked -p xtask -- prepare-e2e .ci-eval
 
-      # agent-tools-sandbox's evals start docker sandbox sessions from this image
-      # (crates/adam-sandbox-docker refuses to serve without it).
-      - name: docker build adam-sandbox-base
-        run: docker build -t adam-sandbox-base:latest sandbox/
+      - name: Build sandbox image
+        run: |
+          docker build -t adam-sandbox-base:latest sandbox/
+          docker save adam-sandbox-base:latest -o .ci-eval/sandbox-image.tar
 
-      - name: xtask ci e2e --shard ${{ matrix.shard }}/6
-        run: cargo run -p xtask -- ci e2e --shard ${{ matrix.shard }}/6
+      - name: Package shared eval artifacts
+        shell: bash
+        run: |
+          { printf '%s\0' .ci-eval; find e2e/fixtures -type d -name dist -prune -print0; } |
+            tar --null -T - -czf e2e-artifacts.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts
+          path: e2e-artifacts.tar.gz
+          compression-level: 0
+          retention-days: 1
 
       - name: df -h
         if: always()
-        run: df -h / && du -sh target || true
+        run: df -h / && du -sh target .ci-eval || true
+
+  e2e-runtime:
+    needs: [changes, e2e-build]
+    if: needs.changes.outputs.application == 'true'
+    name: Runtime / xtask ci e2e (sqlite, shard ${{ matrix.shard }}/6)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      ADAM_EVAL_ARTIFACTS: ${{ github.workspace }}/.ci-eval
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: e2e-artifacts
+
+      - name: Restore shared eval artifacts
+        run: |
+          tar -xzf e2e-artifacts.tar.gz
+          docker load -i .ci-eval/sandbox-image.tar
+
+      - name: xtask ci e2e --shard ${{ matrix.shard }}/6
+        run: .ci-eval/bin/xtask ci e2e --shard ${{ matrix.shard }}/6
+
+      - name: df -h
+        if: always()
+        run: df -h / && du -sh .ci-eval || true

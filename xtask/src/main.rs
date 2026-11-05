@@ -291,8 +291,13 @@ fn main() -> Result<()> {
         "prepare-extensions" => {
             extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)
         }
+        "prepare-e2e" => ci_e2e::prepare(std::path::Path::new(
+            &std::env::args()
+                .nth(2)
+                .context("prepare-e2e needs an output directory")?,
+        )),
         _ => bail!(
-            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci [lint|test|e2e]|prepare-extensions|check-release-version|upstream>"
+            "usage: cargo xtask <check-deps|e2e|conformance|soak|ci [lint|test|e2e]|prepare-extensions|prepare-e2e DIR|check-release-version|upstream>"
         ),
     }
 }
@@ -332,8 +337,10 @@ fn ci(group: Option<&str>, args: &[String]) -> Result<()> {
     };
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
 
-    println!("xtask ci: cargo xtask prepare-extensions");
-    extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)?;
+    if lint || test {
+        println!("xtask ci: cargo xtask prepare-extensions");
+        extension_fixtures::prepare(&MetadataCommand::new().exec().context("cargo metadata")?)?;
+    }
 
     if lint {
         run_ci_step(
@@ -391,6 +398,7 @@ fn ci(group: Option<&str>, args: &[String]) -> Result<()> {
 
 /// One `e2e/fixtures/<dir>` on disk, with the two packages xtask cares about: the agent crate
 /// itself (integration tests over real HTTP) and its optional sibling `evals/` package.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct FixtureLayout {
     /// The directory name under `e2e/fixtures/` (also the fixture's golden-directory name).
     dir: String,
@@ -544,15 +552,18 @@ fn run_fixture_evals(
     fixture_dir: &str,
     extra: &[String],
 ) -> Result<(std::process::ExitStatus, String, String)> {
-    let mut command = std::process::Command::new(cargo);
-    command
-        .arg("run")
-        .arg("--quiet")
-        .arg("-p")
-        .arg(evals_package)
-        .arg("--")
-        .arg("--json")
-        .args(extra);
+    let mut command = if let Some(artifacts) = std::env::var_os(ci_e2e::ARTIFACTS_ENV) {
+        let bin = std::fs::canonicalize(std::path::Path::new(&artifacts).join("bin"))
+            .context("locating prepared eval binaries")?;
+        let mut command = std::process::Command::new(bin.join(evals_package));
+        command.env("ADAM_EVAL_BIN_DIR", bin);
+        command
+    } else {
+        let mut command = std::process::Command::new(cargo);
+        command.args(["run", "--quiet", "-p", evals_package, "--"]);
+        command
+    };
+    command.arg("--json").args(extra);
     for (key, value) in world_process_env(world, scratch_dir, fixture_dir) {
         command.env(key, value);
     }
