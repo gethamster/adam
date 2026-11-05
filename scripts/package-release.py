@@ -3,17 +3,18 @@
 import argparse
 import gzip
 import hashlib
-import io
+import json
+import subprocess
 from pathlib import Path
 import tarfile
-import tomllib
 
 TARGETS = {'aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'}
 
 
 def package(binary, target, output):
     root = Path(__file__).resolve().parents[1]
-    version = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['package']['version']
+    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--offline', '--locked', '--no-deps', '--format-version', '1'], cwd=root))
+    version = next(package['version'] for package in metadata['packages'] if package['name'] == 'adam-cli')
     if target not in TARGETS or not binary.is_file() or binary.is_symlink():
         raise ValueError('Choose a supported target and a regular built binary')
     name = f'adam-v{version}-{target}'
@@ -32,7 +33,10 @@ def package(binary, target, output):
                 with source.open('rb') as content:
                     bundle.addfile(info, content)
     with archive.open('rb') as source:
-        digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        checksum = hashlib.sha256()
+        for chunk in iter(lambda: source.read(65536), b''):
+            checksum.update(chunk)
+        digest = checksum.hexdigest()
     (output / (archive.name + '.sha256')).write_text(f'{digest}  {archive.name}\n')
     return archive
 
