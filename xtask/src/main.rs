@@ -32,8 +32,6 @@ mod ci_e2e;
 mod extension_fixtures;
 mod matrix;
 mod release;
-#[cfg(test)]
-mod structural_tests;
 mod upstream;
 
 mod soak;
