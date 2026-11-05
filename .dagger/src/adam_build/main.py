@@ -43,8 +43,10 @@ class AdamBuild:
 
     @function
     async def build(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> dagger.Directory:
-        compiled = self.container(platform, source, variables).with_exec(["cargo", "build", "--locked", "--release", "-p", "adam-cli", "--bin", "adam"])
+        compiled = (self.container(platform, source, variables)
+                    .with_exec(["cargo", "build", "--locked", "--release", "-p", "adam-cli", "--bin", "adam"])
+                    .with_exec(["sh", "-ec", "mkdir -p /retained && cp /target/release/adam /retained/adam"]))
         await (dag.container(platform=dagger.Platform(platform)).from_(UBUNTU)
-               .with_file("/usr/local/bin/adam", compiled.file("/target/release/adam"))
+               .with_file("/usr/local/bin/adam", compiled.file("/retained/adam"))
                .with_exec(["adam", "--version"]).sync())
-        return compiled.with_exec(["python3", "scripts/package-release.py", "--binary", "/target/release/adam", "--target", TARGETS[platform], "--output", "/output"]).directory("/output")
+        return compiled.with_exec(["python3", "scripts/package-release.py", "--binary", "/retained/adam", "--target", TARGETS[platform], "--output", "/output"]).directory("/output")
