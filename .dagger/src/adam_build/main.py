@@ -14,8 +14,14 @@ class AdamBuild:
     def container(self, platform: str, source: dagger.Directory, variables: str) -> dagger.Container:
         if platform not in TARGETS:
             raise ValueError("Use the native worker for macOS artifacts")
-        result = (dag.container(platform=dagger.Platform(platform)).from_(RUST)
-                  .with_exec(["sh", "-ec", "apt-get update && apt-get install -y --no-install-recommends cmake ninja-build pkg-config libclang-dev && rm -rf /var/lib/apt/lists/*"])
+        toolchain = dag.container(platform=dagger.Platform(platform)).from_(RUST)
+        result = (dag.container(platform=dagger.Platform(platform)).from_(UBUNTU)
+                  .with_exec(["sh", "-ec", "apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates git python3 cmake ninja-build pkg-config libclang-dev libssl-dev && rm -rf /var/lib/apt/lists/*"])
+                  .with_directory("/usr/local/rustup", toolchain.directory("/usr/local/rustup"))
+                  .with_directory("/usr/local/cargo", toolchain.directory("/usr/local/cargo"))
+                  .with_env_variable("PATH", "/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+                  .with_env_variable("RUSTUP_HOME", "/usr/local/rustup")
+                  .with_env_variable("CARGO_HOME", "/usr/local/cargo")
                   .with_mounted_cache("/usr/local/cargo/registry", dag.cache_volume("adam-cargo-registry"))
                   .with_mounted_cache("/usr/local/cargo/git", dag.cache_volume("adam-cargo-git"))
                   .with_mounted_cache("/target", dag.cache_volume("adam-target-" + platform.replace("/", "-")))
