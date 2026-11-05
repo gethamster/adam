@@ -168,7 +168,7 @@ One crate per eve component (`crates/*`); descriptions below are each crate's ow
 - `adam-macros` — authoring macros (`#[tool]`, `agent!`, `channel!`, `skill!`, `dynamic!`, `main!`, …) that expand to `__adam_default() -> adam::Export`.
 - `adam-build` — build-script support: runs discovery over `agent/`, links slot modules, embeds markdown/skill/workspace resources.
 - `adam-catalog` — canonical identity registry for adam integrations (channels, connections, extensions, instrumentation, memory).
-- `adam-conformance-tests` — schema-drift gates for adam's manifest and protocol schemas.
+- `adam-conformance-tests` — checks the exported protocol event inventory.
 
 **Runtime core**
 - `adam-workflow` — durable, replay-based workflow engine: journaled steps, hooks, sleeps and per-run streams over a pluggable store (memory, SQLite, Postgres).
