@@ -31,7 +31,6 @@ class AdamBuild:
                   .with_mounted_cache("/target", dag.cache_volume("adam-cross-arm64" if platform == "linux/arm64" else "adam-target-linux-amd64"))
                   .with_env_variable("CARGO_TARGET_DIR", "/target")
                   .with_env_variable("RUSTUP_TOOLCHAIN", "1.98.0")
-                  .with_env_variable("CARGO_BUILD_JOBS", "2")
                   .with_env_variable("CARGO_INCREMENTAL", "0")
                   .with_env_variable("CC", "clang")
                   .with_directory("/source", source, exclude=["target", ".git", "dist"])
