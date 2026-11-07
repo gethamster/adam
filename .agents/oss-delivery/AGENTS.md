@@ -125,9 +125,18 @@ Never commit credentials, secret values, private runtime configuration,
 Terraform/OpenTofu state or tfvars, runtime databases, or private transcripts.
 
 Use only the Google Cloud CLI for Google Cloud access, with an explicit project
-and exact Kubernetes context when applicable. If authentication expires, ask
-the user or responsible operator to run `gcloud auth login` in their terminal;
-continue independent work.
+and exact Kubernetes context when applicable. Use the environment's provisioned
+workload or service-account identity for CLI and Application Default Credentials
+(ADC). Keep operations within that identity's authorized resources.
+
+When authentication fails, check the selected CLI configuration and ADC source,
+restore the provisioned identity noninteractively, and retry the affected operation.
+Let the authentication library refresh short-lived tokens. Routine authentication
+repair must not prompt the user to run `gcloud auth login` or
+`gcloud auth application-default login`, or request passwords or MFA codes.
+If the provisioned credential is missing, revoked, or lacks permission, report
+that specific blocker and continue independent work. A personal-user login is an
+exception only when the user explicitly requests that identity for the task.
 
 Run the owning repository’s required checks and follow its review and release
 process. For guidance changes here, validate skill metadata, referenced files,
