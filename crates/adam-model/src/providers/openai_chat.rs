@@ -30,6 +30,7 @@ pub struct OpenAiChatModel {
     model_id: String,
     auth: ModelAuth,
     base_url: String,
+    http_client: Option<reqwest::Client>,
     headers: BTreeMap<String, String>,
     /// Provider-options namespace to read (`openai` or `gateway`).
     options_namespace: String,
@@ -53,6 +54,7 @@ impl OpenAiChatModel {
             model_id: model_id.into(),
             auth: api_key.into(),
             base_url: OPENAI_DEFAULT_BASE_URL.to_string(),
+            http_client: None,
             headers: BTreeMap::new(),
             options_namespace: "openai".to_string(),
             compatible_tool_content: false,
@@ -60,6 +62,12 @@ impl OpenAiChatModel {
     }
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
+        self
+    }
+    /// Use a host-built transport with its own trust roots and redirect policy.
+    /// Endpoint and credential ownership remain with the constructing host.
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.http_client = Some(client);
         self
     }
     pub fn with_provider(
@@ -133,8 +141,11 @@ impl OpenAiChatModel {
             &self.auth,
             request.abort.as_ref(),
             |credential| {
-                let builder =
-                    http::credential_client().post(format!("{}/chat/completions", self.base_url));
+                let builder = self
+                    .http_client
+                    .clone()
+                    .unwrap_or_else(http::credential_client)
+                    .post(format!("{}/chat/completions", self.base_url));
                 let mut builder = if self.provider == "azure.deepseek" {
                     builder.header("api-key", &credential.token)
                 } else {
