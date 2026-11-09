@@ -879,6 +879,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "indexmap",
+ "opentelemetry",
  "parking_lot",
  "pretty_assertions",
  "rand 0.8.8",

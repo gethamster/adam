@@ -64,6 +64,7 @@ pub struct McpConnectionClient {
     session: tokio::sync::Mutex<Option<McpSession>>,
     tools: tokio::sync::Mutex<Option<McpToolCache>>,
     tool_bearer: Arc<parking_lot::Mutex<Option<String>>>,
+    telemetry_context: Arc<parking_lot::Mutex<opentelemetry::Context>>,
     #[cfg(test)]
     get_retry_started: Option<Arc<crate::mcp_http_client::GetRetryObserver>>,
 }
@@ -80,6 +81,9 @@ impl McpConnectionClient {
             session: tokio::sync::Mutex::new(None),
             tools: tokio::sync::Mutex::new(None),
             tool_bearer: Arc::default(),
+            telemetry_context: Arc::new(parking_lot::Mutex::new(
+                crate::mcp_telemetry::current_context(),
+            )),
             #[cfg(test)]
             get_retry_started: None,
         }
@@ -119,46 +123,61 @@ impl McpConnectionClient {
         &self,
         headers: BTreeMap<String, String>,
     ) -> Result<McpSession, ConnectionToolError> {
-        let url = self.connection.url();
-        let config = StreamableHttpClientTransportConfig::with_uri(url.clone());
+        let mut trace = crate::mcp_telemetry::Trace::new("connect");
+        trace.attribute(
+            "mcp.connection.name",
+            self.connection.connection_name.clone(),
+        );
+        let result = trace
+            .scope(async {
+                let url = self.connection.url();
+                let config = StreamableHttpClientTransportConfig::with_uri(url.clone());
 
-        let lifecycle = self.lifecycle();
-        let result = self.create_http_session(config).await;
-        match result {
-            Ok(service) => Ok(McpSession::Http(
-                service,
-                adam_context::current_context(),
-                None,
-            )),
-            Err(error) => {
-                if !is_mcp_http_fallback_retryable_error(error.as_ref()) {
-                    // The session lock is held by `connect`, so classification must not tear the
-                    // session down here: nothing was stored yet.
-                    return Err(self.classify_without_teardown(error).await);
-                }
-                let transport =
-                    SseClientTransport::connect(self.client.clone(), &url, headers.clone())
-                        .await
-                        .map_err(|error| ConnectionToolError::Other(Box::new(error)))?;
-                match ().serve_with_lifecycle(transport, lifecycle).await {
+                let lifecycle = self.lifecycle();
+                let result = self.create_http_session(config).await;
+                match result {
                     Ok(service) => Ok(McpSession::Http(
                         service,
                         adam_context::current_context(),
-                        bearer_from_headers(&headers),
+                        None,
                     )),
                     Err(error) => {
-                        if is_mcp_auth_required_error(&error)
-                            && let Some(token) = bearer_from_headers(&headers)
-                        {
-                            CredentialHttpClient::new(self.connection.clone())
-                                .invalidate(&token)
-                                .await;
+                        if !is_mcp_http_fallback_retryable_error(error.as_ref()) {
+                            // The session lock is held by `connect`, so classification must not tear the
+                            // session down here: nothing was stored yet.
+                            return Err(self.classify_without_teardown(error).await);
                         }
-                        Err(self.classify_without_teardown(Box::new(error)).await)
+                        let transport =
+                            SseClientTransport::connect(self.client.clone(), &url, headers.clone())
+                                .await
+                                .map_err(|error| ConnectionToolError::Other(Box::new(error)))?
+                                .with_telemetry_context(self.telemetry_context.clone());
+                        match ().serve_with_lifecycle(transport, lifecycle).await {
+                            Ok(service) => Ok(McpSession::Http(
+                                service,
+                                adam_context::current_context(),
+                                bearer_from_headers(&headers),
+                            )),
+                            Err(error) => {
+                                if is_mcp_auth_required_error(&error)
+                                    && let Some(token) = bearer_from_headers(&headers)
+                                {
+                                    CredentialHttpClient::new(self.connection.clone())
+                                        .invalidate(&token)
+                                        .await;
+                                }
+                                Err(self.classify_without_teardown(Box::new(error)).await)
+                            }
+                        }
                     }
                 }
-            }
+            })
+            .await;
+        if let Err(error) = &result {
+            trace.error(error);
         }
+        trace.finish();
+        result
     }
 
     /// HTTP discovery waits for the actual response. A slow HTTP server is not evidence of a
@@ -200,7 +219,8 @@ impl McpConnectionClient {
 
     fn credential_http_client(&self) -> CredentialHttpClient {
         let client = CredentialHttpClient::new(self.connection.clone())
-            .with_tool_bearer(self.tool_bearer.clone());
+            .with_tool_bearer(self.tool_bearer.clone())
+            .with_telemetry_context(self.telemetry_context.clone());
         #[cfg(test)]
         let client = client.with_get_retry_observer(self.get_retry_started.clone());
         client
@@ -407,8 +427,25 @@ impl ConnectionClient for McpConnectionClient {
         &self,
     ) -> BoxFuture<'_, Result<Vec<ConnectionToolMetadata>, ConnectionToolError>> {
         Box::pin(async {
+            let mut trace = crate::mcp_telemetry::Trace::new("tools/list");
+            trace.attribute(
+                "mcp.connection.name",
+                self.connection.connection_name.clone(),
+            );
+            let queued = std::time::Instant::now();
             let _operation = self.operation.lock().await;
-            self.ensure_tools().await
+            trace.attribute(
+                "mcp.queue.duration_ms",
+                queued.elapsed().as_secs_f64() * 1000.0,
+            );
+            *self.telemetry_context.lock() = trace.context();
+            trace.attribute("mcp.cache_hit", self.tools.lock().await.is_some());
+            let result = trace.scope(self.ensure_tools()).await;
+            if let Err(error) = &result {
+                trace.error(error);
+            }
+            trace.finish();
+            result
         })
     }
 
@@ -420,15 +457,41 @@ impl ConnectionClient for McpConnectionClient {
     ) -> BoxFuture<'_, Result<JsonValue, ConnectionToolError>> {
         let tool_name = tool_name.to_string();
         Box::pin(async move {
+            let mut trace = crate::mcp_telemetry::Trace::new("tools/call");
+            trace.attribute(
+                "mcp.connection.name",
+                self.connection.connection_name.clone(),
+            );
+            trace.attribute("mcp.tool.name", tool_name.clone());
+            trace.attribute("gen_ai.tool.call.id", options.call_id.clone());
+            let queued = std::time::Instant::now();
             let _operation = self.operation.lock().await;
-            self.call_tool(&tool_name, args, options).await
+            trace.attribute(
+                "mcp.queue.duration_ms",
+                queued.elapsed().as_secs_f64() * 1000.0,
+            );
+            *self.telemetry_context.lock() = trace.context();
+            let result = trace.scope(self.call_tool(&tool_name, args, options)).await;
+            match &result {
+                Ok(value) => trace.result(value),
+                Err(error) => trace.error(error),
+            }
+            trace.finish();
+            result
         })
     }
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {
+            let mut trace = crate::mcp_telemetry::Trace::new("session/close");
+            trace.attribute(
+                "mcp.connection.name",
+                self.connection.connection_name.clone(),
+            );
             let _operation = self.operation.lock().await;
-            self.close_session().await
+            *self.telemetry_context.lock() = trace.context();
+            trace.scope(self.close_session()).await;
+            trace.finish();
         })
     }
 }

@@ -32,6 +32,7 @@ mod mcp_http_client;
 pub mod mcp_model_output;
 pub mod mcp_sse_transport;
 mod mcp_tool_response;
+mod mcp_telemetry;
 pub mod openapi_client;
 pub mod openapi_operations;
 pub mod openapi_schema;
