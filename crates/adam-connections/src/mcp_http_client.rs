@@ -80,6 +80,7 @@ pub(crate) struct CredentialHttpClient {
     inner: reqwest_mcp::Client,
     connection: ResolvedConnection,
     context: Option<SharedContext>,
+    telemetry_context: Arc<parking_lot::Mutex<opentelemetry::Context>>,
     tool_bearer: Arc<parking_lot::Mutex<Option<String>>>,
     first_get_session: Arc<parking_lot::Mutex<Option<Arc<str>>>>,
     #[cfg(test)]
@@ -95,11 +96,22 @@ impl CredentialHttpClient {
                 .expect("MCP HTTP client configuration is valid"),
             connection,
             context: current_context(),
+            telemetry_context: Arc::new(parking_lot::Mutex::new(
+                crate::mcp_telemetry::current_context(),
+            )),
             tool_bearer: Arc::default(),
             first_get_session: Arc::default(),
             #[cfg(test)]
             get_retry_started: None,
         }
+    }
+
+    pub(crate) fn with_telemetry_context(
+        mut self,
+        context: Arc<parking_lot::Mutex<opentelemetry::Context>>,
+    ) -> Self {
+        self.telemetry_context = context;
+        self
     }
 
     pub(crate) fn with_tool_bearer(
@@ -151,6 +163,11 @@ impl CredentialHttpClient {
         let retry_initial = last.is_none() && self.claim_initial_legacy_get(&session, &headers);
         let outbound_legacy = AtomicBool::new(false);
         let mut retry = 0;
+        let mut trace = crate::mcp_telemetry::Trace::with_parent(
+            "http/get_stream",
+            &self.telemetry_context.lock().clone(),
+        );
+        trace.attribute("http.request.method", "GET");
         loop {
             let result = self
                 .send(headers.clone(), |auth, headers| {
@@ -172,7 +189,18 @@ impl CredentialHttpClient {
                 || retry == 2
                 || !result.as_ref().err().is_some_and(get_network_failure)
             {
-                return result.map(crate::mcp_tool_response::normalize_event_stream);
+                trace.attribute("mcp.retry_count", i64::from(retry));
+                return match result {
+                    Ok(stream) => Ok(trace.stream(
+                        crate::mcp_tool_response::normalize_event_stream(stream),
+                        false,
+                    )),
+                    Err(error) => {
+                        trace.error(&error);
+                        trace.finish();
+                        Err(error)
+                    }
+                };
             }
             // Match the pinned AI SDK initial-open policy: two retries, 1s then 1.5s.
             // This future stays owned by rmcp's single common-stream task. Drop/close
@@ -279,16 +307,55 @@ impl CredentialHttpClient {
         F: Fn(Option<String>, HashMap<HeaderName, HeaderValue>) -> Fut,
         Fut: Future<Output = Result<T, StreamableHttpError<reqwest_mcp::Error>>>,
     {
-        let (auth, headers) = self.headers(protocol.clone()).await?;
-        let result = send(auth.clone(), headers).await;
+        let mut trace = crate::mcp_telemetry::Trace::with_parent(
+            "http/attempt",
+            &self.telemetry_context.lock().clone(),
+        );
+        trace.attribute("mcp.attempt", 1_i64);
+        let prepared = trace.scope(self.headers(protocol.clone())).await;
+        let (auth, headers) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                trace.error(&error);
+                trace.finish();
+                return Err(error);
+            }
+        };
+        let result = trace.scope(send(auth.clone(), headers)).await;
+        if let Err(error) = &result {
+            trace.error(error);
+        }
+        trace.finish();
         if result.as_ref().err().and_then(read_http_status_generic) == Some(401)
             && let Some(rejected) = auth
         {
-            self.invalidate(&rejected).await;
-            let (fresh, headers) = self.headers(protocol).await?;
+            let mut refresh = crate::mcp_telemetry::Trace::with_parent(
+                "authorization/refresh",
+                &self.telemetry_context.lock().clone(),
+            );
+            refresh.scope(self.invalidate(&rejected)).await;
+            let prepared = refresh.scope(self.headers(protocol)).await;
+            let (fresh, headers) = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    refresh.error(&error);
+                    refresh.finish();
+                    return Err(error);
+                }
+            };
+            refresh.finish();
             // A refused refresh must not cause an anonymous retry of an authenticated effect.
             if fresh.is_some() {
-                let retried = send(fresh.clone(), headers).await;
+                let mut retry = crate::mcp_telemetry::Trace::with_parent(
+                    "http/attempt",
+                    &self.telemetry_context.lock().clone(),
+                );
+                retry.attribute("mcp.attempt", 2_i64);
+                let retried = retry.scope(send(fresh.clone(), headers)).await;
+                if let Err(error) = &retried {
+                    retry.error(error);
+                }
+                retry.finish();
                 if retried.as_ref().err().and_then(read_http_status_generic) == Some(401)
                     && let Some(token) = fresh
                 {
@@ -343,28 +410,45 @@ impl StreamableHttpClient for CredentialHttpClient {
         _auth: Option<String>,
         headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        self.send(headers, |auth, headers| async {
-            if crate::mcp_tool_response::is_tool_call(&message) {
-                // This closure runs for each actual attempt, including an authenticated 401
-                // retry. GET/control requests cannot overwrite a tool's rejection identity.
-                *self.tool_bearer.lock() = auth.clone();
-                crate::mcp_tool_response::post_tool_message(
-                    &self.inner,
-                    uri.clone(),
-                    message.clone(),
-                    session.clone(),
-                    auth,
-                    headers,
-                    16 * 1024 * 1024,
-                )
-                .await
-            } else {
-                self.inner
-                    .post_message(uri.clone(), message.clone(), session.clone(), auth, headers)
+        let mut trace =
+            crate::mcp_telemetry::Trace::message(&message, &self.telemetry_context.lock().clone());
+        trace.attribute("http.request.method", "POST");
+        let result = trace
+            .scope(self.send(headers, |auth, mut headers| async {
+                if let Some(value) = traceparent(&self.telemetry_context.lock().clone())
+                    && !headers.contains_key("traceparent")
+                {
+                    headers.insert(HeaderName::from_static("traceparent"), value);
+                }
+                if crate::mcp_tool_response::is_tool_call(&message) {
+                    // This closure runs for each actual attempt, including an authenticated 401
+                    // retry. GET/control requests cannot overwrite a tool's rejection identity.
+                    *self.tool_bearer.lock() = auth.clone();
+                    crate::mcp_tool_response::post_tool_message(
+                        &self.inner,
+                        uri.clone(),
+                        message.clone(),
+                        session.clone(),
+                        auth,
+                        headers,
+                        16 * 1024 * 1024,
+                    )
                     .await
+                } else {
+                    self.inner
+                        .post_message(uri.clone(), message.clone(), session.clone(), auth, headers)
+                        .await
+                }
+            }))
+            .await;
+        match result {
+            Ok(response) => Ok(trace.post_response(response)),
+            Err(error) => {
+                trace.error(&error);
+                trace.finish();
+                Err(error)
             }
-        })
-        .await
+        }
     }
     async fn post_message_with_max_sse_event_size(
         &self,
@@ -375,24 +459,22 @@ impl StreamableHttpClient for CredentialHttpClient {
         headers: HashMap<HeaderName, HeaderValue>,
         max: usize,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        self.send(headers, |auth, headers| async {
-            if crate::mcp_tool_response::is_tool_call(&message) {
-                // This closure runs for each actual attempt, including an authenticated 401
-                // retry. GET/control requests cannot overwrite a tool's rejection identity.
-                *self.tool_bearer.lock() = auth.clone();
-                crate::mcp_tool_response::post_tool_message(
-                    &self.inner,
-                    uri.clone(),
-                    message.clone(),
-                    session.clone(),
-                    auth,
-                    headers,
-                    max,
-                )
-                .await
-            } else {
-                self.inner
-                    .post_message_with_max_sse_event_size(
+        let mut trace =
+            crate::mcp_telemetry::Trace::message(&message, &self.telemetry_context.lock().clone());
+        trace.attribute("http.request.method", "POST");
+        let result = trace
+            .scope(self.send(headers, |auth, mut headers| async {
+                if let Some(value) = traceparent(&self.telemetry_context.lock().clone())
+                    && !headers.contains_key("traceparent")
+                {
+                    headers.insert(HeaderName::from_static("traceparent"), value);
+                }
+                if crate::mcp_tool_response::is_tool_call(&message) {
+                    // This closure runs for each actual attempt, including an authenticated 401
+                    // retry. GET/control requests cannot overwrite a tool's rejection identity.
+                    *self.tool_bearer.lock() = auth.clone();
+                    crate::mcp_tool_response::post_tool_message(
+                        &self.inner,
                         uri.clone(),
                         message.clone(),
                         session.clone(),
@@ -401,9 +483,28 @@ impl StreamableHttpClient for CredentialHttpClient {
                         max,
                     )
                     .await
+                } else {
+                    self.inner
+                        .post_message_with_max_sse_event_size(
+                            uri.clone(),
+                            message.clone(),
+                            session.clone(),
+                            auth,
+                            headers,
+                            max,
+                        )
+                        .await
+                }
+            }))
+            .await;
+        match result {
+            Ok(response) => Ok(trace.post_response(response)),
+            Err(error) => {
+                trace.error(&error);
+                trace.finish();
+                Err(error)
             }
-        })
-        .await
+        }
     }
     async fn delete_session(
         &self,
@@ -440,4 +541,22 @@ impl StreamableHttpClient for CredentialHttpClient {
     ) -> Result<BoxedSseResponse, StreamableHttpError<Self::Error>> {
         self.open_get(uri, session, last, headers, max).await
     }
+}
+
+fn traceparent(context: &opentelemetry::Context) -> Option<HeaderValue> {
+    use opentelemetry::trace::TraceContextExt;
+    let span = context.span();
+    let parent = span.span_context();
+    parent
+        .is_valid()
+        .then(|| {
+            HeaderValue::from_str(&format!(
+                "00-{}-{}-{:02x}",
+                parent.trace_id(),
+                parent.span_id(),
+                parent.trace_flags().to_u8()
+            ))
+            .ok()
+        })
+        .flatten()
 }

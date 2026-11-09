@@ -20,6 +20,7 @@ serde_yaml.workspace = true
 indexmap.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+opentelemetry = "0.31"
 parking_lot.workspace = true
 futures.workspace = true
 bytes.workspace = true

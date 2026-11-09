@@ -181,6 +181,7 @@ pub struct SseClientTransport {
     headers: BTreeMap<String, String>,
     incoming: mpsc::Receiver<RxJsonRpcMessage<RoleClient>>,
     stream_task: StreamTask,
+    telemetry_context: Arc<parking_lot::Mutex<opentelemetry::Context>>,
 }
 
 impl SseClientTransport {
@@ -226,13 +227,19 @@ impl SseClientTransport {
             tokio::sync::oneshot::channel::<Result<String, SseTransportError>>();
 
         let mut stream = response.bytes_stream();
+        let parent_trace = crate::mcp_telemetry::current_context();
+        let stream_parent = parent_trace.clone();
         let stream_task = StreamTask(tokio::spawn(async move {
+            let mut observation =
+                crate::mcp_telemetry::Trace::with_parent("sse/receive", &stream_parent);
             let mut decoder = FrameDecoder::new(max_frame_bytes);
             let mut endpoint_tx = Some(endpoint_tx);
             while let Some(chunk) = stream.next().await {
                 let chunk = match chunk {
                     Ok(chunk) => chunk,
                     Err(error) => {
+                        observation.error(&error);
+                        observation.finish();
                         if let Some(tx) = endpoint_tx.take() {
                             let _ = tx.send(Err(error.into()));
                         }
@@ -244,6 +251,8 @@ impl SseClientTransport {
                         Ok(Some(frame)) => frame,
                         Ok(None) => continue,
                         Err(error) => {
+                            observation.failure("protocol", "invalid_frame");
+                            observation.finish();
                             tracing::debug!(%error, "closing invalid MCP SSE stream");
                             if let Some(tx) = endpoint_tx.take() {
                                 let _ = tx.send(Err(error));
@@ -267,11 +276,13 @@ impl SseClientTransport {
                                 });
                             match parsed {
                                 Ok(message) => {
+                                    observation.received(&message);
                                     if sender.send(message).await.is_err() {
                                         return;
                                     }
                                 }
                                 Err(error) => {
+                                    observation.failure("protocol", "invalid_message");
                                     tracing::debug!(%error, "dropping an unparseable MCP SSE frame");
                                 }
                             }
@@ -280,6 +291,8 @@ impl SseClientTransport {
                     }
                 }
             }
+            observation.failure("transport", "stream_closed");
+            observation.finish();
         }));
 
         reader_started();
@@ -311,7 +324,16 @@ impl SseClientTransport {
             headers,
             incoming,
             stream_task,
+            telemetry_context: Arc::new(parking_lot::Mutex::new(parent_trace)),
         })
+    }
+
+    pub(crate) fn with_telemetry_context(
+        mut self,
+        context: Arc<parking_lot::Mutex<opentelemetry::Context>>,
+    ) -> Self {
+        self.telemetry_context = context;
+        self
     }
 
     /// The resolved POST endpoint announced by the server.
@@ -330,20 +352,31 @@ impl Transport<RoleClient> for SseClientTransport {
         let client = self.client.clone();
         let endpoint = self.endpoint.to_string();
         let headers = self.headers.clone();
+        let mut observation =
+            crate::mcp_telemetry::Trace::message(&item, &self.telemetry_context.lock().clone());
+        observation.attribute("mcp.transport", "sse");
         async move {
-            let mut request = client
-                .post(endpoint)
-                .header("content-type", "application/json")
-                .body(serde_json::to_vec(&item)?);
-            for (name, value) in &headers {
-                request = request.header(name, value);
+            let result = async {
+                let mut request = client
+                    .post(endpoint)
+                    .header("content-type", "application/json")
+                    .body(serde_json::to_vec(&item)?);
+                for (name, value) in &headers {
+                    request = request.header(name, value);
+                }
+                let response = request.send().await?;
+                let status = response.status();
+                if !status.is_success() {
+                    return Err(SseTransportError::Status(status.as_u16()));
+                }
+                Ok(())
             }
-            let response = request.send().await?;
-            let status = response.status();
-            if !status.is_success() {
-                return Err(SseTransportError::Status(status.as_u16()));
+            .await;
+            if let Err(error) = &result {
+                observation.error(error);
             }
-            Ok(())
+            observation.finish();
+            result
         }
     }
 
