@@ -1,1 +1,1 @@
-{"schema_version":1,"module":".","build":"build","checks":{"test":"test"},"variables_argument":"variables"}
+{"schema_version":1,"module":".","build":"build","checks":{"test":"test"},"variables_argument":"variables","source_paths":["Cargo.toml","Cargo.lock","rust-toolchain.toml",".cargo","crates","vendor","scripts/package-release.py","README.md","LICENSE",".dagger","dagger.json","release.json"]}

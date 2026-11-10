@@ -32,9 +32,7 @@ class AdamBuild:
                   .with_env_variable("CARGO_TARGET_DIR", "/target")
                   .with_env_variable("RUSTUP_TOOLCHAIN", "1.98.0")
                   .with_env_variable("CARGO_INCREMENTAL", "0")
-                  .with_env_variable("CC", "clang")
-                  .with_directory("/source", source, exclude=["target", ".git", "dist"])
-                  .with_workdir("/source"))
+                  .with_env_variable("CC", "clang"))
         if platform == "linux/arm64":
             result = (result.with_exec(["rustup", "target", "add", TARGETS[platform]])
                       .with_env_variable("CARGO_BUILD_TARGET", TARGETS[platform])
@@ -42,6 +40,8 @@ class AdamBuild:
                       .with_env_variable("CC_aarch64_unknown_linux_gnu", "aarch64-linux-gnu-gcc")
                       .with_env_variable("CXX_aarch64_unknown_linux_gnu", "aarch64-linux-gnu-g++")
                       .with_env_variable("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER", "qemu-aarch64 -L /usr/aarch64-linux-gnu"))
+        # The source comes last so a merge reuses every toolchain layer above it.
+        result = result.with_directory("/source", source, exclude=["target", ".git", "dist"]).with_workdir("/source")
         for name, value in json.loads(variables).items():
             if name in {"CARGO_TARGET_DIR", "CARGO_HOME", "RUSTUP_TOOLCHAIN", "RUSTUP_HOME", "CARGO_BUILD_JOBS", "CARGO_INCREMENTAL", "PATH", "HOME", "CC", "CARGO_BUILD_TARGET", "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", "CC_aarch64_unknown_linux_gnu", "CXX_aarch64_unknown_linux_gnu", "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER"}:
                 raise ValueError("Build variable conflicts with the pinned worker settings")
