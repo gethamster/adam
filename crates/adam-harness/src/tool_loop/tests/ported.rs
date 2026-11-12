@@ -1167,10 +1167,88 @@ async fn emits_a_recoverable_failure_cascade_and_parks_the_session_on_a_non_term
 }
 
 #[tokio::test]
+async fn admission_refusal_matches_string_error_failure_events_and_lifecycle() {
+    const MESSAGE: &str = "Admission is paused; please try again later.";
+    for retryable in [false, true] {
+        let mut observations = Vec::new();
+        for typed in [false, true] {
+            let collector = EventCollector::new();
+            let model = failing_model(move || {
+                if typed {
+                    ModelError::AdmissionRefused {
+                        reason: "model_admission_paused".into(),
+                        message: MESSAGE.into(),
+                        retryable,
+                    }
+                } else {
+                    ModelError::other(MESSAGE)
+                }
+            });
+            let harness = ToolLoopHarness::new(scripted_config(
+                RunMode::Conversation,
+                HarnessToolMap::new(),
+                &model,
+                &collector,
+            ));
+            let result = harness
+                .run_step(test_session(), Some(user_input("Hi")))
+                .await
+                .unwrap();
+            assert_eq!(model.calls(), 1);
+            assert!(result.next.is_park());
+            assert_eq!(result.session.output_schema, None);
+            assert_eq!(
+                result.settled_turn,
+                Some(SettledTurn {
+                    is_error: Some(true),
+                    output: json!(MESSAGE),
+                    ..SettledTurn::default()
+                })
+            );
+            let mut events = Vec::new();
+            for kind in ["step.failed", "turn.failed", "session.waiting"] {
+                let mut event = serde_json::to_value(collector.find(kind).unwrap()).unwrap();
+                if kind != "session.waiting" {
+                    assert_eq!(event["data"]["code"], json!("MODEL_CALL_FAILED"));
+                    assert_eq!(event["data"]["message"], json!(MESSAGE));
+                    let details = event["data"]["details"].as_object_mut().unwrap();
+                    assert!(details["errorId"].is_string());
+                    details.insert("errorId".into(), json!("<random-error-id>"));
+                    if typed {
+                        assert_eq!(
+                            details.remove("personFacingReason"),
+                            Some(json!("model_admission_paused"))
+                        );
+                        assert_eq!(details.remove("retryable"), Some(json!(retryable)));
+                    } else {
+                        assert!(!details.contains_key("personFacingReason"));
+                        assert!(!details.contains_key("retryable"));
+                    }
+                    let mut expected = json!({
+                        "errorId": "<random-error-id>",
+                        "message": MESSAGE,
+                        "detail": MESSAGE,
+                    });
+                    if typed {
+                        expected["name"] = json!("ModelAdmissionRefused");
+                        expected["detail"] = json!(format!("ModelAdmissionRefused: {MESSAGE}"));
+                    }
+                    assert_eq!(serde_json::to_value(&*details).unwrap(), expected);
+                    event["data"].as_object_mut().unwrap().remove("details");
+                }
+                events.push(event);
+            }
+            observations.push((collector.types(), events));
+        }
+        assert_eq!(observations[0], observations[1]);
+    }
+}
+
+#[tokio::test]
 async fn admission_refusal_parks_after_one_attempt_and_accepts_the_next_user_message() {
     for retryable in [false, true] {
-        for reason in [
-            "model_admission_paused",
+        for message in [
+            "Admission is paused; please try again later.",
             "invalid api key",
             "Stream write failed: HTTP 503",
         ] {
@@ -1178,7 +1256,8 @@ async fn admission_refusal_parks_after_one_attempt_and_accepts_the_next_user_mes
             let model = ScriptedModel::new(move |_, index| {
                 if index == 0 {
                     Err(ModelError::AdmissionRefused {
-                        reason: reason.into(),
+                        reason: "model_admission_paused".into(),
+                        message: message.into(),
                         retryable,
                     })
                 } else {
@@ -1204,7 +1283,7 @@ async fn admission_refusal_parks_after_one_attempt_and_accepts_the_next_user_mes
                 failed.settled_turn,
                 Some(SettledTurn {
                     is_error: Some(true),
-                    output: json!(reason),
+                    output: json!(message),
                     ..SettledTurn::default()
                 })
             );
@@ -1229,10 +1308,10 @@ async fn admission_refusal_parks_after_one_attempt_and_accepts_the_next_user_mes
             for kind in ["step.failed", "turn.failed"] {
                 let event = serde_json::to_value(collector.find(kind).unwrap()).unwrap();
                 assert_eq!(event["data"]["code"], json!("MODEL_CALL_FAILED"));
-                assert_eq!(event["data"]["message"], json!(reason));
+                assert_eq!(event["data"]["message"], json!(message));
                 assert_eq!(
                     event["data"]["details"]["personFacingReason"],
-                    json!(reason)
+                    json!("model_admission_paused")
                 );
                 assert_eq!(event["data"]["details"]["retryable"], json!(retryable));
                 assert!(event["data"]["details"]["errorId"].is_string(), "{event}");
@@ -1254,14 +1333,15 @@ async fn admission_refusal_parks_after_one_attempt_and_accepts_the_next_user_mes
 #[tokio::test]
 async fn admission_refusal_preserves_task_mode_durable_retry_policy() {
     for retryable in [false, true] {
-        for reason in [
-            "model_admission_paused",
+        for message in [
+            "Admission is paused; please try again later.",
             "invalid api key",
             "Stream write failed: HTTP 503",
         ] {
             let collector = EventCollector::new();
             let model = failing_model(move || ModelError::AdmissionRefused {
-                reason: reason.into(),
+                reason: "model_admission_paused".into(),
+                message: message.into(),
                 retryable,
             });
             let harness = ToolLoopHarness::new(scripted_config(
@@ -1279,8 +1359,8 @@ async fn admission_refusal_preserves_task_mode_durable_retry_policy() {
                 &error,
                 HarnessError::Model(model)
                     if matches!(model.as_ref(), ModelError::AdmissionRefused {
-                        reason: value, retryable: flag,
-                    } if value == reason && *flag == retryable)
+                        reason, message: value, retryable: flag,
+                    } if reason == "model_admission_paused" && value == message && *flag == retryable)
             ));
             let types = collector.types();
             for absent in [
@@ -1300,6 +1380,7 @@ async fn provider_409_and_spoofed_metadata_do_not_become_admission_refusals() {
     let collector = EventCollector::new();
     let model = failing_model(|| ModelError::AdmissionRefused {
         reason: "model_admission_paused".into(),
+        message: "Admission is paused; please try again later.".into(),
         retryable: true,
     });
     let harness = ToolLoopHarness::new(scripted_config(

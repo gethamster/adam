@@ -50,9 +50,9 @@ pub enum ModelCallErrorClass {
 pub(crate) fn model_admission_refusal(error: &HarnessError) -> Option<(&str, bool)> {
     error.chain().find_map(|candidate| match candidate {
         HarnessError::Model(model) => match model.as_ref() {
-            ModelError::AdmissionRefused { reason, retryable } => {
-                Some((reason.as_str(), *retryable))
-            }
+            ModelError::AdmissionRefused {
+                reason, retryable, ..
+            } => Some((reason.as_str(), *retryable)),
             _ => None,
         },
         _ => None,
@@ -774,10 +774,65 @@ mod tests {
         use super::*;
 
         #[test]
+        fn admission_refusal_message_matches_string_error() {
+            let message = "Model admission is paused. Ask the operator to restore access.";
+            let model = ModelError::AdmissionRefused {
+                reason: "model_admission_paused".into(),
+                message: message.into(),
+                retryable: true,
+            };
+            assert_eq!(model.to_string(), message);
+            let typed = HarnessError::from(model);
+            let plain = HarnessError::from(ModelError::other(message));
+            assert_eq!(typed.error_message(), message);
+            assert_eq!(typed.error_message(), plain.error_message());
+        }
+
+        #[test]
+        fn admission_refusal_precedes_conflicting_semantic_catalog_causes() {
+            for (name, tag, class) in [
+                (
+                    "AI_LoadAPIKeyError",
+                    SemanticErrorTag::Config,
+                    ModelCallErrorClass::Terminal,
+                ),
+                (
+                    "GatewayRateLimitError",
+                    SemanticErrorTag::Transient,
+                    ModelCallErrorClass::Retry,
+                ),
+            ] {
+                let plain = named(name, "Catalog wrapper");
+                let summary = summarize_known_error(&plain).unwrap();
+                assert!(summary.has_tag(tag), "{summary:?}");
+                assert_eq!(classify_model_call_error(&plain), class);
+                for retryable in [false, true] {
+                    let wrapped = HarnessError::Shape(ErrorShape {
+                        name: Some(name.into()),
+                        message: "Catalog wrapper".into(),
+                        cause: Some(Box::new(HarnessError::from(ModelError::AdmissionRefused {
+                            reason: "model_admission_paused".into(),
+                            message: "Admission is paused; please try again later.".into(),
+                            retryable,
+                        }))),
+                        ..Default::default()
+                    });
+                    assert!(summarize_known_error(&wrapped).unwrap().has_tag(tag));
+                    assert_eq!(
+                        classify_model_call_error(&wrapped),
+                        ModelCallErrorClass::Recoverable,
+                        "{name}, retryable={retryable}"
+                    );
+                }
+            }
+        }
+
+        #[test]
         fn admission_refusal_is_recoverable_without_automatic_retry() {
             for retryable in [false, true] {
                 let model = ModelError::AdmissionRefused {
                     reason: "model_admission_paused".into(),
+                    message: "Stream write failed: HTTP 503".into(),
                     retryable,
                 };
                 assert!(!model.is_retryable());
@@ -1390,6 +1445,7 @@ mod tests {
             for retryable in [false, true] {
                 let error = HarnessError::from(ModelError::AdmissionRefused {
                     reason: "model_admission_paused".into(),
+                    message: "Admission is paused; please try again later.".into(),
                     retryable,
                 });
                 assert_eq!(

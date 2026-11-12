@@ -7,10 +7,16 @@ pub enum ModelError {
     /// A trusted runtime refused admission before calling the model.
     ///
     /// `reason` is a machine reason code, not permission to display provider text.
+    /// `message` is diagnostic text supplied by the embedding application, preserved
+    /// unchanged for existing error readers.
     /// `retryable` describes whether a later request may succeed; it never authorizes
     /// an automatic retry.
-    #[error("{reason}")]
-    AdmissionRefused { reason: String, retryable: bool },
+    #[error("{message}")]
+    AdmissionRefused {
+        reason: String,
+        message: String,
+        retryable: bool,
+    },
     /// The provider answered with a non-success status.
     #[error("{provider} API error ({status}): {message}")]
     ApiCall {

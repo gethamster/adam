@@ -194,11 +194,17 @@ text; deltas already streamed remain visible. Conversation sessions wait for ano
 while task-mode runs return a failed result.
 
 A trusted runtime can refuse a model request before admission with
-`adam_model::ModelError::AdmissionRefused { reason, retryable }`. In conversation mode this
+`adam_model::ModelError::AdmissionRefused { reason, message, retryable }`. The required
+`message` is diagnostic text supplied by the embedding application: `Display`, harness error
+readers, and failure-event `message` preserve it unchanged, independently of the stable
+machine `reason`. In conversation mode this
 emits `step.failed`, then `turn.failed`, then `session.waiting`, preserving
 `code: "MODEL_CALL_FAILED"`. Both failure events include `details.personFacingReason` (the
 runtime-authored machine reason code, not permission to display provider text) and
-`details.retryable` (the supplied boolean). A refusal is never automatically retried inside
+`details.retryable` (the supplied boolean), not a duplicate diagnostic message. Existing readers
+can continue reading the failure-event `message`. UI-specific messaging may key only on
+`details.personFacingReason`, never infer admission from diagnostic or provider text.
+A refusal is never automatically retried inside
 the model-call loop, even when
 `retryable` is `true`; that flag describes whether a later request may succeed. The same
 session can accept another user message. Task-mode durable retry policy is unchanged.

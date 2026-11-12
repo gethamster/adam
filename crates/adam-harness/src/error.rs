@@ -314,9 +314,9 @@ impl HarnessError {
 
 fn model_error_link(error: &ModelError) -> ErrorLink {
     match error {
-        ModelError::AdmissionRefused { reason, .. } => ErrorLink {
+        ModelError::AdmissionRefused { message, .. } => ErrorLink {
             name: Some("ModelAdmissionRefused".into()),
-            message: reason.clone(),
+            message: message.clone(),
             ..Default::default()
         },
         ModelError::ApiCall {
