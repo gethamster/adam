@@ -295,6 +295,9 @@ pub struct DeliverTaskEnvelope {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliverPayload {
+    /// Internal owner-issued control. External channel projections never populate this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_allowance: Option<crate::LocalAllowanceDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_responses: Option<Vec<InputResponse>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

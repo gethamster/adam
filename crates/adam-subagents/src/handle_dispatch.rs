@@ -97,12 +97,13 @@ pub struct DispatchToClaimedAgentAddress<'a> {
     pub reply: AgentReplyTarget,
     /// Runtime that owns local child sessions of this node.
     pub local_runtime: Arc<dyn Runtime>,
+    pub local_allowance: Option<adam_protocol::LocalInvocationAllowance>,
     pub http: &'a dyn RemoteHttp,
 }
 
 /// Delivers a continuation after the session handle store atomically claimed it for one owner.
 pub async fn dispatch_to_claimed_agent_address(
-    input: DispatchToClaimedAgentAddress<'_>,
+    mut input: DispatchToClaimedAgentAddress<'_>,
 ) -> DispatchOutcome {
     let (identity, address) = match input.handle {
         AgentHandle::Claimed {
@@ -129,7 +130,7 @@ pub async fn dispatch_to_claimed_agent_address(
     let agent_id = identity.id.clone();
     let name = dispatch_action_name(input.action).to_string();
 
-    match deliver_to_agent_address(&input, &identity, &address).await {
+    match deliver_to_agent_address(&mut input, &identity, &address).await {
         Ok(()) => DispatchOutcome::Called {
             address,
             call_id: read_dispatch_action(input.action).0.to_string(),
@@ -185,7 +186,7 @@ struct DeliveryFailure {
 /// Failing the step is equally unsafe — a durable-step retry would re-dispatch already-started
 /// siblings.
 async fn deliver_to_agent_address(
-    input: &DispatchToClaimedAgentAddress<'_>,
+    input: &mut DispatchToClaimedAgentAddress<'_>,
     identity: &AgentIdentity,
     address: &AgentAddress,
 ) -> Result<(), DeliveryFailure> {
@@ -262,6 +263,20 @@ async fn deliver_to_agent_address(
         });
     }
 
+    if let Some(grant) = &input.local_allowance
+        && (grant.identity.child_session_id != address.session_id()
+            || grant.identity.parent_session_id != input.current_session.session_id
+            || grant.identity.call_id != call_id
+            || !matches!(input.handle, AgentHandle::Claimed { operation_id, owner_id, .. }
+                if operation_id == &grant.identity.operation_id && owner_id == &grant.identity.owner_id))
+    {
+        return Err(DeliveryFailure {
+            delivery_ambiguous: false,
+            permanent: true,
+            cause: "The local grant does not match the admitted child invocation.".to_owned(),
+        });
+    }
+
     let caller = match &input.reply {
         AgentReplyTarget::Steer => None,
         AgentReplyTarget::Reply { parent_token, .. } => Some(TurnCaller {
@@ -275,9 +290,19 @@ async fn deliver_to_agent_address(
         }),
     };
     let command = SessionCommand::Send(SendCommand {
+        delivery_id: input.local_allowance.as_ref().map(|allowance| {
+            format!(
+                "local-allowance:{}:{}",
+                allowance.identity.operation_id, allowance.generation
+            )
+        }),
         auth: Some(input.auth.clone()),
         caller,
         payload: adam_protocol::DeliverPayload {
+            local_allowance: input
+                .local_allowance
+                .take()
+                .map(|allowance| adam_protocol::LocalAllowanceDelivery::Grant { allowance }),
             message: Some(adam_protocol::UserContent::Text(
                 read_subagent_message(action_input).to_string(),
             )),
@@ -461,6 +486,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(200, "");
 
         let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            local_allowance: None,
             activity_observer: None,
             action: &action,
             auth: None,
@@ -508,6 +534,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(200, "");
 
         dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            local_allowance: None,
             activity_observer: None,
             action: &action,
             auth: None,
@@ -562,6 +589,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(200, "");
 
         let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            local_allowance: None,
             activity_observer: None,
             action: &action,
             auth: None,
@@ -634,6 +662,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(200, r#"{"ok":true}"#);
 
         let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            local_allowance: None,
             activity_observer: None,
             action: &action,
             auth: None,

@@ -146,6 +146,32 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// Issues grants to this parent's pending local-child checkpoints from its unreserved
+    /// allowance and returns the resulting session state.
+    fn fund_pending_allowances<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<DurableSessionState>> {
+        Box::pin(async {
+            Err(crate::error::SessionError::message(
+                "The local allowance owner runtime is not installed.",
+            ))
+        })
+    }
+
+    /// Reports only a new committed checkpoint park, without settling or consuming its caller.
+    fn notify_allowance_checkpoint<'a>(
+        &'a self,
+        _checkpoint: &'a adam_protocol::LocalAllowanceCheckpoint,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async {
+            Err(crate::error::SessionError::message(
+                "The local allowance owner runtime is not installed.",
+            ))
+        })
+    }
+
     /// Reports a cancelled turn to a task caller (`notifyCancelledTaskCallerStep`).
     fn notify_cancelled_task_caller<'a>(
         &'a self,

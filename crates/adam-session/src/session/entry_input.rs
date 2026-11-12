@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowEntryMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_allowance: Option<adam_protocol::LocalInvocationAllowance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<UserContent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Vec<String>>,

@@ -193,6 +193,7 @@ impl Dispatch {
         let http = crate::http::testing::FakeRemoteHttp::constant(500, "");
         let started = self.started.clone();
         dispatch_agent_invocation(DispatchAgentInvocation {
+            local_allowance: None,
             activity_work_identity,
             bundle: &bundle,
             ctx,
@@ -385,6 +386,7 @@ async fn settles_each_invocation_once_and_ignores_a_stale_result_after_the_handl
                 &stale_result,
                 &dispatched_session,
                 None,
+                false,
             );
             assert!(
                 !stale.settled,
@@ -406,8 +408,13 @@ async fn settles_each_invocation_once_and_ignores_a_stale_result_after_the_handl
             "subagentName": "research",
         }))
         .unwrap();
-        let settled =
-            settle_task_agent_invocation("workflow-run-1", &result, &dispatched_session, None);
+        let settled = settle_task_agent_invocation(
+            "workflow-run-1",
+            &result,
+            &dispatched_session,
+            None,
+            false,
+        );
         assert!(settled.settled);
         match settled.completion.clone().expect("completion") {
             StreamEventBody::SubagentCompleted(data) => {
@@ -420,7 +427,7 @@ async fn settles_each_invocation_once_and_ignores_a_stale_result_after_the_handl
 
         // Replaying the same settlement once the handle already released is a no-op.
         let duplicate =
-            settle_task_agent_invocation("workflow-run-1", &result, &settled.session, None);
+            settle_task_agent_invocation("workflow-run-1", &result, &settled.session, None, false);
         assert!(!duplicate.settled);
         assert_eq!(duplicate.session, settled.session);
 
@@ -692,6 +699,7 @@ fn applies_a_kind_child_outcome_under_task_kind_ownership() {
                 ),
                 &owner,
                 task_kind.map(|_| "task-1"),
+                false,
             );
             let expected_completion = (task_kind != Some("subagent")).then(|| {
                 json!({
@@ -753,6 +761,7 @@ fn keeps_a_cancelled_parked_child_resumable_after_settlement() {
         &child_result("parked", json!({ "kind": "cancelled" }), "cancelled"),
         &session(vec![claimed("workflow-run-1", "operation-1")], vec![]),
         None,
+        false,
     );
     assert!(settled.completion.is_none());
     assert_eq!(

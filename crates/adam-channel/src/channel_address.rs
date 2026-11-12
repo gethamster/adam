@@ -159,6 +159,7 @@ impl ChannelAddress {
             caller,
             delivery: delivery.clone(),
             payload: DeliverPayload {
+                local_allowance: None,
                 input_responses: payload.input_responses.clone(),
                 message: message.clone(),
                 context: payload.context.clone(),
@@ -227,6 +228,7 @@ impl ChannelAddress {
             adapter,
             options.auth.clone(),
             RunInputMessage {
+                local_allowance: None,
                 context: payload.context.clone(),
                 message: Some(message.unwrap_or_else(|| UserContent::text(""))),
                 output_schema: payload.output_schema.clone(),

@@ -63,6 +63,7 @@ fn run_input(
         ChannelAdapter::bare("http"),
         auth,
         RunInputMessage {
+            local_allowance: None,
             message: message.map(UserContent::text),
             ..Default::default()
         },
@@ -846,6 +847,7 @@ fn delegated_child_input(message: &str, continuation_token: &str, request_input:
         adapter,
         None,
         RunInputMessage {
+            local_allowance: None,
             message: Some(UserContent::text(message)),
             ..Default::default()
         },
@@ -1127,6 +1129,7 @@ async fn emits_parent_lineage_and_the_subagent_trigger_onto_a_subagent_workflow_
         adapter,
         None,
         RunInputMessage {
+            local_allowance: None,
             message: Some(UserContent::text("subagent tag round-trip")),
             ..Default::default()
         },

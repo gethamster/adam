@@ -807,6 +807,7 @@ mod tests {
 
     fn child_result(outcome: AgentTurnOutcome, output: JsonValue) -> RuntimeActionResult {
         RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+            local_allowance_checkpoint: None,
             background_task: None,
             call_id: "call-1".into(),
             is_error: None,
@@ -1050,6 +1051,7 @@ mod tests {
         let task_id = "task_0123456789abcdef";
         let result =
             RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                local_allowance_checkpoint: None,
                 background_task: Some(BackgroundTaskReceipt {
                     status: Default::default(),
                     task_id: task_id.into(),
@@ -1133,6 +1135,7 @@ mod tests {
     async fn settles_a_failed_child_result_terminally_as_well() {
         let result =
             RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id: "call-1".into(),
                 is_error: Some(true),
@@ -1451,6 +1454,7 @@ mod tests {
     async fn draws_completed_child_usage_down_against_the_parents_session_totals() {
         let result =
             RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id: "call-1".into(),
                 is_error: None,
@@ -1560,6 +1564,7 @@ mod tests {
         let agent_id = derive_agent_id("researcher", &operation_id());
         let failed_parked =
             RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id: "call-1".into(),
                 is_error: Some(true),
@@ -1605,6 +1610,7 @@ mod tests {
         // A terminal failure on the follow-up turn deletes the handle.
         let terminal =
             RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id: "call-2".into(),
                 is_error: Some(true),
@@ -1648,6 +1654,7 @@ mod tests {
         let agent_id = derive_agent_id("researcher", &operation_id());
         let first =
             RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id: "call-1".into(),
                 is_error: None,
@@ -1682,6 +1689,7 @@ mod tests {
         let second_batch = continue_batch(&continued, &agent_id);
         let second =
             RuntimeActionResult::SubagentResult(SubagentResult::Child(SubagentChildResult {
+                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id: "call-2".into(),
                 is_error: None,
@@ -1742,6 +1750,7 @@ mod tests {
 
     fn bound_child() -> SubagentChildResult {
         SubagentChildResult {
+            local_allowance_checkpoint: None,
             background_task: None,
             call_id: "call-1".into(),
             is_error: None,

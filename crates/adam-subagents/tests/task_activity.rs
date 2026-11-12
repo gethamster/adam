@@ -1081,6 +1081,7 @@ async fn a_continuation_rebinds_local_child_progress_to_the_next_task() {
         let runtime = Arc::new(RecordingRuntime::default());
         let http = adam_subagents::http::ReqwestRemoteHttp::new(reqwest::Client::new());
         let dispatched = dispatch_agent_invocation(DispatchAgentInvocation {
+            local_allowance: None,
             activity_work_identity,
             bundle: &bundle,
             ctx: &ctx,
@@ -1195,6 +1196,7 @@ async fn a_continuation_rebinds_remote_child_progress_to_the_next_task() {
         let http = RecordingHttp::constant(200, json!({ "ok": true }).to_string());
 
         let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            local_allowance: None,
             activity_observer: Some(b.clone()),
             action: &action,
             auth: None,

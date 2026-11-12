@@ -110,3 +110,4 @@ pub use workflow_registry::{register_framework_workflow_tools, register_session_
 pub use workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
 
 mod invocation_start;
+pub mod local_allowance;

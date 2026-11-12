@@ -18,6 +18,7 @@ pub fn coalesce_deliver_payloads(payloads: &[DeliverPayload]) -> DeliverPayload 
     let mut task = DeliverTaskEnvelope::default();
     let mut turn_input = StepInput::default();
     let mut state: Option<adam_protocol::JsonObject> = None;
+    let mut local_allowance = None;
     for payload in payloads {
         if let Some(envelope) = &payload.task {
             append(&mut task.input_requests, &envelope.input_requests);
@@ -33,6 +34,9 @@ pub fn coalesce_deliver_payloads(payloads: &[DeliverPayload]) -> DeliverPayload 
         if payload.state.is_some() {
             state = payload.state.clone();
         }
+        if payload.local_allowance.is_some() {
+            local_allowance = payload.local_allowance.clone();
+        }
         for (key, value) in &payload.extra {
             extra.insert(key.clone(), value.clone());
         }
@@ -46,6 +50,7 @@ pub fn coalesce_deliver_payloads(payloads: &[DeliverPayload]) -> DeliverPayload 
         turn_input = coalesce_turn_inputs(&turn_input, &as_input);
     }
     DeliverPayload {
+        local_allowance,
         input_responses: turn_input.input_responses,
         message: turn_input.message,
         context: turn_input.context,

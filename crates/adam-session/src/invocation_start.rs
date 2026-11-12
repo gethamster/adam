@@ -44,3 +44,53 @@ pub(crate) async fn recover_submission(
 fn start_error(error: InvocationStartError) -> SessionError {
     SessionError::Other(Box::new(error))
 }
+
+/// Internal local starts share the engine's immutable run identity, not external credentials.
+pub(crate) async fn recover_local_start(
+    engine: &Engine,
+    input: &RunInput,
+) -> SessionResult<Option<String>> {
+    let Some(allowance) = &input.input.local_allowance else {
+        return Ok(None);
+    };
+    if input
+        .parent
+        .as_ref()
+        .map(|parent| parent.session_id.as_str())
+        != Some(allowance.identity.parent_session_id.as_str())
+    {
+        return Err(SessionError::message(
+            "Local start allowance does not match its immutable parent lineage.",
+        ));
+    }
+    let run = match engine
+        .store()
+        .get_run(&allowance.identity.child_session_id)
+        .await
+    {
+        Ok(run) => run,
+        Err(WorldError::RunNotFound(_)) => return Ok(None),
+        Err(WorldError::RunExpired(_)) => {
+            return Err(SessionError::message(
+                "The original local start identity expired; it cannot be reused.",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let original: crate::session::entry_input::WorkflowEntryInput =
+        serde_json::from_value(run.input)?;
+    let expected = crate::session::entry_input::WorkflowEntryMessage {
+        local_allowance: Some(allowance.clone()),
+        message: input.input.message.clone(),
+        context: input.input.context.clone(),
+        output_schema: input.input.output_schema.clone(),
+        state: input.input.state.clone(),
+        client_context: input.input.client_context.clone(),
+    };
+    if original.input != expected || original.limits != input.limits {
+        return Err(SessionError::message(
+            "Conflicting immutable input or grant for a local child start.",
+        ));
+    }
+    Ok(Some(run.run_id))
+}

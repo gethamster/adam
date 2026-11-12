@@ -194,6 +194,8 @@ pub enum TurnOutcome {
     },
     Park {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        allowance_checkpoint: Option<adam_protocol::LocalAllowanceCheckpoint>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         authorization_attempt_ids: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cancelled: Option<bool>,

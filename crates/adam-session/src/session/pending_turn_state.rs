@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct PendingTurnState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance_checkpoint: Option<adam_protocol::LocalAllowanceCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance_wait: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization_attempt_ids: Option<Vec<String>>,
     pub has_pending_authorization: bool,
     pub has_pending_input_batch: bool,
@@ -23,6 +27,11 @@ pub fn derive_pending_state(session: &HarnessSession) -> PendingTurnState {
     let pending_auth = get_pending_authorization(session.state.as_ref());
     let batch = get_pending_coordination_batch(session.state.as_ref());
     PendingTurnState {
+        allowance_checkpoint: None,
+        allowance_wait: session
+            .state_value(adam_harness::local_allowance::RESERVATION_WAIT_KEY)
+            .and_then(|value| value.as_bool())
+            .filter(|waiting| *waiting),
         authorization_attempt_ids: pending_auth.as_ref().map(|pending| {
             pending
                 .challenges

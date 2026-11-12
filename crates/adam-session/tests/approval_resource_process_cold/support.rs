@@ -304,6 +304,7 @@ impl Fixture {
                     ChannelAdapter::bare("http"),
                     Some(principal("alice")),
                     RunInputMessage {
+                        local_allowance: None,
                         message: Some(UserContent::text("Prepare first note")),
                         ..Default::default()
                     },

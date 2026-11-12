@@ -379,3 +379,37 @@ async fn base_bundle() -> adam_runtime::runtime_context_keys::CompiledBundle {
     .await
     .expect("the bundled agent resolves")
 }
+
+pub(crate) fn authorized_grant(
+    session: &adam_harness::types::HarnessSession,
+    parent: &crate::invocation::SubagentParentContext,
+    action: &adam_protocol::RuntimeAgentDispatchRequest,
+    child_id: &str,
+) -> adam_protocol::LocalInvocationAllowance {
+    use sha2::{Digest, Sha256};
+    let (call_id, node_id, _, _) = crate::tool::read_dispatch_action(action);
+    let turn_id = parent
+        .lineage
+        .as_ref()
+        .map(|lineage| lineage.turn.id.as_str())
+        .unwrap_or_default();
+    adam_protocol::LocalInvocationAllowance {
+        identity: adam_protocol::LocalInvocationIdentity {
+            parent_session_id: session.session_id.clone(),
+            child_session_id: child_id.to_owned(),
+            operation_id: adam_harness::handles::operation_id::derive_agent_operation_id(
+                call_id,
+                &session.session_id,
+                turn_id,
+            ),
+            owner_id: session.session_id.clone(),
+            node_id: node_id.to_owned(),
+            request_fingerprint: hex::encode(Sha256::digest(serde_json::to_vec(action).unwrap())),
+            call_id: call_id.to_owned(),
+        },
+        generation: 1,
+        limits: adam_harness::local_allowance::unreserved_quota(session)
+            .unwrap()
+            .limits(),
+    }
+}

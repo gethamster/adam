@@ -228,7 +228,9 @@ async fn native_session_workflow_reports_only_after_approval_and_resumes_one_tur
                 continuation_token:Some(token.clone()),
                 capabilities:Some(SessionCapabilities {request_input:Some(true)}),
                 ..RunInput::new(ChannelAdapter::bare("http"),Some(actor()),RunInputMessage {
-                    message:Some(UserContent::text("Prepare deployment.")),..Default::default()
+                    local_allowance: None,
+                    message: Some(UserContent::text("Prepare deployment.")),
+                    ..Default::default()
                 },RunMode::Conversation)
             }).await.expect("real native SessionRuntime creates session");
             let session = handle.session_id.clone(); drop(handle);

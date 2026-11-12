@@ -263,6 +263,19 @@ async fn run_loop_body(
     };
 
     loop {
+        if let TurnOutcome::Park {
+            allowance_checkpoint,
+            settled,
+            ..
+        } = &mut action
+            && let Some(checkpoint) = allowance_checkpoint.take()
+            && (settled.is_none() || progress.caller.is_none())
+        {
+            execution
+                .children
+                .notify_allowance_checkpoint(&checkpoint)
+                .await?;
+        }
         if let TurnOutcome::Done { .. } = &action {
             return Ok(SessionTerminalOutcome::Done(action));
         }
@@ -311,6 +324,10 @@ async fn run_loop_body(
         )
         .await?;
         match next {
+            NextTurnInstruction::ResumeAllowance => {
+                action =
+                    run_turn(boot, cursor, progress, execution, queue, turn_index, None).await?;
+            }
             NextTurnInstruction::AuthorizationResume { payloads } => {
                 action = run_turn(
                     boot,
@@ -369,6 +386,7 @@ async fn run_loop_body(
                 // Re-enter with `settled` cleared: the parked answer was already delivered to its
                 // caller before this wait.
                 action = TurnOutcome::Park {
+                    allowance_checkpoint: None,
                     authorization_attempt_ids: match &action {
                         TurnOutcome::Park {
                             authorization_attempt_ids,
@@ -505,6 +523,11 @@ async fn await_prewarmed_action(
             NextTurnInstruction::Control(SessionControl::Expired)
             | NextTurnInstruction::Control(SessionControl::Reset)
             | NextTurnInstruction::Closed => return Ok(None),
+            NextTurnInstruction::ResumeAllowance => {
+                return Ok(Some(
+                    run_turn(boot, cursor, progress, execution, queue, turn_index, None).await?,
+                ));
+            }
             NextTurnInstruction::Turn(selection) => {
                 if let Some(caller) = &selection.delivery.caller {
                     progress.caller = Some(caller.clone());

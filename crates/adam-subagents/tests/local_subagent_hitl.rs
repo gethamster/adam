@@ -50,9 +50,44 @@ const APPROVAL_TOOL: &str = "send_email";
 
 /// Every payload the parent's hook received, in delivery order.
 static PARENT_PAYLOADS: Mutex<Vec<JsonValue>> = Mutex::new(Vec::new());
+/// Serializes the tests that share [`PARENT_PAYLOADS`].
+static PARENT_PAYLOADS_ORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn parent_payloads() -> Vec<JsonValue> {
     PARENT_PAYLOADS.lock().expect("not poisoned").clone()
+}
+
+fn host_grant(
+    session: &adam_harness::types::HarnessSession,
+    parent: &SubagentParentContext,
+    action: &adam_protocol::RuntimeAgentDispatchRequest,
+) -> adam_protocol::LocalInvocationAllowance {
+    use sha2::{Digest, Sha256};
+    let (call_id, node_id, _, _) = adam_subagents::tool::read_dispatch_action(action);
+    let operation_id = adam_harness::handles::operation_id::derive_agent_operation_id(
+        call_id,
+        &session.session_id,
+        parent
+            .lineage
+            .as_ref()
+            .map(|lineage| lineage.turn.id.as_str())
+            .unwrap_or_default(),
+    );
+    adam_protocol::LocalInvocationAllowance {
+        identity: adam_protocol::LocalInvocationIdentity {
+            parent_session_id: session.session_id.clone(),
+            child_session_id: format!("wrun_local_{operation_id}"),
+            operation_id,
+            owner_id: session.session_id.clone(),
+            node_id: node_id.to_owned(),
+            request_fingerprint: hex::encode(Sha256::digest(serde_json::to_vec(action).unwrap())),
+            call_id: call_id.to_owned(),
+        },
+        generation: 1,
+        limits: adam_harness::local_allowance::unreserved_quota(session)
+            .unwrap()
+            .limits(),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -336,11 +371,17 @@ fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
 // The test
 // ---------------------------------------------------------------------------------------------
 
-#[tokio::test]
-async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_after_the_answer() {
-    install_bundle();
-    PARENT_PAYLOADS.lock().expect("not poisoned").clear();
+/// A real local child dispatched with an explicit host grant and parked on its approval.
+struct ParkedChild {
+    harness: Harness,
+    model: MockModel,
+    parent_run_id: String,
+    child_session_id: String,
+    child_continuation_token: String,
+    grant: adam_protocol::LocalInvocationAllowance,
+}
 
+async fn start_child_parked_on_approval() -> ParkedChild {
     // The child calls the approval-gated tool once, then answers.
     let model = MockModel::respond(|request| {
         if request.tool_results.is_empty() {
@@ -352,7 +393,7 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
             MockModelResponse::from("the email is sent")
         }
     });
-    let harness = harness(model);
+    let harness = harness(model.clone());
 
     // The parent claims its hook before the child can forward anything to it.
     let parent = harness
@@ -415,6 +456,7 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
         harness.engine.clone(),
         RuntimeCompiledArtifactsSource::bundled(),
     );
+    let grant = host_grant(&parent_harness_session, &parent_lineage, &action);
     let outcome = start_local_subagent(StartLocalSubagent {
         action: &action,
         build: BuildSubagentRunInput {
@@ -425,7 +467,7 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
             }),
             channel_metadata: None,
             inherited_conversation: None,
-            fanout_size: 1,
+            allowance: grant.clone(),
             initiator_auth: None,
             graph: None,
             sandbox_session_id: None,
@@ -462,6 +504,29 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
         .await
         .expect("drive child");
     harness.engine.drive(&parent_run_id).await.ok();
+
+    ParkedChild {
+        harness,
+        model,
+        parent_run_id,
+        child_session_id,
+        child_continuation_token,
+        grant,
+    }
+}
+
+#[tokio::test]
+async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_after_the_answer() {
+    let _order = PARENT_PAYLOADS_ORDER.lock().await;
+    install_bundle();
+    PARENT_PAYLOADS.lock().expect("not poisoned").clear();
+    let ParkedChild {
+        harness,
+        parent_run_id,
+        child_session_id,
+        child_continuation_token,
+        ..
+    } = start_child_parked_on_approval().await;
 
     let child_events = events(&harness.engine, &child_session_id).await;
     assert!(
@@ -646,7 +711,7 @@ fn a_child_run_input_carries_its_parent_lineage() {
         capabilities: None,
         channel_metadata: None,
         inherited_conversation: None,
-        fanout_size: 1,
+        allowance: host_grant(&session, &parent, &action),
         initiator_auth: None,
         graph: None,
         sandbox_session_id: None,
@@ -874,4 +939,83 @@ fn route_args() -> adam_channel::routes::RouteHandlerArgs {
         request_ip: None,
         extensions: Default::default(),
     }
+}
+
+#[tokio::test]
+async fn resetting_a_parked_local_child_commits_a_terminal_closure_of_its_grant() {
+    let _order = PARENT_PAYLOADS_ORDER.lock().await;
+    install_bundle();
+    PARENT_PAYLOADS.lock().expect("not poisoned").clear();
+    let ParkedChild {
+        harness,
+        model,
+        parent_run_id,
+        child_session_id,
+        grant,
+        ..
+    } = start_child_parked_on_approval().await;
+    let calls_while_parked = model.calls().len();
+
+    adam_session::session_inbox::resume::resume_session_inbox(
+        &harness.engine,
+        &adam_session::session_inbox::resume::SessionAddress::session(&child_session_id),
+        serde_json::json!({ "kind": "reset" }),
+    )
+    .await
+    .expect("reset the parked child");
+    harness
+        .engine
+        .drive(&child_session_id)
+        .await
+        .expect("drive the reset child");
+    harness.engine.drive(&parent_run_id).await.ok();
+
+    // The existing terminal step commits the closure beside its unchanged unit result.
+    let steps = harness
+        .engine
+        .store()
+        .list_steps(&child_session_id)
+        .await
+        .unwrap();
+    let terminate = steps
+        .iter()
+        .find(|step| step.step_name == "terminateChildSessions")
+        .and_then(|step| step.output.clone())
+        .expect("the reset child committed terminateChildSessions");
+    assert_eq!(
+        terminate["ok"],
+        JsonValue::Null,
+        "the step keeps its unit result"
+    );
+    let closure: DurableSessionState =
+        serde_json::from_value(terminate["localAllowanceClosure"].clone()).unwrap();
+    let closed = adam_harness::local_allowance::read_child_allowance(closure.session_state())
+        .unwrap()
+        .expect("the terminal closure carries the child's allowance");
+    assert_eq!(
+        closed.phase,
+        adam_harness::local_allowance::ChildAllowancePhase::Closed
+    );
+    assert_eq!(
+        closed.allowance.as_ref(),
+        Some(&grant),
+        "the closure is bound to the exact grant"
+    );
+
+    // The parent's terminal result carries that committed receipt, and no model call followed.
+    let result = parent_payloads()
+        .into_iter()
+        .find(|payload| {
+            payload.get("kind").and_then(JsonValue::as_str) == Some("runtime-action-result")
+        })
+        .expect("the reset child's terminal result never reached the parent");
+    assert_eq!(
+        result["results"][0]["localAllowanceCheckpoint"],
+        serde_json::to_value(&closed.checkpoint).unwrap(),
+    );
+    assert_eq!(
+        model.calls().len(),
+        calls_while_parked,
+        "Reset starts no model call"
+    );
 }

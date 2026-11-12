@@ -265,7 +265,7 @@ async fn turn_step(
             let slot = slot.clone();
             async move {
                 let workflow_ctx = ctx.clone();
-                ctx.step("turnStep", JsonValue::Null, move |_step, _payload| {
+                ctx.step("turnStep", JsonValue::Null, move |step_ctx, _payload| {
                     let (step, slot, ctx) = (step.clone(), slot.clone(), workflow_ctx.clone());
                     async move {
                         let mut deps = TurnStepDependencies::new(ctx.writable(None));
@@ -279,7 +279,7 @@ async fn turn_step(
                             serialized_context: step.serialized_context.clone(),
                             session_state: step.session_state.clone(),
                         };
-                        let result = run_session_step(&input, &deps, &ctx).await;
+                        let result = run_session_step(&input, &deps, &ctx, step_ctx.engine()).await;
                         *slot.lock() = Some(result);
                         Ok(JsonValue::Null)
                     }

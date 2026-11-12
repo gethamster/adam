@@ -602,6 +602,7 @@ async fn attributed_null_then_alice_approve_survives_sqlite_native_ingress() {
                 ChannelAdapter::bare("http"),
                 Some(alice()),
                 RunInputMessage {
+                    local_allowance: None,
                     message: Some(UserContent::text(
                         "Deploy, then publish, after my approvals.",
                     )),

@@ -46,6 +46,7 @@ pub fn create_delegated_subagent_success_result(
 ) -> Option<SubagentChildResult> {
     let state = read_subagent_channel_state(serialized_context)?;
     Some(SubagentChildResult {
+        local_allowance_checkpoint: None,
         background_task: None,
         call_id: state
             .get("callId")

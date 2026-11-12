@@ -138,7 +138,21 @@ async fn run_session_entry(
         &ctx,
         CreateSessionStepInput {
             continuation_token: continuation_token.clone(),
-            limits: input.limits,
+            limits: if input.input.local_allowance.is_some() {
+                Some(adam_protocol::RunSessionLimits {
+                    max_input_tokens_per_session: Some(adam_protocol::Limit::Off(
+                        adam_protocol::False,
+                    )),
+                    max_output_tokens_per_session: Some(adam_protocol::Limit::Off(
+                        adam_protocol::False,
+                    )),
+                    max_token_cost_usd_per_session: Some(adam_protocol::Limit::Off(
+                        adam_protocol::False,
+                    )),
+                })
+            } else {
+                input.limits
+            },
             root_session_id: read_root_session_id(&serialized_context),
             serialized_context: serialized_context.clone(),
             session_id: session_id.clone(),
@@ -235,6 +249,11 @@ fn create_initial_delivery(
 ) -> Option<DeliverHookPayload> {
     let message = input.input.message.clone()?;
     let mut payload = DeliverPayload {
+        local_allowance: input
+            .input
+            .local_allowance
+            .clone()
+            .map(|allowance| adam_protocol::LocalAllowanceDelivery::Grant { allowance }),
         message: Some(message),
         context: input.input.context.clone(),
         output_schema: input.input.output_schema.clone(),

@@ -30,6 +30,7 @@ fn engine_with_legacy(store: Arc<dyn WorldStore>, legacy: bool) -> Arc<Engine> {
     registry.register_fn(RUN_REPLY_COLLECTOR_WORKFLOW, |ctx, input| {
         Box::pin(run_reply_collector(ctx, input))
     });
+    register_owner_session_journal(&registry);
     registry.register_fn(SETTLE, move |ctx, input| {
         Box::pin(settle_background(ctx, input, legacy))
     });
@@ -145,7 +146,8 @@ fn completed_event() -> adam_protocol::StreamEventBody {
     })
 }
 
-fn registered_state() -> DurableSessionState {
+/// The owner registry entry for `run_id`, the actual run that sends the task's agent requests.
+fn registered_state(run_id: &str) -> DurableSessionState {
     let task = WorkflowTaskPayload::new(
         TASK,
         TaskMetadata {
@@ -168,7 +170,7 @@ fn registered_state() -> DurableSessionState {
                 extra: JsonObject::new(),
             },
             address: WorkflowToolRunAddress {
-                run_id: "background-run".into(),
+                run_id: run_id.into(),
                 hook_token: "background-inbox".into(),
                 extra: JsonObject::new(),
             },
@@ -187,6 +189,7 @@ fn registered_state() -> DurableSessionState {
 }
 
 async fn dispatch_and_complete(engine: &Arc<Engine>) -> (DurableSessionState, TaskView) {
+    start_owner_session_journal(engine).await;
     let reply = engine
         .start(
             RUN_REPLY_COLLECTOR_WORKFLOW,
@@ -200,7 +203,7 @@ async fn dispatch_and_complete(engine: &Arc<Engine>) -> (DurableSessionState, Ta
     let transition = children
         .apply_task_agent_request(
             &owner_context(),
-            &registered_state(),
+            &registered_state(reply.run_id()),
             &engine.writable(OWNER_SESSION_ID, None),
             &TaskAgentRequestDelivery {
                 reply_to: REPLY_HOOK_TOKEN.into(),
@@ -500,7 +503,7 @@ async fn root_only_background_completion(raw_runtime: bool) {
         .start(
             SETTLE,
             json!({
-                "state":registered_state(),"context":{},"view":view,"rootOnly":true,"park":true,
+                "state":registered_state("background-run"),"context":{},"view":view,"rootOnly":true,"park":true,
                 "rawRuntime":raw_runtime
             }),
             Default::default(),

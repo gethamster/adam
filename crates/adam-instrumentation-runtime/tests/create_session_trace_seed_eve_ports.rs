@@ -106,6 +106,7 @@ fn run_input(adapter_kind: &str, mode: RunMode) -> RunInput {
         ChannelAdapter::bare(adapter_kind),
         None,
         RunInputMessage {
+            local_allowance: None,
             message: Some(UserContent::text("hello")),
             ..Default::default()
         },

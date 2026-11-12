@@ -248,6 +248,7 @@ pub struct DispatchAgentInvocation<'a> {
     pub sequence: u64,
     pub task_id: Option<String>,
     pub local_runtime: Arc<dyn Runtime>,
+    pub local_allowance: Option<adam_protocol::LocalInvocationAllowance>,
     pub http: &'a dyn RemoteHttp,
     pub dynamic_credentials: Option<&'a DynamicRemoteAgentCredentials>,
     /// Starts one fresh child; supplied by the caller because it needs run-input material the
@@ -280,6 +281,7 @@ pub async fn dispatch_agent_invocation(
         sequence,
         task_id,
         local_runtime,
+        local_allowance,
         http,
         dynamic_credentials,
         start,
@@ -394,6 +396,7 @@ pub async fn dispatch_agent_invocation(
                     task_id: task_id.clone(),
                 },
                 local_runtime,
+                local_allowance,
                 http,
             })
             .await;
@@ -596,6 +599,7 @@ pub fn settle_task_agent_invocation(
     result: &SubagentChildResult,
     session: &HarnessSession,
     task_id: Option<&str>,
+    usage_accounted: bool,
 ) -> SettledTaskAgentInvocation {
     let handles = read_agent_handles(session.state.as_ref());
     let Some(handle) = handles.iter().find(|candidate| {
@@ -660,11 +664,13 @@ pub fn settle_task_agent_invocation(
         };
     }
 
-    let accumulated = accumulate_session_usage(
-        get_turn_usage_state(next.state.as_ref()).as_ref(),
-        &TokenUsageDelta::from_token_usage(result.outcome.usage_delta()),
-    );
-    next = set_turn_usage_state(&next, &accumulated);
+    if !usage_accounted {
+        let accumulated = accumulate_session_usage(
+            get_turn_usage_state(next.state.as_ref()).as_ref(),
+            &TokenUsageDelta::from_token_usage(result.outcome.usage_delta()),
+        );
+        next = set_turn_usage_state(&next, &accumulated);
+    }
 
     // A generated subagent task completes when the parent records its task outcome. Nested agents
     // inside authored background workflows settle independently of that task.
@@ -783,6 +789,7 @@ mod tests {
 
     fn child_result(outcome: AgentTurnOutcome, output: JsonValue) -> SubagentChildResult {
         SubagentChildResult {
+            local_allowance_checkpoint: None,
             background_task: None,
             call_id: "call-1".into(),
             is_error: None,
@@ -821,6 +828,7 @@ mod tests {
             ),
             &session,
             None,
+            false,
         );
         assert!(!settled.settled);
         assert_eq!(settled.session, session);
@@ -843,6 +851,7 @@ mod tests {
             ),
             &session,
             None,
+            false,
         );
         assert!(settled.settled);
         assert!(read_agent_handles(settled.session.state.as_ref()).is_empty());
@@ -876,6 +885,7 @@ mod tests {
             ),
             &claimed_session("task_1"),
             None,
+            false,
         );
         let handles = read_agent_handles(settled.session.state.as_ref());
         assert_eq!(handles.len(), 1);
@@ -895,6 +905,7 @@ mod tests {
             ),
             &claimed_session("task_1"),
             None,
+            false,
         );
         let handles = read_agent_handles(settled.session.state.as_ref());
         assert!(matches!(

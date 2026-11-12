@@ -374,6 +374,7 @@ async fn start(runtime: &TestRuntime, start: Start<'_>) -> TestSession {
         ChannelAdapter::bare("http"),
         start.auth,
         RunInputMessage {
+            local_allowance: None,
             message: Some(UserContent::text(start.message)),
             ..Default::default()
         },

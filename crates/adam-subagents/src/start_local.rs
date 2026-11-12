@@ -39,6 +39,7 @@ pub async fn start_local_subagent(input: StartLocalSubagent<'_>) -> DispatchOutc
     } = input;
     let (call_id, node_id, subagent_name, _) = read_dispatch_action(action);
     let name = dispatch_action_name(action).to_string();
+    let expected_session_id = build.allowance.identity.child_session_id.clone();
     let built = build_subagent_run_input(build);
     let child_continuation_token = built.child_continuation_token.clone();
 
@@ -52,17 +53,24 @@ pub async fn start_local_subagent(input: StartLocalSubagent<'_>) -> DispatchOutc
             dynamic_subagent_agent_config.clone(),
             overrides,
         )?;
-        let candidate = child_runtime.create_session(built.run_input).await?;
-        // eve: `waitForCommandHookOwner(sessionInboxHookToken(childContinuationToken))` — the
-        // child is addressed by the session that won continuation ownership, which is not the
-        // candidate when another run already owns the token (the candidate forwards and exits).
-        // A token nobody owns yet is the candidate's to claim.
-        let owner = child_runtime
+        if let Some(owner) = child_runtime
             .resolve_continuation(&child_continuation_token)
-            .await?;
-        Ok::<_, adam_channel::BoxError>(
-            owner.map_or(candidate.session_id, |owner| owner.session_id),
-        )
+            .await?
+            && owner.session_id != expected_session_id
+        {
+            return Err(adam_session::error::SessionError::message(
+                "The local continuation is owned by a different immutable child identity.",
+            )
+            .into());
+        }
+        let candidate = child_runtime.create_session(built.run_input).await?;
+        if candidate.session_id != expected_session_id {
+            return Err(adam_session::error::SessionError::message(
+                "Local start returned a different immutable child identity.",
+            )
+            .into());
+        }
+        Ok::<_, adam_channel::BoxError>(candidate.session_id)
     };
     match started.await {
         Ok(session_id) => {
@@ -185,7 +193,12 @@ mod tests {
             capabilities: None,
             channel_metadata: None,
             inherited_conversation: None,
-            fanout_size: 1,
+            allowance: crate::test_support::authorized_grant(
+                &session,
+                &parent,
+                action,
+                &runtimes.runtime.candidate_session_id,
+            ),
             initiator_auth: None,
             graph: None,
             sandbox_session_id: Some("parent-session".into()),
@@ -228,26 +241,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uses_the_session_that_wins_continuation_ownership() {
+    async fn rejects_a_conflicting_continuation_before_starting_a_child() {
         let runtimes = RecordingRuntimes::new("candidate-session", Some("winning-session"));
         let action = action("research");
-        let (outcome, child_token) = start(&runtimes, &action, "Research", None).await;
+        let (outcome, _child_token) = start(&runtimes, &action, "Research", None).await;
 
         assert_eq!(
             runtimes.runtime_calls(),
             1,
             "createWorkflowRuntime called once"
         );
-        match outcome {
-            DispatchOutcome::Called { address, .. } => assert_eq!(
-                address,
-                AgentAddress::Local {
-                    session_id: "winning-session".into(),
-                    continuation_token: child_token,
-                }
-            ),
-            other => panic!("expected a called outcome, got {other:?}"),
-        }
+        assert!(matches!(&outcome, DispatchOutcome::Error { .. }));
+        assert!(format!("{outcome:?}").contains("owned by a different immutable child identity"));
+        assert!(runtimes.runtime.created.lock().expect("created").is_empty());
     }
 
     #[tokio::test]

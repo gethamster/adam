@@ -60,6 +60,7 @@ pub async fn steer_background_agent(
     };
 
     let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+        local_allowance: None,
         activity_observer: None,
         action: &action,
         auth,

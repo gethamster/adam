@@ -32,6 +32,7 @@ fn input(principal: &str, channel: &str, message: &str, key: Option<&str>) -> Ru
         external_invocation: Some(metadata),
         mode: RunMode::Task,
         input: RunInputMessage {
+            local_allowance: None,
             message: Some(message),
             ..Default::default()
         },

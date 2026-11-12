@@ -114,6 +114,7 @@ pub fn create_settled_turn_result(
             "message": to_error_message(&settled.output),
         });
         return SubagentChildResult {
+            local_allowance_checkpoint: None,
             background_task: None,
             call_id: caller.call_id.clone(),
             is_error: Some(true),
@@ -129,6 +130,7 @@ pub fn create_settled_turn_result(
     }
 
     SubagentChildResult {
+        local_allowance_checkpoint: None,
         background_task: None,
         call_id: caller.call_id.clone(),
         is_error: None,
@@ -156,6 +158,7 @@ pub fn create_cancelled_task_caller_result(
         "message": "The agent invocation was cancelled.",
     });
     SubagentChildResult {
+        local_allowance_checkpoint: None,
         background_task: None,
         call_id: caller.call_id.clone(),
         is_error: Some(true),

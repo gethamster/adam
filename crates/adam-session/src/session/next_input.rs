@@ -27,6 +27,7 @@ use crate::tools::workflow::messages::WorkflowToolRunMessage;
 /// What the parked owner must do next.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NextTurnInstruction {
+    ResumeAllowance,
     Workflow(WorkflowToolRunMessage),
     AuthorizationResume { payloads: Vec<DeliverPayload> },
     Control(SessionControl),
@@ -43,6 +44,31 @@ pub struct NextTurnOptions {
 }
 
 /// Waits for the next actionable input.
+/// Whether this parent waits only on reserved child allowance that is now free again, or has
+/// reached an actual usage limit that its resumed turn must report.
+fn allowance_wait_released(cursor: &SessionStateCursor) -> crate::error::SessionResult<bool> {
+    let durable = cursor.session_state().session();
+    if durable
+        .state
+        .as_ref()
+        .and_then(|state| state.get(adam_harness::local_allowance::RESERVATION_WAIT_KEY))
+        .and_then(|value| value.as_bool())
+        != Some(true)
+    {
+        return Ok(false);
+    }
+    let session = adam_harness::types::HarnessSession {
+        session_id: durable.session_id.clone(),
+        state: durable.state.clone(),
+        limits: durable.limits,
+        ..Default::default()
+    };
+    Ok(
+        !adam_harness::local_allowance::unreserved_quota(&session)?.exhausted()
+            || adam_harness::turn_tag_state::get_session_usage_limit_violation(&session).is_some(),
+    )
+}
+
 pub async fn next_turn_delivery(
     ctx: &adam_workflow::WorkflowCtx,
     inbox: &SessionInbox,
@@ -86,6 +112,11 @@ pub async fn next_turn_delivery(
                 }
             }
         }
+        // A routed task receipt or workflow message can release the reservation this parked
+        // parent waits on; it then resumes the same turn.
+        if allowance_wait_released(cursor)? {
+            return Ok(NextTurnInstruction::ResumeAllowance);
+        }
         let cohorts = get_session_task_cohort_map(cursor.session_state().session_state())
             .map_err(|error| crate::error::SessionError::message(error.to_string()))?
             .into_iter()
@@ -97,6 +128,23 @@ pub async fn next_turn_delivery(
             &cohorts,
             &TakeNextOptions {
                 defer_deliveries: options.defer_deliveries,
+                defer_turns_for_allowance: {
+                    let child = adam_harness::local_allowance::read_child_allowance(
+                        cursor.session_state().session_state(),
+                    )
+                    .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
+                    child.is_some_and(|child| {
+                        child.phase
+                            == adam_harness::local_allowance::ChildAllowancePhase::AwaitingGrant
+                    }) || cursor
+                        .session_state()
+                        .session_state()
+                        .and_then(|state| {
+                            state.get(adam_harness::local_allowance::RESERVATION_WAIT_KEY)
+                        })
+                        .and_then(|value| value.as_bool())
+                        == Some(true)
+                },
                 resolved_task_ids,
                 // The policy the turn step resolved and persisted (`TaskDeliveryPolicyKey`).
                 task_delivery_policy: Some(

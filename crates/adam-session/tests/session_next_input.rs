@@ -151,6 +151,7 @@ fn settlement(task_id: &str) -> DeliverHookPayload {
                     task_id: task_id.into(),
                     request: WorkflowToolAgentRequest::AgentSettled {
                         result: SubagentChildResult {
+                            local_allowance_checkpoint: None,
                             background_task: None,
                             call_id: "child-call".into(),
                             is_error: None,

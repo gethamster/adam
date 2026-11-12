@@ -557,7 +557,7 @@ async fn turn_step_with_events(step: Step) -> (SessionResult<DurableStepResult>,
         let slot = slot.clone();
         async move {
             let workflow_ctx = ctx.clone();
-            ctx.step("turnStep", JsonValue::Null, move |_step, _payload| {
+            ctx.step("turnStep", JsonValue::Null, move |step_ctx, _payload| {
                 let (step, slot, ctx) = (step.clone(), slot.clone(), workflow_ctx.clone());
                 async move {
                     let mut deps = TurnStepDependencies::new(ctx.writable(None));
@@ -572,7 +572,7 @@ async fn turn_step_with_events(step: Step) -> (SessionResult<DurableStepResult>,
                         serialized_context: step.serialized_context.clone(),
                         session_state: step.session_state.clone(),
                     };
-                    let result = run_session_step(&input, &deps, &ctx).await;
+                    let result = run_session_step(&input, &deps, &ctx, step_ctx.engine()).await;
                     *slot.lock() = Some(result);
                     Ok(JsonValue::Null)
                 }
@@ -2269,18 +2269,19 @@ async fn run_one_scheduled_turn_step(
 ) -> SessionResult<DurableStepResult> {
     let result: Arc<Mutex<Option<SessionResult<DurableStepResult>>>> = Arc::new(Mutex::new(None));
     let slot = result.clone();
-    let (_, outcome) = support::run_ctx_on(engine, workflow_run_id, move |ctx| {
-        let (slot, writable, serialized_context, session_state, harness_step, payload) = (
-            slot.clone(),
-            writable.clone(),
-            serialized_context.clone(),
-            session_state.clone(),
-            harness_step.clone(),
-            payload.clone(),
-        );
-        async move {
-            let workflow_ctx = ctx.clone();
-            ctx.step("turnStep", JsonValue::Null, move |_step, _payload| {
+    let (_, outcome) =
+        support::run_ctx_on(engine, workflow_run_id, move |ctx| {
+            let (slot, writable, serialized_context, session_state, harness_step, payload) = (
+                slot.clone(),
+                writable.clone(),
+                serialized_context.clone(),
+                session_state.clone(),
+                harness_step.clone(),
+                payload.clone(),
+            );
+            async move {
+                let workflow_ctx = ctx.clone();
+                ctx.step("turnStep", JsonValue::Null, move |step_ctx, _payload| {
                     let (
                         ctx,
                         slot,
@@ -2310,16 +2311,17 @@ async fn run_one_scheduled_turn_step(
                             serialized_context,
                             session_state,
                         };
-                        let outcome = run_session_step(&input, &deps, &ctx).await;
+                        let outcome =
+                            run_session_step(&input, &deps, &ctx, step_ctx.engine()).await;
                         *slot.lock() = Some(outcome);
                         Ok(JsonValue::Null)
                     }
                 })
                 .await?;
-            Ok(JsonValue::Null)
-        }
-    })
-    .await;
+                Ok(JsonValue::Null)
+            }
+        })
+        .await;
     outcome.expect("the harness run completes");
     result.lock().take().expect("the step ran")
 }

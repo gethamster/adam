@@ -282,6 +282,7 @@ fn run_input(token: &str, message: &str) -> RunInput {
             ChannelAdapter::bare("http"),
             None,
             RunInputMessage {
+                local_allowance: None,
                 message: Some(UserContent::text(message)),
                 ..Default::default()
             },

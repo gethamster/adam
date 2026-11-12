@@ -306,7 +306,7 @@ async fn projects_inherited_task_tool_activity_while_routing_hitl_only_to_the_pa
                 ctx.step(
                     "turnStep",
                     serde_json::Value::Null,
-                    move |_step, _payload| {
+                    move |step_ctx, _payload| {
                         let (serialized_context, session_state, harness_step, ctx, slot) = (
                             serialized_context.clone(),
                             session_state.clone(),
@@ -330,7 +330,9 @@ async fn projects_inherited_task_tool_activity_while_routing_hitl_only_to_the_pa
                                 serialized_context,
                                 session_state,
                             };
-                            let outcome = run_session_step(&input, &deps, &ctx).await.map(|_| ());
+                            let outcome = run_session_step(&input, &deps, &ctx, step_ctx.engine())
+                                .await
+                                .map(|_| ());
                             *slot.lock() = Some(outcome);
                             Ok(serde_json::Value::Null)
                         }
