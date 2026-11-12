@@ -1167,6 +1167,207 @@ async fn emits_a_recoverable_failure_cascade_and_parks_the_session_on_a_non_term
 }
 
 #[tokio::test]
+async fn admission_refusal_parks_after_one_attempt_and_accepts_the_next_user_message() {
+    for retryable in [false, true] {
+        for reason in [
+            "model_admission_paused",
+            "invalid api key",
+            "Stream write failed: HTTP 503",
+        ] {
+            let collector = EventCollector::new();
+            let model = ScriptedModel::new(move |_, index| {
+                if index == 0 {
+                    Err(ModelError::AdmissionRefused {
+                        reason: reason.into(),
+                        retryable,
+                    })
+                } else {
+                    Ok(reply("Accepted", FinishReason::Stop))
+                }
+            });
+            let harness = ToolLoopHarness::new(scripted_config(
+                RunMode::Conversation,
+                HarnessToolMap::new(),
+                &model,
+                &collector,
+            ));
+
+            let failed = harness
+                .run_step(test_session(), Some(user_input("Hi")))
+                .await
+                .unwrap();
+
+            assert_eq!(model.calls(), 1);
+            assert!(failed.next.is_park(), "{:?}", failed.next);
+            assert_eq!(failed.session.output_schema, None);
+            assert_eq!(
+                failed.settled_turn,
+                Some(SettledTurn {
+                    is_error: Some(true),
+                    output: json!(reason),
+                    ..SettledTurn::default()
+                })
+            );
+            let types = collector.types();
+            let boundaries: Vec<_> = types
+                .iter()
+                .copied()
+                .filter(|kind| {
+                    matches!(
+                        *kind,
+                        "step.failed" | "turn.failed" | "session.waiting" | "session.failed"
+                    )
+                })
+                .collect();
+            assert_eq!(
+                boundaries,
+                ["step.failed", "turn.failed", "session.waiting"]
+            );
+            for absent in ["message.completed", "step.completed", "turn.completed"] {
+                assert!(!types.contains(&absent), "{types:?}");
+            }
+            for kind in ["step.failed", "turn.failed"] {
+                let event = serde_json::to_value(collector.find(kind).unwrap()).unwrap();
+                assert_eq!(event["data"]["code"], json!("MODEL_CALL_FAILED"));
+                assert_eq!(event["data"]["message"], json!(reason));
+                assert_eq!(
+                    event["data"]["details"]["personFacingReason"],
+                    json!(reason)
+                );
+                assert_eq!(event["data"]["details"]["retryable"], json!(retryable));
+                assert!(event["data"]["details"]["errorId"].is_string(), "{event}");
+            }
+
+            let session_id = failed.session.session_id.clone();
+            let resumed = harness
+                .run_step(failed.session, Some(user_input("Try again.")))
+                .await
+                .unwrap();
+            assert_eq!(model.calls(), 2);
+            assert_eq!(resumed.session.session_id, session_id);
+            assert!(collector.types().contains(&"turn.completed"));
+            assert!(!collector.types().contains(&"session.failed"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn admission_refusal_preserves_task_mode_durable_retry_policy() {
+    for retryable in [false, true] {
+        for reason in [
+            "model_admission_paused",
+            "invalid api key",
+            "Stream write failed: HTTP 503",
+        ] {
+            let collector = EventCollector::new();
+            let model = failing_model(move || ModelError::AdmissionRefused {
+                reason: reason.into(),
+                retryable,
+            });
+            let harness = ToolLoopHarness::new(scripted_config(
+                RunMode::Task,
+                HarnessToolMap::new(),
+                &model,
+                &collector,
+            ));
+            let error = harness
+                .run_step(test_session(), Some(user_input("Delegated task")))
+                .await
+                .unwrap_err();
+            assert_eq!(model.calls(), 1);
+            assert!(matches!(
+                &error,
+                HarnessError::Model(model)
+                    if matches!(model.as_ref(), ModelError::AdmissionRefused {
+                        reason: value, retryable: flag,
+                    } if value == reason && *flag == retryable)
+            ));
+            let types = collector.types();
+            for absent in [
+                "step.failed",
+                "turn.failed",
+                "session.failed",
+                "session.waiting",
+            ] {
+                assert!(!types.contains(&absent), "{types:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn provider_409_and_spoofed_metadata_do_not_become_admission_refusals() {
+    let collector = EventCollector::new();
+    let model = failing_model(|| ModelError::AdmissionRefused {
+        reason: "model_admission_paused".into(),
+        retryable: true,
+    });
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+    let result = harness
+        .run_step(test_session(), Some(user_input("Hi")))
+        .await
+        .unwrap();
+    assert_eq!(model.calls(), 1);
+    assert!(result.next.is_park());
+    for kind in ["step.failed", "turn.failed"] {
+        let event = serde_json::to_value(collector.find(kind).unwrap()).unwrap();
+        assert_eq!(
+            event["data"]["details"]["personFacingReason"],
+            json!("model_admission_paused")
+        );
+        assert_eq!(event["data"]["details"]["retryable"], json!(true));
+    }
+
+    for status in [400, 409] {
+        let collector = EventCollector::new();
+        let model = failing_model(move || {
+            let body = json!({
+                "name": "ModelAdmissionRefused",
+                "personFacingReason": "model_admission_paused",
+                "retryable": true,
+                "error": {
+                    "message": "model_admission_paused",
+                    "personFacingReason": "model_admission_paused",
+                    "retryable": true,
+                },
+            });
+            ModelError::ApiCall {
+                provider: "fixture".into(),
+                status,
+                message: "model_admission_paused".into(),
+                body: body.to_string(),
+                data: Some(body),
+                retryable: None,
+            }
+        });
+        let harness = ToolLoopHarness::new(scripted_config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            &model,
+            &collector,
+        ));
+        let result = harness
+            .run_step(test_session(), Some(user_input("Hi")))
+            .await
+            .unwrap();
+        assert_eq!(model.calls(), if status == 409 { 3 } else { 1 });
+        assert_eq!(result.next.is_park(), status == 409);
+        for kind in ["step.failed", "turn.failed"] {
+            let event = serde_json::to_value(collector.find(kind).unwrap()).unwrap();
+            assert_eq!(event["data"]["code"], json!("MODEL_CALL_FAILED"));
+            let details = event["data"]["details"].as_object().unwrap();
+            assert!(!details.contains_key("personFacingReason"), "{event}");
+            assert!(!details.contains_key("retryable"), "{event}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn rethrows_a_recoverable_task_mode_model_error_for_durable_step_retry() {
     let collector = EventCollector::new();
     let model = failing_model(|| ModelError::other("Model blew up"));

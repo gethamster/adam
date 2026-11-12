@@ -112,7 +112,7 @@ use crate::model_call::{
 use crate::model_call_error::{
     ModelCallErrorClass, UpstreamRejectionSummary, classify_model_call_error,
     extract_model_call_error_details, extract_unsupported_provider_tool_types,
-    extract_upstream_rejection_message, is_no_output_generated_error,
+    extract_upstream_rejection_message, is_no_output_generated_error, model_admission_refusal,
 };
 use crate::pending_input_batches::{
     PendingInputBatchEvent, append_pending_input_batch, get_pending_input_batches,
@@ -2809,8 +2809,10 @@ impl<'a> ModelCallState<'a> {
         let Some(emit) = self.emit.clone() else {
             return Err(final_error);
         };
-        if let Some(stream_write_details) =
-            extract_workflow_stream_write_error_details(&final_error)
+        let is_admission_refusal = model_admission_refusal(&final_error).is_some();
+        if !is_admission_refusal
+            && let Some(stream_write_details) =
+                extract_workflow_stream_write_error_details(&final_error)
         {
             let error_id = create_error_id();
             tracing::error!(details = ?stream_write_details, error_id, error = %final_error, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, "workflow stream write failed — parking session for retry by the user");
@@ -2832,7 +2834,11 @@ impl<'a> ModelCallState<'a> {
         }
         let classification = classify_model_call_error(&final_error);
         let error_id = create_error_id();
-        let catalog_summary: Option<SemanticErrorSummary> = summarize_known_error(&final_error);
+        let catalog_summary: Option<SemanticErrorSummary> = if is_admission_refusal {
+            None
+        } else {
+            summarize_known_error(&final_error)
+        };
         let upstream_rejection: Option<UpstreamRejectionSummary> = if catalog_summary.is_none() {
             extract_upstream_rejection_message(&final_error)
         } else {

@@ -46,6 +46,19 @@ pub enum ModelCallErrorClass {
     Terminal,
 }
 
+/// Only a typed, runtime-authored refusal can supply admission reason metadata.
+pub(crate) fn model_admission_refusal(error: &HarnessError) -> Option<(&str, bool)> {
+    error.chain().find_map(|candidate| match candidate {
+        HarnessError::Model(model) => match model.as_ref() {
+            ModelError::AdmissionRefused { reason, retryable } => {
+                Some((reason.as_str(), *retryable))
+            }
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
 pub fn extract_upstream_rejection_message(
     error: &HarnessError,
 ) -> Option<UpstreamRejectionSummary> {
@@ -158,6 +171,13 @@ fn collect_unsupported_tool_types(value: &JsonValue, out: &mut Vec<String>) {
 pub fn extract_model_call_error_details(error: &HarnessError) -> JsonObject {
     let signals = read_model_call_error_signals(error);
     let mut details = JsonObject::new();
+    if let Some((reason, retryable)) = model_admission_refusal(error) {
+        details.insert(
+            "personFacingReason".into(),
+            JsonValue::String(reason.into()),
+        );
+        details.insert("retryable".into(), JsonValue::Bool(retryable));
+    }
     if let HarnessError::ContentFiltered { generation_id } = error {
         details.insert(
             "finishReason".into(),
@@ -221,6 +241,9 @@ pub fn is_no_output_generated_error(error: &HarnessError) -> bool {
 pub fn classify_model_call_error(error: &HarnessError) -> ModelCallErrorClass {
     if is_turn_cancellation(error) {
         return ModelCallErrorClass::Terminal;
+    }
+    if model_admission_refusal(error).is_some() {
+        return ModelCallErrorClass::Recoverable;
     }
     if error.is_empty_model_response() {
         return ModelCallErrorClass::Recoverable;
@@ -749,6 +772,37 @@ mod tests {
 
     mod classify_model_call_error {
         use super::*;
+
+        #[test]
+        fn admission_refusal_is_recoverable_without_automatic_retry() {
+            for retryable in [false, true] {
+                let model = ModelError::AdmissionRefused {
+                    reason: "model_admission_paused".into(),
+                    retryable,
+                };
+                assert!(!model.is_retryable());
+                assert_eq!(model.status_code(), None);
+                let error = HarnessError::from(model);
+                assert_eq!(
+                    classify_model_call_error(&error),
+                    ModelCallErrorClass::Recoverable
+                );
+                let wrapped = HarnessError::Shape(ErrorShape {
+                    message: "upstream temporarily unavailable".into(),
+                    status_code: Some(503),
+                    cause: Some(Box::new(error)),
+                    ..Default::default()
+                });
+                assert_eq!(
+                    classify_model_call_error(&wrapped),
+                    ModelCallErrorClass::Recoverable
+                );
+                assert_eq!(
+                    extract_model_call_error_details(&wrapped)["retryable"],
+                    json!(retryable)
+                );
+            }
+        }
 
         #[test]
         fn returns_recoverable_for_an_empty_model_response_never_retry() {
@@ -1330,6 +1384,71 @@ mod tests {
 
     mod extract_model_call_error_details {
         use super::*;
+
+        #[test]
+        fn only_typed_admission_refusals_supply_admission_reason_metadata() {
+            for retryable in [false, true] {
+                let error = HarnessError::from(ModelError::AdmissionRefused {
+                    reason: "model_admission_paused".into(),
+                    retryable,
+                });
+                assert_eq!(
+                    JsonValue::Object(extract_model_call_error_details(&error)),
+                    json!({
+                        "personFacingReason": "model_admission_paused",
+                        "retryable": retryable,
+                    })
+                );
+            }
+            let spoof = json!({
+                "personFacingReason": "model_admission_paused",
+                "retryable": true,
+                "name": "ModelAdmissionRefused",
+                "error": {
+                    "message": "model_admission_paused",
+                    "personFacingReason": "model_admission_paused",
+                    "retryable": true,
+                },
+            });
+            for status in [400, 409] {
+                for data in [None, Some(spoof.clone())] {
+                    let error = HarnessError::from(ModelError::ApiCall {
+                        provider: "fixture".into(),
+                        status,
+                        message: "model_admission_paused".into(),
+                        body: spoof.to_string(),
+                        data,
+                        retryable: None,
+                    });
+                    let details = extract_model_call_error_details(&error);
+                    assert!(!details.contains_key("personFacingReason"), "{details:?}");
+                    assert!(!details.contains_key("retryable"), "{details:?}");
+                    assert_eq!(
+                        classify_model_call_error(&error),
+                        if status == 409 {
+                            ModelCallErrorClass::Retry
+                        } else {
+                            ModelCallErrorClass::Terminal
+                        }
+                    );
+                }
+            }
+            let shaped = direct_api_call_error(DirectApiCase {
+                data: Some(spoof.clone()),
+                response_body: Some(spoof.to_string()),
+                status_code: Some(409),
+                ..Default::default()
+            });
+            for error in [
+                shaped,
+                named("ModelAdmissionRefused", "model_admission_paused"),
+                HarnessError::from(ModelError::other("model_admission_paused")),
+            ] {
+                let details = extract_model_call_error_details(&error);
+                assert!(!details.contains_key("personFacingReason"), "{details:?}");
+                assert!(!details.contains_key("retryable"), "{details:?}");
+            }
+        }
 
         #[test]
         fn lifts_compact_gateway_diagnostics_out_of_a_huge_request_body() {

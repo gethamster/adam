@@ -161,6 +161,7 @@ fn classification(value: &JsonValue, depth: usize) -> Option<JsonValue> {
 /// Preserve public failure classes/status/retry semantics, never diagnostic payloads, under BYOK.
 pub(super) fn private_error(error: ModelError) -> ModelError {
     match error {
+        error @ ModelError::AdmissionRefused { .. } => error,
         ModelError::ApiCall {
             provider,
             status,

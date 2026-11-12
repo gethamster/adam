@@ -193,6 +193,19 @@ available. adam does not retry the filtered response or emit `message.completed`
 text; deltas already streamed remain visible. Conversation sessions wait for another user message,
 while task-mode runs return a failed result.
 
+A trusted runtime can refuse a model request before admission with
+`adam_model::ModelError::AdmissionRefused { reason, retryable }`. In conversation mode this
+emits `step.failed`, then `turn.failed`, then `session.waiting`, preserving
+`code: "MODEL_CALL_FAILED"`. Both failure events include `details.personFacingReason` (the
+runtime-authored machine reason code, not permission to display provider text) and
+`details.retryable` (the supplied boolean). A refusal is never automatically retried inside
+the model-call loop, even when
+`retryable` is `true`; that flag describes whether a later request may succeed. The same
+session can accept another user message. Task-mode durable retry policy is unchanged.
+Only the typed refusal supplies these two top-level detail fields: HTTP statuses (including
+409), provider response bodies, provider JSON metadata, and matching error text do not
+grant permission to populate them.
+
 ## The event envelope
 
 Alongside `type` and `data`, every event carries a `meta` envelope:

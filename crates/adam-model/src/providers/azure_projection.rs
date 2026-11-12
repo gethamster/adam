@@ -444,6 +444,7 @@ pub(super) fn sanitize_part(part: ModelStreamPart) -> ModelStreamPart {
 pub(super) fn error(provider: &str, error: ModelError) -> ModelError {
     let retryable = error.is_retryable();
     match error {
+        error @ ModelError::AdmissionRefused { .. } => error,
         ModelError::ApiCall { status, .. } => ModelError::ApiCall {
             provider: provider.into(),
             status,
