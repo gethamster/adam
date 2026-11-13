@@ -223,9 +223,9 @@ pub trait ChildSessionRuntime: Send + Sync {
     }
 
     /// Answers an owner-funded local child's top-up request (`crate::allowance_top_up`): grants
-    /// from the claimed handle for the call when it addresses the requesting session, and always
-    /// answers that session. A session with no subagent tier funds no child, so the default is a
-    /// no-op.
+    /// from the claimed handle for the call when it addresses the requesting session. An
+    /// implementation that funds children always answers that session. A session with no
+    /// subagent tier funds no child, so the default is a no-op.
     fn answer_allowance_top_up<'a>(
         &'a self,
         _session_state: &'a DurableSessionState,

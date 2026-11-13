@@ -26,8 +26,8 @@ const SESSION_TOKEN_COST_LIMIT_REACHED_CODE: &str = "SESSION_TOKEN_COST_LIMIT_RE
 /// resumes the child for a later invocation. The gate moves `available` at the ceiling to
 /// `requested`, and `resuming` before any model call to `funding`. Once the owner answered, the
 /// session layer moves `requested` to `spent` and a funded `funding` back to `available`, so a
-/// resumed child keeps its one ceiling top-up. An invocation the owner holds no claimed handle for
-/// is `unfunded`: it keeps the ordinary session-limit behavior, and a later owner resume still
+/// resumed child keeps its one ceiling top-up. A new invocation the owner holds no claimed handle
+/// for is `unfunded`: it keeps the ordinary session-limit behavior, and a later owner resume still
 /// funds the child.
 pub const ALLOWANCE_TOP_UP_STATE_KEY: &str = "eve.harness.allowanceTopUp";
 

@@ -324,8 +324,9 @@ impl SessionExecution {
     /// Asks the parent that funded this child for its one top-up and applies the answer: a grant
     /// raises the ceiling (or, for a resumed invocation, becomes its headroom), zero leaves no
     /// more, and either way the top-up is spent, so the next ceiling fails the child. An
-    /// undeliverable request is a zero answer. An invocation the parent does not fund keeps the
-    /// ordinary session-limit behavior. `false` when the turn was cancelled while waiting.
+    /// undeliverable request is a zero answer. A resumed invocation the parent does not fund keeps
+    /// the ordinary session-limit behavior; at the ceiling of a funded one, an unfunded answer is
+    /// zero. `false` when the turn was cancelled while waiting.
     async fn top_up_allowance(
         &self,
         turn: &ActiveTurn,
@@ -386,7 +387,10 @@ impl SessionExecution {
             ..Default::default()
         };
         let phase = match (top_up.phase, answer) {
-            (_, TopUpAnswer::Unfunded) => AllowanceTopUpPhase::Unfunded,
+            // Only a new invocation can be unfunded. At the ceiling of a funded one (its run
+            // released the handle), there is nothing more: the child fails like a zero answer.
+            (AllowanceTopUpPhase::Funding, TopUpAnswer::Unfunded) => AllowanceTopUpPhase::Unfunded,
+            (_, TopUpAnswer::Unfunded) => AllowanceTopUpPhase::Spent,
             (AllowanceTopUpPhase::Funding, answer) => {
                 let grant = match answer {
                     TopUpAnswer::Granted(grant) => Some(grant),

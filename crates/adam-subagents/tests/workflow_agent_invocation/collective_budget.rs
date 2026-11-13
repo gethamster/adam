@@ -14,6 +14,7 @@ use adam_harness::types::SessionLimits;
 use adam_model::mock::{MockModelToolCall, MockModelUsage};
 use adam_protocol::TaskMetadata;
 use adam_protocol::WorkflowToolExecution;
+use adam_session::child_session_runtime::ChildSessionRuntime;
 use adam_session::child_session_steps::StepChildSessionRuntime;
 use adam_session::durable_session_store::{read_durable_session, replace_durable_session_snapshot};
 use adam_session::session::admission::{
@@ -175,6 +176,20 @@ async fn run_owner(ctx: WorkflowCtx, input: WorkflowJson) -> Result<WorkflowJson
         let Some(payload) = inbox.next().await.map_err(fail)? else {
             return Ok(WorkflowJson::Null);
         };
+        // A run that ended releases its children, as the session does for a completed run.
+        if payload["kind"] == "fixture-release" {
+            let transition = children
+                .release_workflow_agent_owner(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    payload["run"].as_str().unwrap_or_default(),
+                    false,
+                )
+                .await
+                .map_err(fail)?;
+            cursor.apply(&transition).await.map_err(fail)?;
+            continue;
+        }
         if payload["kind"]
             .as_str()
             .is_some_and(|kind| kind.starts_with("fixture-"))
@@ -341,7 +356,8 @@ async fn start_run_with(engine: &Arc<Engine>, workflow: &str, run: &str, input: 
     drive(engine, OWNER_SESSION_ID).await;
 }
 
-/// Registers (`fixture-register`) or forgets (`fixture-unregister`) a blocking run at the owner.
+/// Registers (`fixture-register`), forgets (`fixture-unregister`), or releases the children of
+/// (`fixture-release`) a blocking run at the owner.
 async fn control_owner(engine: &Arc<Engine>, kind: &str, run: &str) {
     engine
         .resume_hook(&owner_inbox(), json!({ "kind": kind, "run": run }))
@@ -1344,11 +1360,11 @@ fn a_resumed_child_is_reserved_within_the_allowance() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// A continuation no workflow admitted keeps the ordinary limit behavior
+// A claim-less send keeps the ordinary limit behavior
 // ---------------------------------------------------------------------------------------------
 
-/// A workflow-started child later continued by a direct caller holds no claimed handle at its
-/// owner, which answers that nothing funds the invocation. At its ceiling it parks on the
+/// A workflow-started child is later sent a turn by a direct caller, with no claim at its owner.
+/// The owner answers that nothing funds that invocation, so at its ceiling the child parks on the
 /// ordinary session-limit continuation instead of failing.
 #[test]
 fn an_unroutable_continuation_keeps_the_ordinary_limit_behavior() {
@@ -1415,6 +1431,52 @@ fn an_unroutable_continuation_keeps_the_ordinary_limit_behavior() {
                 .iter()
                 .any(|event| event.event_type() == "input.requested"),
             "the child parks on the ordinary session-limit continuation"
+        );
+
+        drop(engine);
+        store.pool().close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A child whose run released it still fails at its ceiling
+// ---------------------------------------------------------------------------------------------
+
+/// The workflow run ends while its funded child is still running, so the owner releases the
+/// child's handle. At its ceiling the child gets no top-up from the released handle, and it
+/// fails instead of asking the person to continue.
+#[test]
+fn a_released_child_fails_at_its_ceiling_without_a_continuation_prompt() {
+    run_bounded(|stores| async move {
+        let (directory, store) = open_store(&stores, "released").await;
+        let run = "budget-released";
+        let model = MockModel::respond_async(|request| {
+            Box::pin(async move {
+                marker_of(&request)?;
+                Ok(response(CHILD_USAGE, true))
+            })
+        });
+        let engine = engine(store.clone(), model.clone());
+        start_owner(&engine, &[run]).await;
+        start_run(&engine, INVOCATION, run).await;
+        let child = child_ids(&engine).await.remove(0);
+        control_owner(&engine, "fixture-release", run).await;
+
+        drive(&engine, &child).await;
+        drive(&engine, OWNER_SESSION_ID).await;
+        drive(&engine, &child).await;
+        assert_eq!(calls_for(&model, run), 1);
+        assert_eq!(
+            session_failed_codes(&engine, &child).await,
+            ["SESSION_TOKEN_LIMIT_REACHED"]
+        );
+        assert!(
+            !events(&engine, &child)
+                .await
+                .iter()
+                .any(|event| event.event_type() == "input.requested"),
+            "the child does not ask the person to continue"
         );
 
         drop(engine);
