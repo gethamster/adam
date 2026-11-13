@@ -343,8 +343,43 @@ pub async fn reconcile_legacy_allowances(
                 unknown: true,
             });
     }
+    for (child_id, (binding, _)) in &children {
+        let owned = match engine.store().get_run(child_id).await {
+            Ok(run) => run
+                .input
+                .get("serializedContext")
+                .and_then(serde_json::Value::as_object)
+                .and_then(crate::eve_workflow_attributes::read_parent_session_id)
+                .is_some_and(|parent| parent == session.session_id),
+            // A purged or missing run can never spend again. Its accepted usage is already in
+            // the parent journal; holding it unknown would freeze the parent forever.
+            Err(
+                adam_workflow::WorldError::RunNotFound(_)
+                | adam_workflow::WorldError::RunExpired(_),
+            ) => {
+                if let Some(entry) = ledger.invocations.get_mut(binding.operation_id()) {
+                    entry.outstanding = AllowanceAmounts::zero();
+                    entry.closed = true;
+                    entry.unknown = false;
+                }
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !owned {
+            // An old handle that adopted another parent's session is not this parent's liability.
+            ledger.invocations.remove(binding.operation_id());
+        }
+    }
     let mut next = write_parent_allowances(session, &ledger)?;
     for (child_id, (binding, claimed)) in children {
+        if ledger
+            .invocations
+            .get(binding.operation_id())
+            .is_none_or(|entry| entry.closed)
+        {
+            continue;
+        }
         let Some(child) = super::committed_child(engine, &session.session_id, &child_id).await?
         else {
             continue;
