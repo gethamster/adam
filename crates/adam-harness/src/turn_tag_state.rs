@@ -43,6 +43,8 @@ pub enum ChildReservationKind {
     Admission,
     /// A resumed child, which receives this amount from its first top-up request.
     Resume,
+    /// The resume amount handed to the child; its one ceiling top-up stays available.
+    Delivery,
     /// The child's one top-up, delivered now.
     TopUp,
 }
@@ -230,6 +232,7 @@ pub fn reserve_child_allowance(
     match kind {
         ChildReservationKind::Admission => {}
         ChildReservationKind::Resume => entry.undelivered = true,
+        ChildReservationKind::Delivery => entry.undelivered = false,
         ChildReservationKind::TopUp => {
             entry.topped_up = true;
             entry.undelivered = false;

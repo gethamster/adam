@@ -160,7 +160,7 @@ async fn resume_owner_hook_step(
 ) -> Result<(), WorkflowError> {
     let payload =
         serde_json::json!({ "inbox": owner_inbox, "message": message, "ifPresent": if_present });
-    ctx.step("resumeOwnerHook", payload, |step, input| async move {
+    ctx.step(RESUME_OWNER_HOOK_STEP, payload, |step, input| async move {
         let inbox = input
             .get("inbox")
             .and_then(JsonValue::as_str)
@@ -189,13 +189,16 @@ async fn resume_owner_hook_step(
 }
 
 /// Resumes the owning session's inbox with one message from this run.
+/// The run step that sends one message to its owner; its input carries the message.
+pub const RESUME_OWNER_HOOK_STEP: &str = "resumeOwnerHook";
+
 pub async fn send_owner_message(
     ctx: &WorkflowCtx,
     owner_inbox: &str,
     message: JsonValue,
 ) -> Result<(), WorkflowError> {
     let payload = serde_json::json!({ "inbox": owner_inbox, "message": message });
-    ctx.step("resumeOwnerHook", payload, |step, input| async move {
+    ctx.step(RESUME_OWNER_HOOK_STEP, payload, |step, input| async move {
         let inbox = input
             .get("inbox")
             .and_then(JsonValue::as_str)

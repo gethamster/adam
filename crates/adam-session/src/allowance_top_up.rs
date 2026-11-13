@@ -17,10 +17,12 @@ use adam_protocol::{
     RuntimeActionResultHookPayload, SendCommand, TaskAgentRequestDelivery, ToolResultActionResult,
     WorkflowToolAgentRequest, WorkflowToolRequest, WorkflowToolRunRequestMessage,
 };
-use adam_workflow::{Engine, EventData};
+use adam_workflow::Engine;
 
-use crate::error::{SessionError, SessionResult};
+use crate::child_session_steps::DISPATCH_TASK_AGENT_INVOCATION_STEP;
+use crate::error::SessionResult;
 use crate::session_inbox::resume::{SessionAddress, resume_session_inbox};
+use crate::tools::workflow::workflow::RESUME_OWNER_HOOK_STEP;
 
 /// Subagent adapter-state flag: the owner reserved this child's limits.
 pub const LOCAL_ALLOWANCE_ADAPTER_KEY: &str = "localAllowance";
@@ -94,49 +96,50 @@ pub fn top_up_task_delivery_id(task_id: &str, invocation_id: &str) -> String {
 }
 
 /// How many `agent()` calls `run_id` already sent to its owner, other than `invocation_id`, that
-/// the owner has not admitted yet: the run's journaled owner messages against the owner's
-/// committed admissions. A call the run has not journaled yet is not counted.
+/// the owner has not admitted yet. The run's journaled owner messages are matched against the
+/// owner's own state: `admitted` (the calls holding a live handle) and the calls the run already
+/// reported settled. A call the run has not journaled yet is not counted; a refused call stays
+/// counted, which only makes later shares of that run smaller.
 pub async fn unadmitted_run_invocations(
     engine: &Engine,
-    owner_session_id: &str,
     run_id: &str,
     invocation_id: &str,
+    admitted: &[String],
 ) -> SessionResult<usize> {
-    let invocation = |request: &JsonValue| {
-        (request.get("kind").and_then(JsonValue::as_str) == Some("agent-invoke"))
-            .then(|| request.get("invocationId").and_then(JsonValue::as_str))
-            .flatten()
-            .map(str::to_string)
-    };
-    let admitted: std::collections::BTreeSet<String> = engine
-        .store()
-        .list_steps(owner_session_id)
-        .await?
+    let steps = engine.store().list_steps(run_id).await?;
+    let requests = steps
         .iter()
-        .filter(|step| step.step_name == "dispatchTaskAgentInvocation")
-        .filter_map(|step| {
-            let request = step
-                .input
-                .get("message")
-                .or_else(|| step.input.get("delivery"))?
-                .get("request")?;
-            invocation(request)
+        .filter(|step| step.step_name == RESUME_OWNER_HOOK_STEP)
+        .filter_map(|step| step.input.get("message")?.get("request"));
+    let mut sent = Vec::new();
+    let mut settled = Vec::new();
+    for request in requests {
+        match request.get("kind").and_then(JsonValue::as_str) {
+            Some("agent-invoke") => {
+                sent.extend(request.get("invocationId").and_then(JsonValue::as_str))
+            }
+            Some("agent-settled") => settled.extend(
+                request
+                    .get("result")
+                    .and_then(|result| result.get("callId"))
+                    .and_then(JsonValue::as_str),
+            ),
+            _ => {}
+        }
+    }
+    Ok(sent
+        .into_iter()
+        .filter(|call| {
+            *call != invocation_id
+                && !settled.contains(call)
+                && !admitted.iter().any(|admitted| admitted == call)
         })
-        .collect();
-    Ok(engine
-        .store()
-        .list_steps(run_id)
-        .await?
-        .iter()
-        .filter(|step| step.step_name == "resumeOwnerHook")
-        .filter_map(|step| invocation(step.input.get("message")?.get("request")?))
-        .filter(|sent| sent != invocation_id && !admitted.contains(sent))
         .count())
 }
 
-/// Sends the child's top-up request on the route its invocation was admitted on: the owner inbox
-/// that received the admitted `agent-invoke` request, or the parent session's task envelope for
-/// a task-delivered invocation. `false` when no workflow admitted this invocation, so it has no
+/// Sends the child's top-up request on the route its invocation was admitted on: the parent
+/// session's inbox, which owns every workflow tool run it admits, as the admitted request message
+/// or in the task envelope for a task-delivered invocation. `false` when no workflow admitted this invocation, so it has no
 /// owner route; an error when the route exists but cannot be reached.
 pub async fn send_allowance_top_up(
     engine: &Engine,
@@ -152,7 +155,7 @@ pub async fn send_allowance_top_up(
     for step in steps
         .iter()
         .rev()
-        .filter(|step| step.step_name == "dispatchTaskAgentInvocation")
+        .filter(|step| step.step_name == DISPATCH_TASK_AGENT_INVOCATION_STEP)
     {
         if step.input.get("admitted") == Some(&JsonValue::Bool(true))
             && let Some(message) = step.input.get("message")
@@ -165,14 +168,14 @@ pub async fn send_allowance_top_up(
             if !is_invocation(admitted, invocation_id) {
                 continue;
             }
-            let inbox = admitted_owner_inbox(engine, parent_session_id, &message).await?;
             message.request = WorkflowToolRequest::Agent(request);
             let mut payload = serde_json::to_value(message)?;
             payload
                 .as_object_mut()
                 .expect("request messages serialize as objects")
                 .insert("kind".into(), JsonValue::String("request".into()));
-            engine.resume_hook(&inbox, payload).await?;
+            resume_session_inbox(engine, &SessionAddress::session(parent_session_id), payload)
+                .await?;
             return Ok(true);
         }
         if let Some(delivery) = step.input.get("delivery") {
@@ -203,52 +206,6 @@ pub async fn send_allowance_top_up(
         }
     }
     Ok(false)
-}
-
-/// The owner inbox that durably received the admitted request, while its owner still holds it.
-async fn admitted_owner_inbox(
-    engine: &Engine,
-    parent_session_id: &str,
-    message: &WorkflowToolRunRequestMessage,
-) -> SessionResult<String> {
-    let mut after = 0;
-    loop {
-        let page = engine
-            .store()
-            .list_events(parent_session_id, after, 500)
-            .await?;
-        let Some(last) = page.last() else {
-            return Err(SessionError::message(
-                "The admitted owner request has no durable inbox receipt.",
-            ));
-        };
-        after = last.slot;
-        let inbox = page.into_iter().find_map(|event| {
-            let EventData::HookReceived {
-                token: Some(token),
-                payload,
-            } = event.data
-            else {
-                return None;
-            };
-            if payload.get("kind").and_then(JsonValue::as_str) != Some("request") {
-                return None;
-            }
-            let received: WorkflowToolRunRequestMessage = serde_json::from_value(payload).ok()?;
-            (received.from == message.from
-                && received.reply_to == message.reply_to
-                && received.request == message.request)
-                .then_some(token)
-        });
-        if let Some(inbox) = inbox {
-            if engine.get_hook_by_token(&inbox).await?.run_id != parent_session_id {
-                return Err(SessionError::message(
-                    "The admitted owner inbox is no longer held by its owner.",
-                ));
-            }
-            return Ok(inbox);
-        }
-    }
 }
 
 /// The owner's answer: the reserved grant, or `null` for zero.

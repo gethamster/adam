@@ -38,7 +38,6 @@ use std::time::Duration;
 const OWNER: &str = "workflow//tests//collectiveBudgetOwner";
 const INVOCATION: &str = "workflow//tests//collectiveBudgetInvocation";
 const JOIN: &str = "workflow//tests//collectiveBudgetJoin";
-const OWNER_INBOX: &str = "collective-budget-owner-inbox";
 const ALLOWANCE: u64 = 100;
 const CHILD_USAGE: u64 = 60;
 const MARKER: &str = "COLLECTIVE_BUDGET_20261112:";
@@ -46,6 +45,13 @@ const MARKER: &str = "COLLECTIVE_BUDGET_20261112:";
 // ---------------------------------------------------------------------------------------------
 // Fixture
 // ---------------------------------------------------------------------------------------------
+
+/// The owner session's own inbox, which every workflow tool run of the session sends to.
+fn owner_inbox() -> String {
+    adam_protocol::inbox::session_inbox_hook_token(
+        &adam_protocol::inbox::session_command_hook_token(OWNER_SESSION_ID),
+    )
+}
 
 fn blocking_run(run: &str) -> WorkflowToolRun {
     WorkflowToolRun::Blocking(BlockingWorkflowToolRun {
@@ -146,22 +152,24 @@ async fn apply_fixture_control(
 /// The owner session's own serialized loop: every workflow tool run message is applied in one
 /// committed owner step, exactly as the session turn applies it.
 async fn run_owner(ctx: WorkflowCtx, input: WorkflowJson) -> Result<WorkflowJson, WorkflowError> {
-    let requests = ctx.create_hook(HookOptions {
-        token: Some(OWNER_INBOX.into()),
-        ..Default::default()
-    });
     let children = StepChildSessionRuntime::new(
         ctx.clone(),
         adam_session::child_session_runtime::default_child_session_runtime().unwrap(),
     );
+    // Workflow tool runs and children reach the owner on its own session inbox.
+    let inbox = SessionInbox::new(ctx.clone(), OWNER_SESSION_ID);
     let mut cursor = SessionStateCursor::new(
-        SessionInbox::new(ctx.clone(), OWNER_SESSION_ID),
+        inbox.clone(),
         ctx.writable_for(OWNER_SESSION_ID, None),
         owner_context(),
         initial_owner_state(&input),
     );
+    let fail = |error: adam_session::error::SessionError| WorkflowError::failed(error.to_string());
+    cursor.apply(&Default::default()).await.map_err(fail)?;
     loop {
-        let payload = requests.next().await?;
+        let Some(payload) = inbox.next().await.map_err(fail)? else {
+            return Ok(WorkflowJson::Null);
+        };
         if payload["kind"]
             .as_str()
             .is_some_and(|kind| kind.starts_with("fixture-"))
@@ -202,7 +210,7 @@ async fn call_agent(
         WorkflowDelegateCall {
             ctx,
             from,
-            owner_inbox: OWNER_INBOX,
+            owner_inbox: &owner_inbox(),
             reply_to: "unused",
             abort: &abort,
         },
@@ -320,7 +328,7 @@ async fn start_run_with(engine: &Arc<Engine>, workflow: &str, run: &str, input: 
 /// Registers (`fixture-register`) or forgets (`fixture-unregister`) a blocking run at the owner.
 async fn control_owner(engine: &Arc<Engine>, kind: &str, run: &str) {
     engine
-        .resume_hook(OWNER_INBOX, json!({ "kind": kind, "run": run }))
+        .resume_hook(&owner_inbox(), json!({ "kind": kind, "run": run }))
         .await
         .unwrap();
     drive(engine, OWNER_SESSION_ID).await;
@@ -777,7 +785,10 @@ fn an_independent_second_request_is_admitted_against_the_first_reservation() {
             .expect("the settlement was committed");
         let mut message = settlement.input["message"].clone();
         message["kind"] = json!("request");
-        recovered.resume_hook(OWNER_INBOX, message).await.unwrap();
+        recovered
+            .resume_hook(&owner_inbox(), message)
+            .await
+            .unwrap();
         drive(&recovered, OWNER_SESSION_ID).await;
         let replayed = owner_state(&reopened).await;
         assert_eq!(settled_usage(&replayed), 10 + 2 * CHILD_USAGE);
@@ -909,7 +920,7 @@ fn a_lone_long_child_tops_up_once_to_three_quarters_of_the_remainder() {
         // A duplicate request is answered with zero and reserves nothing more.
         let mut repeated = top_ups[0].input["message"].clone();
         repeated["kind"] = json!("request");
-        engine.resume_hook(OWNER_INBOX, repeated).await.unwrap();
+        engine.resume_hook(&owner_inbox(), repeated).await.unwrap();
         drive(&engine, OWNER_SESSION_ID).await;
         assert_eq!(
             reserved_input(&owner_state(&store).await),
@@ -1094,7 +1105,7 @@ fn a_cancelled_turn_keeps_no_reservation_and_the_parent_takes_its_next_turn() {
             "from": run_ref(cancelled),
             "result": { "status": "cancelled", "reason": "The turn was cancelled." },
         });
-        engine.resume_hook(OWNER_INBOX, outcome).await.unwrap();
+        engine.resume_hook(&owner_inbox(), outcome).await.unwrap();
         drive(&engine, OWNER_SESSION_ID).await;
         child_task
             .join_next()
@@ -1386,6 +1397,170 @@ fn an_unroutable_continuation_keeps_the_ordinary_limit_behavior() {
                 .iter()
                 .any(|event| event.event_type() == "input.requested"),
             "the child parks on the ordinary session-limit continuation"
+        );
+
+        drop(engine);
+        store.pool().close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A resumed child keeps its ceiling top-up
+// ---------------------------------------------------------------------------------------------
+
+/// The agent id of the first child the owner started.
+async fn first_agent_id(engine: &Arc<Engine>) -> String {
+    events(engine, OWNER_SESSION_ID)
+        .await
+        .into_iter()
+        .find(|event| event.event_type() == "subagent.called")
+        .and_then(|event| {
+            serde_json::to_value(event).unwrap()["data"]["agentId"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .expect("the first child has an agent id")
+}
+
+/// Starts a lone child that spends 10 and parks, then forgets its run.
+async fn park_first_child(engine: &Arc<Engine>, run: &str) -> String {
+    start_owner(engine, &[run]).await;
+    start_run(engine, INVOCATION, run).await;
+    let child = child_ids(engine).await.remove(0);
+    drive(engine, &child).await;
+    settle_run(engine, run).await;
+    control_owner(engine, "fixture-unregister", run).await;
+    child
+}
+
+/// A lone child resumed by a later workflow starts on its resume share and, at its next ceiling,
+/// still gets exactly one top-up.
+#[test]
+fn a_resumed_lone_child_still_tops_up_once_at_its_ceiling() {
+    run_bounded(|stores| async move {
+        let (directory, store) = open_store(&stores, "resume-top-up").await;
+        let (first, resumed) = ("budget-r1", "budget-r2");
+        let model = MockModel::respond_async(move |request| {
+            Box::pin(async move {
+                if marker_of(&request)? == first {
+                    return Ok(response(10, false));
+                }
+                Ok(if request.tool_results.is_empty() {
+                    response(CHILD_USAGE, true)
+                } else {
+                    response(5, false)
+                })
+            })
+        });
+        let engine = engine(store.clone(), model.clone());
+        let child = park_first_child(&engine, first).await;
+        let agent_id = first_agent_id(&engine).await;
+        control_owner(&engine, "fixture-register", resumed).await;
+        start_run_with(&engine, INVOCATION, resumed, json!({ "agentId": agent_id })).await;
+        for _ in 0..3 {
+            drive(&engine, &child).await;
+            drive(&engine, OWNER_SESSION_ID).await;
+        }
+        assert!(session_failed_codes(&engine, &child).await.is_empty());
+        assert_eq!(
+            calls_for(&model, resumed),
+            2,
+            "the child continued past its second ceiling"
+        );
+        let answers = store
+            .list_steps(OWNER_SESSION_ID)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|step| step.step_name == "topUpTaskAgentInvocation")
+            .count();
+        assert_eq!(
+            answers, 2,
+            "the resume share, then exactly one ceiling top-up"
+        );
+        // 10 spent, a resume share of (100 - 10) / 2, then a top-up of (100 - 10 - 45) / 2.
+        assert_eq!(child_runtime_ceiling(&store, &child).await, 10 + 45 + 22);
+
+        drop(engine);
+        store.pool().close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A workflow resume after a direct continuation is still funded
+// ---------------------------------------------------------------------------------------------
+
+/// A direct caller continues the child (no owner route), then a workflow resumes it while a
+/// sibling starts. The workflow resume is funded with exactly its reserved share, not the old
+/// unreserved headroom, so the parent stays within its allowance.
+#[test]
+fn a_workflow_resume_after_a_direct_continuation_stays_within_the_allowance() {
+    run_bounded(|stores| async move {
+        let (directory, store) = open_store(&stores, "direct-then-resume").await;
+        let (first, resumed, sibling) = ("budget-d1", "budget-d2", "budget-d3");
+        REPLY_PAYLOADS.lock().unwrap().clear();
+        let model = MockModel::respond_async(|request| {
+            Box::pin(async move {
+                marker_of(&request)?;
+                Ok(response(10, false))
+            })
+        });
+        let engine = engine(store.clone(), model.clone());
+        engine
+            .start(
+                RUN_REPLY_COLLECTOR_WORKFLOW,
+                JsonValue::Null,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let child = park_first_child(&engine, first).await;
+        let agent_id = first_agent_id(&engine).await;
+
+        let direct = adam_protocol::SendCommand {
+            caller: Some(adam_protocol::TurnCaller {
+                activity_observer: None,
+                call_id: "direct-call".into(),
+                subagent_name: AGENT_TOOL_NAME.into(),
+                task_id: None,
+                reply_to: adam_protocol::TurnReplyTo::Hook {
+                    token: REPLY_HOOK_TOKEN.into(),
+                },
+            }),
+            payload: adam_protocol::DeliverPayload {
+                message: Some(UserContent::text(format!("{MARKER}{first} continue"))),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        resume_session_inbox(
+            &engine,
+            &SessionAddress::session(&child),
+            serde_json::to_value(direct).unwrap(),
+        )
+        .await
+        .unwrap();
+        drive(&engine, &child).await;
+        assert_eq!(calls_for(&model, first), 2, "the direct continuation ran");
+
+        control_owner(&engine, "fixture-register", resumed).await;
+        start_run_with(&engine, INVOCATION, resumed, json!({ "agentId": agent_id })).await;
+        control_owner(&engine, "fixture-register", sibling).await;
+        start_run(&engine, INVOCATION, sibling).await;
+        assert_every_admission_within_allowance(&store).await;
+
+        let before = child_usage(&store, &child).await;
+        for _ in 0..2 {
+            drive(&engine, &child).await;
+            drive(&engine, OWNER_SESSION_ID).await;
+        }
+        assert_eq!(calls_for(&model, resumed), 1);
+        assert_eq!(
+            child_runtime_ceiling(&store, &child).await - before,
+            45,
+            "the workflow resume spends only its reserved (100 - 10) / 2"
         );
 
         drop(engine);

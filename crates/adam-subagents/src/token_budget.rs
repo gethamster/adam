@@ -135,7 +135,7 @@ pub fn grant_allowance_top_up(
                     session,
                     &operation,
                     &Default::default(),
-                    ChildReservationKind::TopUp,
+                    ChildReservationKind::Delivery,
                 ),
                 Some(held.amounts),
             );

@@ -391,31 +391,35 @@ impl SessionExecution {
             limits: durable.limits,
             ..Default::default()
         };
-        if sent == "unroutable" {
-            session = session.without_state_entry(ALLOWANCE_TOP_UP_STATE_KEY);
-        } else {
-            session = match (top_up.phase, &grant) {
-                (AllowanceTopUpPhase::Funding, grant) => {
-                    adam_harness::turn_tag_state::fund_session_runtime_usage_limits(
-                        &session,
-                        &grant.unwrap_or_default(),
-                    )
+        let phase = match (sent.as_str(), top_up.phase, &grant) {
+            (Some("unroutable"), _, _) => AllowanceTopUpPhase::Unfunded,
+            (_, AllowanceTopUpPhase::Funding, grant) => {
+                session = adam_harness::turn_tag_state::fund_session_runtime_usage_limits(
+                    &session,
+                    &grant.unwrap_or_default(),
+                );
+                // A funded resume keeps its one ceiling top-up.
+                if grant.is_some() {
+                    AllowanceTopUpPhase::Available
+                } else {
+                    AllowanceTopUpPhase::Spent
                 }
-                (_, Some(grant)) => {
-                    adam_harness::turn_tag_state::raise_session_runtime_usage_limits(
-                        &session, grant,
-                    )
-                }
-                (_, None) => session,
-            };
-            session = write_allowance_top_up(
-                &session,
-                &AllowanceTopUp {
-                    call_id: invocation_id.to_string(),
-                    phase: AllowanceTopUpPhase::Spent,
-                },
-            );
-        }
+            }
+            (_, _, Some(grant)) => {
+                session = adam_harness::turn_tag_state::raise_session_runtime_usage_limits(
+                    &session, grant,
+                );
+                AllowanceTopUpPhase::Spent
+            }
+            (_, _, None) => AllowanceTopUpPhase::Spent,
+        };
+        session = write_allowance_top_up(
+            &session,
+            &AllowanceTopUp {
+                call_id: invocation_id.to_string(),
+                phase,
+            },
+        );
         durable.state = session.state;
         let next = replace_durable_session_snapshot(cursor.session_state(), &durable);
         cursor

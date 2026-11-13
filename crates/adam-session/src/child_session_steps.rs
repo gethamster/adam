@@ -163,12 +163,15 @@ pub(crate) fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> Sessi
     Ok(serde_json::from_value(value)?)
 }
 
+/// The owner step that admits one `agent-invoke` request; its input carries the request.
+pub const DISPATCH_TASK_AGENT_INVOCATION_STEP: &str = "dispatchTaskAgentInvocation";
+
 /// The step an agent request runs as: `applyTaskAgentRequest` dispatches `agent-invoke` through
 /// `dispatchTaskAgentInvocationStep` and settles `agent-settled` through
 /// `settleTaskAgentInvocationStep` (`execution/tools/subagent/{task-agent-requests,invoke-step}.ts`).
 fn agent_request_step_name(request: &WorkflowToolAgentRequest) -> &'static str {
     match request {
-        WorkflowToolAgentRequest::AgentInvoke { .. } => "dispatchTaskAgentInvocation",
+        WorkflowToolAgentRequest::AgentInvoke { .. } => DISPATCH_TASK_AGENT_INVOCATION_STEP,
         WorkflowToolAgentRequest::AgentSettled { .. } => "settleTaskAgentInvocation",
         WorkflowToolAgentRequest::AllowanceTopUp { .. } => "topUpTaskAgentInvocation",
     }

@@ -24,8 +24,10 @@ const SESSION_TOKEN_COST_LIMIT_REACHED_CODE: &str = "SESSION_TOKEN_COST_LIMIT_RE
 /// A local child's one owner top-up for the current invocation (`callId`). The session layer
 /// writes `available` when an owner-funded invocation starts, and `resuming` when the owner
 /// resumes the child for a later invocation. The gate moves `available` at the ceiling to
-/// `requested`, and `resuming` before any model call to `funding`; the session layer moves either
-/// to `spent` once the owner answered.
+/// `requested`, and `resuming` before any model call to `funding`. Once the owner answered, the
+/// session layer moves `requested` to `spent` and a funded `funding` back to `available`, so a
+/// resumed child keeps its one ceiling top-up. An invocation no workflow admitted is `unfunded`:
+/// it keeps the ordinary session-limit behavior, and a later owner resume still funds the child.
 pub const ALLOWANCE_TOP_UP_STATE_KEY: &str = "eve.harness.allowanceTopUp";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -43,6 +45,7 @@ pub enum AllowanceTopUpPhase {
     Requested,
     Funding,
     Spent,
+    Unfunded,
 }
 
 impl AllowanceTopUpPhase {
@@ -54,6 +57,12 @@ impl AllowanceTopUpPhase {
 
 pub fn read_allowance_top_up(session: &HarnessSession) -> Option<AllowanceTopUp> {
     serde_json::from_value(session.state_value(ALLOWANCE_TOP_UP_STATE_KEY)?.clone()).ok()
+}
+
+/// The current invocation runs on an owner's reservation.
+fn is_owner_funded(session: &HarnessSession) -> bool {
+    read_allowance_top_up(session)
+        .is_some_and(|top_up| top_up.phase != AllowanceTopUpPhase::Unfunded)
 }
 
 pub fn write_allowance_top_up(session: &HarnessSession, top_up: &AllowanceTopUp) -> HarnessSession {
@@ -121,11 +130,12 @@ pub async fn enforce_session_usage_limit(
     let Some(violation) = get_session_usage_limit_violation(session) else {
         return Ok(None);
     };
-    // A zero limit is an exhausted quota inherited by a delegated task, and an owner-funded local
-    // child past its one top-up has no one to ask: fail the child and let its parent reach the
-    // resumable limit gate.
+    // A zero limit is an exhausted quota inherited by a delegated task: fail the child and let its
+    // parent reach the resumable limit gate. An owner-funded local child past its one top-up is
+    // never offered a continuation either: it fails, and its workflow's `agent()` call gets the
+    // error, while the parent keeps whatever it held back.
     if violation.window() > 0.0
-        && read_allowance_top_up(session).is_none()
+        && !is_owner_funded(session)
         && let Some(emit) = emit
         && (config.mode == RunMode::Conversation
             || config
@@ -256,7 +266,7 @@ async fn fail_session_usage_limit(
         .await?;
     }
     // An owner-funded local child fails its delegating tool call rather than settling silently.
-    let done = if config.mode == RunMode::Task || read_allowance_top_up(session).is_some() {
+    let done = if config.mode == RunMode::Task || is_owner_funded(session) {
         StepDone::error(message)
     } else {
         StepDone::output("")

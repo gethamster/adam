@@ -1330,8 +1330,8 @@ impl SubagentChildRuntime {
     }
 
     /// The admission divisor for `owner_id`, counting the calls its run already sent that this
-    /// owner has not admitted yet. Those are read from the two durable journals; an unreadable
-    /// journal counts none, which keeps the parent's held-back share.
+    /// owner has not admitted yet: the run's journal against the handles in this session's state.
+    /// An unreadable journal counts none, which keeps the parent's held-back share.
     async fn local_allowance_fanout(
         &self,
         session: &HarnessSession,
@@ -1346,11 +1346,27 @@ impl SubagentChildRuntime {
         .ok()
         .flatten()
         .map_or_else(|| owner_id.to_string(), |run| run.address.run_id);
+        let admitted: Vec<String> = read_agent_handles(session.state.as_ref())
+            .into_iter()
+            .filter_map(|handle| match handle {
+                AgentHandle::Reserved {
+                    owner_id: owner,
+                    call_id,
+                    ..
+                }
+                | AgentHandle::Claimed {
+                    owner_id: owner,
+                    call_id,
+                    ..
+                } if owner == owner_id => call_id,
+                _ => None,
+            })
+            .collect();
         let in_flight = adam_session::allowance_top_up::unadmitted_run_invocations(
             self.engine(),
-            &session.session_id,
             &run_id,
             invocation_id,
+            &admitted,
         )
         .await
         .unwrap_or_else(|error| {
