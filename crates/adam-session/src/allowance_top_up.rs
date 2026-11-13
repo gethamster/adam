@@ -1,4 +1,5 @@
-//! A local child's one top-up from the owner that funded it.
+//! A local child's one top-up from the owner that funded it. Product behavior: the session
+//! limits section of `docs/agent-config.md`.
 //!
 //! An owner admits each workflow `agent()` call with a share of its unreserved token limits. A
 //! child that reaches that ceiling sends exactly one `allowance-top-up-request` to its parent

@@ -235,16 +235,31 @@ default. `max_token_cost_usd_per_session` is a US-dollar limit on model token co
 not tool or infrastructure spend. It uses the cost reported with each model
 step; model steps without reported cost do not add to the limit. Set any usage limit to `false` to uncap that axis.
 
-Delegated subagent sessions have no fixed default. Each child receives a
-share of the delegating parent's remaining quota at dispatch time — the
-remainder in the current budget window split evenly across the batch's local
-subagent calls — and a completed child's usage counts against the parent's
-quota. Token-cost budgets follow the same rules, including splitting the
-remaining US-dollar budget across a batch and adding completed child cost back
-to the parent. Approving a continuation opens a fresh parent window for later
+Delegated subagent sessions have no fixed default. When the parent admits a
+local child, it starts the child on a share of its unreserved remaining quota
+and reserves that share. The share is the remainder divided by the calls that
+may still need one when the child is admitted: the child itself, sibling calls
+its workflow already sent, every other running workflow tool that holds no child
+yet, and one share the parent keeps for itself. A child's share therefore
+depends on what is in flight when it is admitted, and later shares only shrink:
+a refused call and an unsettled background task keep counting. A completed
+child's usage counts against the parent's quota. Token-cost budgets follow the
+same rules. Approving a continuation opens a fresh parent window for later
 child grants without erasing lifetime usage. An authored child limit applies
 only when it is tighter than the parent's grant; an uncapped parent delegates
 uncapped children.
+
+A child funded this way gets one top-up from the parent at its ceiling: another
+share, computed the same way. A child resumed by a later call is funded with a
+fresh share and keeps its top-up. At its next ceiling, or when the parent has
+nothing left to grant, the child fails with `SESSION_TOKEN_LIMIT_REACHED`
+(`SESSION_TOKEN_COST_LIMIT_REACHED` for a cost budget) and its caller gets an
+error result. The person is not asked to continue. A child continued outside a
+call the parent funds keeps the continuation prompt described above.
+
+A reservation lasts while the parent leases the child's handle to the call. If
+the workflow run that made the call ends while its child is still running, the
+reservation is released and that child can keep spending up to its ceiling.
 
 ## Experimental: workflow durability
 
