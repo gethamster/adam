@@ -1100,6 +1100,7 @@ async fn a_continuation_rebinds_local_child_progress_to_the_next_task() {
             local_runtime: runtime.clone() as SharedRuntime,
             http: &http,
             dynamic_credentials: None,
+            allowance: None,
             start: Box::new(|_, _, _| Box::pin(async { unreachable!("a resume never starts") })),
         })
         .await;

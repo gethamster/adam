@@ -1,7 +1,12 @@
 //! Token-usage accumulator for `$eve.*` tags and session limits (`harness/turn-tag-state.ts`).
 
+use std::collections::BTreeMap;
+
 use adam_protocol::TokenUsage;
 use serde::{Deserialize, Serialize};
+
+use crate::handles::query::read_agent_handles;
+use crate::handles::store::AgentHandle;
 
 use crate::session_usage_limits::{
     RemainingUsageQuota, SessionRuntimeUsageLimits, SessionUsageAmounts,
@@ -13,6 +18,20 @@ use crate::types::{HarnessSession, SessionLimits, SessionStateMap, state_entry};
 pub const HARNESS_TURN_USAGE_STATE_KEY: &str = "eve.harness.turnUsage";
 pub const REPORTED_SESSION_USAGE_STATE_KEY: &str = "eve.harness.reportedSessionUsage";
 pub const SESSION_RUNTIME_USAGE_LIMIT_KEY: &str = "eve.harness.sessionRuntimeTokenLimit";
+/// Token allowances a parent holds for its admitted local children, keyed by agent operation id.
+pub const CHILD_RESERVATIONS_STATE_KEY: &str = "eve.harness.childReservations";
+
+/// The allowance one admitted local child holds against its parent's limits. An axis is reserved
+/// only when the parent caps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildReservation {
+    #[serde(flatten)]
+    pub amounts: SessionRuntimeUsageLimits,
+    /// The child already received its one owner top-up.
+    #[serde(default)]
+    pub topped_up: bool,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,22 +132,137 @@ pub fn bump_session_runtime_usage_limits(session: &HarnessSession) -> HarnessSes
     )
 }
 
-/// Remaining lifetime usage quota under the runtime limits, per axis.
+/// Remaining lifetime usage quota under the runtime limits, per axis, net of live child
+/// reservations.
 pub fn get_session_remaining_usage_quota(session: &HarnessSession) -> RemainingUsageQuota {
-    let usage = get_session_token_usage(session);
     let runtime = get_session_runtime_usage_limits(session);
-    remaining_runtime_usage_quota(&runtime, &usage_amounts(&usage))
+    remaining_runtime_usage_quota(&runtime, &committed_usage_amounts(session))
 }
 
 pub fn get_session_usage_limit_violation(
     session: &HarnessSession,
 ) -> Option<SessionUsageLimitViolation> {
-    let usage = get_session_token_usage(session);
     let runtime = get_session_runtime_usage_limits(session);
     find_runtime_usage_limit_violation(
         &configured_session_usage_limits(session.limits.as_ref()),
         &runtime,
-        &usage_amounts(&usage),
+        &committed_usage_amounts(session),
+    )
+}
+
+/// Settled usage plus every live child reservation: what the session's limits must cover.
+fn committed_usage_amounts(session: &HarnessSession) -> SessionUsageAmounts {
+    let mut amounts = usage_amounts(&get_session_token_usage(session));
+    for reservation in get_live_child_reservations(session).values() {
+        let reserved = reservation.amounts;
+        amounts.input_tokens += reserved.input_tokens.unwrap_or(0);
+        amounts.output_tokens += reserved.output_tokens.unwrap_or(0);
+        if let Some(cost) = reserved.cost_usd {
+            amounts.cost_usd = Some(amounts.cost_usd.unwrap_or(0.0) + cost);
+        }
+    }
+    amounts
+}
+
+/// The reservations whose agent handle is still live (starting, running, reserved or claimed). A
+/// settled, parked, released or abandoned child holds nothing.
+pub fn get_live_child_reservations(session: &HarnessSession) -> BTreeMap<String, ChildReservation> {
+    let Some(mut reservations) =
+        session
+            .state_value(CHILD_RESERVATIONS_STATE_KEY)
+            .and_then(|value| {
+                serde_json::from_value::<BTreeMap<String, ChildReservation>>(value.clone()).ok()
+            })
+    else {
+        return BTreeMap::new();
+    };
+    let live: Vec<String> = read_agent_handles(session.state.as_ref())
+        .into_iter()
+        .filter_map(|handle| match handle {
+            AgentHandle::Starting { operation, .. } | AgentHandle::Running { operation, .. } => {
+                Some(operation.id().to_string())
+            }
+            AgentHandle::Reserved { operation_id, .. }
+            | AgentHandle::Claimed { operation_id, .. } => Some(operation_id),
+            AgentHandle::Parked { .. } | AgentHandle::Available { .. } => None,
+        })
+        .collect();
+    reservations.retain(|operation_id, _| live.contains(operation_id));
+    reservations
+}
+
+/// Adds `amounts` to the live reservation of `operation_id`, pruning every reservation that is no
+/// longer live. A top-up also marks the operation's single top-up as used.
+pub fn reserve_child_allowance(
+    session: &HarnessSession,
+    operation_id: &str,
+    amounts: &SessionRuntimeUsageLimits,
+    top_up: bool,
+) -> HarnessSession {
+    let mut reservations = get_live_child_reservations(session);
+    let entry = reservations.entry(operation_id.to_string()).or_default();
+    let add = |held: Option<u64>, more: Option<u64>| match (held, more) {
+        (None, None) => None,
+        (held, more) => Some(held.unwrap_or(0) + more.unwrap_or(0)),
+    };
+    entry.amounts = SessionRuntimeUsageLimits {
+        cost_usd: match (entry.amounts.cost_usd, amounts.cost_usd) {
+            (None, None) => None,
+            (held, more) => Some(held.unwrap_or(0.0) + more.unwrap_or(0.0)),
+        },
+        input_tokens: add(entry.amounts.input_tokens, amounts.input_tokens),
+        output_tokens: add(entry.amounts.output_tokens, amounts.output_tokens),
+    };
+    entry.topped_up |= top_up;
+    write_child_reservations(session, reservations)
+}
+
+/// Drops the reservation of `operation_id`; settling the same operation twice is a no-op.
+pub fn release_child_allowance(session: &HarnessSession, operation_id: &str) -> HarnessSession {
+    let Some(value) = session.state_value(CHILD_RESERVATIONS_STATE_KEY) else {
+        return session.clone();
+    };
+    let mut reservations: BTreeMap<String, ChildReservation> =
+        serde_json::from_value(value.clone()).unwrap_or_default();
+    if reservations.remove(operation_id).is_none() {
+        return session.clone();
+    }
+    write_child_reservations(session, reservations)
+}
+
+fn write_child_reservations(
+    session: &HarnessSession,
+    reservations: BTreeMap<String, ChildReservation>,
+) -> HarnessSession {
+    if reservations.is_empty() {
+        return session.without_state_entry(CHILD_RESERVATIONS_STATE_KEY);
+    }
+    session.with_state_entry(
+        CHILD_RESERVATIONS_STATE_KEY,
+        serde_json::to_value(reservations).expect("serializes"),
+    )
+}
+
+/// Raises each capped runtime ceiling by the owner's top-up grant.
+pub fn raise_session_runtime_usage_limits(
+    session: &HarnessSession,
+    grant: &SessionRuntimeUsageLimits,
+) -> HarnessSession {
+    let runtime = get_session_runtime_usage_limits(session);
+    let raised = SessionRuntimeUsageLimits {
+        cost_usd: runtime
+            .cost_usd
+            .map(|limit| limit + grant.cost_usd.unwrap_or(0.0)),
+        input_tokens: runtime
+            .input_tokens
+            .map(|limit| limit + grant.input_tokens.unwrap_or(0)),
+        output_tokens: runtime
+            .output_tokens
+            .map(|limit| limit + grant.output_tokens.unwrap_or(0)),
+    };
+    session.with_state_entry(
+        SESSION_RUNTIME_USAGE_LIMIT_KEY,
+        serde_json::to_value(raised).expect("serializes"),
     )
 }
 
@@ -688,6 +822,90 @@ mod tests {
             assert_eq!(next.turn.input_tokens, 0);
             assert_eq!(next.session.input_tokens, 400);
             assert_eq!(next.session.output_tokens, 40);
+        }
+    }
+
+    mod child_reservations {
+        use super::*;
+        use crate::handles::store::{AgentAddress, AgentIdentity, write_handles};
+
+        fn claimed(operation_id: &str) -> AgentHandle {
+            AgentHandle::Claimed {
+                identity: AgentIdentity {
+                    id: format!("ag_{operation_id}"),
+                    name: "writer".into(),
+                    node_id: "node".into(),
+                },
+                operation_id: operation_id.into(),
+                call_id: Some(operation_id.into()),
+                address: AgentAddress::Local {
+                    session_id: format!("child-{operation_id}"),
+                    continuation_token: format!("subagent:{operation_id}"),
+                },
+                owner_id: "run".into(),
+            }
+        }
+
+        fn input(tokens: u64) -> SessionRuntimeUsageLimits {
+            SessionRuntimeUsageLimits {
+                input_tokens: Some(tokens),
+                ..Default::default()
+            }
+        }
+
+        #[test]
+        fn live_reservations_count_against_the_limit_until_released() {
+            let session = HarnessSession {
+                limits: Some(SessionLimits {
+                    max_input_tokens_per_session: Some(100),
+                    ..Default::default()
+                }),
+                ..make_session(None)
+            };
+            let session = write_handles(&session, vec![claimed("op-a"), claimed("op-b")]).unwrap();
+            let session = reserve_child_allowance(&session, "op-a", &input(50), false);
+            let session = reserve_child_allowance(&session, "op-b", &input(25), false);
+            let session = reserve_child_allowance(&session, "op-a", &input(25), true);
+            assert!(get_session_usage_limit_violation(&session).is_some());
+            assert_eq!(
+                get_session_remaining_usage_quota(&session).input_tokens,
+                Some(0)
+            );
+            assert!(get_live_child_reservations(&session)["op-a"].topped_up);
+
+            // A child whose handle is no longer live holds nothing, even before its release.
+            let parked = write_handles(&session, vec![claimed("op-a")]).unwrap();
+            assert_eq!(
+                get_session_remaining_usage_quota(&parked).input_tokens,
+                Some(25)
+            );
+
+            // Releasing twice is the same as releasing once.
+            let released = release_child_allowance(&session, "op-a");
+            assert_eq!(release_child_allowance(&released, "op-a"), released);
+            assert_eq!(
+                get_session_remaining_usage_quota(&released).input_tokens,
+                Some(75)
+            );
+        }
+
+        #[test]
+        fn a_top_up_raises_every_capped_ceiling_by_its_grant() {
+            let session = HarnessSession {
+                limits: Some(SessionLimits {
+                    max_input_tokens_per_session: Some(50),
+                    ..Default::default()
+                }),
+                ..make_session(None)
+            };
+            let raised = raise_session_runtime_usage_limits(&session, &input(50));
+            assert_eq!(
+                get_session_runtime_usage_limits(&raised),
+                SessionRuntimeUsageLimits {
+                    input_tokens: Some(100),
+                    ..Default::default()
+                }
+            );
         }
     }
 }

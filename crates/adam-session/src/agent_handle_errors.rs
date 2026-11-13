@@ -33,6 +33,10 @@ pub const SESSION_FAILED: &str = "SESSION_FAILED";
 /// invocation it addresses (the recorded blocking run moved on before the request landed).
 pub const AGENT_INVOCATION_NOT_ADMITTED: &str = "AGENT_INVOCATION_NOT_ADMITTED";
 
+/// Error code for a local `agent()` invocation the owner could not fund: no unreserved share of
+/// its parent's token limits remains.
+pub const LOCAL_ALLOWANCE_UNAVAILABLE: &str = "LOCAL_ALLOWANCE_UNAVAILABLE";
+
 /// Describes the owner blocking a continuation without exposing workflow run ids.
 pub fn format_agent_busy_message(
     agent_id: &str,

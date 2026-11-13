@@ -1075,6 +1075,11 @@ impl SubagentChildRuntime {
         };
         let node_id = crate::tool::read_dispatch_action(&action).1.to_string();
         let entry = plan_agent_dispatch(&action, &bundle, &container, None, &session);
+        // A fresh local child starts on its share of the unreserved quota, computed in this
+        // serialized owner step after every earlier sibling's reservation.
+        let fanout_size = crate::token_budget::local_allowance_fanout(&session, owner_id);
+        let allowance =
+            crate::token_budget::resolve_remaining_session_token_limits(&session, fanout_size);
 
         let session_id = context_session_id(serialized_context);
         let auth = { container.get(&AUTH_KEY).cloned().flatten() };
@@ -1129,6 +1134,7 @@ impl SubagentChildRuntime {
             local_runtime,
             http: self.http(),
             dynamic_credentials: None,
+            allowance: Some(allowance),
             start: Box::new(move |target, current_session, _start_mint| {
                 Box::pin(async move {
                     match target {
@@ -1174,7 +1180,7 @@ impl SubagentChildRuntime {
                                     capabilities,
                                     channel_metadata,
                                     inherited_conversation,
-                                    fanout_size: 1,
+                                    fanout_size,
                                     initiator_auth,
                                     graph: Some(&bundle_for_start.graph),
                                     sandbox_session_id: None,

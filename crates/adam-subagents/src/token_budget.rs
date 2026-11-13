@@ -1,8 +1,14 @@
 //! Token budget a delegated child inherits from its parent (`subagents/token-budget.ts`).
 
+use adam_harness::handles::query::read_agent_handles;
+use adam_harness::handles::store::AgentHandle;
+use adam_harness::session_usage_limits::SessionRuntimeUsageLimits;
 use adam_harness::turn_tag_state::get_session_remaining_usage_quota;
 use adam_harness::types::HarnessSession;
 use adam_protocol::{Limit, RunSessionLimits};
+use adam_tasks::workflow_tool_runs::{
+    WorkflowToolRun, get_workflow_tool_runs, read_workflow_task_view,
+};
 
 /// Computes the session token limits a delegated child inherits from its parent: the parent's
 /// remaining runtime-limit quota split evenly across the batch's delegated calls, per axis, at
@@ -39,6 +45,58 @@ fn grant_token_share(remaining: Option<u64>, fan_out: u32) -> Limit<u64> {
         None => Limit::Off(adam_protocol::False),
         Some(remaining) => Limit::Value(remaining / u64::from(fan_out)),
     }
+}
+
+/// The divisor of an owner-scoped local invocation's allowance: every workflow-tool run other
+/// than `owner_id` that holds no live child yet (its first `agent()` call may still arrive), the
+/// invocation itself, and one share held back so a concurrent call of the same run still starts.
+/// The same hold-back applies to blocking and background owners.
+pub fn local_allowance_fanout(session: &HarnessSession, owner_id: &str) -> u32 {
+    let live_owners: Vec<String> = read_agent_handles(session.state.as_ref())
+        .into_iter()
+        .filter_map(|handle| match handle {
+            AgentHandle::Reserved { owner_id, .. } | AgentHandle::Claimed { owner_id, .. } => {
+                Some(owner_id)
+            }
+            _ => None,
+        })
+        .collect();
+    let unadmitted = get_workflow_tool_runs(session.state.as_ref())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|run| match run {
+            WorkflowToolRun::Blocking(run) => Some(run.address.run_id),
+            WorkflowToolRun::Background(run) => read_workflow_task_view(&run.task)
+                .is_ok_and(|view| view.is_none())
+                .then_some(run.task.task_id),
+        })
+        .filter(|owner| owner != owner_id && !live_owners.contains(owner))
+        .count();
+    u32::try_from(unadmitted)
+        .unwrap_or(u32::MAX)
+        .saturating_add(2)
+}
+
+/// The reservable amounts of a child's limits, or `None` when a capped axis grants nothing.
+pub fn allowance_amounts(limits: &RunSessionLimits) -> Option<SessionRuntimeUsageLimits> {
+    let amounts = SessionRuntimeUsageLimits {
+        cost_usd: limits
+            .max_token_cost_usd_per_session
+            .as_ref()
+            .and_then(Limit::value),
+        input_tokens: limits
+            .max_input_tokens_per_session
+            .as_ref()
+            .and_then(Limit::value),
+        output_tokens: limits
+            .max_output_tokens_per_session
+            .as_ref()
+            .and_then(Limit::value),
+    };
+    let exhausted = amounts.input_tokens == Some(0)
+        || amounts.output_tokens == Some(0)
+        || amounts.cost_usd.is_some_and(|cost| cost <= 0.0);
+    (!exhausted).then_some(amounts)
 }
 
 #[cfg(test)]
