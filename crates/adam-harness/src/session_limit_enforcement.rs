@@ -21,6 +21,54 @@ use crate::types::{
 const SESSION_TOKEN_LIMIT_REACHED_CODE: &str = "SESSION_TOKEN_LIMIT_REACHED";
 const SESSION_TOKEN_COST_LIMIT_REACHED_CODE: &str = "SESSION_TOKEN_COST_LIMIT_REACHED";
 
+/// A local child's one owner top-up for the current invocation (`callId`). The session layer
+/// writes `available` when an owner-funded invocation starts; the gate moves it to `requested`
+/// instead of failing, and the session layer moves it to `spent` once the owner answered.
+pub const ALLOWANCE_TOP_UP_STATE_KEY: &str = "eve.harness.allowanceTopUp";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowanceTopUp {
+    pub call_id: String,
+    pub phase: AllowanceTopUpPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AllowanceTopUpPhase {
+    Available,
+    Requested,
+    Spent,
+}
+
+pub fn read_allowance_top_up(session: &HarnessSession) -> Option<AllowanceTopUp> {
+    serde_json::from_value(session.state_value(ALLOWANCE_TOP_UP_STATE_KEY)?.clone()).ok()
+}
+
+pub fn write_allowance_top_up(session: &HarnessSession, top_up: &AllowanceTopUp) -> HarnessSession {
+    session.with_state_entry(
+        ALLOWANCE_TOP_UP_STATE_KEY,
+        serde_json::to_value(top_up).expect("serializes"),
+    )
+}
+
+/// A local child at its allowance ceiling with its top-up still available: the session marked to
+/// ask its owner once before any further model call.
+pub fn request_allowance_top_up(session: &HarnessSession) -> Option<HarnessSession> {
+    let top_up = read_allowance_top_up(session)?;
+    (top_up.phase == AllowanceTopUpPhase::Available
+        && get_session_usage_limit_violation(session).is_some())
+    .then(|| {
+        write_allowance_top_up(
+            session,
+            &AllowanceTopUp {
+                phase: AllowanceTopUpPhase::Requested,
+                ..top_up
+            },
+        )
+    })
+}
+
 /// Acts on a resolved session-limit continuation answer. Granted: bumps the runtime limits and
 /// continues. Declined: raises the session-limit decline so the execution layer cancels the turn
 /// tree. Returns `Ok(Err(result))` when the step must return `result`.
@@ -62,9 +110,11 @@ pub async fn enforce_session_usage_limit(
     let Some(violation) = get_session_usage_limit_violation(session) else {
         return Ok(None);
     };
-    // A zero limit is an exhausted quota inherited by a delegated task: fail the child and let
-    // its parent reach the resumable limit gate.
+    // A zero limit is an exhausted quota inherited by a delegated task, and an owner-funded local
+    // child past its one top-up has no one to ask: fail the child and let its parent reach the
+    // resumable limit gate.
     if violation.window() > 0.0
+        && read_allowance_top_up(session).is_none()
         && let Some(emit) = emit
         && (config.mode == RunMode::Conversation
             || config
@@ -194,7 +244,8 @@ async fn fail_session_usage_limit(
         )
         .await?;
     }
-    let done = if config.mode == RunMode::Task {
+    // An owner-funded local child fails its delegating tool call rather than settling silently.
+    let done = if config.mode == RunMode::Task || read_allowance_top_up(session).is_some() {
         StepDone::error(message)
     } else {
         StepDone::output("")

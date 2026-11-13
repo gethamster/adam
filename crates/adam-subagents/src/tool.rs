@@ -73,6 +73,9 @@ pub struct BuildSubagentRunInput<'a> {
     /// quota is split evenly across them so parallel children are collectively, not individually,
     /// bounded by it. Remote agents run under their own deployment's limits and are not counted.
     pub fanout_size: u32,
+    /// The owner reserved this child's limits: at its ceiling the child asks the owner for one
+    /// top-up instead of the person.
+    pub local_allowance: bool,
     pub initiator_auth: Option<SessionAuthContext>,
     /// Runtime graph used to detect whether this declared child selected the dispatching parent's
     /// sandbox. Absence means no inheritance.
@@ -136,6 +139,12 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
     );
     if let Some(task_id) = &input.task_id {
         adapter_state.insert("taskId".into(), JsonValue::String(task_id.clone()));
+    }
+    if input.local_allowance {
+        adapter_state.insert(
+            adam_session::allowance_top_up::LOCAL_ALLOWANCE_ADAPTER_KEY.into(),
+            JsonValue::Bool(true),
+        );
     }
     let shares_sandbox = input.self_agent || node_inherits_parent_sandbox(input.graph, node_id);
     if shares_sandbox {
@@ -366,6 +375,7 @@ mod tests {
                 channel_metadata: self.channel_metadata.clone(),
                 inherited_conversation: None,
                 fanout_size: 1,
+                local_allowance: false,
                 initiator_auth: None,
                 graph: self.graph,
                 sandbox_session_id: self.sandbox_session_id.clone(),

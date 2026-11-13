@@ -9,6 +9,7 @@
 //! tests.
 
 use adam_definitions::context::CancelToken;
+use adam_harness::session_limit_enforcement::{AllowanceTopUpPhase, read_allowance_top_up};
 use adam_harness::types::{HarnessSession, StepInput, StepNext, StepResult};
 
 use crate::error::SessionResult;
@@ -64,6 +65,8 @@ fn should_run_another_model_call(
         || !matches!(result.next, StepNext::Continue)
         || result.background_task_session.is_some()
         || result.background_tasks.is_some()
+        || read_allowance_top_up(&result.session)
+            .is_some_and(|top_up| top_up.phase == AllowanceTopUpPhase::Requested)
     {
         return false;
     }

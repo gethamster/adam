@@ -3,7 +3,9 @@
 use adam_harness::handles::query::read_agent_handles;
 use adam_harness::handles::store::AgentHandle;
 use adam_harness::session_usage_limits::SessionRuntimeUsageLimits;
-use adam_harness::turn_tag_state::get_session_remaining_usage_quota;
+use adam_harness::turn_tag_state::{
+    get_live_child_reservations, get_session_remaining_usage_quota, reserve_child_allowance,
+};
 use adam_harness::types::HarnessSession;
 use adam_protocol::{Limit, RunSessionLimits};
 use adam_tasks::workflow_tool_runs::{
@@ -97,6 +99,49 @@ pub fn allowance_amounts(limits: &RunSessionLimits) -> Option<SessionRuntimeUsag
         || amounts.output_tokens == Some(0)
         || amounts.cost_usd.is_some_and(|cost| cost <= 0.0);
     (!exhausted).then_some(amounts)
+}
+
+/// The owner's answer to a child's one top-up, reserved on the child's live operation:
+/// `min(authored remaining, unreserved / (live siblings + 1))`, which is the unreserved share
+/// because the unreserved quota never exceeds the authored remainder. `None` answers zero: the
+/// operation is not live, it was already topped up, or a capped axis has nothing left.
+pub fn grant_allowance_top_up(
+    session: &HarnessSession,
+    owner_id: &str,
+    invocation_id: &str,
+) -> (HarnessSession, Option<SessionRuntimeUsageLimits>) {
+    let operation = read_agent_handles(session.state.as_ref())
+        .into_iter()
+        .find_map(|handle| match handle {
+            AgentHandle::Claimed {
+                owner_id: owner,
+                call_id: Some(call_id),
+                operation_id,
+                ..
+            } if owner == owner_id && call_id == invocation_id => Some(operation_id),
+            _ => None,
+        });
+    let Some(operation) = operation else {
+        return (session.clone(), None);
+    };
+    let live = get_live_child_reservations(session);
+    if live.get(&operation).is_some_and(|held| held.topped_up) {
+        return (session.clone(), None);
+    }
+    let siblings = live.keys().filter(|held| **held != operation).count();
+    let share = resolve_remaining_session_token_limits(
+        session,
+        u32::try_from(siblings)
+            .unwrap_or(u32::MAX)
+            .saturating_add(1),
+    );
+    match allowance_amounts(&share) {
+        Some(grant) => (
+            reserve_child_allowance(session, &operation, &grant, true),
+            Some(grant),
+        ),
+        None => (session.clone(), None),
+    }
 }
 
 #[cfg(test)]

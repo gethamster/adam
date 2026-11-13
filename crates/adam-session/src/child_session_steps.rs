@@ -170,6 +170,7 @@ fn agent_request_step_name(request: &WorkflowToolAgentRequest) -> &'static str {
     match request {
         WorkflowToolAgentRequest::AgentInvoke { .. } => "dispatchTaskAgentInvocation",
         WorkflowToolAgentRequest::AgentSettled { .. } => "settleTaskAgentInvocation",
+        WorkflowToolAgentRequest::AllowanceTopUp { .. } => "topUpTaskAgentInvocation",
     }
 }
 

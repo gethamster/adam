@@ -138,6 +138,9 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
                 WorkflowToolAgentRequest::AgentSettled { result } => {
                     format!("{}:settled", result.call_id)
                 }
+                WorkflowToolAgentRequest::AllowanceTopUp { invocation_id, .. } => {
+                    format!("{invocation_id}:top-up")
+                }
             };
             let delivery = TaskAgentRequestDelivery {
                 reply_to: message.reply_to.clone(),

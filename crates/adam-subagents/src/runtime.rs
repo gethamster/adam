@@ -701,6 +701,15 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         );
                     }
                 }
+                if let WorkflowToolAgentRequest::AllowanceTopUp {
+                    invocation_id,
+                    child_session_id,
+                } = agent_request
+                {
+                    // The owner always answers; a run it no longer owns gets zero.
+                    self.answer_allowance_top_up(child_session_id, invocation_id, None)
+                        .await;
+                }
                 return Ok(SessionStateTransition::default());
             }
             // A background run's invocations are owned by its task; a blocking run's by the
@@ -738,6 +747,18 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         message.from.task_id.as_deref(),
                         &message.reply_to,
                         result,
+                    )
+                    .await
+                }
+                WorkflowToolAgentRequest::AllowanceTopUp {
+                    invocation_id,
+                    child_session_id,
+                } => {
+                    self.apply_allowance_top_up(
+                        session_state,
+                        owner_id,
+                        invocation_id,
+                        child_session_id,
                     )
                     .await
                 }
@@ -784,6 +805,18 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         Some(task_id),
                         &delivery.reply_to,
                         result,
+                    )
+                    .await
+                }
+                WorkflowToolAgentRequest::AllowanceTopUp {
+                    invocation_id,
+                    child_session_id,
+                } => {
+                    self.apply_allowance_top_up(
+                        session_state,
+                        task_id,
+                        invocation_id,
+                        child_session_id,
                     )
                     .await
                 }
@@ -1181,6 +1214,7 @@ impl SubagentChildRuntime {
                                     channel_metadata,
                                     inherited_conversation,
                                     fanout_size,
+                                    local_allowance: true,
                                     initiator_auth,
                                     graph: Some(&bundle_for_start.graph),
                                     sandbox_session_id: None,
@@ -1266,6 +1300,50 @@ impl SubagentChildRuntime {
                     session_state: Some(updated_state),
                 })
             }
+        }
+    }
+
+    /// Answers a local child's one top-up in this serialized owner step: reserves and sends the
+    /// unreserved share, or zero. The answer reaches the child's inbox as a runtime action result,
+    /// a payload no channel or `/eve/v1` input can produce.
+    async fn apply_allowance_top_up(
+        &self,
+        session_state: &DurableSessionState,
+        owner_id: &str,
+        invocation_id: &str,
+        child_session_id: &str,
+    ) -> SessionResult<SessionStateTransition> {
+        let session = session_from_durable(session_state)?;
+        let (session, grant) =
+            crate::token_budget::grant_allowance_top_up(&session, owner_id, invocation_id);
+        self.answer_allowance_top_up(child_session_id, invocation_id, grant)
+            .await;
+        Ok(SessionStateTransition {
+            serialized_context: None,
+            session_state: Some(persist_session_state(session_state, &session)?),
+        })
+    }
+
+    async fn answer_allowance_top_up(
+        &self,
+        child_session_id: &str,
+        invocation_id: &str,
+        grant: Option<adam_harness::session_usage_limits::SessionRuntimeUsageLimits>,
+    ) {
+        let answer = adam_session::allowance_top_up::top_up_answer(invocation_id, grant);
+        // A child that is already gone needs no answer.
+        if let Err(error) = adam_session::session_inbox::resume::resume_session_inbox(
+            self.engine(),
+            &adam_session::session_inbox::resume::SessionAddress::session(child_session_id),
+            answer,
+        )
+        .await
+        {
+            tracing::warn!(
+                child_session_id = %child_session_id,
+                %error,
+                "a local child's allowance top-up answer could not be delivered"
+            );
         }
     }
 

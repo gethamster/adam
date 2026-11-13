@@ -127,7 +127,7 @@ use crate::request_envelope::{
 use crate::request_input_tool::ASK_QUESTION_TOOL_NAME;
 use crate::semantic_errors::{SemanticErrorSummary, summarize_known_error};
 use crate::session_limit_enforcement::{
-    apply_session_limit_continuation, enforce_session_usage_limit,
+    apply_session_limit_continuation, enforce_session_usage_limit, request_allowance_top_up,
 };
 use crate::stale_input_responses::{
     StaleResponseConversion, convert_stale_responses_to_user_message,
@@ -1661,6 +1661,18 @@ impl<'a> StepExecution<'a> {
                 &dispatched,
                 &advance_step(&emission_state),
             )));
+        }
+
+        // An owner-funded local child at its ceiling hands the step back to its session, which
+        // asks the owner once; no model call runs until the owner answered.
+        if let Some(requested) = request_allowance_top_up(&session) {
+            return Ok(StepResult::new(
+                StepNext::Continue,
+                set_harness_emission_state(
+                    &requested.with_history(messages.clone()),
+                    &advance_step(&emission_state),
+                ),
+            ));
         }
 
         let limit_result = enforce_session_usage_limit(

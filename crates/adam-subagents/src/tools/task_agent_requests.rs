@@ -37,6 +37,11 @@ pub enum AppliedTaskAgentRequest {
         input: adam_protocol::InternalAgentInput,
         reply_to: String,
     },
+    /// `allowance-top-up`: the caller answers the child from the owner's own quota.
+    TopUp {
+        invocation_id: String,
+        child_session_id: String,
+    },
 }
 
 /// Applies the settlement half of one workflow-owned agent request.
@@ -73,6 +78,13 @@ pub fn apply_task_agent_request(
             invocation_id: invocation_id.clone(),
             input: input.clone(),
             reply_to: delivery.reply_to.clone(),
+        },
+        WorkflowToolAgentRequest::AllowanceTopUp {
+            invocation_id,
+            child_session_id,
+        } => AppliedTaskAgentRequest::TopUp {
+            invocation_id: invocation_id.clone(),
+            child_session_id: child_session_id.clone(),
         },
     }
 }
