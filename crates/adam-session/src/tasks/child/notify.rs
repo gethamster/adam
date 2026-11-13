@@ -131,15 +131,17 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
     match &message.request {
         WorkflowToolRequest::Authorization { event } => task_authorization_command(event, task_id),
         WorkflowToolRequest::Agent(agent_request) => {
-            let invocation_id = match agent_request {
+            let task_delivery_id = match agent_request {
                 WorkflowToolAgentRequest::AgentInvoke { invocation_id, .. } => {
-                    invocation_id.clone()
+                    format!("{task_id}:agent:{}:{invocation_id}", message.from.run_id)
                 }
-                WorkflowToolAgentRequest::AgentSettled { result } => {
-                    format!("{}:settled", result.call_id)
-                }
+                WorkflowToolAgentRequest::AgentSettled { result } => format!(
+                    "{task_id}:agent:{}:{}:settled",
+                    message.from.run_id, result.call_id
+                ),
+                // A child sends its top-up straight to the parent; one id for either route.
                 WorkflowToolAgentRequest::AllowanceTopUp { invocation_id, .. } => {
-                    format!("{invocation_id}:top-up")
+                    crate::allowance_top_up::top_up_task_delivery_id(task_id, invocation_id)
                 }
             };
             let delivery = TaskAgentRequestDelivery {
@@ -155,10 +157,7 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
                     }),
                     ..Default::default()
                 },
-                task_delivery_id: Some(format!(
-                    "{task_id}:agent:{}:{invocation_id}",
-                    message.from.run_id
-                )),
+                task_delivery_id: Some(task_delivery_id),
                 ..Default::default()
             }
         }

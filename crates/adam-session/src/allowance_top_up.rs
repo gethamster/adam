@@ -46,8 +46,10 @@ fn local_allowance_channel(serialized_context: &JsonObject) -> Option<(&str, &st
     ))
 }
 
-/// The marker a new owner-funded invocation starts with: its one top-up is available. A turn
-/// that continues the current invocation (no caller, or the same one) keeps its marker.
+/// The marker a new owner-funded invocation starts with. The first invocation keeps its started
+/// ceiling with one top-up available; a later invocation (a resumed child) asks its owner for
+/// the share reserved at its resume before any model call. A turn that continues the current
+/// invocation (no caller, or the same one) keeps its marker.
 pub fn begin_invocation(
     serialized_context: &JsonObject,
     state: Option<&adam_harness::types::SessionStateMap>,
@@ -57,14 +59,19 @@ pub fn begin_invocation(
     let current: Option<AllowanceTopUp> = state
         .and_then(|state| state.get(ALLOWANCE_TOP_UP_STATE_KEY))
         .and_then(|value| serde_json::from_value(value.clone()).ok());
-    let call_id = match (&current, caller_call_id) {
-        (None, caller) => caller.unwrap_or(first_call_id),
-        (Some(current), Some(caller)) if current.call_id != caller => caller,
+    let (call_id, phase) = match (&current, caller_call_id) {
+        (None, caller) => (
+            caller.unwrap_or(first_call_id),
+            AllowanceTopUpPhase::Available,
+        ),
+        (Some(current), Some(caller)) if current.call_id != caller => {
+            (caller, AllowanceTopUpPhase::Resuming)
+        }
         _ => return None,
     };
     Some(AllowanceTopUp {
         call_id: call_id.to_string(),
-        phase: AllowanceTopUpPhase::Available,
+        phase,
     })
 }
 
@@ -81,15 +88,62 @@ fn is_invocation(request: &WorkflowToolAgentRequest, invocation_id: &str) -> boo
     )
 }
 
+/// The task delivery id of a child's top-up request for `invocation_id`.
+pub fn top_up_task_delivery_id(task_id: &str, invocation_id: &str) -> String {
+    format!("{task_id}:agent:{invocation_id}:top-up")
+}
+
+/// How many `agent()` calls `run_id` already sent to its owner, other than `invocation_id`, that
+/// the owner has not admitted yet: the run's journaled owner messages against the owner's
+/// committed admissions. A call the run has not journaled yet is not counted.
+pub async fn unadmitted_run_invocations(
+    engine: &Engine,
+    owner_session_id: &str,
+    run_id: &str,
+    invocation_id: &str,
+) -> SessionResult<usize> {
+    let invocation = |request: &JsonValue| {
+        (request.get("kind").and_then(JsonValue::as_str) == Some("agent-invoke"))
+            .then(|| request.get("invocationId").and_then(JsonValue::as_str))
+            .flatten()
+            .map(str::to_string)
+    };
+    let admitted: std::collections::BTreeSet<String> = engine
+        .store()
+        .list_steps(owner_session_id)
+        .await?
+        .iter()
+        .filter(|step| step.step_name == "dispatchTaskAgentInvocation")
+        .filter_map(|step| {
+            let request = step
+                .input
+                .get("message")
+                .or_else(|| step.input.get("delivery"))?
+                .get("request")?;
+            invocation(request)
+        })
+        .collect();
+    Ok(engine
+        .store()
+        .list_steps(run_id)
+        .await?
+        .iter()
+        .filter(|step| step.step_name == "resumeOwnerHook")
+        .filter_map(|step| invocation(step.input.get("message")?.get("request")?))
+        .filter(|sent| sent != invocation_id && !admitted.contains(sent))
+        .count())
+}
+
 /// Sends the child's top-up request on the route its invocation was admitted on: the owner inbox
 /// that received the admitted `agent-invoke` request, or the parent session's task envelope for
-/// a task-delivered invocation. Fails when that route no longer exists.
+/// a task-delivered invocation. `false` when no workflow admitted this invocation, so it has no
+/// owner route; an error when the route exists but cannot be reached.
 pub async fn send_allowance_top_up(
     engine: &Engine,
     parent_session_id: &str,
     invocation_id: &str,
     child_session_id: &str,
-) -> SessionResult<()> {
+) -> SessionResult<bool> {
     let request = WorkflowToolAgentRequest::AllowanceTopUp {
         invocation_id: invocation_id.to_string(),
         child_session_id: child_session_id.to_string(),
@@ -119,14 +173,14 @@ pub async fn send_allowance_top_up(
                 .expect("request messages serialize as objects")
                 .insert("kind".into(), JsonValue::String("request".into()));
             engine.resume_hook(&inbox, payload).await?;
-            return Ok(());
+            return Ok(true);
         }
         if let Some(delivery) = step.input.get("delivery") {
             let mut delivery: TaskAgentRequestDelivery = serde_json::from_value(delivery.clone())?;
             if !is_invocation(&delivery.request, invocation_id) {
                 continue;
             }
-            let task_delivery_id = format!("{}:agent:{invocation_id}:top-up", delivery.task_id);
+            let task_delivery_id = top_up_task_delivery_id(&delivery.task_id, invocation_id);
             delivery.request = request;
             let command = SendCommand {
                 payload: DeliverPayload {
@@ -145,12 +199,10 @@ pub async fn send_allowance_top_up(
                 serde_json::to_value(command)?,
             )
             .await?;
-            return Ok(());
+            return Ok(true);
         }
     }
-    Err(SessionError::message(
-        "The local invocation has no admitted owner request.",
-    ))
+    Ok(false)
 }
 
 /// The owner inbox that durably received the admitted request, while its owner still holds it.

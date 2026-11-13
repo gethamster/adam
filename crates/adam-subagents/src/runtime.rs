@@ -1110,7 +1110,9 @@ impl SubagentChildRuntime {
         let entry = plan_agent_dispatch(&action, &bundle, &container, None, &session);
         // A fresh local child starts on its share of the unreserved quota, computed in this
         // serialized owner step after every earlier sibling's reservation.
-        let fanout_size = crate::token_budget::local_allowance_fanout(&session, owner_id);
+        let fanout_size = self
+            .local_allowance_fanout(&session, owner_id, invocation_id)
+            .await;
         let allowance =
             crate::token_budget::resolve_remaining_session_token_limits(&session, fanout_size);
 
@@ -1314,14 +1316,48 @@ impl SubagentChildRuntime {
         child_session_id: &str,
     ) -> SessionResult<SessionStateTransition> {
         let session = session_from_durable(session_state)?;
+        let fanout = self
+            .local_allowance_fanout(&session, owner_id, invocation_id)
+            .await;
         let (session, grant) =
-            crate::token_budget::grant_allowance_top_up(&session, owner_id, invocation_id);
+            crate::token_budget::grant_allowance_top_up(&session, owner_id, invocation_id, fanout);
         self.answer_allowance_top_up(child_session_id, invocation_id, grant)
             .await;
         Ok(SessionStateTransition {
             serialized_context: None,
             session_state: Some(persist_session_state(session_state, &session)?),
         })
+    }
+
+    /// The admission divisor for `owner_id`, counting the calls its run already sent that this
+    /// owner has not admitted yet. Those are read from the two durable journals; an unreadable
+    /// journal counts none, which keeps the parent's held-back share.
+    async fn local_allowance_fanout(
+        &self,
+        session: &HarnessSession,
+        owner_id: &str,
+        invocation_id: &str,
+    ) -> u32 {
+        // A background owner is its task; its run is the task's recorded run.
+        let run_id = adam_tasks::workflow_tool_runs::find_background_workflow_tool_run(
+            session.state.as_ref(),
+            owner_id,
+        )
+        .ok()
+        .flatten()
+        .map_or_else(|| owner_id.to_string(), |run| run.address.run_id);
+        let in_flight = adam_session::allowance_top_up::unadmitted_run_invocations(
+            self.engine(),
+            &session.session_id,
+            &run_id,
+            invocation_id,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%run_id, %error, "a run's unadmitted agent calls could not be read");
+            0
+        });
+        crate::token_budget::local_allowance_fanout(session, owner_id, in_flight)
     }
 
     async fn answer_allowance_top_up(

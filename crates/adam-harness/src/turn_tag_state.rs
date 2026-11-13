@@ -31,6 +31,20 @@ pub struct ChildReservation {
     /// The child already received its one owner top-up.
     #[serde(default)]
     pub topped_up: bool,
+    /// Reserved when a parked child was resumed; the child receives it as its first top-up.
+    #[serde(default)]
+    pub undelivered: bool,
+}
+
+/// Why an amount is reserved for a child operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildReservationKind {
+    /// A fresh child, started on this amount as its ceiling.
+    Admission,
+    /// A resumed child, which receives this amount from its first top-up request.
+    Resume,
+    /// The child's one top-up, delivered now.
+    TopUp,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -192,12 +206,12 @@ pub fn get_live_child_reservations(session: &HarnessSession) -> BTreeMap<String,
 }
 
 /// Adds `amounts` to the live reservation of `operation_id`, pruning every reservation that is no
-/// longer live. A top-up also marks the operation's single top-up as used.
+/// longer live. A top-up also marks the operation's single top-up as used and delivered.
 pub fn reserve_child_allowance(
     session: &HarnessSession,
     operation_id: &str,
     amounts: &SessionRuntimeUsageLimits,
-    top_up: bool,
+    kind: ChildReservationKind,
 ) -> HarnessSession {
     let mut reservations = get_live_child_reservations(session);
     let entry = reservations.entry(operation_id.to_string()).or_default();
@@ -213,7 +227,14 @@ pub fn reserve_child_allowance(
         input_tokens: add(entry.amounts.input_tokens, amounts.input_tokens),
         output_tokens: add(entry.amounts.output_tokens, amounts.output_tokens),
     };
-    entry.topped_up |= top_up;
+    match kind {
+        ChildReservationKind::Admission => {}
+        ChildReservationKind::Resume => entry.undelivered = true,
+        ChildReservationKind::TopUp => {
+            entry.topped_up = true;
+            entry.undelivered = false;
+        }
+    }
     write_child_reservations(session, reservations)
 }
 
@@ -240,6 +261,31 @@ fn write_child_reservations(
     session.with_state_entry(
         CHILD_RESERVATIONS_STATE_KEY,
         serde_json::to_value(reservations).expect("serializes"),
+    )
+}
+
+/// Sets each capped runtime ceiling to the committed usage plus the owner's grant: a resumed
+/// child spends only what its owner reserved for this invocation.
+pub fn fund_session_runtime_usage_limits(
+    session: &HarnessSession,
+    grant: &SessionRuntimeUsageLimits,
+) -> HarnessSession {
+    let runtime = get_session_runtime_usage_limits(session);
+    let used = committed_usage_amounts(session);
+    let funded = SessionRuntimeUsageLimits {
+        cost_usd: runtime
+            .cost_usd
+            .map(|_| used.cost_usd.unwrap_or(0.0) + grant.cost_usd.unwrap_or(0.0)),
+        input_tokens: runtime
+            .input_tokens
+            .map(|_| used.input_tokens + grant.input_tokens.unwrap_or(0)),
+        output_tokens: runtime
+            .output_tokens
+            .map(|_| used.output_tokens + grant.output_tokens.unwrap_or(0)),
+    };
+    session.with_state_entry(
+        SESSION_RUNTIME_USAGE_LIMIT_KEY,
+        serde_json::to_value(funded).expect("serializes"),
     )
 }
 
@@ -863,9 +909,20 @@ mod tests {
                 ..make_session(None)
             };
             let session = write_handles(&session, vec![claimed("op-a"), claimed("op-b")]).unwrap();
-            let session = reserve_child_allowance(&session, "op-a", &input(50), false);
-            let session = reserve_child_allowance(&session, "op-b", &input(25), false);
-            let session = reserve_child_allowance(&session, "op-a", &input(25), true);
+            let session = reserve_child_allowance(
+                &session,
+                "op-a",
+                &input(50),
+                ChildReservationKind::Admission,
+            );
+            let session = reserve_child_allowance(
+                &session,
+                "op-b",
+                &input(25),
+                ChildReservationKind::Admission,
+            );
+            let session =
+                reserve_child_allowance(&session, "op-a", &input(25), ChildReservationKind::TopUp);
             assert!(get_session_usage_limit_violation(&session).is_some());
             assert_eq!(
                 get_session_remaining_usage_quota(&session).input_tokens,

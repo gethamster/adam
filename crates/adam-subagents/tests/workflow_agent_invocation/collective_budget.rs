@@ -12,6 +12,7 @@ use adam_harness::handles::store::AgentHandle;
 use adam_harness::turn_tag_state::get_turn_usage_state;
 use adam_harness::types::SessionLimits;
 use adam_model::mock::{MockModelToolCall, MockModelUsage};
+use adam_protocol::TaskMetadata;
 use adam_protocol::{WorkflowToolExecution, WorkflowToolRunMessage};
 use adam_session::child_session_steps::StepChildSessionRuntime;
 use adam_session::durable_session_store::{read_durable_session, replace_durable_session_snapshot};
@@ -24,8 +25,9 @@ use adam_session::session_workflow_tool_run::handle_workflow_tool_run_message;
 use adam_session::tools::workflow::agent_delegate::WorkflowDelegateCall;
 use adam_subagents::tools::invoke_agent::invoke_agent;
 use adam_tasks::workflow_tool_runs::{
-    BlockingWorkflowToolRun, WorkflowToolRun, WorkflowToolRunAddress, WorkflowToolRunOrigin,
-    register_workflow_tool_run,
+    BackgroundWorkflowToolRun, BlockingWorkflowToolRun, TaskAgentDispatchContext,
+    WorkflowTaskPayload, WorkflowToolRun, WorkflowToolRunAddress, WorkflowToolRunOrigin,
+    register_workflow_tool_run, remove_blocking_workflow_tool_runs,
 };
 use adam_workflow::{RunStatus, SqliteStore, StartOptions, Step, WorldStore};
 use futures::FutureExt;
@@ -45,44 +47,105 @@ const MARKER: &str = "COLLECTIVE_BUDGET_20261112:";
 // Fixture
 // ---------------------------------------------------------------------------------------------
 
-/// The owner session under a finite input allowance, with `runs` already registered as blocking
-/// workflow tool runs of its turn, as the turn records them before any run can call `agent()`.
-fn initial_owner_state(runs: &[String]) -> DurableSessionState {
+fn blocking_run(run: &str) -> WorkflowToolRun {
+    WorkflowToolRun::Blocking(BlockingWorkflowToolRun {
+        call_id: run.into(),
+        tool_name: AGENT_TOOL_NAME.into(),
+        origin: WorkflowToolRunOrigin {
+            turn_id: "turn-1".into(),
+            step_index: 0,
+            extra: JsonObject::new(),
+        },
+        address: WorkflowToolRunAddress {
+            run_id: run.into(),
+            hook_token: format!("{run}:inbox"),
+            extra: JsonObject::new(),
+        },
+        extra: JsonObject::new(),
+    })
+}
+
+/// A background workflow `task` the session owns, executed by `run`.
+fn background_run(task: &str, run: &str) -> WorkflowToolRun {
+    WorkflowToolRun::Background(BackgroundWorkflowToolRun {
+        call_id: format!("{task}:call"),
+        tool_name: "budget_workflow".into(),
+        origin: WorkflowToolRunOrigin {
+            turn_id: "turn-1".into(),
+            step_index: 0,
+            extra: JsonObject::new(),
+        },
+        address: WorkflowToolRunAddress {
+            run_id: run.into(),
+            hook_token: format!("{run}:inbox"),
+            extra: JsonObject::new(),
+        },
+        task: WorkflowTaskPayload::new(
+            task,
+            TaskMetadata {
+                kind: "workflow".into(),
+                name: "budget_workflow".into(),
+                extra: JsonObject::new(),
+            },
+            TaskAgentDispatchContext::anonymous(),
+        ),
+        extra: JsonObject::new(),
+    })
+}
+
+/// The owner session under a finite input allowance, with its workflow tool runs already
+/// registered, as the turn records them before any run can call `agent()`.
+fn initial_owner_state(input: &WorkflowJson) -> DurableSessionState {
     let state = owner_session_state();
     let mut durable = read_durable_session(&state).unwrap();
     durable.limits = Some(SessionLimits {
-        max_input_tokens_per_session: Some(ALLOWANCE),
+        max_input_tokens_per_session: Some(input["allowance"].as_u64().unwrap_or(ALLOWANCE)),
         ..Default::default()
     });
-    for run in runs {
-        durable.state = register_workflow_tool_run(
-            durable.state.as_ref(),
-            WorkflowToolRun::Blocking(BlockingWorkflowToolRun {
-                call_id: run.clone(),
-                tool_name: AGENT_TOOL_NAME.into(),
-                origin: WorkflowToolRunOrigin {
-                    turn_id: "turn-1".into(),
-                    step_index: 0,
-                    extra: JsonObject::new(),
-                },
-                address: WorkflowToolRunAddress {
-                    run_id: run.clone(),
-                    hook_token: format!("{run}:inbox"),
-                    extra: JsonObject::new(),
-                },
-                extra: JsonObject::new(),
-            }),
-        )
-        .unwrap();
+    let runs = input["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_str)
+        .map(blocking_run);
+    let background = input["background"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|pair| background_run(pair[0].as_str().unwrap(), pair[1].as_str().unwrap()));
+    for run in runs.chain(background) {
+        durable.state = register_workflow_tool_run(durable.state.as_ref(), run).unwrap();
     }
     replace_durable_session_snapshot(&state, &durable)
+}
+
+/// Registers or forgets one blocking run between owner steps, as later turns of the session do.
+async fn apply_fixture_control(
+    cursor: &mut SessionStateCursor,
+    control: &JsonValue,
+) -> Result<(), WorkflowError> {
+    let run = control["run"].as_str().unwrap_or_default();
+    let mut durable = read_durable_session(cursor.session_state()).unwrap();
+    durable.state = if control["kind"] == "fixture-register" {
+        register_workflow_tool_run(durable.state.as_ref(), blocking_run(run)).unwrap()
+    } else {
+        remove_blocking_workflow_tool_runs(durable.state.as_ref(), "turn-1", Some(run)).unwrap()
+    };
+    let next = replace_durable_session_snapshot(cursor.session_state(), &durable);
+    cursor
+        .apply(
+            &adam_session::child_session_runtime::SessionStateTransition {
+                serialized_context: None,
+                session_state: Some(next),
+            },
+        )
+        .await
+        .map_err(|error| WorkflowError::failed(error.to_string()))
 }
 
 /// The owner session's own serialized loop: every workflow tool run message is applied in one
 /// committed owner step, exactly as the session turn applies it.
 async fn run_owner(ctx: WorkflowCtx, input: WorkflowJson) -> Result<WorkflowJson, WorkflowError> {
-    let runs: Vec<String> = serde_json::from_value(input["runs"].clone())
-        .map_err(|error| WorkflowError::failed(error.to_string()))?;
     let requests = ctx.create_hook(HookOptions {
         token: Some(OWNER_INBOX.into()),
         ..Default::default()
@@ -95,10 +158,18 @@ async fn run_owner(ctx: WorkflowCtx, input: WorkflowJson) -> Result<WorkflowJson
         SessionInbox::new(ctx.clone(), OWNER_SESSION_ID),
         ctx.writable_for(OWNER_SESSION_ID, None),
         owner_context(),
-        initial_owner_state(&runs),
+        initial_owner_state(&input),
     );
     loop {
-        let message: WorkflowToolRunMessage = serde_json::from_value(requests.next().await?)
+        let payload = requests.next().await?;
+        if payload["kind"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("fixture-"))
+        {
+            apply_fixture_control(&mut cursor, &payload).await?;
+            continue;
+        }
+        let message: WorkflowToolRunMessage = serde_json::from_value(payload)
             .map_err(|error| WorkflowError::failed(error.to_string()))?;
         handle_workflow_tool_run_message(&ctx, &mut cursor, children.as_ref(), &message)
             .await
@@ -124,6 +195,7 @@ async fn call_agent(
     ctx: &WorkflowCtx,
     from: &WorkflowToolRunRef,
     invocation: String,
+    agent_id: Option<String>,
 ) -> Result<JsonValue, WorkflowError> {
     let abort = CancelToken::new();
     invoke_agent(
@@ -136,7 +208,7 @@ async fn call_agent(
         },
         InternalAgentInput {
             model: None,
-            agent_id: None,
+            agent_id,
             message: UserContent::Text(format!("{MARKER}{invocation}")),
             output_schema: None,
             target: AGENT_TOOL_NAME.into(),
@@ -147,17 +219,25 @@ async fn call_agent(
     .map_err(|error| WorkflowError::failed(format!("{error:?}")))
 }
 
-/// One blocking workflow tool run making one `agent()` call.
-async fn run_invocation(ctx: WorkflowCtx) -> Result<JsonValue, WorkflowError> {
+/// One workflow tool run making one `agent()` call: blocking, or the run of background `task`;
+/// with `agentId` it continues that parked agent.
+async fn run_invocation(ctx: WorkflowCtx, input: WorkflowJson) -> Result<JsonValue, WorkflowError> {
     let run = ctx.run_id();
-    call_agent(&ctx, &run_ref(&run), run.clone()).await
+    let mut from = run_ref(&run);
+    if let Some(task) = input["task"].as_str() {
+        from.execution = WorkflowToolExecution::Background;
+        from.task_id = Some(task.into());
+    }
+    let agent_id = input["agentId"].as_str().map(str::to_string);
+    call_agent(&ctx, &from, run.clone(), agent_id).await
 }
 
-/// One blocking workflow tool run making three parallel `agent()` calls (`join_all`).
-async fn run_join(ctx: WorkflowCtx) -> Result<JsonValue, WorkflowError> {
+/// One blocking workflow tool run making `calls` (default 3) parallel `agent()` calls.
+async fn run_join(ctx: WorkflowCtx, input: WorkflowJson) -> Result<JsonValue, WorkflowError> {
     let run = ctx.run_id();
     let from = run_ref(&run);
-    let calls = (0..3).map(|index| call_agent(&ctx, &from, format!("{run}#{index}")));
+    let calls = (0..input["calls"].as_u64().unwrap_or(3))
+        .map(|index| call_agent(&ctx, &from, format!("{run}#{index}"), None));
     let outputs: Result<Vec<_>, _> = futures::future::join_all(calls).await.into_iter().collect();
     Ok(JsonValue::Array(outputs?))
 }
@@ -167,8 +247,13 @@ fn engine(store: Arc<SqliteStore>, model: MockModel) -> Arc<Engine> {
     let registry = WorkflowRegistry::new();
     register_session_workflows(&registry);
     registry.register_fn(OWNER, |ctx, input| Box::pin(run_owner(ctx, input)));
-    registry.register_fn(INVOCATION, |ctx, _| Box::pin(run_invocation(ctx)));
-    registry.register_fn(JOIN, |ctx, _| Box::pin(run_join(ctx)));
+    registry.register_fn(INVOCATION, |ctx, input| {
+        Box::pin(run_invocation(ctx, input))
+    });
+    registry.register_fn(JOIN, |ctx, input| Box::pin(run_join(ctx, input)));
+    registry.register_fn(RUN_REPLY_COLLECTOR_WORKFLOW, |ctx, input| {
+        Box::pin(run_reply_collector(ctx, input))
+    });
     let engine = Engine::new(
         store,
         registry,
@@ -193,10 +278,14 @@ async fn drive(engine: &Arc<Engine>, run: &str) {
 }
 
 async fn start_owner(engine: &Arc<Engine>, runs: &[&str]) {
+    start_owner_with(engine, json!({ "runs": runs })).await;
+}
+
+async fn start_owner_with(engine: &Arc<Engine>, input: JsonValue) {
     engine
         .start(
             OWNER,
-            json!({ "runs": runs }),
+            input,
             StartOptions {
                 run_id: Some(OWNER_SESSION_ID.into()),
                 ..Default::default()
@@ -209,10 +298,14 @@ async fn start_owner(engine: &Arc<Engine>, runs: &[&str]) {
 
 /// Starts a run and lets the owner admit what it asked for.
 async fn start_run(engine: &Arc<Engine>, workflow: &str, run: &str) {
+    start_run_with(engine, workflow, run, JsonValue::Null).await;
+}
+
+async fn start_run_with(engine: &Arc<Engine>, workflow: &str, run: &str, input: JsonValue) {
     engine
         .start(
             workflow,
-            JsonValue::Null,
+            input,
             StartOptions {
                 run_id: Some(run.into()),
                 ..Default::default()
@@ -221,6 +314,15 @@ async fn start_run(engine: &Arc<Engine>, workflow: &str, run: &str) {
         .await
         .unwrap();
     drive(engine, run).await;
+    drive(engine, OWNER_SESSION_ID).await;
+}
+
+/// Registers (`fixture-register`) or forgets (`fixture-unregister`) a blocking run at the owner.
+async fn control_owner(engine: &Arc<Engine>, kind: &str, run: &str) {
+    engine
+        .resume_hook(OWNER_INBOX, json!({ "kind": kind, "run": run }))
+        .await
+        .unwrap();
     drive(engine, OWNER_SESSION_ID).await;
 }
 
@@ -311,26 +413,63 @@ fn settled_usage(state: &DurableSessionState) -> u64 {
         .unwrap_or(0)
 }
 
-/// Settled usage plus the ceilings of every child still holding a live handle at that point.
+/// What the parent has committed at `state`: settled usage, every live reservation, and the
+/// headroom of any live child that holds no reservation (it could still spend that much).
 async fn committed(store: &SqliteStore, state: &DurableSessionState) -> u64 {
+    let reservations = state
+        .session_state()
+        .and_then(|state| state.get("eve.harness.childReservations"))
+        .and_then(JsonValue::as_object)
+        .cloned()
+        .unwrap_or_default();
     let mut total = settled_usage(state);
     for handle in read_agent_handles(state.session_state()) {
-        if let AgentHandle::Claimed { address, .. } = handle {
-            total += child_ceiling(store, address.session_id()).await;
-        }
+        let AgentHandle::Claimed {
+            address,
+            operation_id,
+            ..
+        } = handle
+        else {
+            continue;
+        };
+        total += match reservations.get(&operation_id) {
+            Some(held) => held["inputTokens"].as_u64().unwrap_or(0),
+            None => child_headroom(store, address.session_id()).await,
+        };
     }
     total
 }
 
-async fn assert_every_admission_within_allowance(store: &SqliteStore) {
+/// What a child could still spend under the ceiling it holds now.
+async fn child_headroom(store: &SqliteStore, child: &str) -> u64 {
+    let ran = store
+        .list_steps(child)
+        .await
+        .unwrap()
+        .iter()
+        .any(|step| step.step_name == "turnStep" && step.output.is_some());
+    if !ran {
+        return child_ceiling(store, child).await;
+    }
+    child_runtime_ceiling(store, child)
+        .await
+        .saturating_sub(child_usage(store, child).await)
+}
+
+async fn assert_every_admission_within(store: &SqliteStore, allowance: u64) {
     for (index, state) in admissions(store).await.iter().enumerate() {
         let committed = committed(store, state).await;
         assert!(
-            committed <= ALLOWANCE,
-            "admission {index}: settled {} plus live ceilings is {committed} > {ALLOWANCE}",
+            committed <= allowance,
+            "admission {index}: settled {} plus live reservations and unreserved headroom is \
+             {committed} > {allowance}",
             settled_usage(state),
         );
     }
+}
+
+async fn assert_every_admission_within_allowance(store: &SqliteStore) {
+    assert_every_admission_within(store, ALLOWANCE).await;
 }
 
 /// The child's latest committed session state.
@@ -707,7 +846,7 @@ fn a_blocking_owner_starts_every_parallel_agent_call_within_its_allowance() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn a_lone_long_child_reaches_the_full_remainder_through_one_top_up() {
+fn a_lone_long_child_tops_up_once_to_three_quarters_of_the_remainder() {
     run_bounded(|stores| async move {
         let (directory, store) = open_store(&stores, "top-up").await;
         let run = "budget-long";
@@ -717,7 +856,7 @@ fn a_lone_long_child_reaches_the_full_remainder_through_one_top_up() {
                 Ok(if request.tool_results.is_empty() {
                     response(CHILD_USAGE, true)
                 } else {
-                    response(30, false)
+                    response(10, false)
                 })
             })
         });
@@ -744,8 +883,8 @@ fn a_lone_long_child_reaches_the_full_remainder_through_one_top_up() {
         let answered = transition_state(top_ups[0]).expect("the owner committed its top-up");
         assert_eq!(
             reserved_input(&answered),
-            ALLOWANCE,
-            "the owner reserved the rest of its remainder for the child"
+            ALLOWANCE * 3 / 4,
+            "the top-up is half the unreserved quota; the parent keeps its held-back quarter"
         );
 
         // A duplicate of the owner's answer reaches the child before it resumes.
@@ -753,7 +892,7 @@ fn a_lone_long_child_reaches_the_full_remainder_through_one_top_up() {
             "kind": "runtime-action-result",
             "results": [{
                 "kind": "tool-result", "callId": run, "toolName": "allowance-top-up",
-                "output": { "inputTokens": ALLOWANCE / 2 },
+                "output": { "inputTokens": ALLOWANCE / 4 },
             }],
         });
         resume_session_inbox(&engine, &SessionAddress::session(&child), duplicate)
@@ -763,8 +902,8 @@ fn a_lone_long_child_reaches_the_full_remainder_through_one_top_up() {
         assert_eq!(calls_for(&model, run), 2, "the granted child continued");
         assert_eq!(
             child_runtime_ceiling(&store, &child).await,
-            ALLOWANCE,
-            "one top-up raised the ceiling to the full remainder, the duplicate added nothing"
+            ALLOWANCE * 3 / 4,
+            "one top-up raised the ceiling from a half to three quarters; the duplicate added nothing"
         );
 
         // A duplicate request is answered with zero and reserves nothing more.
@@ -772,7 +911,10 @@ fn a_lone_long_child_reaches_the_full_remainder_through_one_top_up() {
         repeated["kind"] = json!("request");
         engine.resume_hook(OWNER_INBOX, repeated).await.unwrap();
         drive(&engine, OWNER_SESSION_ID).await;
-        assert_eq!(reserved_input(&owner_state(&store).await), ALLOWANCE);
+        assert_eq!(
+            reserved_input(&owner_state(&store).await),
+            ALLOWANCE * 3 / 4
+        );
 
         settle_run(&engine, run).await;
         assert_eq!(
@@ -780,7 +922,7 @@ fn a_lone_long_child_reaches_the_full_remainder_through_one_top_up() {
             RunStatus::Completed
         );
         let parent = owner_state(&store).await;
-        assert_eq!(settled_usage(&parent), CHILD_USAGE + 30);
+        assert_eq!(settled_usage(&parent), CHILD_USAGE + 10);
         assert_eq!(reserved_input(&parent), 0);
 
         drop(engine);
@@ -991,6 +1133,259 @@ fn a_cancelled_turn_keeps_no_reservation_and_the_parent_takes_its_next_turn() {
         assert_eq!(
             store.get_run(next).await.unwrap().status,
             RunStatus::Completed
+        );
+
+        drop(engine);
+        store.pool().close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// The top-up keeps the parent's share
+// ---------------------------------------------------------------------------------------------
+
+/// A lone child of a background workflow tops up while its parent keeps taking turns. The
+/// top-up uses the admission divisor, so the parent's own limit gate still has quota left.
+#[test]
+fn a_background_child_top_up_leaves_the_parent_unreserved_quota() {
+    run_bounded(|stores| async move {
+        let (directory, store) = open_store(&stores, "background").await;
+        let (task, run) = ("budget-task", "budget-background");
+        let model = MockModel::respond_async(|request| {
+            Box::pin(async move {
+                marker_of(&request)?;
+                Ok(if request.tool_results.is_empty() {
+                    response(CHILD_USAGE, true)
+                } else {
+                    response(10, false)
+                })
+            })
+        });
+        let engine = engine(store.clone(), model.clone());
+        start_owner_with(&engine, json!({ "background": [[task, run]] })).await;
+        start_run_with(&engine, INVOCATION, run, json!({ "task": task })).await;
+        let child = child_ids(&engine).await.remove(0);
+        assert_eq!(child_ceiling(&store, &child).await, ALLOWANCE / 2);
+        drive(&engine, &child).await;
+        drive(&engine, OWNER_SESSION_ID).await;
+        drive(&engine, &child).await;
+        assert_eq!(calls_for(&model, run), 2, "the topped-up child continued");
+
+        // The child is still live: its reservation counts, and the parent's next turn is not held.
+        let parent = owner_state(&store).await;
+        let durable = read_durable_session(&parent).unwrap();
+        let session = adam_harness::types::HarnessSession {
+            state: durable.state,
+            limits: durable.limits,
+            ..Default::default()
+        };
+        assert_eq!(reserved_input(&parent), ALLOWANCE * 3 / 4);
+        assert_eq!(
+            adam_harness::turn_tag_state::get_session_remaining_usage_quota(&session).input_tokens,
+            Some(ALLOWANCE / 4),
+            "the parent keeps its held-back quarter"
+        );
+        assert!(
+            adam_harness::turn_tag_state::get_session_usage_limit_violation(&session).is_none(),
+            "the parent's own limit gate neither prompts nor fails it"
+        );
+
+        drop(engine);
+        store.pool().close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A wide `join_all` gets roughly equal shares
+// ---------------------------------------------------------------------------------------------
+
+/// Ten parallel `agent()` calls of one blocking run under a cap where each child needs a twelfth
+/// of it. Calls the run already sent count in every admission's divisor, so the shares stay
+/// roughly equal instead of halving per call.
+#[test]
+fn a_wide_join_all_shares_the_cap_evenly() {
+    run_bounded(|stores| async move {
+        const CAP: u64 = 1200;
+        let (directory, store) = open_store(&stores, "wide-join").await;
+        let run = "budget-wide";
+        let model = MockModel::respond_async(|_request| {
+            Box::pin(async move { Ok(response(CAP / 12, false)) })
+        });
+        let engine = engine(store.clone(), model.clone());
+        start_owner_with(&engine, json!({ "runs": [run], "allowance": CAP })).await;
+        start_run_with(&engine, JOIN, run, json!({ "calls": 10 })).await;
+        let children = child_ids(&engine).await;
+        assert_eq!(children.len(), 10, "every parallel call reached a child");
+        assert_every_admission_within(&store, CAP).await;
+        for child in &children {
+            let ceiling = child_ceiling(&store, child).await;
+            assert!(
+                ceiling >= CAP / 12,
+                "{} started with {ceiling}, less than the {} it needs",
+                child_marker(&store, child).await,
+                CAP / 12,
+            );
+            drive(&engine, child).await;
+            assert!(
+                session_failed_codes(&engine, child).await.is_empty(),
+                "no child fails at its ceiling"
+            );
+        }
+        settle_run(&engine, run).await;
+        let finished = store.get_run(run).await.unwrap();
+        assert_eq!(
+            finished.status,
+            RunStatus::Completed,
+            "no call was refused: {:?}",
+            finished.error
+        );
+        let parent = owner_state(&store).await;
+        assert_eq!(settled_usage(&parent), 10 * (CAP / 12));
+        assert_eq!(reserved_input(&parent), 0);
+
+        drop(engine);
+        store.pool().close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A resumed child holds a reservation
+// ---------------------------------------------------------------------------------------------
+
+/// Allowance 100: A starts on 50, spends 10 and parks; B starts on 45; a later workflow resumes
+/// A; then C starts. Without a reservation for the resumed A, its 40 of headroom and C's share
+/// committed 10 + 45 + 40 + 22 = 117.
+#[test]
+fn a_resumed_child_is_reserved_within_the_allowance() {
+    run_bounded(|stores| async move {
+        let (directory, store) = open_store(&stores, "resume").await;
+        let (first, second, resumed, third) = ("budget-a1", "budget-b", "budget-a2", "budget-c");
+        let model = MockModel::respond_async(|request| {
+            Box::pin(async move {
+                marker_of(&request)?;
+                Ok(response(10, false))
+            })
+        });
+        let engine = engine(store.clone(), model.clone());
+        start_owner(&engine, &[first]).await;
+        start_run(&engine, INVOCATION, first).await;
+        let parked = child_ids(&engine).await.remove(0);
+        drive(&engine, &parked).await;
+        settle_run(&engine, first).await;
+        control_owner(&engine, "fixture-unregister", first).await;
+        let agent_id = events(&engine, OWNER_SESSION_ID)
+            .await
+            .into_iter()
+            .find(|event| event.event_type() == "subagent.called")
+            .map(|event| serde_json::to_value(event).unwrap()["data"]["agentId"].clone())
+            .and_then(|id| id.as_str().map(str::to_string))
+            .expect("the first child has an agent id");
+
+        // B is admitted but not driven, so its reservation stays live.
+        control_owner(&engine, "fixture-register", second).await;
+        start_run(&engine, INVOCATION, second).await;
+        control_owner(&engine, "fixture-register", resumed).await;
+        start_run_with(&engine, INVOCATION, resumed, json!({ "agentId": agent_id })).await;
+        control_owner(&engine, "fixture-register", third).await;
+        start_run(&engine, INVOCATION, third).await;
+        let mut children = child_ids(&engine).await;
+        children.dedup();
+        children.sort();
+        children.dedup();
+        assert_eq!(children.len(), 3, "A resumed in place");
+        assert_every_admission_within_allowance(&store).await;
+
+        // The resumed child is funded with exactly its reserved share before any model call:
+        // (100 - 10 - 45) / 2.
+        let before = child_usage(&store, &parked).await;
+        drive(&engine, &parked).await;
+        drive(&engine, OWNER_SESSION_ID).await;
+        drive(&engine, &parked).await;
+        assert_eq!(calls_for(&model, resumed), 1, "the funded child continued");
+        assert_eq!(
+            child_runtime_ceiling(&store, &parked).await - before,
+            22,
+            "the resumed child spends only its reserved share"
+        );
+
+        drop(engine);
+        store.pool().close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A continuation no workflow admitted keeps the ordinary limit behavior
+// ---------------------------------------------------------------------------------------------
+
+/// A workflow-started child later continued by a direct caller has no owner route for a top-up.
+/// At its ceiling it parks on the ordinary session-limit continuation instead of failing.
+#[test]
+fn an_unroutable_continuation_keeps_the_ordinary_limit_behavior() {
+    run_bounded(|stores| async move {
+        let (directory, store) = open_store(&stores, "unroutable").await;
+        let run = "budget-direct";
+        REPLY_PAYLOADS.lock().unwrap().clear();
+        let model = MockModel::respond_async(|request| {
+            Box::pin(async move {
+                marker_of(&request)?;
+                Ok(response(CHILD_USAGE, false))
+            })
+        });
+        let engine = engine(store.clone(), model.clone());
+        engine
+            .start(
+                RUN_REPLY_COLLECTOR_WORKFLOW,
+                JsonValue::Null,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        start_owner(&engine, &[run]).await;
+        start_run(&engine, INVOCATION, run).await;
+        let child = child_ids(&engine).await.remove(0);
+        drive(&engine, &child).await;
+        settle_run(&engine, run).await;
+        assert!(child_usage(&store, &child).await >= child_ceiling(&store, &child).await);
+
+        // A direct caller continues the parked child past its ceiling.
+        let direct = adam_protocol::SendCommand {
+            caller: Some(adam_protocol::TurnCaller {
+                activity_observer: None,
+                call_id: "direct-call".into(),
+                subagent_name: AGENT_TOOL_NAME.into(),
+                task_id: None,
+                reply_to: adam_protocol::TurnReplyTo::Hook {
+                    token: REPLY_HOOK_TOKEN.into(),
+                },
+            }),
+            payload: adam_protocol::DeliverPayload {
+                message: Some(UserContent::text(format!("{MARKER}{run} continue"))),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        resume_session_inbox(
+            &engine,
+            &SessionAddress::session(&child),
+            serde_json::to_value(direct).unwrap(),
+        )
+        .await
+        .unwrap();
+        drive(&engine, &child).await;
+        assert!(
+            session_failed_codes(&engine, &child).await.is_empty(),
+            "the child is not hard-failed"
+        );
+        assert!(
+            events(&engine, &child)
+                .await
+                .iter()
+                .any(|event| event.event_type() == "input.requested"),
+            "the child parks on the ordinary session-limit continuation"
         );
 
         drop(engine);

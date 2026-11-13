@@ -16,8 +16,8 @@ use adam_harness::proxy_input_requests::{
     clear_proxy_input_requests_for_child, clear_proxy_input_requests_for_task,
 };
 use adam_harness::turn_tag_state::{
-    TokenUsageDelta, accumulate_session_usage, get_turn_usage_state, release_child_allowance,
-    reserve_child_allowance, set_turn_usage_state,
+    ChildReservationKind, TokenUsageDelta, accumulate_session_usage, get_turn_usage_state,
+    release_child_allowance, reserve_child_allowance, set_turn_usage_state,
 };
 use adam_harness::types::HarnessSession;
 use adam_protocol::JsonObject;
@@ -335,6 +335,14 @@ pub async fn dispatch_agent_invocation(
             },
             Some(agent_id),
         ) => {
+            let remote = matches!(
+                action,
+                adam_protocol::RuntimeAgentDispatchRequest::RemoteAgentCall { .. }
+            );
+            let allowance = match local_allowance(allowance.as_ref(), !remote, &action) {
+                Ok(allowance) => allowance,
+                Err(result) => return AgentInvocationDispatchResult::Failed { result, session },
+            };
             let existing = read_agent_handles(session.state.as_ref())
                 .into_iter()
                 .find(|handle| {
@@ -357,10 +365,7 @@ pub async fn dispatch_agent_invocation(
                         &session,
                         AgentHandleStoreCommand::Claim {
                             agent_id: agent_id.clone(),
-                            expected_target: if matches!(
-                                action,
-                                adam_protocol::RuntimeAgentDispatchRequest::RemoteAgentCall { .. }
-                            ) {
+                            expected_target: if remote {
                                 ExpectedTarget::Remote
                             } else {
                                 ExpectedTarget::Local
@@ -373,8 +378,22 @@ pub async fn dispatch_agent_invocation(
                     );
                     session = next;
                     match read_claimed_handle(&result) {
-                        Some(handle) => handle,
-                        None => {
+                        Some(handle @ AgentHandle::Claimed { .. }) => {
+                            // A resumed local child holds a fresh share of the unreserved quota
+                            // for this invocation, delivered to it as its first top-up.
+                            if let (Some(amounts), AgentHandle::Claimed { operation_id, .. }) =
+                                (&allowance, &handle)
+                            {
+                                session = reserve_child_allowance(
+                                    &session,
+                                    operation_id,
+                                    amounts,
+                                    ChildReservationKind::Resume,
+                                );
+                            }
+                            handle
+                        }
+                        _ => {
                             return AgentInvocationDispatchResult::Failed {
                                 result: create_task_claim_error(&action, &agent_id, &result),
                                 session,
@@ -424,23 +443,13 @@ pub async fn dispatch_agent_invocation(
             )
         }
         (OwnerAgentDispatchPlanEntry::Start { target }, _) => {
-            let allowance = match (&allowance, target) {
-                (Some(share), crate::tools::start::SubagentStartTarget::Local { .. }) => {
-                    match crate::token_budget::allowance_amounts(share) {
-                        Some(amounts) => Some(amounts),
-                        None => {
-                            return AgentInvocationDispatchResult::Failed {
-                                result: create_agent_error_result(
-                                    &action,
-                                    LOCAL_ALLOWANCE_UNAVAILABLE,
-                                    "This invocation was not started: no unreserved local allowance is available.",
-                                ),
-                                session,
-                            };
-                        }
-                    }
-                }
-                _ => None,
+            let local = matches!(
+                target,
+                crate::tools::start::SubagentStartTarget::Local { .. }
+            );
+            let allowance = match local_allowance(allowance.as_ref(), local, &action) {
+                Ok(allowance) => allowance,
+                Err(result) => return AgentInvocationDispatchResult::Failed { result, session },
             };
             let reserved: Vec<AgentHandle> = read_agent_handles(session.state.as_ref())
                 .into_iter()
@@ -540,7 +549,7 @@ pub async fn dispatch_agent_invocation(
                             &session,
                             start_mint.operation_id(),
                             amounts,
-                            false,
+                            ChildReservationKind::Admission,
                         );
                     }
                     if read_claimed_handle(&result).is_none() {
@@ -612,6 +621,29 @@ pub async fn dispatch_agent_invocation(
         event,
         session,
     }
+}
+
+/// The reservable share a local invocation starts or resumes on; `Err` refuses an exhausted share.
+fn local_allowance(
+    allowance: Option<&adam_protocol::RunSessionLimits>,
+    local: bool,
+    action: &adam_protocol::RuntimeAgentDispatchRequest,
+) -> Result<
+    Option<adam_harness::session_usage_limits::SessionRuntimeUsageLimits>,
+    SubagentDispatchFailure,
+> {
+    let Some(share) = allowance.filter(|_| local) else {
+        return Ok(None);
+    };
+    crate::token_budget::allowance_amounts(share)
+        .map(Some)
+        .ok_or_else(|| {
+            create_agent_error_result(
+                action,
+                LOCAL_ALLOWANCE_UNAVAILABLE,
+                "This invocation was not started: no unreserved local allowance is available.",
+            )
+        })
 }
 
 /// What one owner-scoped settlement produced.

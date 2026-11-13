@@ -221,9 +221,9 @@ impl SessionExecution {
                     });
                 }
                 DurableStepAction::Continue | DurableStepAction::Steered => {
-                    if let Some((parent, invocation_id)) = requested_allowance_top_up(cursor)?
+                    if let Some((parent, top_up)) = requested_allowance_top_up(cursor)?
                         && !self
-                            .top_up_allowance(turn, cursor, queue, &parent, &invocation_id)
+                            .top_up_allowance(turn, cursor, queue, &parent, &top_up)
                             .await?
                     {
                         return self.finish_cancelled_turn(cursor).await;
@@ -320,17 +320,20 @@ impl SessionExecution {
     }
 
     /// Asks the owner that funded this child for its one top-up and applies the answer: a grant
-    /// raises the ceiling, zero leaves it, and either way the top-up is spent, so the next
-    /// ceiling fails the child. An undeliverable request is a zero answer. `false` when the turn
-    /// was cancelled while waiting.
+    /// raises the ceiling (or, for a resumed invocation, becomes its headroom), zero leaves no
+    /// more, and either way the top-up is spent, so the next ceiling fails the child. An
+    /// undeliverable request is a zero answer. An invocation no workflow admitted has no owner
+    /// route, so the child keeps the ordinary session-limit behavior. `false` when the turn was
+    /// cancelled while waiting.
     async fn top_up_allowance(
         &self,
         turn: &ActiveTurn,
         cursor: &mut SessionStateCursor,
         queue: &mut SessionInputQueue,
         parent_session_id: &str,
-        invocation_id: &str,
+        top_up: &AllowanceTopUp,
     ) -> SessionResult<bool> {
+        let invocation_id = top_up.call_id.as_str();
         let input = serde_json::json!({
             "parentSessionId": parent_session_id,
             "invocationId": invocation_id,
@@ -347,14 +350,17 @@ impl SessionExecution {
                     &field("childSessionId"),
                 )
                 .await;
-                if let Err(error) = &sent {
-                    tracing::warn!(%error, "a local child's allowance top-up request was not delivered");
-                }
-                Ok(JsonValue::Bool(sent.is_ok()))
+                Ok(JsonValue::from(match sent {
+                    Ok(true) => "sent",
+                    Ok(false) => "unroutable",
+                    Err(error) => {
+                        tracing::warn!(%error, "a local child's allowance top-up request was not delivered");
+                        "undeliverable"
+                    }
+                }))
             })
-            .await?
-            == JsonValue::Bool(true);
-        let grant = if sent {
+            .await?;
+        let grant = if sent == "sent" {
             loop {
                 match self.next_runtime_event(turn, cursor, queue).await? {
                     RuntimeEvent::Cancelled => return Ok(false),
@@ -385,17 +391,31 @@ impl SessionExecution {
             limits: durable.limits,
             ..Default::default()
         };
-        if let Some(grant) = &grant {
-            session =
-                adam_harness::turn_tag_state::raise_session_runtime_usage_limits(&session, grant);
+        if sent == "unroutable" {
+            session = session.without_state_entry(ALLOWANCE_TOP_UP_STATE_KEY);
+        } else {
+            session = match (top_up.phase, &grant) {
+                (AllowanceTopUpPhase::Funding, grant) => {
+                    adam_harness::turn_tag_state::fund_session_runtime_usage_limits(
+                        &session,
+                        &grant.unwrap_or_default(),
+                    )
+                }
+                (_, Some(grant)) => {
+                    adam_harness::turn_tag_state::raise_session_runtime_usage_limits(
+                        &session, grant,
+                    )
+                }
+                (_, None) => session,
+            };
+            session = write_allowance_top_up(
+                &session,
+                &AllowanceTopUp {
+                    call_id: invocation_id.to_string(),
+                    phase: AllowanceTopUpPhase::Spent,
+                },
+            );
         }
-        session = write_allowance_top_up(
-            &session,
-            &AllowanceTopUp {
-                call_id: invocation_id.to_string(),
-                phase: AllowanceTopUpPhase::Spent,
-            },
-        );
         durable.state = session.state;
         let next = replace_durable_session_snapshot(cursor.session_state(), &durable);
         cursor
@@ -726,6 +746,9 @@ async fn begin_allowance_invocation(
     cursor: &mut SessionStateCursor,
     caller_call_id: Option<&str>,
 ) -> SessionResult<()> {
+    if crate::allowance_top_up::top_up_parent(cursor.serialized_context()).is_none() {
+        return Ok(());
+    }
     let mut durable = read_durable_session(cursor.session_state())?;
     let Some(top_up) = crate::allowance_top_up::begin_invocation(
         cursor.serialized_context(),
@@ -747,10 +770,10 @@ async fn begin_allowance_invocation(
         .await
 }
 
-/// `(parent session, invocation)` of a top-up the last step requested.
+/// The parent session and marker of a top-up the last step requested.
 fn requested_allowance_top_up(
     cursor: &SessionStateCursor,
-) -> SessionResult<Option<(String, String)>> {
+) -> SessionResult<Option<(String, AllowanceTopUp)>> {
     let Some(parent) = crate::allowance_top_up::top_up_parent(cursor.serialized_context()) else {
         return Ok(None);
     };
@@ -761,8 +784,8 @@ fn requested_allowance_top_up(
         .and_then(|state| state.get(ALLOWANCE_TOP_UP_STATE_KEY))
         .and_then(|value| serde_json::from_value(value.clone()).ok());
     Ok(top_up
-        .filter(|top_up| top_up.phase == AllowanceTopUpPhase::Requested)
-        .map(|top_up| (parent.to_string(), top_up.call_id)))
+        .filter(|top_up| top_up.phase.is_requested())
+        .map(|top_up| (parent.to_string(), top_up)))
 }
 
 /// Returns every pending result once all of them have reported

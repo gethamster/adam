@@ -22,8 +22,10 @@ const SESSION_TOKEN_LIMIT_REACHED_CODE: &str = "SESSION_TOKEN_LIMIT_REACHED";
 const SESSION_TOKEN_COST_LIMIT_REACHED_CODE: &str = "SESSION_TOKEN_COST_LIMIT_REACHED";
 
 /// A local child's one owner top-up for the current invocation (`callId`). The session layer
-/// writes `available` when an owner-funded invocation starts; the gate moves it to `requested`
-/// instead of failing, and the session layer moves it to `spent` once the owner answered.
+/// writes `available` when an owner-funded invocation starts, and `resuming` when the owner
+/// resumes the child for a later invocation. The gate moves `available` at the ceiling to
+/// `requested`, and `resuming` before any model call to `funding`; the session layer moves either
+/// to `spent` once the owner answered.
 pub const ALLOWANCE_TOP_UP_STATE_KEY: &str = "eve.harness.allowanceTopUp";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -37,8 +39,17 @@ pub struct AllowanceTopUp {
 #[serde(rename_all = "kebab-case")]
 pub enum AllowanceTopUpPhase {
     Available,
+    Resuming,
     Requested,
+    Funding,
     Spent,
+}
+
+impl AllowanceTopUpPhase {
+    /// The session must ask the owner before the next model call.
+    pub fn is_requested(self) -> bool {
+        matches!(self, Self::Requested | Self::Funding)
+    }
 }
 
 pub fn read_allowance_top_up(session: &HarnessSession) -> Option<AllowanceTopUp> {
@@ -52,21 +63,21 @@ pub fn write_allowance_top_up(session: &HarnessSession, top_up: &AllowanceTopUp)
     )
 }
 
-/// A local child at its allowance ceiling with its top-up still available: the session marked to
-/// ask its owner once before any further model call.
+/// A local child at its allowance ceiling with its top-up still available, or a resumed child
+/// not yet funded: the session marked to ask its owner once before any further model call.
 pub fn request_allowance_top_up(session: &HarnessSession) -> Option<HarnessSession> {
     let top_up = read_allowance_top_up(session)?;
-    (top_up.phase == AllowanceTopUpPhase::Available
-        && get_session_usage_limit_violation(session).is_some())
-    .then(|| {
-        write_allowance_top_up(
-            session,
-            &AllowanceTopUp {
-                phase: AllowanceTopUpPhase::Requested,
-                ..top_up
-            },
-        )
-    })
+    let phase = match top_up.phase {
+        AllowanceTopUpPhase::Available if get_session_usage_limit_violation(session).is_some() => {
+            AllowanceTopUpPhase::Requested
+        }
+        AllowanceTopUpPhase::Resuming => AllowanceTopUpPhase::Funding,
+        _ => return None,
+    };
+    Some(write_allowance_top_up(
+        session,
+        &AllowanceTopUp { phase, ..top_up },
+    ))
 }
 
 /// Acts on a resolved session-limit continuation answer. Granted: bumps the runtime limits and

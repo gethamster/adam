@@ -4,7 +4,8 @@ use adam_harness::handles::query::read_agent_handles;
 use adam_harness::handles::store::AgentHandle;
 use adam_harness::session_usage_limits::SessionRuntimeUsageLimits;
 use adam_harness::turn_tag_state::{
-    get_live_child_reservations, get_session_remaining_usage_quota, reserve_child_allowance,
+    ChildReservationKind, get_live_child_reservations, get_session_remaining_usage_quota,
+    reserve_child_allowance,
 };
 use adam_harness::types::HarnessSession;
 use adam_protocol::{Limit, RunSessionLimits};
@@ -50,10 +51,11 @@ fn grant_token_share(remaining: Option<u64>, fan_out: u32) -> Limit<u64> {
 }
 
 /// The divisor of an owner-scoped local invocation's allowance: every workflow-tool run other
-/// than `owner_id` that holds no live child yet (its first `agent()` call may still arrive), the
-/// invocation itself, and one share held back so a concurrent call of the same run still starts.
-/// The same hold-back applies to blocking and background owners.
-pub fn local_allowance_fanout(session: &HarnessSession, owner_id: &str) -> u32 {
+/// than `owner_id` that holds no live child yet (its first `agent()` call may still arrive),
+/// `in_flight` calls the same run already sent that the owner has not admitted yet, the
+/// invocation itself, and one share the parent holds back. Admission and the top-up use the same
+/// divisor, for blocking and background owners alike.
+pub fn local_allowance_fanout(session: &HarnessSession, owner_id: &str, in_flight: usize) -> u32 {
     let live_owners: Vec<String> = read_agent_handles(session.state.as_ref())
         .into_iter()
         .filter_map(|handle| match handle {
@@ -74,7 +76,7 @@ pub fn local_allowance_fanout(session: &HarnessSession, owner_id: &str) -> u32 {
         })
         .filter(|owner| owner != owner_id && !live_owners.contains(owner))
         .count();
-    u32::try_from(unadmitted)
+    u32::try_from(unadmitted + in_flight)
         .unwrap_or(u32::MAX)
         .saturating_add(2)
 }
@@ -101,14 +103,16 @@ pub fn allowance_amounts(limits: &RunSessionLimits) -> Option<SessionRuntimeUsag
     (!exhausted).then_some(amounts)
 }
 
-/// The owner's answer to a child's one top-up, reserved on the child's live operation:
-/// `min(authored remaining, unreserved / (live siblings + 1))`, which is the unreserved share
-/// because the unreserved quota never exceeds the authored remainder. `None` answers zero: the
-/// operation is not live, it was already topped up, or a capped axis has nothing left.
+/// The owner's answer to a child's one top-up, reserved on the child's live operation: its share
+/// of the unreserved quota under the admission divisor `fanout`, so it never takes the parent's
+/// held-back share or a sibling's. A resumed child's first request instead receives the share
+/// reserved when it was resumed. `None` answers zero: the operation is not live, it was already
+/// topped up, or a capped axis has nothing left.
 pub fn grant_allowance_top_up(
     session: &HarnessSession,
     owner_id: &str,
     invocation_id: &str,
+    fanout: u32,
 ) -> (HarnessSession, Option<SessionRuntimeUsageLimits>) {
     let operation = read_agent_handles(session.state.as_ref())
         .into_iter()
@@ -124,20 +128,24 @@ pub fn grant_allowance_top_up(
     let Some(operation) = operation else {
         return (session.clone(), None);
     };
-    let live = get_live_child_reservations(session);
-    if live.get(&operation).is_some_and(|held| held.topped_up) {
-        return (session.clone(), None);
+    match get_live_child_reservations(session).get(&operation) {
+        Some(held) if held.undelivered => {
+            return (
+                reserve_child_allowance(
+                    session,
+                    &operation,
+                    &Default::default(),
+                    ChildReservationKind::TopUp,
+                ),
+                Some(held.amounts),
+            );
+        }
+        Some(held) if held.topped_up => return (session.clone(), None),
+        _ => {}
     }
-    let siblings = live.keys().filter(|held| **held != operation).count();
-    let share = resolve_remaining_session_token_limits(
-        session,
-        u32::try_from(siblings)
-            .unwrap_or(u32::MAX)
-            .saturating_add(1),
-    );
-    match allowance_amounts(&share) {
+    match allowance_amounts(&resolve_remaining_session_token_limits(session, fanout)) {
         Some(grant) => (
-            reserve_child_allowance(session, &operation, &grant, true),
+            reserve_child_allowance(session, &operation, &grant, ChildReservationKind::TopUp),
             Some(grant),
         ),
         None => (session.clone(), None),
