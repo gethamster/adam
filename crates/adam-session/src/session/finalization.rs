@@ -79,17 +79,6 @@ pub async fn finalize_session(
             .terminate_child_sessions(context.serialized_context, session_state)
             .await?;
     }
-    if context.mode != RunMode::Task
-        && context.caller.is_none()
-        && let Some(state) = context.session_state
-        && let Some(checkpoint) =
-            crate::local_allowance::terminal_closure_checkpoint(context.serialized_context, state)?
-    {
-        context
-            .children
-            .notify_allowance_checkpoint(&checkpoint)
-            .await?;
-    }
     match outcome {
         SessionTerminalOutcome::Expired => {
             emit_terminal_session_completion(

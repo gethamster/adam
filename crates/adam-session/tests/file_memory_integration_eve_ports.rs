@@ -316,7 +316,6 @@ fn run_input(message: &str, continuation_token: &str, principal_id: &str) -> Run
                 subject: None,
             }),
             RunInputMessage {
-                local_allowance: None,
                 message: Some(UserContent::text(message)),
                 ..Default::default()
             },

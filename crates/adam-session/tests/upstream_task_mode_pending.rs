@@ -427,7 +427,7 @@ async fn upstream_task_mode_pending_corrupt_restore_surfaces_the_registry_error(
             ctx.step(
                 "restoreAndValidateScheduledOwner",
                 snapshot,
-                move |step_ctx, input| {
+                move |_step, input| {
                     let ctx = turn_ctx.clone();
                     let context = context.clone();
                     async move {
@@ -444,7 +444,6 @@ async fn upstream_task_mode_pending_corrupt_restore_surfaces_the_registry_error(
                             &input,
                             &TurnStepDependencies::new(ctx.writable(None)),
                             &ctx,
-                            step_ctx.engine(),
                         )
                         .await;
                         Ok(json!({ "error": result.err().map(|error| error.to_string()) }))

@@ -444,40 +444,10 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 CallerLifecycle::Parked => TurnLifecycle::Parked,
                 CallerLifecycle::Terminal => TurnLifecycle::Terminal,
             };
-            let mut result = create_settled_turn_result(&input.caller, lifecycle, &settled);
-            result.local_allowance_checkpoint = adam_session::local_allowance::closure_receipt(
-                self.engine(),
-                &input.session_id,
-                &input.caller.call_id,
-            )
-            .await?;
+            let result = create_settled_turn_result(&input.caller, lifecycle, &settled);
             self.deliver_settled_result(&input.caller, &result, &input.session_id)
                 .await
         })
-    }
-
-    fn fund_pending_allowances<'a>(
-        &'a self,
-        serialized_context: &'a JsonObject,
-        session_state: &'a DurableSessionState,
-    ) -> BoxFuture<'a, SessionResult<DurableSessionState>> {
-        Box::pin(async move {
-            let session = session_from_durable(session_state)?;
-            let session =
-                crate::local_allowance::fund_pending(&self.config, serialized_context, &session)
-                    .await?;
-            persist_session_state(session_state, &session)
-        })
-    }
-
-    fn notify_allowance_checkpoint<'a>(
-        &'a self,
-        checkpoint: &'a adam_protocol::LocalAllowanceCheckpoint,
-    ) -> BoxFuture<'a, SessionResult<()>> {
-        Box::pin(adam_session::local_allowance::notify_checkpoint(
-            self.engine(),
-            checkpoint,
-        ))
     }
 
     fn notify_cancelled_task_caller<'a>(
@@ -488,13 +458,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
     ) -> BoxFuture<'a, SessionResult<()>> {
         Box::pin(async move {
             let Some(caller) = caller else { return Ok(()) };
-            let mut result = create_cancelled_task_caller_result(&caller, usage);
-            result.local_allowance_checkpoint = adam_session::local_allowance::closure_receipt(
-                self.engine(),
-                session_id,
-                &caller.call_id,
-            )
-            .await?;
+            let result = create_cancelled_task_caller_result(&caller, usage);
             self.deliver_settled_result(&caller, &result, session_id)
                 .await
         })
@@ -711,12 +675,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
             let WorkflowToolRequest::Agent(agent_request) = &message.request else {
                 return Ok(SessionStateTransition::default());
             };
-            if !admitted
-                && !matches!(
-                    agent_request,
-                    WorkflowToolAgentRequest::AllowanceCheckpoint { .. }
-                )
-            {
+            if !admitted {
                 if let WorkflowToolAgentRequest::AgentInvoke {
                     input,
                     invocation_id,
@@ -782,15 +741,6 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                     )
                     .await
                 }
-                WorkflowToolAgentRequest::AllowanceCheckpoint { checkpoint } => {
-                    self.apply_allowance_checkpoint(
-                        serialized_context,
-                        session_state,
-                        owner_id,
-                        checkpoint,
-                    )
-                    .await
-                }
             }
         })
     }
@@ -834,15 +784,6 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         Some(task_id),
                         &delivery.reply_to,
                         result,
-                    )
-                    .await
-                }
-                WorkflowToolAgentRequest::AllowanceCheckpoint { checkpoint } => {
-                    self.apply_allowance_checkpoint(
-                        serialized_context,
-                        session_state,
-                        task_id,
-                        checkpoint,
                     )
                     .await
                 }
@@ -1161,56 +1102,6 @@ impl SubagentChildRuntime {
             None,
             None,
         );
-        let allocated = match crate::local_allowance::allocate_dispatch(
-            &self.config,
-            &bundle,
-            &container,
-            serialized_context,
-            &session,
-            owner_id,
-            turn_id,
-            invocation_id,
-            input,
-            entry,
-        )
-        .await
-        {
-            Ok(allocated) => allocated,
-            Err(error) => crate::local_allowance::AllocatedDispatch {
-                session: crate::local_allowance::release_unissued_allowance(
-                    &session,
-                    owner_id,
-                    turn_id,
-                    invocation_id,
-                )?,
-                entry: crate::tools::invoke_preparation::OwnerAgentDispatchPlanEntry::Reject {
-                    result: crate::handle_dispatch::create_agent_error_result(
-                        &action,
-                        crate::agent_handle_errors::SUBAGENT_START_FAILED,
-                        &format!("Local allowance admission failed: {error}"),
-                    ),
-                },
-                allowance: None,
-                recovered: None,
-            },
-        };
-        let session = allocated.session;
-        let minted_start = allocated
-            .allowance
-            .clone()
-            .filter(|_| allocated.recovered.is_none());
-        let entry = allocated.entry;
-        let (allowance_for_start, allowance_for_delivery) = if matches!(
-            &entry,
-            crate::tools::invoke_preparation::OwnerAgentDispatchPlanEntry::Start {
-                target: SubagentStartTarget::Local { .. },
-            }
-        ) {
-            (allocated.allowance, None)
-        } else {
-            (None, allocated.allowance)
-        };
-        let recovered_for_start = allocated.recovered;
         let bundle_for_start = bundle.clone();
         // `dispatchAgentInvocation` → `startSubagent({ taskId })`: a child started for a
         // background task carries the owning task on its run input and adapter state.
@@ -1236,7 +1127,6 @@ impl SubagentChildRuntime {
             sequence,
             task_id: task_id.map(str::to_string),
             local_runtime,
-            local_allowance: allowance_for_delivery,
             http: self.http(),
             dynamic_credentials: None,
             start: Box::new(move |target, current_session, _start_mint| {
@@ -1247,26 +1137,6 @@ impl SubagentChildRuntime {
                             source,
                             ..
                         } => {
-                            if let Some(address) = recovered_for_start {
-                                return crate::handle_dispatch::DispatchOutcome::Called {
-                                    address,
-                                    call_id: crate::tool::read_dispatch_action(target.action()).0.to_owned(),
-                                    name: crate::tool::dispatch_action_name(target.action()).to_owned(),
-                                    session: current_session,
-                                    tool_name: crate::tool::read_dispatch_action(target.action()).2.to_owned(),
-                                };
-                            }
-                            let Some(allowance) = allowance_for_start else {
-                                return crate::handle_dispatch::DispatchOutcome::Error {
-                                    delivery_ambiguous: Some(false),
-                                    delivery_permanent: Some(true),
-                                    result: crate::handle_dispatch::create_agent_error_result(
-                                        target.action(), crate::agent_handle_errors::SUBAGENT_START_FAILED,
-                                        "Local child admission did not reserve an invocation allowance.",
-                                    ),
-                                    session: current_session,
-                                };
-                            };
                             // The bundle's registry is a snapshot taken when the bundle was
                             // cached; a bundle loaded before the tier booted lacks the adapter,
                             // so fall back to the process-wide registration `install`
@@ -1304,7 +1174,7 @@ impl SubagentChildRuntime {
                                     capabilities,
                                     channel_metadata,
                                     inherited_conversation,
-                                    allowance,
+                                    fanout_size: 1,
                                     initiator_auth,
                                     graph: Some(&bundle_for_start.graph),
                                     sandbox_session_id: None,
@@ -1366,17 +1236,6 @@ impl SubagentChildRuntime {
                 })
             }
             AgentInvocationDispatchResult::Failed { result, session } => {
-                let session = match &minted_start {
-                    Some(grant) => {
-                        crate::local_allowance::release_unstarted_grant(
-                            &self.config,
-                            &session,
-                            grant,
-                        )
-                        .await?
-                    }
-                    None => session,
-                };
                 let updated_state = persist_session_state(session_state, &session)?;
                 self.resume(
                     reply_to,
@@ -1404,30 +1263,6 @@ impl SubagentChildRuntime {
         }
     }
 
-    async fn apply_allowance_checkpoint(
-        &self,
-        serialized_context: &JsonObject,
-        session_state: &DurableSessionState,
-        owner_id: &str,
-        checkpoint: &adam_protocol::LocalAllowanceCheckpoint,
-    ) -> SessionResult<SessionStateTransition> {
-        let session = session_from_durable(session_state)?;
-        let (session, _) = crate::local_allowance::accept_checkpoint(
-            self.engine(),
-            &session,
-            checkpoint,
-            owner_id,
-        )
-        .await?;
-        let session =
-            crate::local_allowance::fund_pending(&self.config, serialized_context, &session)
-                .await?;
-        Ok(SessionStateTransition {
-            serialized_context: None,
-            session_state: Some(persist_session_state(session_state, &session)?),
-        })
-    }
-
     /// Applies one `agent-settled` request: releases the handle, emits `subagent.completed` when
     /// the settlement produced one, then acknowledges the run's reply hook so its own
     /// `agent-settled` request unblocks (`applyTaskAgentRequest`'s `agent-settled` arm).
@@ -1442,86 +1277,7 @@ impl SubagentChildRuntime {
         reply_to: &str,
         result: &SubagentChildResult,
     ) -> SessionResult<SessionStateTransition> {
-        let mut session = session_from_durable(session_state)?;
-        let store = adam_harness::handles::store::get_agent_handle_store(session.state.as_ref())?;
-        let handle = store.as_ref().and_then(|store| {
-            store.handles.iter().find(|handle| {
-                matches!(handle, adam_harness::handles::store::AgentHandle::Claimed {
-                owner_id: owner, call_id, ..
-            } if owner == owner_id && call_id.as_deref() == Some(result.call_id.as_str()))
-            })
-        });
-        let mut usage_accounted = false;
-        let mut may_settle = true;
-        if let Some(adam_harness::handles::store::AgentHandle::Claimed {
-            address,
-            operation_id,
-            ..
-        }) = handle
-            && !address.is_remote()
-        {
-            if let Some(checkpoint) = &result.local_allowance_checkpoint {
-                let (updated, closed) = crate::local_allowance::accept_checkpoint(
-                    self.engine(),
-                    &session,
-                    checkpoint,
-                    owner_id,
-                )
-                .await?;
-                session = updated;
-                may_settle = closed
-                    && checkpoint.child_session_id == address.session_id()
-                    && checkpoint.operation_id == *operation_id;
-            } else {
-                session = adam_session::local_allowance::reconcile_legacy_allowances(
-                    self.engine(),
-                    &session,
-                )
-                .await?;
-                let child = adam_session::local_allowance::committed_child(
-                    self.engine(),
-                    &session.session_id,
-                    address.session_id(),
-                )
-                .await?
-                .ok_or_else(|| {
-                    SessionError::message("The old local result has no committed child settlement.")
-                })?;
-                if !child.closed || child.allowance.is_some() {
-                    return Err(SessionError::message(
-                        "A funded or unfinished child result requires its committed closure receipt.",
-                    ));
-                }
-                let ledger =
-                    adam_harness::local_allowance::read_parent_allowances(session.state.as_ref())?;
-                if ledger
-                    .as_ref()
-                    .and_then(|ledger| ledger.invocations.get(operation_id))
-                    .is_none_or(|entry| {
-                        !entry.closed
-                            || entry.binding.child_id() != Some(address.session_id())
-                            || entry.binding.owner_id() != owner_id
-                            || entry.binding.call_id() != result.call_id
-                    })
-                {
-                    return Err(SessionError::message(
-                        "The old result does not match a reconciled child closure.",
-                    ));
-                }
-                let actual = adam_harness::turn_tag_state::get_session_token_usage(&child.session);
-                let reported = result.outcome.usage_delta();
-                if reported.input_tokens > actual.input_tokens
-                    || reported.output_tokens > actual.output_tokens
-                    || reported.cache_read_tokens > actual.cache_read_tokens
-                    || reported.cache_write_tokens > actual.cache_write_tokens
-                {
-                    return Err(SessionError::message(
-                        "The old result reports spend absent from its committed child usage.",
-                    ));
-                }
-            }
-            usage_accounted = true;
-        }
+        let session = session_from_durable(session_state)?;
         let delivery = AgentRequestDelivery {
             owner_id: owner_id.to_string(),
             reply_to: reply_to.to_string(),
@@ -1530,16 +1286,7 @@ impl SubagentChildRuntime {
             },
             task_id: task_id.map(str::to_string),
         };
-        let applied = if may_settle {
-            apply_task_agent_request(&delivery, &session, usage_accounted)
-        } else {
-            AppliedTaskAgentRequest::Settled {
-                settled: false,
-                completion: None,
-                session,
-                acknowledge: result.call_id.clone(),
-            }
-        };
+        let applied = apply_task_agent_request(&delivery, &session);
         let AppliedTaskAgentRequest::Settled {
             completion,
             session,
@@ -1551,9 +1298,6 @@ impl SubagentChildRuntime {
             // request kind.
             return Ok(SessionStateTransition::default());
         };
-        let session =
-            crate::local_allowance::fund_pending(&self.config, serialized_context, &session)
-                .await?;
         let updated_state = persist_session_state(session_state, &session)?;
         let session_id = context_session_id(serialized_context);
         let merged_context = match completion {

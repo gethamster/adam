@@ -179,7 +179,7 @@ async fn prepares_the_session_trace_boundary_before_instrumenting_a_first_turn_d
                 ctx.step(
                     "turnStep",
                     serde_json::Value::Null,
-                    move |step_ctx, _payload| {
+                    move |_step, _payload| {
                         let (serialized_context, session_state, harness_step, ctx, slot) = (
                             serialized_context.clone(),
                             session_state.clone(),
@@ -209,9 +209,7 @@ async fn prepares_the_session_trace_boundary_before_instrumenting_a_first_turn_d
                                 serialized_context,
                                 session_state,
                             };
-                            let outcome = run_session_step(&input, &deps, &ctx, step_ctx.engine())
-                                .await
-                                .map(|_| ());
+                            let outcome = run_session_step(&input, &deps, &ctx).await.map(|_| ());
                             *slot.lock() = Some(outcome);
                             Ok(serde_json::Value::Null)
                         }

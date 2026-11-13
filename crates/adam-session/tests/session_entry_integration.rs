@@ -228,7 +228,6 @@ fn run_input(message: &str, continuation_token: &str) -> RunInput {
             ChannelAdapter::bare("http"),
             None,
             RunInputMessage {
-                local_allowance: None,
                 message: Some(UserContent::text(message)),
                 ..Default::default()
             },
@@ -529,7 +528,6 @@ async fn emits_parent_lineage_onto_a_subagent_workflow_run() {
             ChannelAdapter::bare("http"),
             None,
             RunInputMessage {
-                local_allowance: None,
                 message: Some(UserContent::text("subagent tag round-trip")),
                 ..Default::default()
             },

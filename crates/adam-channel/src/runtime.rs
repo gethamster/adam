@@ -25,8 +25,6 @@ pub type EventStream = BoxStream<'static, Result<StreamEvent, BoxError>>;
 /// The `input` block of a [`RunInput`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunInputMessage {
-    /// Internal parent-owner authorization; not an externally deserializable run option.
-    pub local_allowance: Option<adam_protocol::LocalInvocationAllowance>,
     /// Omitted only when creating a conversation session before its first turn.
     pub message: Option<UserContent>,
     pub context: Option<Vec<String>>,

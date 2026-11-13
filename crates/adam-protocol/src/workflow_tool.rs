@@ -33,9 +33,6 @@ pub struct InternalAgentInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum WorkflowToolAgentRequest {
-    AllowanceCheckpoint {
-        checkpoint: crate::LocalAllowanceCheckpoint,
-    },
     AgentInvoke {
         input: InternalAgentInput,
         #[serde(rename = "invocationId")]
@@ -139,11 +136,9 @@ impl<'de> Deserialize<'de> for WorkflowToolRequest {
             .and_then(JsonValue::as_str)
             .ok_or_else(|| D::Error::missing_field("kind"))?;
         match kind {
-            "agent-invoke" | "agent-settled" | "allowance-checkpoint" => {
-                WorkflowToolAgentRequest::deserialize(value)
-                    .map(WorkflowToolRequest::Agent)
-                    .map_err(D::Error::custom)
-            }
+            "agent-invoke" | "agent-settled" => WorkflowToolAgentRequest::deserialize(value)
+                .map(WorkflowToolRequest::Agent)
+                .map_err(D::Error::custom),
             "authorization-request" => {
                 let event = value
                     .get("event")

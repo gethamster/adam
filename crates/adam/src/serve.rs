@@ -883,7 +883,6 @@ pub async fn run_invoke(
             ChannelAdapter::bare("http"),
             None,
             RunInputMessage {
-                local_allowance: None,
                 message: Some(UserContent::text(message)),
                 ..Default::default()
             },

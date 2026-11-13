@@ -1,16 +1,44 @@
-//! Arithmetic regressions for the durable allocator's quota and equal-share primitives.
+//! Token budget a delegated child inherits from its parent (`subagents/token-budget.ts`).
 
+use adam_harness::turn_tag_state::get_session_remaining_usage_quota;
 use adam_harness::types::HarnessSession;
 use adam_protocol::{Limit, RunSessionLimits};
 
-fn resolve_remaining_session_token_limits(
+/// Computes the session token limits a delegated child inherits from its parent: the parent's
+/// remaining runtime-limit quota split evenly across the batch's delegated calls, per axis, at
+/// dispatch time. [`Limit::Off`] marks an axis with no inherited cap.
+///
+/// Splitting by `fanout_size` makes one dispatch batch collectively bounded by the parent's
+/// remainder. N parallel children cannot each spend the full remainder. Sequential batches see the
+/// quota net of completed children because their usage folds back into the parent's session
+/// totals. A granted continuation bumps the parent's runtime limit, so children dispatched after a
+/// grant draw from the fresh window.
+pub fn resolve_remaining_session_token_limits(
     session: &HarnessSession,
     fanout_size: u32,
 ) -> RunSessionLimits {
-    adam_harness::local_allowance::unreserved_quota(session)
-        .expect("valid allowance state")
-        .split(u64::from(fanout_size))
-        .limits()
+    let normalized_fanout_size = fanout_size.max(1);
+    let remaining = get_session_remaining_usage_quota(session);
+    RunSessionLimits {
+        max_input_tokens_per_session: Some(grant_token_share(
+            remaining.input_tokens,
+            normalized_fanout_size,
+        )),
+        max_output_tokens_per_session: Some(grant_token_share(
+            remaining.output_tokens,
+            normalized_fanout_size,
+        )),
+        max_token_cost_usd_per_session: remaining
+            .cost_usd
+            .map(|cost| Limit::Value(cost / f64::from(normalized_fanout_size))),
+    }
+}
+
+fn grant_token_share(remaining: Option<u64>, fan_out: u32) -> Limit<u64> {
+    match remaining {
+        None => Limit::Off(adam_protocol::False),
+        Some(remaining) => Limit::Value(remaining / u64::from(fan_out)),
+    }
 }
 
 #[cfg(test)]

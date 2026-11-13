@@ -53,7 +53,6 @@ pub mod input_request_class;
 pub mod input_request_resolution;
 pub mod input_requests;
 pub mod interruptible_stream;
-pub mod local_allowance;
 pub mod memory_state;
 pub mod messages;
 pub mod model_call;

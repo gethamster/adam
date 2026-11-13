@@ -311,7 +311,6 @@ fn run_input(message: &str) -> RunInput {
             ChannelAdapter::bare("http"),
             None,
             RunInputMessage {
-                local_allowance: None,
                 message: Some(UserContent::text(message)),
                 ..Default::default()
             },
@@ -940,7 +939,6 @@ async fn the_first_turn_delivers_and_retains_its_adapter_state_patch() {
             ChannelAdapter::bare(APPROVALS_ADAPTER_KIND),
             None,
             RunInputMessage {
-                local_allowance: None,
                 message: Some(UserContent::text("first")),
                 state: Some(patch.clone()),
                 ..Default::default()
@@ -1052,7 +1050,6 @@ async fn an_existing_sessions_deliver_hook_sees_the_live_state_before_the_patch(
                 adapter,
                 None,
                 RunInputMessage {
-                    local_allowance: None,
                     message: Some(UserContent::text("hi")),
                     ..Default::default()
                 },

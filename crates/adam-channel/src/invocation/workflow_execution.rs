@@ -204,7 +204,6 @@ impl WorkflowAgentInvocationExecution {
                 continuation_token: Some(metadata.continuation_token.clone()),
                 external_invocation: Some(metadata),
                 input: RunInputMessage {
-                    local_allowance: None,
                     message: Some(message),
                     output_schema,
                     ..Default::default()

@@ -90,7 +90,6 @@ pub enum SessionInputSelection {
 #[derive(Clone, Debug, Default)]
 pub struct TakeNextOptions {
     pub defer_deliveries: bool,
-    pub defer_turns_for_allowance: bool,
     /// The session's task-delivery policy; absent means `cohort`. Under `auto` a task result
     /// starts a turn without waiting for the rest of its cohort.
     pub task_delivery_policy: Option<TaskDeliveryPolicy>,
@@ -322,22 +321,6 @@ impl SessionInputQueue {
             QueuedSessionInput::Authorization { attempt_id, .. } => expected.contains(attempt_id),
             _ => true,
         });
-        if options.defer_turns_for_allowance {
-            // Allowance controls and answers bound for child input requests still flow, so a
-            // descendant holding the reservation can finish and release it.
-            let selected = self.entries.iter().position(|entry| match entry {
-                QueuedSessionInput::Control { .. } => true,
-                QueuedSessionInput::Delivery { delivery, .. } => {
-                    delivery.payloads.iter().any(|payload| {
-                        payload.local_allowance.is_some() || payload.input_responses.is_some()
-                    })
-                }
-                QueuedSessionInput::Authorization { .. } => false,
-            });
-            return selected
-                .map(|index| self.take_selection_at(index, cohorts, None))
-                .transpose();
-        }
         if !expected.is_empty() {
             let collected: BTreeMap<&str, &DeliverPayload> = self
                 .entries
@@ -848,35 +831,6 @@ mod tests {
             selection,
             SessionInputSelection::Control(SessionControl::Compact)
         );
-    }
-
-    #[test]
-    fn an_allowance_wait_holds_new_turns_but_passes_answers_for_children() {
-        let mut queue = SessionInputQueue::new();
-        queue.enqueue_delivery(message("held"));
-        queue.enqueue_delivery(DeliverHookPayload {
-            payloads: vec![DeliverPayload {
-                input_responses: Some(vec![adam_protocol::InputResponse {
-                    option_id: Some("approve".into()),
-                    request_id: "child-request".into(),
-                    text: None,
-                }]),
-                ..Default::default()
-            }],
-            ..Default::default()
-        });
-        let options = TakeNextOptions {
-            defer_turns_for_allowance: true,
-            ..Default::default()
-        };
-        let Some(SessionInputSelection::Turn(selection)) =
-            queue.take_next(&TaskCohorts::new(), &options).unwrap()
-        else {
-            panic!("the child-bound answer is selected");
-        };
-        assert!(selection.delivery.payloads[0].input_responses.is_some());
-        assert!(queue.take_next(&TaskCohorts::new(), &options).unwrap().is_none());
-        assert_eq!(queue.pending_count(), 1, "the new user turn stays queued");
     }
 
     #[test]

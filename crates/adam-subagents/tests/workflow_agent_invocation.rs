@@ -65,8 +65,6 @@ const OWNER_SESSION_ID: &str = "owner-session";
 const OWNER_CONTINUATION_TOKEN: &str = "http:owner";
 const REPLY_HOOK_TOKEN: &str = "run:reply-1";
 const RUN_REPLY_COLLECTOR_WORKFLOW: &str = "workflow//tests//runReplyCollector";
-/// A durable run under the owner session's id, so owner admission reads its real (empty) journal.
-const OWNER_SESSION_JOURNAL_WORKFLOW: &str = "workflow//tests//ownerSessionJournal";
 
 /// Every payload the run's own reply hook received, in delivery order.
 static REPLY_PAYLOADS: Mutex<Vec<JsonValue>> = Mutex::new(Vec::new());
@@ -200,13 +198,6 @@ fn lifecycle_hook(label: &'static str) -> adam_definitions::hook::HookHandler {
 }
 
 fn install_bundle() {
-    install_bundle_with_lifecycle_hooks(lifecycle_hook("typed"), lifecycle_hook("wildcard"));
-}
-
-fn install_bundle_with_lifecycle_hooks(
-    typed: adam_definitions::hook::HookHandler,
-    wildcard: adam_definitions::hook::HookHandler,
-) {
     let config = CompiledAgentDefinition {
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
@@ -300,13 +291,16 @@ fn install_bundle_with_lifecycle_hooks(
     let events = std::collections::BTreeMap::from([
         (
             adam_definitions::hook::HookEventKey::Event("subagent.called"),
-            typed.clone(),
+            lifecycle_hook("typed"),
         ),
         (
             adam_definitions::hook::HookEventKey::Event("subagent.completed"),
-            typed,
+            lifecycle_hook("typed"),
         ),
-        (adam_definitions::hook::HookEventKey::Wildcard, wildcard),
+        (
+            adam_definitions::hook::HookEventKey::Wildcard,
+            lifecycle_hook("wildcard"),
+        ),
     ]);
     modules.insert(
         "lifecycle".into(),
@@ -350,30 +344,6 @@ struct Harness {
     engine: Arc<Engine>,
 }
 
-fn register_owner_session_journal(registry: &WorkflowRegistry) {
-    registry.register_fn(OWNER_SESSION_JOURNAL_WORKFLOW, |_ctx, _input| {
-        Box::pin(async { Ok(JsonValue::Null) })
-    });
-}
-
-async fn start_owner_session_journal(engine: &Arc<Engine>) {
-    engine
-        .start(
-            OWNER_SESSION_JOURNAL_WORKFLOW,
-            JsonValue::Null,
-            adam_workflow::StartOptions {
-                run_id: Some(OWNER_SESSION_ID.into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("start the owner session journal");
-    engine
-        .drive(OWNER_SESSION_ID)
-        .await
-        .expect("drive the owner session journal");
-}
-
 fn harness(model: MockModel) -> Harness {
     install_default_model_resolver(Arc::new(MockResolver(model)));
     let registry = WorkflowRegistry::new();
@@ -381,7 +351,6 @@ fn harness(model: MockModel) -> Harness {
     registry.register_fn(RUN_REPLY_COLLECTOR_WORKFLOW, |ctx, input| {
         Box::pin(run_reply_collector(ctx, input))
     });
-    register_owner_session_journal(&registry);
     let engine = Engine::new(
         Arc::new(MemoryStore::new()),
         registry,
@@ -409,35 +378,6 @@ fn owner_session_state() -> DurableSessionState {
         .cloned(),
         ..Default::default()
     })
-}
-
-/// [`owner_session_state`] with `run_id` registered as a blocking workflow tool run, as the
-/// owner registry records it before that run can send an admitted agent request.
-fn registered_owner_state(run_id: &str) -> DurableSessionState {
-    let state = owner_session_state();
-    let mut durable = adam_session::durable_session_store::read_durable_session(&state).unwrap();
-    durable.state = adam_tasks::workflow_tool_runs::register_workflow_tool_run(
-        durable.state.as_ref(),
-        adam_tasks::workflow_tool_runs::WorkflowToolRun::Blocking(
-            adam_tasks::workflow_tool_runs::BlockingWorkflowToolRun {
-                call_id: "call-1".into(),
-                tool_name: "helper".into(),
-                origin: adam_tasks::workflow_tool_runs::WorkflowToolRunOrigin {
-                    turn_id: "turn-1".into(),
-                    step_index: 0,
-                    extra: JsonObject::new(),
-                },
-                address: adam_tasks::workflow_tool_runs::WorkflowToolRunAddress {
-                    run_id: run_id.into(),
-                    hook_token: format!("{run_id}:inbox"),
-                    extra: JsonObject::new(),
-                },
-                extra: JsonObject::new(),
-            },
-        ),
-    )
-    .unwrap();
-    adam_session::durable_session_store::replace_durable_session_snapshot(&state, &durable)
 }
 
 /// The owning session's serialized context. No `nodeId` on `eve.bundle`: the compiled bundle
@@ -604,7 +544,6 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
 
     let model = MockModel::respond(|_request| MockModelResponse::from("the note is drafted"));
     let harness = harness(model.clone());
-    start_owner_session_journal(&harness.engine).await;
     let selected_models = Arc::new(Mutex::new(Vec::new()));
     install_default_model_resolver(Arc::new(RecordingModelResolver {
         inner: MockResolver(model),
@@ -671,7 +610,7 @@ async fn a_workflow_owned_agent_invocation_dispatches_a_real_child_and_settles_b
             serde_json::json!({"model":"custom/workflow-model","modelContextWindowTokens":32768,"reasoning":"high"}),
         );
     }
-    let mut owner_state = registered_owner_state(&run_id);
+    let mut owner_state = owner_session_state();
     let transition = children
         .apply_workflow_agent_request(
             &owner_context(),
@@ -1077,7 +1016,6 @@ async fn continues_one_parked_child_with_its_retained_conversation_and_terminate
         other => panic!("Child model received an unexpected conversation length: {other}"),
     });
     let harness = harness(model.clone());
-    start_owner_session_journal(&harness.engine).await;
     let selected_models = Arc::new(Mutex::new(Vec::new()));
     install_default_model_resolver(Arc::new(RecordingModelResolver {
         inner: MockResolver(model),
@@ -1115,7 +1053,7 @@ async fn continues_one_parked_child_with_its_retained_conversation_and_terminate
             serde_json::json!({"model":"custom/retained-model","modelContextWindowTokens":32768}),
         );
     }
-    let mut owner_state = registered_owner_state(&run_id);
+    let mut owner_state = owner_session_state();
     let transition = children
         .apply_workflow_agent_request(
             &owner_context(),
@@ -1348,6 +1286,3 @@ fn a_dispatch_failure_round_trips_through_its_hook_payload() {
 
 #[path = "workflow_agent_invocation/upstream_subagent_hooks.rs"]
 mod upstream_subagent_hooks;
-
-#[path = "workflow_agent_invocation/collective_budget.rs"]
-mod collective_budget;

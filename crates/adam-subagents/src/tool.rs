@@ -15,6 +15,7 @@ use crate::invocation::{
     SubagentInputFormatKind, SubagentParentContext, format_subagent_input,
     normalize_requested_output_schema,
 };
+use crate::token_budget::resolve_remaining_session_token_limits;
 
 /// Where the child's synthesized prompt and default output schema come from.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,8 +69,10 @@ pub struct BuildSubagentRunInput<'a> {
     pub channel_metadata: Option<ChannelInstrumentationProjection>,
     /// Parent's immutable conversation classification.
     pub inherited_conversation: Option<ConversationContext>,
-    /// The exact allowance already reserved by the admitted parent invocation.
-    pub allowance: adam_protocol::LocalInvocationAllowance,
+    /// Number of local subagent calls dispatched in this batch. The parent's remaining token
+    /// quota is split evenly across them so parallel children are collectively, not individually,
+    /// bounded by it. Remote agents run under their own deployment's limits and are not counted.
+    pub fanout_size: u32,
     pub initiator_auth: Option<SessionAuthContext>,
     /// Runtime graph used to detect whether this declared child selected the dispatching parent's
     /// sandbox. Absence means no inheritance.
@@ -107,7 +110,7 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
     let child_continuation_token =
         mint_subagent_continuation_token(&format!("{}:{call_id}", session.session_id));
 
-    let inherited_limits = input.allowance.limits;
+    let inherited_limits = resolve_remaining_session_token_limits(session, input.fanout_size);
     let requested_output_schema =
         normalize_requested_output_schema(action_input.get("outputSchema"));
 
@@ -174,7 +177,6 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
         continuation_conflict_command: None,
         initiator_auth: Some(initiator_auth),
         input: RunInputMessage {
-            local_allowance: Some(input.allowance),
             message: Some(UserContent::Text(message)),
             context: None,
             output_schema: requested_output_schema.or_else(|| source.output_schema().cloned()),
@@ -363,12 +365,7 @@ mod tests {
                 capabilities: self.capabilities,
                 channel_metadata: self.channel_metadata.clone(),
                 inherited_conversation: None,
-                allowance: crate::test_support::authorized_grant(
-                    &self.session,
-                    &self.parent,
-                    &self.action,
-                    "builder-child",
-                ),
+                fanout_size: 1,
                 initiator_auth: None,
                 graph: self.graph,
                 sandbox_session_id: self.sandbox_session_id.clone(),

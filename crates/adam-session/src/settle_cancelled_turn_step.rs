@@ -204,8 +204,6 @@ pub async fn settle_cancelled_turn(
     let state = remove_blocking_workflow_tool_runs(session.state.as_ref(), &owning_turn_id, None)
         .map_err(|error| SessionError::message(error.to_string()))?;
     session = session.with_state(state);
-    session = adam_harness::local_allowance::close_child_allowance(&session)
-        .map_err(|error| SessionError::message(error.to_string()))?;
     let session = {
         let guard = ctx.lock();
         reconcile_session_continuation_token(&*guard, &session)

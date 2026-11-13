@@ -236,7 +236,6 @@ impl ScheduleDispatcher {
                 schedule_adapter(),
                 Some(SCHEDULE_APP_AUTH.clone()),
                 RunInputMessage {
-                    local_allowance: None,
                     message: Some(UserContent::text(markdown)),
                     context: None,
                     output_schema: None,

@@ -209,12 +209,7 @@ mod tests {
                 capabilities: None,
                 channel_metadata: None,
                 inherited_conversation: None,
-                allowance: crate::test_support::authorized_grant(
-                    session,
-                    parent,
-                    action,
-                    &runtimes.runtime.candidate_session_id,
-                ),
+                fanout_size: 1,
                 initiator_auth: None,
                 graph: None,
                 sandbox_session_id: Some("parent-session".into()),

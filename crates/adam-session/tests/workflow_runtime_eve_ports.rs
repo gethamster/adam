@@ -640,7 +640,6 @@ fn run_input(message: &str, mode: RunMode) -> RunInput {
         ChannelAdapter::bare("http"),
         None,
         RunInputMessage {
-            local_allowance: None,
             message: Some(UserContent::text(message)),
             ..Default::default()
         },
@@ -892,7 +891,6 @@ async fn seeds_subagent_lineage_attributes_when_starting_a_delegated_session() {
             ChannelAdapter::bare("subagent"),
             None,
             RunInputMessage {
-                local_allowance: None,
                 message: Some(UserContent::text("research this")),
                 ..Default::default()
             },
@@ -937,7 +935,6 @@ async fn passes_explicit_task_ownership_to_the_durable_session_workflow() {
             },
             None,
             RunInputMessage {
-                local_allowance: None,
                 message: Some(UserContent::text("research this")),
                 ..Default::default()
             },
@@ -1076,7 +1073,6 @@ fn activity_input(message: &str) -> RunInput {
         adapter,
         None,
         RunInputMessage {
-            local_allowance: None,
             message: Some(UserContent::text(message)),
             ..Default::default()
         },

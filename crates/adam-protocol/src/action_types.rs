@@ -345,8 +345,6 @@ pub struct BackgroundTaskReceipt {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubagentChildResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_allowance_checkpoint: Option<crate::LocalAllowanceCheckpoint>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_task: Option<BackgroundTaskReceipt>,
     pub call_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

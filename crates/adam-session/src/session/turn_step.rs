@@ -129,8 +129,19 @@ pub async fn run_session_step(
     input: &TurnStepInput,
     deps: &TurnStepDependencies,
     workflow_ctx: &adam_workflow::WorkflowCtx,
-    engine: &adam_workflow::Engine,
 ) -> SessionResult<DurableStepResult> {
+    // The delivery as accepted, before authorization callbacks are matched out of it.
+    let mut raw_delivery = input
+        .input
+        .as_ref()
+        .and_then(|input| input.delivery.clone());
+    let mut delivery = raw_delivery.clone();
+    let runtime_results = input
+        .input
+        .as_ref()
+        .and_then(|input| input.runtime_results.clone());
+
+    let durable_session = read_durable_session(&input.session_state)?;
     let mut container = deserialize_context(input.serialized_context.clone()).await?;
     #[cfg(feature = "test-seams")]
     if let Some(bundle) = &deps.bundle_override {
@@ -150,29 +161,6 @@ pub async fn run_session_step(
         .copied()
         .unwrap_or(RunMode::Conversation);
     let capabilities = container.get(&CAPABILITIES_KEY).copied();
-    let mut allowance_input = input.clone();
-    crate::local_allowance::reconcile_parent_snapshot(engine, &mut allowance_input.session_state)
-        .await?;
-    let prepared = crate::local_allowance::prepare_allowance_turn(
-        allowance_input,
-        container.get(&PARENT_SESSION_KEY),
-        adapter.kind == "subagent" && container.get(&PARENT_SESSION_KEY).is_some(),
-    )?;
-    let prepared = match prepared {
-        crate::local_allowance::PreparedAllowanceTurn::Ready(input) => input,
-        crate::local_allowance::PreparedAllowanceTurn::Checkpoint(result) => return Ok(result),
-    };
-    let input = &prepared;
-    let mut raw_delivery = input
-        .input
-        .as_ref()
-        .and_then(|input| input.delivery.clone());
-    let mut delivery = raw_delivery.clone();
-    let runtime_results = input
-        .input
-        .as_ref()
-        .and_then(|input| input.runtime_results.clone());
-    let durable_session = read_durable_session(&input.session_state)?;
     let admission_session = hydrate(&durable_session, &effective_agent)?;
     let previous_auth = container.get(&AUTH_KEY).cloned();
     // Apply deliver-time auth ferried through the resume hook; the initial turn's auth was
@@ -709,7 +697,7 @@ pub async fn run_session_step(
                 let ctx = ctx.clone();
                 let agent_output_schema = agent_output_schema.clone();
                 let resolved_for_batch = resolved_for_batch.clone();
-                let mut pending_auths = completed_auths.clone();
+                let completed_auths = completed_auths.clone();
                 let emit = emit.clone();
                 let history_view = history_view.clone();
                 let completed_model_call = completed_model_call.clone();
@@ -720,7 +708,7 @@ pub async fn run_session_step(
                 let preamble_identity = runtime_identity.clone();
                 let resume_connections = lifecycles.connections().clone();
                 async move {
-                    let mut session = if batch.first_call {
+                    let session = if batch.first_call {
                         resolve_effective_output_schema(
                             agent_output_schema.as_ref(),
                             resolved_for_batch.as_ref(),
@@ -730,196 +718,118 @@ pub async fn run_session_step(
                     } else {
                         batch.session
                     };
-                    let mut next_input = batch.step_input;
-                    let mut fund_attempted = false;
-                    loop {
-                        let completed_auths = std::mem::take(&mut pending_auths);
-                        let resume_connections = resume_connections.clone();
-                        let preamble_identity = preamble_identity.clone();
-                        let preamble_projector = preamble_projector.clone();
-                        let refresh_turn_agent = refresh_turn_agent.clone();
-                        let resume_auths =
-                            batch.first_call && !fund_attempted && !completed_auths.is_empty();
-                        let resume_ctx = ctx.clone();
-                        let resume_emit = emit.clone();
-                        let resume_static_model = resume_ctx
-                            .lock()
-                            .get(&STATIC_MODEL_REFERENCE_KEY)
-                            .cloned()
-                            .flatten();
-                        let step_input = next_input.take();
-                        let harness_for_step = harness.clone();
-                        let scripted_step = deps.harness_step.clone();
-                        let scripted_emit = emit.clone();
-                        let scripted_history = history_view.clone();
-                        let result: SessionResult<StepResult> = scoped(
+                    let resume_auths = batch.first_call && !completed_auths.is_empty();
+                    let resume_ctx = ctx.clone();
+                    let resume_emit = emit.clone();
+                    let resume_static_model = resume_ctx
+                        .lock()
+                        .get(&STATIC_MODEL_REFERENCE_KEY)
+                        .cloned()
+                        .flatten();
+                    let step_input = batch.step_input;
+                    let harness_for_step = harness.clone();
+                    let scripted_step = deps.harness_step.clone();
+                    let scripted_emit = emit.clone();
+                    let scripted_history = history_view.clone();
+                    let result: SessionResult<StepResult> = scoped(
+                        ctx.clone(),
+                        adam_runtime::lifecycles::run_step::run_harness_step(
                             ctx.clone(),
-                            adam_runtime::lifecycles::run_step::run_harness_step(
-                                ctx.clone(),
-                                session,
-                                // eve's `frameworkProviders` order: session, connection, sandbox,
-                                // then the background tool-execution scope. `SkillsProvider` has no
-                                // eve counterpart (eve reads `resolvedAgent.skills` straight off the
-                                // bundle inline in `load_skill`'s execute function); it runs after
-                                // sandbox since it only needs the bundle already on context.
-                                &[
-                                    &crate::connection_provider::ConnectionProvider,
-                                    &crate::sandbox_provider::SandboxProvider,
-                                    &crate::skills_provider::SkillsProvider,
-                                    &background_tool_execution_provider,
-                                ],
-                                move |session| {
-                                    Box::pin(async move {
-                                        // The authorization-resume preamble runs inside the provider
-                                        // scope (eve's `runBackgroundStep`), so memory recall and
-                                        // resolvers see `eve.session`.
-                                        // The provider scope cleared every virtual value; eve re-sets
-                                        // the static model inside `runBackgroundStep` for the same
-                                        // reason.
-                                        resume_ctx.lock().set_virtual_context(
-                                            &STATIC_MODEL_REFERENCE_KEY,
-                                            resume_static_model,
-                                        );
-                                        // Restore private resources before approval work. Between
-                                        // turns the existing hook still selects each parked turn.
-                                        let connection_state =
+                            session,
+                            // eve's `frameworkProviders` order: session, connection, sandbox,
+                            // then the background tool-execution scope. `SkillsProvider` has no
+                            // eve counterpart (eve reads `resolvedAgent.skills` straight off the
+                            // bundle inline in `load_skill`'s execute function); it runs after
+                            // sandbox since it only needs the bundle already on context.
+                            &[
+                                &crate::connection_provider::ConnectionProvider,
+                                &crate::sandbox_provider::SandboxProvider,
+                                &crate::skills_provider::SkillsProvider,
+                                &background_tool_execution_provider,
+                            ],
+                            move |session| {
+                                Box::pin(async move {
+                                    // The authorization-resume preamble runs inside the provider
+                                    // scope (eve's `runBackgroundStep`), so memory recall and
+                                    // resolvers see `eve.session`.
+                                    // The provider scope cleared every virtual value; eve re-sets
+                                    // the static model inside `runBackgroundStep` for the same
+                                    // reason.
+                                    resume_ctx.lock().set_virtual_context(
+                                        &STATIC_MODEL_REFERENCE_KEY,
+                                        resume_static_model,
+                                    );
+                                    // Restore private resources before approval work. Between
+                                    // turns the existing hook still selects each parked turn.
+                                    let connection_state =
                                         adam_harness::emission_state::get_harness_emission_state(
                                             session.state.as_ref(),
                                         );
-                                        resume_connections
-                                            .rehydrate(
-                                                &resume_ctx,
-                                                &connection_state,
-                                                preamble_identity.clone(),
-                                                is_harness_between_turns(&session),
-                                            )
-                                            .await?;
-                                        let session = if resume_auths {
-                                            resume_authorization_turn(ResumeAuthorizationTurn {
-                                                ctx: &resume_ctx,
-                                                emit: &resume_emit,
-                                                completed_auths: &completed_auths,
-                                                projector: &preamble_projector,
-                                                runtime_identity: &preamble_identity,
-                                                step_input: step_input.as_ref(),
+                                    resume_connections
+                                        .rehydrate(
+                                            &resume_ctx,
+                                            &connection_state,
+                                            preamble_identity.clone(),
+                                            is_harness_between_turns(&session),
+                                        )
+                                        .await?;
+                                    let session = if resume_auths {
+                                        resume_authorization_turn(ResumeAuthorizationTurn {
+                                            ctx: &resume_ctx,
+                                            emit: &resume_emit,
+                                            completed_auths: &completed_auths,
+                                            projector: &preamble_projector,
+                                            runtime_identity: &preamble_identity,
+                                            step_input: step_input.as_ref(),
+                                            session,
+                                        })
+                                        .await
+                                        .map_err(adam_channel::BoxError::from)?
+                                    } else {
+                                        session
+                                    };
+                                    // eve's `refreshSessionFromTurnAgent({ session:
+                                    // lifecycleSession, turnAgent })`: a resumed session runs
+                                    // under the current deployment's system prompt, tools and
+                                    // compaction thresholds, not the ones it was created with.
+                                    let session = crate::session::refresh_session_from_turn_agent(
+                                        &session,
+                                        &refresh_turn_agent,
+                                        refresh_threshold,
+                                    )
+                                    .map_err(adam_channel::BoxError::from)?;
+                                    match scripted_step {
+                                        Some(scripted) => {
+                                            scripted(HarnessStepCall {
                                                 session,
+                                                input: step_input,
+                                                handle_event: scripted_emit,
+                                                history_view: scripted_history,
                                             })
                                             .await
-                                            .map_err(adam_channel::BoxError::from)?
-                                        } else {
-                                            session
-                                        };
-                                        // eve's `refreshSessionFromTurnAgent({ session:
-                                        // lifecycleSession, turnAgent })`: a resumed session runs
-                                        // under the current deployment's system prompt, tools and
-                                        // compaction thresholds, not the ones it was created with.
-                                        let session =
-                                            crate::session::refresh_session_from_turn_agent(
-                                                &session,
-                                                &refresh_turn_agent,
-                                                refresh_threshold,
-                                            )
-                                            .map_err(adam_channel::BoxError::from)?;
-                                        match scripted_step {
-                                            Some(scripted) => {
-                                                scripted(HarnessStepCall {
-                                                    session,
-                                                    input: step_input,
-                                                    handle_event: scripted_emit,
-                                                    history_view: scripted_history,
-                                                })
-                                                .await
-                                            }
-                                            None => harness_for_step
-                                                .run_step(session, step_input)
-                                                .await
-                                                .map_err(adam_channel::BoxError::from),
                                         }
-                                    })
-                                },
-                            ),
-                        )
-                        .await
-                        .map_err(SessionError::from_box);
-                        let mut result = result?;
-                        if !fund_attempted
-                            && adam_harness::local_allowance::read_parent_allowances(
-                                result.session.state.as_ref(),
-                            )?
-                            .is_some_and(|ledger| !ledger.pending.is_empty())
-                        {
-                            // Fund pending child checkpoints once from the unreserved allowance, then
-                            // resume this same turn if that cleared its reservation-only wait.
-                            fund_attempted = true;
-                            let mut snapshot = read_durable_session(&input.session_state)?;
-                            snapshot.state = result.session.state.clone();
-                            snapshot.limits = result.session.limits;
-                            let runtime =
-                                crate::child_session_runtime::child_session_runtime(&ctx.lock());
-                            let funding_context = serialize_context(&ctx.lock())?;
-                            let funded = runtime
-                                .fund_pending_allowances(
-                                    &funding_context,
-                                    &crate::durable_session_store::replace_durable_session_snapshot(
-                                        &input.session_state,
-                                        &snapshot,
-                                    ),
-                                )
-                                .await?;
-                            result.session.state = read_durable_session(&funded)?.state;
-                            *completed_model_call.lock() = Some(CompletedModelCallCheckpoint {
-                                result: result.clone(),
-                                serialized_context: serialize_context(&ctx.lock())?,
-                            });
-                            if matches!(result.next, adam_harness::types::StepNext::Park)
-                                && result.settled_turn.is_none()
-                                && result
-                                    .session
-                                    .state_value(
-                                        adam_harness::local_allowance::RESERVATION_WAIT_KEY,
-                                    )
-                                    .and_then(serde_json::Value::as_bool)
-                                    == Some(true)
-                                && !adam_harness::local_allowance::unreserved_quota(
-                                    &result.session,
-                                )?
-                                .exhausted()
-                            {
-                                session = result.session;
-                                continue;
-                            }
-                        }
-                        if fund_attempted
-                            && (!adam_harness::local_allowance::has_outstanding_allowances(
-                                &result.session,
-                            )
-                            .map_err(|error| SessionError::message(error.to_string()))?
-                                || !adam_harness::local_allowance::unreserved_quota(
-                                    &result.session,
-                                )
-                                .map_err(|error| SessionError::message(error.to_string()))?
-                                .exhausted()
-                                || adam_harness::turn_tag_state::get_session_usage_limit_violation(
-                                    &result.session,
-                                )
-                                .is_some())
-                        {
-                            result.session = result.session.with_state_entry(
-                                adam_harness::local_allowance::RESERVATION_WAIT_KEY,
-                                serde_json::Value::Bool(false),
-                            );
-                        }
-                        // The waiting boundary may reach the client before this step returns; its
-                        // settled result wins over a cancellation of that completed turn.
-                        if result.settled_turn.is_none() {
-                            throw_if_turn_aborted(input.abort.as_ref())?;
-                        }
-                        *completed_model_call.lock() = Some(CompletedModelCallCheckpoint {
-                            result: result.clone(),
-                            serialized_context: serialize_context(&ctx.lock())?,
-                        });
-                        return Ok(result);
+                                        None => harness_for_step
+                                            .run_step(session, step_input)
+                                            .await
+                                            .map_err(adam_channel::BoxError::from),
+                                    }
+                                })
+                            },
+                        ),
+                    )
+                    .await
+                    .map_err(SessionError::from_box);
+                    let result = result?;
+                    // The waiting boundary may reach the client before this step returns; its
+                    // settled result wins over a cancellation of that completed turn.
+                    if result.settled_turn.is_none() {
+                        throw_if_turn_aborted(input.abort.as_ref())?;
                     }
+                    *completed_model_call.lock() = Some(CompletedModelCallCheckpoint {
+                        result: result.clone(),
+                        serialized_context: serialize_context(&ctx.lock())?,
+                    });
+                    Ok(result)
                 }
             },
         )
@@ -965,7 +875,6 @@ pub async fn run_session_step(
         mode,
         &input.serialized_context,
     )?;
-    crate::local_allowance::finish_allowance_turn(&mut durable)?;
     // `resolveWorkflowAgentMetadata(ctx)`: eve resolves the callable-agent snapshot from the
     // live step context when it dispatches the coordination batch. The owner dispatches after
     // this step returns, so the snapshot rides out with the durable result.

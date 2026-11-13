@@ -355,7 +355,6 @@ fn run_input(message: &str, token: &str) -> RunInput {
             ChannelAdapter::bare("http"),
             None,
             RunInputMessage {
-                local_allowance: None,
                 message: Some(UserContent::text(message)),
                 ..Default::default()
             },

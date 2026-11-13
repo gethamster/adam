@@ -167,7 +167,6 @@ fn run(kind: &str, message: Option<&str>, mode: RunMode) -> RunInput {
         ChannelAdapter::bare(kind),
         None,
         RunInputMessage {
-            local_allowance: None,
             message: message.map(UserContent::text),
             ..Default::default()
         },

@@ -305,7 +305,7 @@ async fn upstream_task_delivery_ids_real_turn_uses_first_list_id_or_legacy_but_n
             let input = input.clone();
             async move {
                 let turn_ctx = ctx.clone();
-                ctx.step("runRealTurn", json!(index), move |step_ctx, _| {
+                ctx.step("runRealTurn", json!(index), move |_step, _| {
                     let input = input.clone();
                     let turn_ctx = turn_ctx.clone();
                     async move {
@@ -313,7 +313,6 @@ async fn upstream_task_delivery_ids_real_turn_uses_first_list_id_or_legacy_but_n
                             &input,
                             &TurnStepDependencies::new(turn_ctx.writable(None)),
                             &turn_ctx,
-                            step_ctx.engine(),
                         )
                         .await
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;

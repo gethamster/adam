@@ -23,7 +23,6 @@ pub mod handle_dispatch;
 pub mod hitl_proxy;
 pub mod http;
 pub mod invocation;
-mod local_allowance;
 pub mod parent_notification;
 pub mod parent_result;
 pub mod proxied_deliver;
@@ -38,8 +37,7 @@ pub mod task_input_route;
 pub mod terminate_child_sessions;
 #[cfg(test)]
 mod test_support;
-#[cfg(test)]
-mod token_budget;
+pub mod token_budget;
 pub mod tool;
 pub mod tools;
 pub mod workflow_delegate;

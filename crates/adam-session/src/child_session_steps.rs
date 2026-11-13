@@ -169,7 +169,6 @@ pub(crate) fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> Sessi
 fn agent_request_step_name(request: &WorkflowToolAgentRequest) -> &'static str {
     match request {
         WorkflowToolAgentRequest::AgentInvoke { .. } => "dispatchTaskAgentInvocation",
-        WorkflowToolAgentRequest::AllowanceCheckpoint { .. } => "settleTaskAgentInvocation",
         WorkflowToolAgentRequest::AgentSettled { .. } => "settleTaskAgentInvocation",
     }
 }
@@ -260,48 +259,12 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         session_state: &'a DurableSessionState,
     ) -> BoxFuture<'a, SessionResult<()>> {
         let (context, state) = (serialized_context.clone(), session_state.clone());
-        let inner = Arc::clone(&self.inner);
-        Box::pin(async move {
-            let value = self
-                .ctx
-                .step(
-                    "terminateChildSessions",
-                    JsonValue::Null,
-                    move |_step, _input| {
-                        let inner = Arc::clone(&inner);
-                        let (context, state) = (context.clone(), state.clone());
-                        async move {
-                            match inner.terminate_child_sessions(&context, &state).await {
-                                Ok(()) => {
-                                    let closure =
-                                        crate::local_allowance::terminal_closure_snapshot(
-                                            &context, &state,
-                                        )
-                                        .map_err(|error| StepError::fatal(error.to_string()))?;
-                                    let mut output = serde_json::json!({ "ok": null });
-                                    if let Some(closure) = closure {
-                                        output
-                                            .as_object_mut()
-                                            .expect("step envelope is an object")
-                                            .insert(
-                                                "localAllowanceClosure".into(),
-                                                serde_json::to_value(closure).map_err(|error| {
-                                                    StepError::fatal(error.to_string())
-                                                })?,
-                                            );
-                                    }
-                                    Ok(output)
-                                }
-                                Err(error) => {
-                                    Ok(serde_json::json!({ "error": encode_error(&error) }))
-                                }
-                            }
-                        }
-                    },
-                )
-                .await?;
-            decode_envelope(value)
-        })
+        Box::pin(
+            self.step("terminateChildSessions", JsonValue::Null, move |inner| {
+                let (context, state) = (context.clone(), state.clone());
+                async move { inner.terminate_child_sessions(&context, &state).await }
+            }),
+        )
     }
 
     fn resolve_initial_turn_caller<'a>(
@@ -342,34 +305,6 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
             let input = input.clone();
             async move { inner.notify_turn_caller(input).await }
         }))
-    }
-
-    fn notify_allowance_checkpoint<'a>(
-        &'a self,
-        checkpoint: &'a adam_protocol::LocalAllowanceCheckpoint,
-    ) -> BoxFuture<'a, SessionResult<()>> {
-        let checkpoint = checkpoint.clone();
-        let inner = Arc::clone(&self.inner);
-        let journal = serde_json::json!({ "allowanceCheckpoint": checkpoint });
-        Box::pin(async move {
-            let recorded = self
-                .ctx
-                .step("notifyTurnCaller", journal, move |_step, input| {
-                    let inner = Arc::clone(&inner);
-                    async move {
-                        let checkpoint =
-                            serde_json::from_value(input["allowanceCheckpoint"].clone())
-                                .map_err(|error| StepError::fatal(error.to_string()))?;
-                        inner
-                            .notify_allowance_checkpoint(&checkpoint)
-                            .await
-                            .map_err(|error| StepError::retryable(error.to_string(), None))?;
-                        Ok(serde_json::json!({ "ok": null }))
-                    }
-                })
-                .await?;
-            decode_envelope(recorded)
-        })
     }
 
     fn notify_cancelled_task_caller<'a>(

@@ -244,7 +244,6 @@ pub fn project_session_callback_result(
                 .unwrap_or(JsonValue::String(String::new()));
             let usage = parse_callback_usage(object.get("usage"));
             Ok(SubagentChildResult {
-                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id,
                 is_error: None,
@@ -270,7 +269,6 @@ pub fn project_session_callback_result(
             });
             let usage = parse_callback_usage(object.get("usage"));
             Ok(SubagentChildResult {
-                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id,
                 is_error: Some(true),
@@ -294,7 +292,6 @@ pub fn project_session_callback_result(
                     .map_err(|_| invalid.clone())?;
             let usage = outcome.usage_delta().clone();
             Ok(SubagentChildResult {
-                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id,
                 is_error: None,
@@ -317,7 +314,6 @@ pub fn project_session_callback_result(
                     .map_err(|_| invalid.clone())?;
             let error = object.get("error").cloned().ok_or(invalid)?;
             Ok(SubagentChildResult {
-                local_allowance_checkpoint: None,
                 background_task: None,
                 call_id,
                 is_error: Some(true),

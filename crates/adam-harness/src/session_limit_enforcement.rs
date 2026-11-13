@@ -8,10 +8,6 @@ use crate::emission::{emit_failed_step, emit_turn_epilogue};
 use crate::emission_state::{HarnessEmissionState, set_harness_emission_state};
 use crate::error::{HarnessError, HarnessResult};
 use crate::input_requests::append_pending_input_batch;
-use crate::local_allowance::{
-    RESERVATION_WAIT_KEY, child_allowance_ceiling, has_outstanding_allowances,
-    pause_child_for_allowance, unreserved_quota,
-};
 use crate::pending_input_batches::PendingInputBatchEvent;
 use crate::session_limit_continuation::create_session_limit_continuation_request;
 use crate::session_usage_limits::SessionUsageLimitViolation;
@@ -64,40 +60,6 @@ pub async fn enforce_session_usage_limit(
     session: &HarnessSession,
 ) -> HarnessResult<Option<StepResult>> {
     let Some(violation) = get_session_usage_limit_violation(session) else {
-        let used = get_session_token_usage(session);
-        if child_allowance_ceiling(session)?.is_some_and(|limits| {
-            limits
-                .input_tokens
-                .is_some_and(|limit| used.input_tokens >= limit)
-                || limits
-                    .output_tokens
-                    .is_some_and(|limit| used.output_tokens >= limit)
-                || limits.cost_usd.is_some_and(|limit| used.cost_usd >= limit)
-        }) {
-            let parked = pause_child_for_allowance(&session.with_history(messages.to_vec()), true)?;
-            return Ok(Some(StepResult::park(parked)));
-        }
-        if crate::local_allowance::read_parent_allowances(session.state.as_ref())?
-            .is_some_and(|ledger| !ledger.pending.is_empty())
-            && session
-                .state_value(RESERVATION_WAIT_KEY)
-                .and_then(serde_json::Value::as_bool)
-                != Some(true)
-            && !unreserved_quota(session)?.exhausted()
-        {
-            return Ok(Some(StepResult::park(
-                session
-                    .with_history(messages.to_vec())
-                    .with_state_entry(RESERVATION_WAIT_KEY, serde_json::Value::Bool(true)),
-            )));
-        }
-        if has_outstanding_allowances(session)? && unreserved_quota(session)?.exhausted() {
-            return Ok(Some(StepResult::park(
-                session
-                    .with_history(messages.to_vec())
-                    .with_state_entry(RESERVATION_WAIT_KEY, serde_json::Value::Bool(true)),
-            )));
-        }
         return Ok(None);
     };
     // A zero limit is an exhausted quota inherited by a delegated task: fail the child and let

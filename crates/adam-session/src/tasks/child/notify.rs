@@ -138,12 +138,6 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
                 WorkflowToolAgentRequest::AgentSettled { result } => {
                     format!("{}:settled", result.call_id)
                 }
-                WorkflowToolAgentRequest::AllowanceCheckpoint { checkpoint } => {
-                    format!(
-                        "{}:checkpoint:{}:{}",
-                        checkpoint.child_session_id, checkpoint.operation_id, checkpoint.sequence
-                    )
-                }
             };
             let delivery = TaskAgentRequestDelivery {
                 reply_to: message.reply_to.clone(),

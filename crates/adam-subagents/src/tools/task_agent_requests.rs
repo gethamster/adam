@@ -37,9 +37,6 @@ pub enum AppliedTaskAgentRequest {
         input: adam_protocol::InternalAgentInput,
         reply_to: String,
     },
-    Checkpoint {
-        checkpoint: adam_protocol::LocalAllowanceCheckpoint,
-    },
 }
 
 /// Applies the settlement half of one workflow-owned agent request.
@@ -49,7 +46,6 @@ pub enum AppliedTaskAgentRequest {
 pub fn apply_task_agent_request(
     delivery: &AgentRequestDelivery,
     session: &HarnessSession,
-    usage_accounted: bool,
 ) -> AppliedTaskAgentRequest {
     match &delivery.request {
         WorkflowToolAgentRequest::AgentSettled { result } => {
@@ -62,7 +58,6 @@ pub fn apply_task_agent_request(
                 result,
                 session,
                 delivery.task_id.as_deref(),
-                usage_accounted,
             );
             AppliedTaskAgentRequest::Settled {
                 settled,
@@ -79,11 +74,6 @@ pub fn apply_task_agent_request(
             input: input.clone(),
             reply_to: delivery.reply_to.clone(),
         },
-        WorkflowToolAgentRequest::AllowanceCheckpoint { checkpoint } => {
-            AppliedTaskAgentRequest::Checkpoint {
-                checkpoint: checkpoint.clone(),
-            }
-        }
     }
 }
 
@@ -146,8 +136,8 @@ mod tests {
             task_id: Some("task_1".into()),
         };
         let session = session();
-        let first = apply_task_agent_request(&delivery, &session, false);
-        let replay = apply_task_agent_request(&delivery, &session, false);
+        let first = apply_task_agent_request(&delivery, &session);
+        let replay = apply_task_agent_request(&delivery, &session);
         assert_eq!(first, replay);
     }
 
@@ -170,7 +160,6 @@ mod tests {
                 task_id: Some("task_1".into()),
             },
             &session(),
-            false,
         );
         assert_eq!(
             applied,
@@ -196,7 +185,6 @@ mod tests {
                 reply_to: "run-hook".into(),
                 request: WorkflowToolAgentRequest::AgentSettled {
                     result: SubagentChildResult {
-                        local_allowance_checkpoint: None,
                         background_task: None,
                         call_id: "call-1".into(),
                         is_error: None,
@@ -222,7 +210,6 @@ mod tests {
                 task_id: None,
             },
             &session(),
-            false,
         );
         match applied {
             AppliedTaskAgentRequest::Settled {

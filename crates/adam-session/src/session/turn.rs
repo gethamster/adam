@@ -172,16 +172,6 @@ impl SessionExecution {
                     });
                 }
                 DurableStepAction::Park { pending, settled } => {
-                    if (pending.allowance_checkpoint.is_some() && settled.is_none())
-                        || pending.allowance_wait == Some(true)
-                    {
-                        return Ok(TurnOutcome::Park {
-                            allowance_checkpoint: pending.allowance_checkpoint.clone(),
-                            authorization_attempt_ids: pending.authorization_attempt_ids.clone(),
-                            cancelled: None,
-                            settled: settled.clone(),
-                        });
-                    }
                     if let Some(pending_call_ids) = pending_call_ids {
                         let runtime_results = self
                             .dispatch_and_wait(
@@ -219,7 +209,6 @@ impl SessionExecution {
                         return Err(SessionError::message(NO_INPUT_CAPABILITY_ERROR_MESSAGE));
                     }
                     return Ok(TurnOutcome::Park {
-                        allowance_checkpoint: pending.allowance_checkpoint.clone(),
                         authorization_attempt_ids: pending.authorization_attempt_ids.clone(),
                         cancelled: None,
                         settled: settled.clone(),
@@ -270,7 +259,7 @@ impl SessionExecution {
                     };
                     let result = match &deps.step_runner {
                         Some(runner) => runner(input).await,
-                        None => Box::pin(run_session_step(&input, &deps, &workflow_ctx, step.engine())).await,
+                        None => Box::pin(run_session_step(&input, &deps, &workflow_ctx)).await,
                     }
                     .map_err(|error| {
                         // A later retry can fail for a different reason (for example,
@@ -346,7 +335,6 @@ impl SessionExecution {
             .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
             .await?;
         Ok(TurnOutcome::Park {
-            allowance_checkpoint: None,
             authorization_attempt_ids: None,
             cancelled: Some(true),
             settled: None,

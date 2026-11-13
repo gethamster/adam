@@ -202,11 +202,6 @@ impl SessionRuntime {
     async fn start_session(&self, input: RunInput) -> SessionResult<String> {
         adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())
             .map_err(|error| SessionError::message(error.to_string()))?;
-        if let Some(existing) =
-            crate::invocation_start::recover_local_start(&self.engine, &input).await?
-        {
-            return Ok(existing);
-        }
         let submission_id = crate::invocation_start::submission_run_id(&input);
         if let (Some(run_id), Some(metadata)) = (&submission_id, &input.external_invocation)
             && let Some(existing) =
@@ -255,12 +250,8 @@ impl SessionRuntime {
             .await?;
         let serialized_context = serialize_context(&ctx)?;
         let lineage = read_parent_lineage(&serialized_context);
-        let run_id = input
-            .input
-            .local_allowance
-            .as_ref()
-            .map(|allowance| allowance.identity.child_session_id.clone())
-            .or_else(|| submission_id.clone())
+        let run_id = submission_id
+            .clone()
             .unwrap_or_else(adam_workflow::create_run_id);
         let mut attributes = match &lineage.session_id {
             None => build_session_attributes(&serialized_context),
@@ -300,7 +291,6 @@ impl SessionRuntime {
             activity_collector_run_id: collector_run_id.clone(),
             continuation_conflict_command: input.continuation_conflict_command.clone(),
             input: WorkflowEntryMessage {
-                local_allowance: input.input.local_allowance.clone(),
                 message: input.input.message.clone(),
                 context: input.input.context.clone(),
                 output_schema: input.input.output_schema.clone(),
@@ -331,11 +321,6 @@ impl SessionRuntime {
             Err(error) => {
                 self.cancel_activity_collector(collector_run_id.as_deref())
                     .await;
-                if let Some(existing) =
-                    crate::invocation_start::recover_local_start(&self.engine, &input).await?
-                {
-                    return Ok(existing);
-                }
                 // A concurrent request may have won the unique insert, or the store may
                 // have committed before the response was lost. Both recover the same run.
                 if let (Some(run_id), Some(metadata)) = (&submission_id, &input.external_invocation)

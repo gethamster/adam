@@ -35,7 +35,6 @@ async fn runs_a_task_mode_turn_end_to_end_against_an_in_memory_test_runtime() {
         ChannelAdapter::bare("http"),
         None,
         RunInputMessage {
-            local_allowance: None,
             message: Some(UserContent::text("hello pilot harness")),
             ..Default::default()
         },
