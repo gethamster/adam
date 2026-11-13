@@ -1,7 +1,7 @@
 //! Token budget a delegated child inherits from its parent (`subagents/token-budget.ts`).
 
 use adam_harness::handles::query::read_agent_handles;
-use adam_harness::handles::store::AgentHandle;
+use adam_harness::handles::store::{AgentAddress, AgentHandle};
 use adam_harness::session_usage_limits::SessionRuntimeUsageLimits;
 use adam_harness::turn_tag_state::{
     ChildReservationKind, get_live_child_reservations, get_session_remaining_usage_quota,
@@ -103,37 +103,48 @@ pub fn allowance_amounts(limits: &RunSessionLimits) -> Option<SessionRuntimeUsag
     (!exhausted).then_some(amounts)
 }
 
-/// The owner's answer to a child's one top-up, reserved on the child's live operation: its share
-/// of the unreserved quota under the admission divisor `fanout`, so it never takes the parent's
-/// held-back share or a sibling's. A resumed child's first request instead receives the share
-/// reserved when it was resumed. `None` answers zero: the operation is not live, it was already
-/// topped up, or a capped axis has nothing left.
-pub fn grant_allowance_top_up(
+/// `(owner_id, operation_id)` of the claimed handle for `call_id` whose local address is
+/// `child_session_id`: the only session the owner funds for that call.
+pub fn funded_invocation(
     session: &HarnessSession,
-    owner_id: &str,
-    invocation_id: &str,
-    fanout: u32,
-) -> (HarnessSession, Option<SessionRuntimeUsageLimits>) {
-    let operation = read_agent_handles(session.state.as_ref())
+    call_id: &str,
+    child_session_id: &str,
+) -> Option<(String, String)> {
+    read_agent_handles(session.state.as_ref())
         .into_iter()
         .find_map(|handle| match handle {
             AgentHandle::Claimed {
-                owner_id: owner,
-                call_id: Some(call_id),
+                owner_id,
+                call_id: Some(claimed_call),
                 operation_id,
+                address,
                 ..
-            } if owner == owner_id && call_id == invocation_id => Some(operation_id),
+            } if claimed_call == call_id
+                && !matches!(address, AgentAddress::Remote { .. })
+                && address.session_id() == child_session_id =>
+            {
+                Some((owner_id, operation_id))
+            }
             _ => None,
-        });
-    let Some(operation) = operation else {
-        return (session.clone(), None);
-    };
-    match get_live_child_reservations(session).get(&operation) {
+        })
+}
+
+/// The owner's answer to a child's one top-up, reserved on the child's live `operation`: its
+/// share of the unreserved quota under the admission divisor `fanout`, so it never takes the
+/// parent's held-back share or a sibling's. A resumed child's first request instead receives the
+/// share reserved when it was resumed. `None` answers zero: the child was already topped up, or a
+/// capped axis has nothing left.
+pub fn grant_allowance_top_up(
+    session: &HarnessSession,
+    operation: &str,
+    fanout: u32,
+) -> (HarnessSession, Option<SessionRuntimeUsageLimits>) {
+    match get_live_child_reservations(session).get(operation) {
         Some(held) if held.undelivered => {
             return (
                 reserve_child_allowance(
                     session,
-                    &operation,
+                    operation,
                     &Default::default(),
                     ChildReservationKind::Delivery,
                 ),
@@ -145,7 +156,7 @@ pub fn grant_allowance_top_up(
     }
     match allowance_amounts(&resolve_remaining_session_token_limits(session, fanout)) {
         Some(grant) => (
-            reserve_child_allowance(session, &operation, &grant, ChildReservationKind::TopUp),
+            reserve_child_allowance(session, operation, &grant, ChildReservationKind::TopUp),
             Some(grant),
         ),
         None => (session.clone(), None),

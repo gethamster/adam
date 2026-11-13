@@ -41,14 +41,6 @@ pub enum WorkflowToolAgentRequest {
     AgentSettled {
         result: SubagentChildResult,
     },
-    /// A local child at its allowance ceiling asks its owner once for more. The owner computes
-    /// any grant from its own state; the request carries no amount.
-    AllowanceTopUp {
-        #[serde(rename = "invocationId")]
-        invocation_id: String,
-        #[serde(rename = "childSessionId")]
-        child_session_id: String,
-    },
 }
 
 /// A question authored with `ask()` from a workflow tool, before owner normalization.
@@ -144,11 +136,9 @@ impl<'de> Deserialize<'de> for WorkflowToolRequest {
             .and_then(JsonValue::as_str)
             .ok_or_else(|| D::Error::missing_field("kind"))?;
         match kind {
-            "agent-invoke" | "agent-settled" | "allowance-top-up" => {
-                WorkflowToolAgentRequest::deserialize(value)
-                    .map(WorkflowToolRequest::Agent)
-                    .map_err(D::Error::custom)
-            }
+            "agent-invoke" | "agent-settled" => WorkflowToolAgentRequest::deserialize(value)
+                .map(WorkflowToolRequest::Agent)
+                .map_err(D::Error::custom),
             "authorization-request" => {
                 let event = value
                     .get("event")

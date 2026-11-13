@@ -17,9 +17,9 @@ use adam_definitions::BoxFuture;
 use adam_harness::proxy_input_requests::AnswerHookRoute;
 use adam_harness::types::SettledTurn;
 use adam_protocol::{
-    DeliverHookPayload, JsonObject, RuntimeActionResult, SubagentAuthorizationEventHookPayload,
-    SubagentInputRequestHookPayload, TaskAgentRequestDelivery, TokenUsage, TurnCaller,
-    WorkflowToolRunRequestMessage,
+    AllowanceTopUpRequestHookPayload, DeliverHookPayload, JsonObject, RuntimeActionResult,
+    SubagentAuthorizationEventHookPayload, SubagentInputRequestHookPayload,
+    TaskAgentRequestDelivery, TokenUsage, TurnCaller, WorkflowToolRunRequestMessage,
 };
 use adam_workflow::RunWritable;
 
@@ -218,6 +218,18 @@ pub trait ChildSessionRuntime: Send + Sync {
         _serialized_context: &'a JsonObject,
         _session_state: &'a DurableSessionState,
         _payload: &'a SubagentAuthorizationEventHookPayload,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    /// Answers an owner-funded local child's top-up request (`crate::allowance_top_up`): grants
+    /// from the claimed handle for the call when it addresses the requesting session, and always
+    /// answers that session. A session with no subagent tier funds no child, so the default is a
+    /// no-op.
+    fn answer_allowance_top_up<'a>(
+        &'a self,
+        _session_state: &'a DurableSessionState,
+        _request: &'a AllowanceTopUpRequestHookPayload,
     ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
         Box::pin(async { Ok(SessionStateTransition::default()) })
     }

@@ -348,6 +348,7 @@ crate::literal_marker!(SessionTimeoutKind = "session-timeout");
 crate::literal_marker!(RuntimeActionResultKind = "runtime-action-result");
 crate::literal_marker!(SubagentInputRequestKind = "subagent-input-request");
 crate::literal_marker!(SubagentAuthorizationEventKind = "subagent-authorization-event");
+crate::literal_marker!(AllowanceTopUpRequestKind = "allowance-top-up-request");
 
 /// The `send` session command.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -621,6 +622,18 @@ pub struct SubagentInputRequestHookPayload {
     #[serde(default)]
     pub kind: SubagentInputRequestKind,
     pub subagent_name: String,
+}
+
+/// Sent from an owner-funded local child to its parent session at its allowance ceiling, or
+/// before a resumed invocation's first model call. It carries no amount: the parent grants from
+/// its own state, and only to the session its claimed handle for `call_id` addresses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowanceTopUpRequestHookPayload {
+    pub call_id: String,
+    pub child_session_id: String,
+    #[serde(default)]
+    pub kind: AllowanceTopUpRequestKind,
 }
 
 /// Responder-specific lifecycle event forwarded from a delegated child.

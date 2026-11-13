@@ -24,6 +24,7 @@ use adam_harness::session_limit_enforcement::{
     ALLOWANCE_TOP_UP_STATE_KEY, AllowanceTopUp, AllowanceTopUpPhase, write_allowance_top_up,
 };
 
+use crate::allowance_top_up::TopUpAnswer;
 use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery, SessionStateTransition};
 use crate::coordination_dispatch_step::dispatch_coordination;
 use crate::durable_session_store::{read_durable_session, replace_durable_session_snapshot};
@@ -42,6 +43,7 @@ use crate::session::turn_step_types::{
 };
 use crate::session_inbox::SessionInbox;
 use crate::session_inbox::inbox::{InboxSubscription, SessionInboxPayload, payload_kind};
+use crate::session_inbox::resume::{SessionAddress, resume_session_inbox};
 use crate::session_workflow_tool_run::handle_workflow_tool_run_message;
 use crate::tools::workflow::messages::WorkflowToolRunMessage;
 
@@ -319,12 +321,11 @@ impl SessionExecution {
         Ok(serde_json::from_value(value)?)
     }
 
-    /// Asks the owner that funded this child for its one top-up and applies the answer: a grant
+    /// Asks the parent that funded this child for its one top-up and applies the answer: a grant
     /// raises the ceiling (or, for a resumed invocation, becomes its headroom), zero leaves no
     /// more, and either way the top-up is spent, so the next ceiling fails the child. An
-    /// undeliverable request is a zero answer. An invocation no workflow admitted has no owner
-    /// route, so the child keeps the ordinary session-limit behavior. `false` when the turn was
-    /// cancelled while waiting.
+    /// undeliverable request is a zero answer. An invocation the parent does not fund keeps the
+    /// ordinary session-limit behavior. `false` when the turn was cancelled while waiting.
     async fn top_up_allowance(
         &self,
         turn: &ActiveTurn,
@@ -333,40 +334,33 @@ impl SessionExecution {
         parent_session_id: &str,
         top_up: &AllowanceTopUp,
     ) -> SessionResult<bool> {
-        let invocation_id = top_up.call_id.as_str();
+        let call_id = top_up.call_id.as_str();
         let input = serde_json::json!({
             "parentSessionId": parent_session_id,
-            "invocationId": invocation_id,
-            "childSessionId": self.session_id,
+            "request": crate::allowance_top_up::top_up_request(call_id, &self.session_id),
         });
         let sent = self
             .ctx
             .step("requestAllowanceTopUp", input, |step, input| async move {
-                let field = |key: &str| input[key].as_str().unwrap_or_default().to_string();
-                let sent = crate::allowance_top_up::send_allowance_top_up(
+                let sent = resume_session_inbox(
                     step.engine(),
-                    &field("parentSessionId"),
-                    &field("invocationId"),
-                    &field("childSessionId"),
+                    &SessionAddress::session(input["parentSessionId"].as_str().unwrap_or_default()),
+                    input["request"].clone(),
                 )
                 .await;
-                Ok(JsonValue::from(match sent {
-                    Ok(true) => "sent",
-                    Ok(false) => "unroutable",
-                    Err(error) => {
-                        tracing::warn!(%error, "a local child's allowance top-up request was not delivered");
-                        "undeliverable"
-                    }
-                }))
+                if let Err(error) = &sent {
+                    tracing::warn!(%error, "a local child's allowance top-up request was not delivered");
+                }
+                Ok(JsonValue::Bool(sent.is_ok()))
             })
             .await?;
-        let grant = if sent == "sent" {
+        let answer = if sent == JsonValue::Bool(true) {
             loop {
                 match self.next_runtime_event(turn, cursor, queue).await? {
                     RuntimeEvent::Cancelled => return Ok(false),
                     RuntimeEvent::RuntimeActionResult(results) => {
                         if let Some(answer) =
-                            crate::allowance_top_up::read_top_up_answer(&results, invocation_id)
+                            crate::allowance_top_up::read_top_up_answer(&results, call_id)
                         {
                             break answer;
                         }
@@ -382,7 +376,7 @@ impl SessionExecution {
                 }
             }
         } else {
-            None
+            TopUpAnswer::Zero
         };
         let mut durable = read_durable_session(cursor.session_state())?;
         let mut session = adam_harness::types::HarnessSession {
@@ -391,9 +385,13 @@ impl SessionExecution {
             limits: durable.limits,
             ..Default::default()
         };
-        let phase = match (sent.as_str(), top_up.phase, &grant) {
-            (Some("unroutable"), _, _) => AllowanceTopUpPhase::Unfunded,
-            (_, AllowanceTopUpPhase::Funding, grant) => {
+        let phase = match (top_up.phase, answer) {
+            (_, TopUpAnswer::Unfunded) => AllowanceTopUpPhase::Unfunded,
+            (AllowanceTopUpPhase::Funding, answer) => {
+                let grant = match answer {
+                    TopUpAnswer::Granted(grant) => Some(grant),
+                    _ => None,
+                };
                 session = adam_harness::turn_tag_state::fund_session_runtime_usage_limits(
                     &session,
                     &grant.unwrap_or_default(),
@@ -405,18 +403,18 @@ impl SessionExecution {
                     AllowanceTopUpPhase::Spent
                 }
             }
-            (_, _, Some(grant)) => {
+            (_, TopUpAnswer::Granted(grant)) => {
                 session = adam_harness::turn_tag_state::raise_session_runtime_usage_limits(
-                    &session, grant,
+                    &session, &grant,
                 );
                 AllowanceTopUpPhase::Spent
             }
-            (_, _, None) => AllowanceTopUpPhase::Spent,
+            (_, TopUpAnswer::Zero) => AllowanceTopUpPhase::Spent,
         };
         session = write_allowance_top_up(
             &session,
             &AllowanceTopUp {
-                call_id: invocation_id.to_string(),
+                call_id: call_id.to_string(),
                 phase,
             },
         );

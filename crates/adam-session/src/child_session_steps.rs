@@ -33,10 +33,11 @@ use std::sync::Arc;
 use adam_definitions::BoxFuture;
 use adam_harness::proxy_input_requests::AnswerHookRoute;
 use adam_protocol::{
-    DeliverHookPayload, JsonObject, JsonValue, RuntimeActionRequest, RuntimeActionResult,
-    SubagentAuthorizationEventHookPayload, SubagentInputRequestHookPayload,
-    TaskAgentRequestDelivery, TaskAuthorizationEventDelivery, TaskInputRequestDelivery, TokenUsage,
-    TurnCaller, WorkflowToolAgentRequest, WorkflowToolRequest, WorkflowToolRunRequestMessage,
+    AllowanceTopUpRequestHookPayload, DeliverHookPayload, JsonObject, JsonValue,
+    RuntimeActionRequest, RuntimeActionResult, SubagentAuthorizationEventHookPayload,
+    SubagentInputRequestHookPayload, TaskAgentRequestDelivery, TaskAuthorizationEventDelivery,
+    TaskInputRequestDelivery, TokenUsage, TurnCaller, WorkflowToolAgentRequest,
+    WorkflowToolRequest, WorkflowToolRunRequestMessage,
 };
 use adam_tasks::workflow_tool_runs::WorkflowToolRunAddress;
 use adam_workflow::{RunWritable, StepError, WorkflowCtx};
@@ -163,17 +164,13 @@ pub(crate) fn decode_envelope<T: DeserializeOwned>(recorded: JsonValue) -> Sessi
     Ok(serde_json::from_value(value)?)
 }
 
-/// The owner step that admits one `agent-invoke` request; its input carries the request.
-pub const DISPATCH_TASK_AGENT_INVOCATION_STEP: &str = "dispatchTaskAgentInvocation";
-
 /// The step an agent request runs as: `applyTaskAgentRequest` dispatches `agent-invoke` through
 /// `dispatchTaskAgentInvocationStep` and settles `agent-settled` through
 /// `settleTaskAgentInvocationStep` (`execution/tools/subagent/{task-agent-requests,invoke-step}.ts`).
 fn agent_request_step_name(request: &WorkflowToolAgentRequest) -> &'static str {
     match request {
-        WorkflowToolAgentRequest::AgentInvoke { .. } => DISPATCH_TASK_AGENT_INVOCATION_STEP,
+        WorkflowToolAgentRequest::AgentInvoke { .. } => "dispatchTaskAgentInvocation",
         WorkflowToolAgentRequest::AgentSettled { .. } => "settleTaskAgentInvocation",
-        WorkflowToolAgentRequest::AllowanceTopUp { .. } => "topUpTaskAgentInvocation",
     }
 }
 
@@ -410,6 +407,19 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
                     .proxy_subagent_authorization_event(&context, &state, &payload)
                     .await
             }
+        }))
+    }
+
+    fn answer_allowance_top_up<'a>(
+        &'a self,
+        session_state: &'a DurableSessionState,
+        request: &'a AllowanceTopUpRequestHookPayload,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (state, request) = (session_state.clone(), request.clone());
+        let input = serde_json::json!({ "request": to_json(&request) });
+        Box::pin(self.step("topUpTaskAgentInvocation", input, move |inner| {
+            let (state, request) = (state.clone(), request.clone());
+            async move { inner.answer_allowance_top_up(&state, &request).await }
         }))
     }
 

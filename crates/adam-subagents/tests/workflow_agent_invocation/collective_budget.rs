@@ -13,10 +13,14 @@ use adam_harness::turn_tag_state::get_turn_usage_state;
 use adam_harness::types::SessionLimits;
 use adam_model::mock::{MockModelToolCall, MockModelUsage};
 use adam_protocol::TaskMetadata;
-use adam_protocol::{WorkflowToolExecution, WorkflowToolRunMessage};
+use adam_protocol::WorkflowToolExecution;
 use adam_session::child_session_steps::StepChildSessionRuntime;
 use adam_session::durable_session_store::{read_durable_session, replace_durable_session_snapshot};
+use adam_session::session::admission::{
+    AdmissionInput, SessionAdmission, admit_session_inbox_payload,
+};
 use adam_session::session::entry_input::WorkflowEntryInput;
+use adam_session::session::input_queue::SessionInputQueue;
 use adam_session::session::state_cursor::SessionStateCursor;
 use adam_session::session::turn_step_types::DurableStepResult;
 use adam_session::session_inbox::SessionInbox;
@@ -149,8 +153,8 @@ async fn apply_fixture_control(
         .map_err(|error| WorkflowError::failed(error.to_string()))
 }
 
-/// The owner session's own serialized loop: every workflow tool run message is applied in one
-/// committed owner step, exactly as the session turn applies it.
+/// The owner session's own serialized loop: every inbox payload is admitted, and every workflow
+/// tool run message applied in one committed owner step, exactly as the session turn does.
 async fn run_owner(ctx: WorkflowCtx, input: WorkflowJson) -> Result<WorkflowJson, WorkflowError> {
     let children = StepChildSessionRuntime::new(
         ctx.clone(),
@@ -166,6 +170,7 @@ async fn run_owner(ctx: WorkflowCtx, input: WorkflowJson) -> Result<WorkflowJson
     );
     let fail = |error: adam_session::error::SessionError| WorkflowError::failed(error.to_string());
     cursor.apply(&Default::default()).await.map_err(fail)?;
+    let mut queue = SessionInputQueue::new();
     loop {
         let Some(payload) = inbox.next().await.map_err(fail)? else {
             return Ok(WorkflowJson::Null);
@@ -177,11 +182,22 @@ async fn run_owner(ctx: WorkflowCtx, input: WorkflowJson) -> Result<WorkflowJson
             apply_fixture_control(&mut cursor, &payload).await?;
             continue;
         }
-        let message: WorkflowToolRunMessage = serde_json::from_value(payload)
-            .map_err(|error| WorkflowError::failed(error.to_string()))?;
-        handle_workflow_tool_run_message(&ctx, &mut cursor, children.as_ref(), &message)
-            .await
-            .map_err(|error| WorkflowError::failed(error.to_string()))?;
+        let mut admission = AdmissionInput {
+            ctx: &ctx,
+            cursor: &mut cursor,
+            queue: &mut queue,
+            children: children.as_ref(),
+            owner_run_id: OWNER_SESSION_ID,
+        };
+        if let SessionAdmission::Workflow(message) =
+            admit_session_inbox_payload(&payload, &mut admission)
+                .await
+                .map_err(fail)?
+        {
+            handle_workflow_tool_run_message(&ctx, &mut cursor, children.as_ref(), &message)
+                .await
+                .map_err(fail)?;
+        }
     }
 }
 
@@ -903,7 +919,7 @@ fn a_lone_long_child_tops_up_once_to_three_quarters_of_the_remainder() {
             "kind": "runtime-action-result",
             "results": [{
                 "kind": "tool-result", "callId": run, "toolName": "allowance-top-up",
-                "output": { "inputTokens": ALLOWANCE / 4 },
+                "output": { "granted": { "inputTokens": ALLOWANCE / 4 } },
             }],
         });
         resume_session_inbox(&engine, &SessionAddress::session(&child), duplicate)
@@ -918,8 +934,7 @@ fn a_lone_long_child_tops_up_once_to_three_quarters_of_the_remainder() {
         );
 
         // A duplicate request is answered with zero and reserves nothing more.
-        let mut repeated = top_ups[0].input["message"].clone();
-        repeated["kind"] = json!("request");
+        let repeated = top_ups[0].input["request"].clone();
         engine.resume_hook(&owner_inbox(), repeated).await.unwrap();
         drive(&engine, OWNER_SESSION_ID).await;
         assert_eq!(
@@ -1013,7 +1028,7 @@ fn a_child_refused_a_top_up_fails_loudly_and_errors_its_tool_call() {
                     "results": [{
                         "kind": "tool-result", "callId": second,
                         "toolName": "allowance-top-up",
-                        "output": { "inputTokens": ALLOWANCE },
+                        "output": { "granted": { "inputTokens": ALLOWANCE } },
                     }],
                 })
                 .as_object()
@@ -1332,8 +1347,9 @@ fn a_resumed_child_is_reserved_within_the_allowance() {
 // A continuation no workflow admitted keeps the ordinary limit behavior
 // ---------------------------------------------------------------------------------------------
 
-/// A workflow-started child later continued by a direct caller has no owner route for a top-up.
-/// At its ceiling it parks on the ordinary session-limit continuation instead of failing.
+/// A workflow-started child later continued by a direct caller holds no claimed handle at its
+/// owner, which answers that nothing funds the invocation. At its ceiling it parks on the
+/// ordinary session-limit continuation instead of failing.
 #[test]
 fn an_unroutable_continuation_keeps_the_ordinary_limit_behavior() {
     run_bounded(|stores| async move {
@@ -1386,6 +1402,8 @@ fn an_unroutable_continuation_keeps_the_ordinary_limit_behavior() {
         )
         .await
         .unwrap();
+        drive(&engine, &child).await;
+        drive(&engine, OWNER_SESSION_ID).await;
         drive(&engine, &child).await;
         assert!(
             session_failed_codes(&engine, &child).await.is_empty(),
@@ -1492,7 +1510,7 @@ fn a_resumed_lone_child_still_tops_up_once_at_its_ceiling() {
 // A workflow resume after a direct continuation is still funded
 // ---------------------------------------------------------------------------------------------
 
-/// A direct caller continues the child (no owner route), then a workflow resumes it while a
+/// A direct caller continues the child (unfunded by the owner), then a workflow resumes it while a
 /// sibling starts. The workflow resume is funded with exactly its reserved share, not the old
 /// unreserved headroom, so the parent stays within its allowance.
 #[test]
@@ -1543,6 +1561,8 @@ fn a_workflow_resume_after_a_direct_continuation_stays_within_the_allowance() {
         .await
         .unwrap();
         drive(&engine, &child).await;
+        drive(&engine, OWNER_SESSION_ID).await;
+        drive(&engine, &child).await;
         assert_eq!(calls_for(&model, first), 2, "the direct continuation ran");
 
         control_owner(&engine, "fixture-register", resumed).await;
@@ -1561,6 +1581,69 @@ fn a_workflow_resume_after_a_direct_continuation_stays_within_the_allowance() {
             child_runtime_ceiling(&store, &child).await - before,
             45,
             "the workflow resume spends only its reserved (100 - 10) / 2"
+        );
+
+        drop(engine);
+        store.pool().close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A top-up request is checked against the child that holds the call
+// ---------------------------------------------------------------------------------------------
+
+/// Asks the owner for the top-up of `call` on behalf of `child_session`.
+async fn request_top_up(engine: &Arc<Engine>, call: &str, child_session: &str) {
+    let request = adam_session::allowance_top_up::top_up_request(call, child_session);
+    engine.resume_hook(&owner_inbox(), request).await.unwrap();
+    drive(engine, OWNER_SESSION_ID).await;
+}
+
+/// A request that names another child's session for a call gets no grant, and the child that
+/// holds the call still gets its one top-up at its ceiling.
+#[test]
+fn a_top_up_request_for_another_childs_call_leaves_that_childs_top_up() {
+    run_bounded(|stores| async move {
+        let (directory, store) = open_store(&stores, "misaddressed").await;
+        let (first, second) = ("budget-m1", "budget-m2");
+        let model = MockModel::respond_async(|request| {
+            Box::pin(async move {
+                marker_of(&request)?;
+                Ok(if request.tool_results.is_empty() {
+                    response(40, true)
+                } else {
+                    response(5, false)
+                })
+            })
+        });
+        let engine = engine(store.clone(), model.clone());
+        start_owner(&engine, &[first, second]).await;
+        start_run(&engine, INVOCATION, first).await;
+        start_run(&engine, INVOCATION, second).await;
+        let children = child_ids(&engine).await;
+        let (holder, other) = (children[0].clone(), children[1].clone());
+        let admitted = reserved_input(&owner_state(&store).await);
+
+        request_top_up(&engine, first, &other).await;
+        assert_eq!(
+            reserved_input(&owner_state(&store).await),
+            admitted,
+            "a request from a session that does not hold the call reserves no grant"
+        );
+
+        // The holder passes its ceiling, asks once, and continues on its top-up.
+        drive(&engine, &holder).await;
+        drive(&engine, OWNER_SESSION_ID).await;
+        drive(&engine, &holder).await;
+        assert!(session_failed_codes(&engine, &holder).await.is_empty());
+        assert_eq!(
+            calls_for(&model, first),
+            2,
+            "the holder continued past its ceiling"
+        );
+        assert!(
+            child_runtime_ceiling(&store, &holder).await > child_ceiling(&store, &holder).await
         );
 
         drop(engine);

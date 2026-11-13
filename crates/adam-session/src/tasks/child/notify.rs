@@ -139,11 +139,6 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
                     "{task_id}:agent:{}:{}:settled",
                     message.from.run_id, result.call_id
                 ),
-                // Not reached: a child sends its top-up straight to the parent session, never
-                // through a task inbox. The id only mirrors that route's format.
-                WorkflowToolAgentRequest::AllowanceTopUp { invocation_id, .. } => {
-                    crate::allowance_top_up::top_up_task_delivery_id(task_id, invocation_id)
-                }
             };
             let delivery = TaskAgentRequestDelivery {
                 reply_to: message.reply_to.clone(),

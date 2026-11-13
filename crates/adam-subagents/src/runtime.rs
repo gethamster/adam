@@ -20,12 +20,13 @@ use adam_harness::handles::store::{AgentAddress, AgentHandle};
 use adam_harness::proxy_input_requests::{AnswerHookRoute, ProxyInputRequest};
 use adam_harness::types::{HarnessSession, SessionStateMap};
 use adam_protocol::{
-    DeliverHookPayload, HookPayload, JsonObject, JsonValue, RuntimeActionResult,
-    RuntimeActionResultHookPayload, SubagentAuthorizationEventHookPayload, SubagentChildResult,
-    SubagentDispatchFailure, SubagentInputRequestHookPayload, SubagentResult,
+    AllowanceTopUpRequestHookPayload, DeliverHookPayload, HookPayload, JsonObject, JsonValue,
+    RuntimeActionResult, RuntimeActionResultHookPayload, SubagentAuthorizationEventHookPayload,
+    SubagentChildResult, SubagentDispatchFailure, SubagentInputRequestHookPayload, SubagentResult,
     TaskAgentRequestDelivery, TokenUsage, TurnCaller, TurnReplyTo, WorkflowToolAgentRequest,
     WorkflowToolRequest, WorkflowToolRunRequestMessage,
 };
+use adam_session::allowance_top_up::TopUpAnswer;
 use adam_session::child_session_runtime::{
     CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput, RoutedDelivery,
     SessionStateTransition, set_child_session_runtime,
@@ -701,15 +702,6 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         );
                     }
                 }
-                if let WorkflowToolAgentRequest::AllowanceTopUp {
-                    invocation_id,
-                    child_session_id,
-                } = agent_request
-                {
-                    // The owner always answers; a run it no longer owns gets zero.
-                    self.answer_allowance_top_up(child_session_id, invocation_id, None)
-                        .await;
-                }
                 return Ok(SessionStateTransition::default());
             }
             // A background run's invocations are owned by its task; a blocking run's by the
@@ -747,18 +739,6 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         message.from.task_id.as_deref(),
                         &message.reply_to,
                         result,
-                    )
-                    .await
-                }
-                WorkflowToolAgentRequest::AllowanceTopUp {
-                    invocation_id,
-                    child_session_id,
-                } => {
-                    self.apply_allowance_top_up(
-                        session_state,
-                        owner_id,
-                        invocation_id,
-                        child_session_id,
                     )
                     .await
                 }
@@ -805,18 +785,6 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         Some(task_id),
                         &delivery.reply_to,
                         result,
-                    )
-                    .await
-                }
-                WorkflowToolAgentRequest::AllowanceTopUp {
-                    invocation_id,
-                    child_session_id,
-                } => {
-                    self.apply_allowance_top_up(
-                        session_state,
-                        task_id,
-                        invocation_id,
-                        child_session_id,
                     )
                     .await
                 }
@@ -923,6 +891,37 @@ impl ChildSessionRuntime for SubagentChildRuntime {
             durable_state_map(session_state).as_ref(),
             child,
         )
+    }
+
+    /// Answers in this serialized owner step: reserves and sends the unreserved share, or zero.
+    /// The owner is the claimed handle's; a session that handle does not address is unfunded.
+    fn answer_allowance_top_up<'a>(
+        &'a self,
+        session_state: &'a DurableSessionState,
+        request: &'a AllowanceTopUpRequestHookPayload,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async move {
+            let session = session_from_durable(session_state)?;
+            let (call_id, child) = (request.call_id.as_str(), request.child_session_id.as_str());
+            let Some((owner_id, operation_id)) =
+                crate::token_budget::funded_invocation(&session, call_id, child)
+            else {
+                self.send_top_up_answer(child, call_id, &TopUpAnswer::Unfunded)
+                    .await;
+                return Ok(SessionStateTransition::default());
+            };
+            let fanout = self
+                .local_allowance_fanout(&session, &owner_id, call_id)
+                .await;
+            let (session, grant) =
+                crate::token_budget::grant_allowance_top_up(&session, &operation_id, fanout);
+            let answer = grant.map_or(TopUpAnswer::Zero, TopUpAnswer::Granted);
+            self.send_top_up_answer(child, call_id, &answer).await;
+            Ok(SessionStateTransition {
+                serialized_context: None,
+                session_state: Some(persist_session_state(session_state, &session)?),
+            })
+        })
     }
 
     fn accepts_proxy_payload(
@@ -1305,30 +1304,6 @@ impl SubagentChildRuntime {
         }
     }
 
-    /// Answers a local child's one top-up in this serialized owner step: reserves and sends the
-    /// unreserved share, or zero. The answer reaches the child's inbox as a runtime action result,
-    /// a payload no channel or `/eve/v1` input can produce.
-    async fn apply_allowance_top_up(
-        &self,
-        session_state: &DurableSessionState,
-        owner_id: &str,
-        invocation_id: &str,
-        child_session_id: &str,
-    ) -> SessionResult<SessionStateTransition> {
-        let session = session_from_durable(session_state)?;
-        let fanout = self
-            .local_allowance_fanout(&session, owner_id, invocation_id)
-            .await;
-        let (session, grant) =
-            crate::token_budget::grant_allowance_top_up(&session, owner_id, invocation_id, fanout);
-        self.answer_allowance_top_up(child_session_id, invocation_id, grant)
-            .await;
-        Ok(SessionStateTransition {
-            serialized_context: None,
-            session_state: Some(persist_session_state(session_state, &session)?),
-        })
-    }
-
     /// The admission divisor for `owner_id`, counting the calls its run already sent that this
     /// owner has not admitted yet: the run's journal against the handles in this session's state.
     /// An unreadable journal counts none, which keeps the parent's held-back share.
@@ -1376,13 +1351,13 @@ impl SubagentChildRuntime {
         crate::token_budget::local_allowance_fanout(session, owner_id, in_flight)
     }
 
-    async fn answer_allowance_top_up(
+    async fn send_top_up_answer(
         &self,
         child_session_id: &str,
-        invocation_id: &str,
-        grant: Option<adam_harness::session_usage_limits::SessionRuntimeUsageLimits>,
+        call_id: &str,
+        answer: &TopUpAnswer,
     ) {
-        let answer = adam_session::allowance_top_up::top_up_answer(invocation_id, grant);
+        let answer = adam_session::allowance_top_up::top_up_answer(call_id, answer);
         // A child that is already gone needs no answer.
         if let Err(error) = adam_session::session_inbox::resume::resume_session_inbox(
             self.engine(),

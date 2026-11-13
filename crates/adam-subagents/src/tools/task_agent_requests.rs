@@ -74,9 +74,6 @@ pub fn apply_task_agent_request(
             input: input.clone(),
             reply_to: delivery.reply_to.clone(),
         },
-        WorkflowToolAgentRequest::AllowanceTopUp { .. } => {
-            unreachable!("the owner runtime answers a top-up; it is never applied here")
-        }
     }
 }
 

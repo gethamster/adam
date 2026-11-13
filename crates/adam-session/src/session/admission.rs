@@ -5,9 +5,9 @@
 
 use adam_context::ContextContainer;
 use adam_protocol::{
-    CancelCommand, DecodedSessionInbox, RuntimeActionResultHookPayload,
-    SubagentAuthorizationEventHookPayload, SubagentInputRequestHookPayload,
-    decode_session_inbox_payload,
+    AllowanceTopUpRequestHookPayload, CancelCommand, DecodedSessionInbox,
+    RuntimeActionResultHookPayload, SubagentAuthorizationEventHookPayload,
+    SubagentInputRequestHookPayload, decode_session_inbox_payload,
 };
 
 use crate::child_session_runtime::ChildSessionRuntime;
@@ -98,6 +98,15 @@ pub async fn admit_session_inbox_payload(
                     .await?;
                 input.cursor.apply(&transition).await?;
             }
+            return Ok(SessionAdmission::Consumed);
+        }
+        "allowance-top-up-request" => {
+            let payload: AllowanceTopUpRequestHookPayload = serde_json::from_value(value.clone())?;
+            let transition = input
+                .children
+                .answer_allowance_top_up(input.cursor.session_state(), &payload)
+                .await?;
+            input.cursor.apply(&transition).await?;
             return Ok(SessionAdmission::Consumed);
         }
         _ if is_workflow_message(value) => {
