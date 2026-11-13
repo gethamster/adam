@@ -5,7 +5,7 @@ use adam_channel::instrumentation::ChannelInstrumentationProjection;
 use adam_channel::runtime::{RunInput, RunInputMessage};
 use adam_harness::types::HarnessSession;
 use adam_protocol::{
-    ActivityObserverConfig, ConversationContext, JsonObject, JsonValue, RunMode,
+    ActivityObserverConfig, ConversationContext, JsonObject, JsonValue, RunMode, RunSessionLimits,
     RuntimeAgentDispatchRequest, SessionAuthContext, SessionCapabilities, UserContent,
 };
 use adam_runtime::graph::ResolvedAgentGraphBundle;
@@ -69,13 +69,10 @@ pub struct BuildSubagentRunInput<'a> {
     pub channel_metadata: Option<ChannelInstrumentationProjection>,
     /// Parent's immutable conversation classification.
     pub inherited_conversation: Option<ConversationContext>,
-    /// Number of local subagent calls dispatched in this batch. The parent's remaining token
-    /// quota is split evenly across them so parallel children are collectively, not individually,
-    /// bounded by it. Remote agents run under their own deployment's limits and are not counted.
-    pub fanout_size: u32,
-    /// The owner reserved this child's limits: at its ceiling the child asks the owner for one
-    /// top-up instead of the person.
-    pub local_allowance: bool,
+    /// The limits the owner computed and reserved for this child, which it starts with; at its
+    /// ceiling the child asks the owner for one top-up instead of the person. `None`: the child
+    /// inherits the parent's whole remaining quota and has no owner to ask.
+    pub owner_allowance: Option<RunSessionLimits>,
     pub initiator_auth: Option<SessionAuthContext>,
     /// Runtime graph used to detect whether this declared child selected the dispatching parent's
     /// sandbox. Absence means no inheritance.
@@ -113,7 +110,10 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
     let child_continuation_token =
         mint_subagent_continuation_token(&format!("{}:{call_id}", session.session_id));
 
-    let inherited_limits = resolve_remaining_session_token_limits(session, input.fanout_size);
+    let local_allowance = input.owner_allowance.is_some();
+    let inherited_limits = input
+        .owner_allowance
+        .unwrap_or_else(|| resolve_remaining_session_token_limits(session, 1));
     let requested_output_schema =
         normalize_requested_output_schema(action_input.get("outputSchema"));
 
@@ -140,7 +140,7 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
     if let Some(task_id) = &input.task_id {
         adapter_state.insert("taskId".into(), JsonValue::String(task_id.clone()));
     }
-    if input.local_allowance {
+    if local_allowance {
         adapter_state.insert(
             adam_session::allowance_top_up::LOCAL_ALLOWANCE_ADAPTER_KEY.into(),
             JsonValue::Bool(true),
@@ -374,8 +374,7 @@ mod tests {
                 capabilities: self.capabilities,
                 channel_metadata: self.channel_metadata.clone(),
                 inherited_conversation: None,
-                fanout_size: 1,
-                local_allowance: false,
+                owner_allowance: None,
                 initiator_auth: None,
                 graph: self.graph,
                 sandbox_session_id: self.sandbox_session_id.clone(),

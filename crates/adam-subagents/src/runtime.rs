@@ -1114,6 +1114,7 @@ impl SubagentChildRuntime {
             .await;
         let allowance =
             crate::token_budget::resolve_remaining_session_token_limits(&session, fanout_size);
+        let owner_allowance = Some(allowance);
 
         let session_id = context_session_id(serialized_context);
         let auth = { container.get(&AUTH_KEY).cloned().flatten() };
@@ -1214,8 +1215,7 @@ impl SubagentChildRuntime {
                                     capabilities,
                                     channel_metadata,
                                     inherited_conversation,
-                                    fanout_size,
-                                    local_allowance: true,
+                                    owner_allowance,
                                     initiator_auth,
                                     graph: Some(&bundle_for_start.graph),
                                     sandbox_session_id: None,
