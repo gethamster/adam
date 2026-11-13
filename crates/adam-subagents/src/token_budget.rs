@@ -50,6 +50,14 @@ fn grant_token_share(remaining: Option<u64>, fan_out: u32) -> Limit<u64> {
     }
 }
 
+/// Whether the parent caps any axis. Without one, every share is uncapped whatever the divisor.
+pub fn has_capped_axis(session: &HarnessSession) -> bool {
+    let remaining = get_session_remaining_usage_quota(session);
+    remaining.input_tokens.is_some()
+        || remaining.output_tokens.is_some()
+        || remaining.cost_usd.is_some()
+}
+
 /// The divisor of an owner-scoped local invocation's allowance: every workflow-tool run other
 /// than `owner_id` that holds no live child yet (its first `agent()` call may still arrive),
 /// `in_flight` calls the same run already sent that the owner has not admitted yet, the

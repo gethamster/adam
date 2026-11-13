@@ -1107,14 +1107,20 @@ impl SubagentChildRuntime {
         };
         let node_id = crate::tool::read_dispatch_action(&action).1.to_string();
         let entry = plan_agent_dispatch(&action, &bundle, &container, None, &session);
-        // A fresh local child starts on its share of the unreserved quota, computed in this
-        // serialized owner step after every earlier sibling's reservation.
-        let fanout_size = self
-            .local_allowance_fanout(&session, owner_id, invocation_id)
-            .await;
-        let allowance =
-            crate::token_budget::resolve_remaining_session_token_limits(&session, fanout_size);
-        let owner_allowance = Some(allowance);
+        // A local child runs on its share of the unreserved quota, computed in this serialized
+        // owner step after every earlier sibling's reservation. A remote child runs under its own
+        // deployment's limits.
+        let allowance = if entry.is_local() {
+            let fanout = self
+                .local_allowance_fanout(&session, owner_id, invocation_id)
+                .await;
+            Some(crate::token_budget::resolve_remaining_session_token_limits(
+                &session, fanout,
+            ))
+        } else {
+            None
+        };
+        let owner_allowance = allowance;
 
         let session_id = context_session_id(serialized_context);
         let auth = { container.get(&AUTH_KEY).cloned().flatten() };
@@ -1169,7 +1175,7 @@ impl SubagentChildRuntime {
             local_runtime,
             http: self.http(),
             dynamic_credentials: None,
-            allowance: Some(allowance),
+            allowance,
             start: Box::new(move |target, current_session, _start_mint| {
                 Box::pin(async move {
                     match target {
@@ -1306,13 +1312,17 @@ impl SubagentChildRuntime {
 
     /// The admission divisor for `owner_id`, counting the calls its run already sent that this
     /// owner has not admitted yet: the run's journal against the handles in this session's state.
-    /// An unreadable journal counts none, which keeps the parent's held-back share.
+    /// An unreadable journal counts none, which keeps the parent's held-back share. A parent with
+    /// no capped axis has nothing to split, so its run's journal is not read.
     async fn local_allowance_fanout(
         &self,
         session: &HarnessSession,
         owner_id: &str,
         invocation_id: &str,
     ) -> u32 {
+        if !crate::token_budget::has_capped_axis(session) {
+            return crate::token_budget::local_allowance_fanout(session, owner_id, 0);
+        }
         // A background owner is its task; its run is the task's recorded run.
         let run_id = adam_tasks::workflow_tool_runs::find_background_workflow_tool_run(
             session.state.as_ref(),

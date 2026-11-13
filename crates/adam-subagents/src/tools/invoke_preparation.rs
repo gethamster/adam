@@ -42,6 +42,19 @@ pub enum OwnerAgentDispatchPlanEntry {
     Start { target: SubagentStartTarget },
 }
 
+impl OwnerAgentDispatchPlanEntry {
+    /// The dispatch runs a local child, on the parent's allowance.
+    pub fn is_local(&self) -> bool {
+        match self {
+            Self::Resume { action, .. } => {
+                !matches!(action, RuntimeAgentDispatchRequest::RemoteAgentCall { .. })
+            }
+            Self::Reject { .. } => false,
+            Self::Start { target } => target.is_local(),
+        }
+    }
+}
+
 /// Plans one agent dispatch: continue a known agent, refuse, or start fresh.
 pub fn plan_agent_dispatch(
     action: &RuntimeAgentDispatchRequest,
