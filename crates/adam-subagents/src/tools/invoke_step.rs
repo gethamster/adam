@@ -43,6 +43,7 @@ use crate::handle_dispatch::{
 };
 use crate::http::RemoteHttp;
 use crate::remote_dispatch::DynamicRemoteAgentCredentials;
+use crate::token_budget::{forget_funded_call, record_funded_call};
 use crate::tool::read_dispatch_action;
 use crate::tools::invoke_preparation::OwnerAgentDispatchPlanEntry;
 use crate::tools::receipt_identity::{StartOperationMint, mint_start_operation};
@@ -381,14 +382,26 @@ pub async fn dispatch_agent_invocation(
                         Some(handle @ AgentHandle::Claimed { .. }) => {
                             // A resumed local child holds a fresh share of the unreserved quota
                             // for this invocation, delivered to it as its first top-up.
-                            if let (Some(amounts), AgentHandle::Claimed { operation_id, .. }) =
-                                (&allowance, &handle)
+                            if let (
+                                Some(amounts),
+                                AgentHandle::Claimed {
+                                    operation_id,
+                                    address,
+                                    ..
+                                },
+                            ) = (&allowance, &handle)
                             {
                                 session = reserve_child_allowance(
                                     &session,
                                     operation_id,
                                     amounts,
                                     ChildReservationKind::Resume,
+                                );
+                                session = record_funded_call(
+                                    &session,
+                                    operation_id,
+                                    &call_id,
+                                    address.session_id(),
                                 );
                             }
                             handle
@@ -550,6 +563,12 @@ pub async fn dispatch_agent_invocation(
                             start_mint.operation_id(),
                             amounts,
                             ChildReservationKind::Admission,
+                        );
+                        session = record_funded_call(
+                            &session,
+                            start_mint.operation_id(),
+                            &call_id,
+                            address.session_id(),
                         );
                     }
                     if read_claimed_handle(&result).is_none() {
@@ -729,6 +748,7 @@ pub fn settle_task_agent_invocation(
 
     // Actual usage replaces the reservation in the same transition.
     next = release_child_allowance(&next, &operation_id);
+    next = forget_funded_call(&next, &operation_id);
     let accumulated = accumulate_session_usage(
         get_turn_usage_state(next.state.as_ref()).as_ref(),
         &TokenUsageDelta::from_token_usage(result.outcome.usage_delta()),

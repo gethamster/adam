@@ -140,10 +140,11 @@ pub fn top_up_request(call_id: &str, child_session_id: &str) -> JsonValue {
 pub enum TopUpAnswer {
     /// The owner reserved this much more for the child.
     Granted(SessionRuntimeUsageLimits),
-    /// The owner funds this invocation but has nothing more for it.
+    /// The owner funded this invocation but has nothing more for it, including after its run
+    /// ended and released the handle.
     Zero,
-    /// The owner holds no claimed handle for this call at the requesting session, so nothing
-    /// funds the invocation: the child keeps the ordinary session-limit behavior.
+    /// The owner never funded this call at the requesting session, so nothing funds the
+    /// invocation: the child keeps the ordinary session-limit behavior.
     Unfunded,
 }
 

@@ -1569,6 +1569,60 @@ fn a_resumed_lone_child_still_tops_up_once_at_its_ceiling() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// A resume whose run released the child before its first turn still fails loudly
+// ---------------------------------------------------------------------------------------------
+
+/// A workflow resumes a parked child, and its run ends before the child's first turn, so the
+/// owner releases the handle. The call was funded, so the child's first request is answered with
+/// zero: it fails instead of running on its old ceiling and asking the person to continue.
+#[test]
+fn a_resume_released_before_its_first_turn_fails_without_a_continuation_prompt() {
+    run_bounded(|stores| async move {
+        let (directory, store) = open_store(&stores, "resume-released").await;
+        let (first, resumed) = ("budget-rr1", "budget-rr2");
+        let model = MockModel::respond_async(move |request| {
+            Box::pin(async move {
+                if marker_of(&request)? == first {
+                    return Ok(response(10, false));
+                }
+                Ok(response(CHILD_USAGE, true))
+            })
+        });
+        let engine = engine(store.clone(), model.clone());
+        let child = park_first_child(&engine, first).await;
+        let agent_id = first_agent_id(&engine).await;
+        control_owner(&engine, "fixture-register", resumed).await;
+        start_run_with(&engine, INVOCATION, resumed, json!({ "agentId": agent_id })).await;
+        control_owner(&engine, "fixture-release", resumed).await;
+
+        for _ in 0..3 {
+            drive(&engine, &child).await;
+            drive(&engine, OWNER_SESSION_ID).await;
+        }
+        assert_eq!(
+            calls_for(&model, resumed),
+            0,
+            "the released resume ran no model call"
+        );
+        assert_eq!(
+            session_failed_codes(&engine, &child).await,
+            ["SESSION_TOKEN_LIMIT_REACHED"]
+        );
+        assert!(
+            !events(&engine, &child)
+                .await
+                .iter()
+                .any(|event| event.event_type() == "input.requested"),
+            "the child does not ask the person to continue"
+        );
+
+        drop(engine);
+        store.pool().close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
 // A workflow resume after a direct continuation is still funded
 // ---------------------------------------------------------------------------------------------
 

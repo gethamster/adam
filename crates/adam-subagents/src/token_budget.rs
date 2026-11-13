@@ -1,5 +1,7 @@
 //! Token budget a delegated child inherits from its parent (`subagents/token-budget.ts`).
 
+use std::collections::BTreeMap;
+
 use adam_harness::handles::query::read_agent_handles;
 use adam_harness::handles::store::{AgentAddress, AgentHandle};
 use adam_harness::session_usage_limits::SessionRuntimeUsageLimits;
@@ -111,13 +113,99 @@ pub fn allowance_amounts(limits: &RunSessionLimits) -> Option<SessionRuntimeUsag
     (!exhausted).then_some(amounts)
 }
 
-/// `(owner_id, operation_id)` of the claimed handle for `call_id` whose local address is
-/// `child_session_id`: the only session the owner funds for that call.
+/// Parent session-state key: every call the owner funded, by operation id. Unlike the claimed
+/// handle, a record outlives the owner releasing the handle when the call's run ends.
+const FUNDED_CALLS_STATE_KEY: &str = "eve.harness.fundedCalls";
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FundedCall {
+    call_id: String,
+    child_session_id: String,
+}
+
+fn read_funded_calls(session: &HarnessSession) -> BTreeMap<String, FundedCall> {
+    session
+        .state_value(FUNDED_CALLS_STATE_KEY)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default()
+}
+
+fn write_funded_calls(
+    session: &HarnessSession,
+    calls: &BTreeMap<String, FundedCall>,
+) -> HarnessSession {
+    if calls.is_empty() {
+        return session.without_state_entry(FUNDED_CALLS_STATE_KEY);
+    }
+    session.with_state_entry(
+        FUNDED_CALLS_STATE_KEY,
+        serde_json::to_value(calls).expect("serializes"),
+    )
+}
+
+/// Records that the owner funds `call_id` at `child_session_id` under `operation_id`. A child
+/// runs one invocation at a time, so this replaces any earlier record for the same child.
+pub fn record_funded_call(
+    session: &HarnessSession,
+    operation_id: &str,
+    call_id: &str,
+    child_session_id: &str,
+) -> HarnessSession {
+    let mut calls = read_funded_calls(session);
+    calls.retain(|_, call| call.child_session_id != child_session_id);
+    calls.insert(
+        operation_id.to_string(),
+        FundedCall {
+            call_id: call_id.to_string(),
+            child_session_id: child_session_id.to_string(),
+        },
+    );
+    write_funded_calls(session, &calls)
+}
+
+/// Drops the record of `operation_id`: the call settled, or its last top-up was answered.
+pub fn forget_funded_call(session: &HarnessSession, operation_id: &str) -> HarnessSession {
+    let mut calls = read_funded_calls(session);
+    if calls.remove(operation_id).is_none() {
+        return session.clone();
+    }
+    write_funded_calls(session, &calls)
+}
+
+/// How the owner funds `call_id` at `child_session_id`, when it does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FundedInvocation {
+    /// The owner's claimed handle addresses the child: the call can still be granted more.
+    Claimed {
+        owner_id: String,
+        operation_id: String,
+    },
+    /// The owner funded the call and then released its handle (its run ended): nothing more.
+    Released { operation_id: String },
+}
+
+/// How the owner funds `call_id` at `child_session_id`: through the claimed handle whose local
+/// address is that session, or through a funded call whose handle it has released. `None`: the
+/// owner never funded this call at this session.
 pub fn funded_invocation(
     session: &HarnessSession,
     call_id: &str,
     child_session_id: &str,
-) -> Option<(String, String)> {
+) -> Option<FundedInvocation> {
+    claimed_invocation(session, call_id, child_session_id).or_else(|| {
+        read_funded_calls(session)
+            .into_iter()
+            .find(|(_, call)| call.call_id == call_id && call.child_session_id == child_session_id)
+            .map(|(operation_id, _)| FundedInvocation::Released { operation_id })
+    })
+}
+
+fn claimed_invocation(
+    session: &HarnessSession,
+    call_id: &str,
+    child_session_id: &str,
+) -> Option<FundedInvocation> {
     read_agent_handles(session.state.as_ref())
         .into_iter()
         .find_map(|handle| match handle {
@@ -131,7 +219,10 @@ pub fn funded_invocation(
                 && !matches!(address, AgentAddress::Remote { .. })
                 && address.session_id() == child_session_id =>
             {
-                Some((owner_id, operation_id))
+                Some(FundedInvocation::Claimed {
+                    owner_id,
+                    operation_id,
+                })
             }
             _ => None,
         })

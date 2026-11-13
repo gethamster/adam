@@ -54,6 +54,7 @@ use crate::start_local::{
 };
 use crate::start_remote::{StartRemoteSubagent, start_remote_subagent};
 use crate::terminate_child_sessions::{RemoteTerminationContext, terminate_child_handles};
+use crate::token_budget::FundedInvocation;
 use crate::tool::BuildSubagentRunInput;
 use crate::tools::emit_event_step::emit_subagent_event;
 use crate::tools::invoke_preparation::{plan_agent_dispatch, resolve_agent_invocation_action};
@@ -894,7 +895,8 @@ impl ChildSessionRuntime for SubagentChildRuntime {
     }
 
     /// Answers in this serialized owner step: reserves and sends the unreserved share, or zero.
-    /// The owner is the claimed handle's; a session that handle does not address is unfunded.
+    /// The owner is the claimed handle's. A call the owner funded and then released gets zero;
+    /// a call it never funded at the requesting session is unfunded.
     fn answer_allowance_top_up<'a>(
         &'a self,
         session_state: &'a DurableSessionState,
@@ -903,13 +905,28 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         Box::pin(async move {
             let session = session_from_durable(session_state)?;
             let (call_id, child) = (request.call_id.as_str(), request.child_session_id.as_str());
-            let Some((owner_id, operation_id)) =
-                crate::token_budget::funded_invocation(&session, call_id, child)
-            else {
-                self.send_top_up_answer(child, call_id, &TopUpAnswer::Unfunded)
-                    .await;
-                return Ok(SessionStateTransition::default());
-            };
+            let (owner_id, operation_id) =
+                match crate::token_budget::funded_invocation(&session, call_id, child) {
+                    None => {
+                        self.send_top_up_answer(child, call_id, &TopUpAnswer::Unfunded)
+                            .await;
+                        return Ok(SessionStateTransition::default());
+                    }
+                    Some(FundedInvocation::Released { operation_id }) => {
+                        let session =
+                            crate::token_budget::forget_funded_call(&session, &operation_id);
+                        self.send_top_up_answer(child, call_id, &TopUpAnswer::Zero)
+                            .await;
+                        return Ok(SessionStateTransition {
+                            serialized_context: None,
+                            session_state: Some(persist_session_state(session_state, &session)?),
+                        });
+                    }
+                    Some(FundedInvocation::Claimed {
+                        owner_id,
+                        operation_id,
+                    }) => (owner_id, operation_id),
+                };
             let fanout = self
                 .local_allowance_fanout(&session, &owner_id, call_id)
                 .await;
