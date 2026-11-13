@@ -1137,7 +1137,6 @@ impl SubagentChildRuntime {
         } else {
             None
         };
-        let owner_allowance = allowance;
 
         let session_id = context_session_id(serialized_context);
         let auth = { container.get(&AUTH_KEY).cloned().flatten() };
@@ -1238,7 +1237,7 @@ impl SubagentChildRuntime {
                                     capabilities,
                                     channel_metadata,
                                     inherited_conversation,
-                                    owner_allowance,
+                                    owner_allowance: allowance,
                                     initiator_auth,
                                     graph: Some(&bundle_for_start.graph),
                                     sandbox_session_id: None,

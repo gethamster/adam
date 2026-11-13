@@ -920,7 +920,7 @@ fn a_lone_long_child_tops_up_once_to_three_quarters_of_the_remainder() {
         let owner_steps = store.list_steps(OWNER_SESSION_ID).await.unwrap();
         let top_ups: Vec<&Step> = owner_steps
             .iter()
-            .filter(|step| step.step_name == "topUpTaskAgentInvocation")
+            .filter(|step| step.step_name == "answerAllowanceTopUp")
             .collect();
         assert_eq!(top_ups.len(), 1, "the child asked exactly once");
         let answered = transition_state(top_ups[0]).expect("the owner committed its top-up");
@@ -1367,9 +1367,9 @@ fn a_resumed_child_is_reserved_within_the_allowance() {
 /// The owner answers that nothing funds that invocation, so at its ceiling the child parks on the
 /// ordinary session-limit continuation instead of failing.
 #[test]
-fn an_unroutable_continuation_keeps_the_ordinary_limit_behavior() {
+fn a_claim_less_continuation_keeps_the_ordinary_limit_behavior() {
     run_bounded(|stores| async move {
-        let (directory, store) = open_store(&stores, "unroutable").await;
+        let (directory, store) = open_store(&stores, "claim-less").await;
         let run = "budget-direct";
         REPLY_PAYLOADS.lock().unwrap().clear();
         let model = MockModel::respond_async(|request| {
@@ -1553,7 +1553,7 @@ fn a_resumed_lone_child_still_tops_up_once_at_its_ceiling() {
             .await
             .unwrap()
             .iter()
-            .filter(|step| step.step_name == "topUpTaskAgentInvocation")
+            .filter(|step| step.step_name == "answerAllowanceTopUp")
             .count();
         assert_eq!(
             answers, 2,

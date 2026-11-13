@@ -417,7 +417,7 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
     ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
         let (state, request) = (session_state.clone(), request.clone());
         let input = serde_json::json!({ "request": to_json(&request) });
-        Box::pin(self.step("topUpTaskAgentInvocation", input, move |inner| {
+        Box::pin(self.step("answerAllowanceTopUp", input, move |inner| {
             let (state, request) = (state.clone(), request.clone());
             async move { inner.answer_allowance_top_up(&state, &request).await }
         }))
