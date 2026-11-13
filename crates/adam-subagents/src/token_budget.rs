@@ -14,14 +14,14 @@ use adam_tasks::workflow_tool_runs::{
 };
 
 /// Computes the session token limits a delegated child inherits from its parent: the parent's
-/// remaining runtime-limit quota split evenly across the batch's delegated calls, per axis, at
-/// dispatch time. [`Limit::Off`] marks an axis with no inherited cap.
+/// unreserved remaining runtime-limit quota divided by `fanout_size`, per axis. [`Limit::Off`]
+/// marks an axis with no inherited cap.
 ///
-/// Splitting by `fanout_size` makes one dispatch batch collectively bounded by the parent's
-/// remainder. N parallel children cannot each spend the full remainder. Sequential batches see the
-/// quota net of completed children because their usage folds back into the parent's session
-/// totals. A granted continuation bumps the parent's runtime limit, so children dispatched after a
-/// grant draw from the fresh window.
+/// An owner admitting a workflow `agent()` call divides by [`local_allowance_fanout`], so
+/// concurrent children and the parent's held-back share are collectively bounded by the
+/// remainder. Settled children's usage and live children's reservations are already out of the
+/// remainder. A granted continuation bumps the parent's runtime limit, so children admitted after
+/// a grant draw from the fresh window.
 pub fn resolve_remaining_session_token_limits(
     session: &HarnessSession,
     fanout_size: u32,

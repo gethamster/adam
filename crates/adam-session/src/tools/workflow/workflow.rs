@@ -188,10 +188,10 @@ async fn resume_owner_hook_step(
     Ok(())
 }
 
-/// Resumes the owning session's inbox with one message from this run.
 /// The run step that sends one message to its owner; its input carries the message.
 pub const RESUME_OWNER_HOOK_STEP: &str = "resumeOwnerHook";
 
+/// Resumes the owning session's inbox with one message from this run.
 pub async fn send_owner_message(
     ctx: &WorkflowCtx,
     owner_inbox: &str,
