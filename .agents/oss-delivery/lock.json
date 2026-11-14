@@ -1,9 +1,9 @@
 {
   "repository": "https://github.com/gethamster/oss-delivery",
-  "revision": "66c13984a01c5456f6d0564db169c4a4426b9ef9",
+  "revision": "df2fbe3178f431ee82075de095af5ab1c03a1cb9",
   "files": {
     ".agents/oss-delivery/AGENTS.md": {
-      "sha256": "cbf80c6354841a8a01e3b908f082751b9f7b9704ce4c37e97c62b7f23e023873",
+      "sha256": "7415c778261f0ce75fe7948c1cb280225d4fda692ac5f4af0cb6c5d1052211c3",
       "mode": 420
     },
     ".agents/skills/domain-language/SKILL.md": {
@@ -139,7 +139,7 @@
       "mode": 420
     },
     ".agents/skills/release-efficiency/SKILL.md": {
-      "sha256": "8b364abf9a05ff6cf0d2bb79103dc646d45a0d455b8140e27afc54f4c94db8e0",
+      "sha256": "3416adc4456973c369c870f7fa5a2fc9ea9bd88fe374718e23eb206d075ac3e4",
       "mode": 420
     },
     ".agents/skills/release-efficiency/agents/openai.yaml": {
@@ -711,7 +711,7 @@
       "mode": 420
     },
     ".agents/skills/verified-delivery/SKILL.md": {
-      "sha256": "30f3beda9ee41d283b073aee27a1982729b9b195ef6a579281f1d7263b70df10",
+      "sha256": "cbd31f380ded07a56da6e7b1f2cc76b9c9db9fba75816984c27be2388840b720",
       "mode": 420
     },
     ".agents/skills/verified-delivery/agents/openai.yaml": {
