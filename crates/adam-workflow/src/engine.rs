@@ -61,6 +61,18 @@ impl EngineConfig {
             ..Default::default()
         }
     }
+
+    /// Whether this engine's worker claims runs pinned to `deployment_id`: its own deployment,
+    /// an admitted compatible one, or any one when `claim_any_deployment` is set. These are the
+    /// deployment selectors the worker passes to `claim_due_runs`.
+    pub fn claims_deployment(&self, deployment_id: &str) -> bool {
+        self.claim_any_deployment
+            || self.deployment_id == deployment_id
+            || self
+                .compatible_deployments
+                .iter()
+                .any(|admitted| admitted == deployment_id)
+    }
 }
 
 /// Options for [`Engine::start`].

@@ -408,6 +408,27 @@ impl SessionRuntime {
         }
     }
 
+    /// Whether this process's worker would run the session that owns `address`. A run pinned to
+    /// a build that is neither this one nor an admitted compatible one is never claimed, so a
+    /// message resumed into it would wait forever. A failed lookup answers `true`: the resume
+    /// that follows reports that failure itself.
+    async fn claims_inbox_owner(&self, address: &SessionAddress) -> bool {
+        let Ok(token) = address.logical_token() else {
+            return true;
+        };
+        let Ok(hook) = self
+            .engine
+            .get_hook_by_token(&session_inbox_hook_token(&token))
+            .await
+        else {
+            return true;
+        };
+        let Ok(run) = self.engine.store().get_run(&hook.run_id).await else {
+            return true;
+        };
+        self.engine.config().claims_deployment(&run.deployment_id)
+    }
+
     async fn dispatch(
         &self,
         address: SessionAddress,
@@ -418,6 +439,10 @@ impl SessionRuntime {
                 send.idempotency_key.as_deref(),
             )
             .map_err(|error| SessionError::message(error.to_string()))?;
+        }
+        // Refused before anything is enqueued, so the caller can start a new session instead.
+        if matches!(command, SessionCommand::Send(_)) && !self.claims_inbox_owner(&address).await {
+            return Ok(inactive_command_result(&command));
         }
         let payload = serde_json::to_value(&command)?;
         match resume_session_inbox(&self.engine, &address, payload).await {

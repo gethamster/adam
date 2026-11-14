@@ -280,6 +280,21 @@ fn harness_with_store(
     session_timeout_ms: Option<i64>,
     store: adam_workflow::SharedStore,
 ) -> Harness {
+    harness_with_engine_config(
+        model,
+        session_timeout_ms,
+        store,
+        EngineConfig::for_deployment("build:test"),
+    )
+}
+
+/// [`harness_with_store`] on an engine of `deployment`'s build and admitted builds.
+fn harness_with_engine_config(
+    model: MockModel,
+    session_timeout_ms: Option<i64>,
+    store: adam_workflow::SharedStore,
+    deployment: EngineConfig,
+) -> Harness {
     install_default_model_resolver(Arc::new(MockResolver(model)));
     let registry = WorkflowRegistry::new();
     register_session_workflows(&registry);
@@ -290,7 +305,7 @@ fn harness_with_store(
             // The tests drive runs inline; a long resident park would only add latency.
             park_after: std::time::Duration::from_millis(50),
             poll_interval: std::time::Duration::from_millis(10),
-            ..EngineConfig::for_deployment("build:test")
+            ..deployment
         },
     );
     let runtime = SessionRuntime::new(
@@ -432,6 +447,110 @@ async fn a_second_send_runs_another_turn_on_the_same_session() {
         .filter(|event_type| **event_type == "turn.completed")
         .count();
     assert_eq!(turns, 2, "{:?}", event_types(&all));
+}
+
+/// Creates a session as `build:a` and leaves it waiting, reopens its SQLite database as
+/// `restarted`, and sends the session a second message. Returns the send's result and how many
+/// events the send appended to the session's run.
+async fn send_after_restart(restarted: EngineConfig) -> (SessionCommandResult, usize) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("restart.db");
+    let reply = || MockModel::respond(|_| "ok".to_string());
+    let session_id = {
+        let harness = harness_with_engine_config(
+            reply(),
+            None,
+            Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap()),
+            EngineConfig::for_deployment("build:a"),
+        );
+        let handle = harness
+            .runtime
+            .create_session(run_input("first"))
+            .await
+            .expect("create session");
+        drive(&harness.engine, &handle.session_id).await;
+        handle.session_id
+    };
+    let harness = harness_with_engine_config(
+        reply(),
+        None,
+        Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap()),
+        restarted,
+    );
+    let journal_length = || async {
+        harness
+            .engine
+            .store()
+            .list_events(&session_id, 0, 10_000)
+            .await
+            .unwrap()
+            .len()
+    };
+    let before = journal_length().await;
+    let result = harness
+        .runtime
+        .dispatch_session(
+            &session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("second")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("send");
+    (result, journal_length().await - before)
+}
+
+/// No worker of `build:b` claims a `build:a` run, so a message accepted into it would never run.
+#[tokio::test]
+async fn a_send_to_a_session_of_an_unadmitted_build_is_refused_before_it_is_enqueued() {
+    let _process_globals = install_bundle().await;
+    let (result, appended) = send_after_restart(EngineConfig::for_deployment("build:b")).await;
+    assert!(
+        matches!(
+            result,
+            SessionCommandResult::Send(SessionSendCommandResult::SessionNotActive {
+                retryable: None
+            })
+        ),
+        "{result:?}"
+    );
+    assert_eq!(appended, 0, "the refused message was enqueued");
+}
+
+#[tokio::test]
+async fn a_send_after_a_restart_on_the_same_build_is_accepted() {
+    let _process_globals = install_bundle().await;
+    let (result, appended) = send_after_restart(EngineConfig::for_deployment("build:a")).await;
+    assert!(
+        matches!(
+            result,
+            SessionCommandResult::Send(SessionSendCommandResult::Accepted { .. })
+        ),
+        "{result:?}"
+    );
+    assert!(appended > 0, "the accepted message was not enqueued");
+}
+
+#[tokio::test]
+async fn a_send_to_a_session_of_an_admitted_older_build_is_accepted() {
+    let _process_globals = install_bundle().await;
+    let (result, appended) = send_after_restart(EngineConfig {
+        compatible_deployments: vec!["build:a".into()],
+        ..EngineConfig::for_deployment("build:b")
+    })
+    .await;
+    assert!(
+        matches!(
+            result,
+            SessionCommandResult::Send(SessionSendCommandResult::Accepted { .. })
+        ),
+        "{result:?}"
+    );
+    assert!(appended > 0, "the accepted message was not enqueued");
 }
 
 #[tokio::test]

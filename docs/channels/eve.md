@@ -150,7 +150,9 @@ tool execution begins; executing tools finish and checkpoint their results first
 turns to finish.
 
 Sending a message to an unknown or terminal session ID returns `409` with
-`{"code":"session_not_active","error":"The session is no longer active.","ok":false}`. An existing
+`{"code":"session_not_active","error":"The session is no longer active.","ok":false}`. So does
+a message for a session whose run belongs to a deployment this worker does not claim (neither its
+own nor an admitted compatible one), because no worker here would ever run it. An existing
 workflow whose inbox is not yet available returns `409 session_not_ready` instead. The route never
 creates or follows a replacement session.
 
