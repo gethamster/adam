@@ -49,6 +49,20 @@ decide pass or fail, and ship. Do not turn a bounded fix into speculative
 engineering, permanent test infrastructure, or repeated review loops. Honor
 narrower requests and existing protections; do not ask again for granted authority.
 
+For Foundry-enrolled repositories, commit to canonical `main` through the
+existing accepted-main operation. Follow the user's authorized workflow and
+existing enforced branch protections. Generic PR, review, test, or release
+checklists do not add stages to that workflow.
+
+For a tenant change, use the requested tenant or the configured contributor test
+tenant. Let Foundry build the changed source and inputs once, then deploy the
+retained artifacts directly to that tenant. Run the affected user journey there
+while watching its correlated traces. A passing smoke on the intended revision
+completes the iteration. Repair an observed failure and repeat the affected work.
+Release-track promotion proceeds when that broader destination is requested.
+Record commit creation, acceptance on `main`, build, deployment readiness, and
+smoke completion times. Report commit-to-working-tenant time and its stage delays.
+
 **Remove unnecessary machinery; do not replace it with process.** Do not add
 tests for deleted tests, recursive verification, speculative migration support,
 or fresh delivery gates. Once the requested outcome and applicable checks pass,

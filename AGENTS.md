@@ -2,7 +2,7 @@
 
 Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
 from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
-`66c13984a01c5456f6d0564db169c4a4426b9ef9` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+`df2fbe3178f431ee82075de095af5ab1c03a1cb9` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
 The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
 contains regular-file entrypoints to the same instructions.
 
@@ -37,15 +37,17 @@ Do not change vendored upstream sources as incidental cleanup.
 
 ## Relevant checks and delivery
 
-[CI](.github/workflows/ci.yml) defines the required checks. `cargo run -p xtask --
-ci <lint|test|e2e>` exposes its groups; use focused crate or fixture checks while
-fixing a bounded issue. Do not rerun the complete matrix locally merely because
-CI runs it. Nightly/provider evals apply when the changed behavior needs them;
-they are not automatic additional gates for documentation or small unrelated fixes.
+For Foundry-enrolled releases, commit to canonical `main` through the existing
+accepted-main operation and let Foundry build the changed inputs once. Deploy
+its retained artifacts to the requested tenant or configured contributor test
+tenant, then watch correlated traces while running the affected smoke. Report
+commit-to-working-tenant time with the revision, tenant, and stage timings.
+Use broader release promotion when that destination is requested.
 
-Use [the existing release workflow](.github/workflows/release.yml) when a binary
-release is part of the requested outcome. Guidance-only changes publish by merge
-and do not require a new application version.
-
-Contributor-only changes use the lightweight CI path. The required check names
-remain available; application or mixed changes run the existing build/test jobs.
+[Managed Adam builds](.dagger/README.md) documents the Dagger recipe and shared
+build cache. Use `cargo run -p xtask -- ci <lint|test|e2e>` for the relevant local
+check group or a focused crate or fixture check. Run provider evals when the
+changed behavior needs them. Reuse Foundry's build and check evidence for the
+accepted revision. `release.json` owns the managed source paths, and System
+assembly consumes the retained Adam archive. Guidance-only changes publish
+with the accepted source update.
