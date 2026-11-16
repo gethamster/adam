@@ -38,6 +38,12 @@ smoke test, then fix and repeat from the observed result. Follow the user's
 explicit workflow and the repository's enforced protections. Generic contributor
 checklists do not add PR, review, coverage, or rollout stages.
 
+For Hamster OSS repositories, push only to canonical Foundry through its Source
+workflow. Do not push branches or tags to GitHub, open GitHub pull requests, or
+synchronize GitHub mirrors unless the user explicitly requests that GitHub action.
+An `origin` pointing at GitHub is not the delivery destination. Mirror lag does not
+make a Foundry push incomplete or authorize a second push.
+
 1. **Find the concrete problem.** Read enough source and evidence to understand
    the reported failure or requested behavior. Use an existing reproduction when
    available. Do not turn a bounded bug into a repository-wide investigation.

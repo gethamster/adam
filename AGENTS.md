@@ -2,7 +2,7 @@
 
 Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
 from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
-`df2fbe3178f431ee82075de095af5ab1c03a1cb9` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+`d1028c95456a1dffc593bd9470d68931349b14af` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
 The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
 contains regular-file entrypoints to the same instructions.
 
