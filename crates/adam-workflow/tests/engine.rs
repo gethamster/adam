@@ -889,6 +889,52 @@ async fn worker_only_claims_runs_pinned_to_its_deployment() {
     }
 }
 
+#[test]
+fn claims_deployment_covers_own_and_admitted_deployments_or_any() {
+    let pinned = EngineConfig {
+        compatible_deployments: vec!["build:old".into(), "build:older".into()],
+        ..config()
+    };
+    let any = EngineConfig {
+        claim_any_deployment: true,
+        ..pinned.clone()
+    };
+    for (deployment, claimed) in [
+        ("dpl_test", true),
+        ("build:old", true),
+        ("build:older", true),
+        ("build:unlisted", false),
+    ] {
+        assert_eq!(
+            pinned.claims_deployment(deployment),
+            claimed,
+            "{deployment}"
+        );
+        assert!(any.claims_deployment(deployment), "{deployment}");
+    }
+}
+
+/// The worker rotates through these selectors and the session gate asks `claims_deployment`,
+/// which is defined over them, so the two cannot disagree.
+#[test]
+fn the_worker_claims_its_own_deployment_then_each_admitted_one() {
+    let pinned = EngineConfig {
+        compatible_deployments: vec!["build:old".into(), "build:older".into()],
+        ..config()
+    };
+    assert_eq!(
+        pinned
+            .claimed_deployments()
+            .map(Iterator::collect::<Vec<_>>),
+        Some(vec!["dpl_test", "build:old", "build:older"])
+    );
+    let any = EngineConfig {
+        claim_any_deployment: true,
+        ..pinned
+    };
+    assert!(any.claimed_deployments().is_none());
+}
+
 #[tokio::test]
 async fn compatible_worker_resumes_original_hooks_without_claiming_unlisted_or_leased_runs() {
     for fixture in fixtures().await {

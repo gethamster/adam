@@ -62,16 +62,23 @@ impl EngineConfig {
         }
     }
 
-    /// Whether this engine's worker claims runs pinned to `deployment_id`: its own deployment,
-    /// an admitted compatible one, or any one when `claim_any_deployment` is set. These are the
-    /// deployment selectors the worker passes to `claim_due_runs`.
+    /// The deployment selectors this engine's worker passes to `claim_due_runs`, in rotation
+    /// order: its own deployment, then each admitted compatible one. `None` when
+    /// `claim_any_deployment` is set: the worker then claims runs of any deployment.
+    pub fn claimed_deployments(&self) -> Option<impl Iterator<Item = &str>> {
+        (!self.claim_any_deployment).then(|| {
+            std::iter::once(self.deployment_id.as_str())
+                .chain(self.compatible_deployments.iter().map(String::as_str))
+        })
+    }
+
+    /// Whether this engine's worker claims runs pinned to `deployment_id`
+    /// ([`Self::claimed_deployments`]).
     pub fn claims_deployment(&self, deployment_id: &str) -> bool {
-        self.claim_any_deployment
-            || self.deployment_id == deployment_id
-            || self
-                .compatible_deployments
-                .iter()
-                .any(|admitted| admitted == deployment_id)
+        match self.claimed_deployments() {
+            None => true,
+            Some(mut claimed) => claimed.any(|claimed| claimed == deployment_id),
+        }
     }
 }
 

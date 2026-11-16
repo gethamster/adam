@@ -55,9 +55,9 @@ impl Worker {
             let mut task_run_ids: HashMap<TaskId, String> = HashMap::new();
             // Rotate exact deployment selectors so continuously due current work cannot starve
             // compatible retained runs. Each claim still uses the store's ordinary lease CAS.
-            let deployments: Vec<&str> = std::iter::once(config.deployment_id.as_str())
-                .chain(config.compatible_deployments.iter().map(String::as_str))
-                .collect();
+            // `None` claims any deployment.
+            let deployments: Option<Vec<&str>> =
+                config.claimed_deployments().map(Iterator::collect);
             let mut deployment_cursor = 0;
             loop {
                 if *stopped.borrow() {
@@ -68,13 +68,11 @@ impl Worker {
                 engine.set_capacity_pressure(capacity == 0);
                 if capacity > 0 {
                     let now = engine.clock().now();
-                    let deployment = if config.claim_any_deployment {
-                        None
-                    } else {
+                    let deployment = deployments.as_ref().map(|deployments| {
                         let selected = deployments[deployment_cursor];
                         deployment_cursor = (deployment_cursor + 1) % deployments.len();
-                        Some(selected)
-                    };
+                        selected
+                    });
                     match store
                         .claim_due_runs(
                             engine.worker_id(),
