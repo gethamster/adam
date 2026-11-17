@@ -48,12 +48,19 @@ impl Api for Github {
             .context("missing GraphQL data")
     }
     fn rest(&mut self, path: &str) -> Result<Value> {
-        ensure!(
-            path.starts_with("repos/vercel/") && !path.contains(".."),
-            "unexpected upstream API scope"
-        );
+        ensure!(allowed_upstream_path(path), "unexpected upstream API scope");
         Self::execute(&["api", "--method", "GET", path])
     }
+}
+
+fn allowed_upstream_path(path: &str) -> bool {
+    path.starts_with("repos/vercel/")
+        && !path
+            .split('?')
+            .next()
+            .unwrap_or_default()
+            .split('/')
+            .any(|segment| matches!(segment, "." | ".."))
 }
 
 pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
@@ -79,5 +86,20 @@ pub(super) fn next_cursor(value: &Value) -> Result<Option<String>> {
         Some(true) => Ok(Some(string(&value["pageInfo"], "endCursor")?.to_string())),
         Some(false) => Ok(None),
         None => bail!("missing GitHub pagination evidence"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allowed_upstream_path;
+
+    #[test]
+    fn allows_comparison_ranges_without_allowing_path_traversal() {
+        assert!(allowed_upstream_path(
+            "repos/vercel/eve/compare/abc...def?per_page=100"
+        ));
+        assert!(!allowed_upstream_path("repos/vercel/eve/../private"));
+        assert!(!allowed_upstream_path("repos/vercel/eve/./commits"));
+        assert!(!allowed_upstream_path("repos/other/eve/commits"));
     }
 }

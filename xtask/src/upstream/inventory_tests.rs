@@ -41,6 +41,7 @@ fn item(number: u64) -> Item {
         head_commit: "a".repeat(40),
         merge_commit: Some("b".repeat(40)),
         source_commits: vec!["a".repeat(40)],
+        source_file_count: None,
         files: vec![],
         associated_prs: vec![],
         review: Review::default(),

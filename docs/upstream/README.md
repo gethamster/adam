@@ -1,7 +1,11 @@
 # Upstream behavior ledger
 
 This ledger inventories merged changes in `vercel/ai`, `vercel/chat`, and
-`vercel/eve`. It does not certify behavioral parity or publication. The original
+`vercel/eve`. It does not certify behavioral parity or publication. The
+[November 17 Eve assessment](eve-review-20261117.md) covers the refreshed inventory
+and distinguishes full source reviews, scoped findings, and unresolved behavior.
+
+The original
 Adam port began September 20, 2026, but retained no single complete set of
 upstream commit baselines. The first collection therefore starts conservatively
 at `2026-09-20T00:00:00Z`; earlier capability omissions still require auditing.
@@ -20,7 +24,11 @@ It enumerates merged PRs across **all** target branches, including backports and
 release PRs. Searches at GitHub's 1,000-result ceiling are split into disjoint
 second-resolution intervals. Every search page, changed-file connection, source
 commit connection, and frozen default-branch history page must reconcile with
-the provider's count. Direct commits are discovered through commit-to-PR
+the provider's count. `source_file_count` additionally checks GitHub's declared
+`changedFiles`, so a capped 3,000-file connection cannot appear complete.
+Incomplete file inventories remain blocked until recovered. Capped PR commit
+connections use a fully paginated comparison of the captured base and head,
+with matching totals and observed identities. Direct commits are discovered through commit-to-PR
 associations, not guessed from commit titles. Reverts and backports remain
 separate pending records until their behavior is reviewed.
 

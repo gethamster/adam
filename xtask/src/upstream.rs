@@ -59,6 +59,8 @@ pub(super) struct Item {
     pub head_commit: String,
     pub merge_commit: Option<String>,
     pub source_commits: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file_count: Option<usize>,
     pub files: Vec<Change>,
     pub associated_prs: Vec<u64>,
     pub review: Review,
@@ -188,6 +190,15 @@ fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 }
 fn review_valid(item: &Item) -> Result<()> {
     let review = &item.review;
+    ensure!(
+        item.source_file_count
+            .is_none_or(|count| count == item.files.len())
+            || review.status == "blocked",
+        "incomplete source files for {}: expected {}, collected {}; requires a blocked disposition",
+        item.id,
+        item.source_file_count.unwrap_or_default(),
+        item.files.len()
+    );
     let allowed = [
         "pending",
         "blocked",

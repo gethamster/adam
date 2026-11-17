@@ -13,7 +13,7 @@ use std::{
     process::Command,
 };
 
-const FIELDS: &str = "number title body url mergedAt baseRefName headRefOid mergeCommit{oid} files(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{path additions deletions changeType}} commits(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{commit{oid}}}";
+const FIELDS: &str = "number title body url mergedAt baseRefName baseRefOid headRefOid mergeCommit{oid} changedFiles files(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{path additions deletions changeType}} commits(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{commit{oid}}}";
 
 pub(super) fn bound_heads(value: Value) -> Result<BTreeMap<String, String>> {
     let heads: BTreeMap<String, String> = serde_json::from_value(value)?;
@@ -271,7 +271,32 @@ pub(super) fn preserve_reviews(mut incoming: Vec<Item>, previous: &[Item]) -> Re
                 "upstream source identity changed for {}; review cannot be reused",
                 item.id
             );
-            item.review = old.review.clone();
+            if let Some(expected) = item.source_file_count
+                && item.files.len() != expected
+                && old.source_file_count == Some(expected)
+                && old.files.len() == expected
+            {
+                let known: BTreeMap<_, _> = old
+                    .files
+                    .iter()
+                    .map(|file| (file.path.as_str(), file))
+                    .collect();
+                if item.files.iter().all(|file| {
+                    known.get(file.path.as_str()).is_some_and(|previous| {
+                        previous.additions == file.additions
+                            && previous.deletions == file.deletions
+                            && previous.change_type == file.change_type
+                    })
+                }) {
+                    item.files = old.files.clone();
+                }
+            }
+            if item
+                .source_file_count
+                .is_none_or(|count| count == item.files.len())
+            {
+                item.review = old.review.clone();
+            }
         }
     }
     // A narrower interval or disappearing search row must not silently discard unfinished work.
@@ -377,10 +402,63 @@ fn connection(
         );
         values.extend(array(&current, "nodes")?.clone());
     }
+    if key == "commits" && values.len() < total {
+        return compare_commit_nodes(api, repo, node, total, &values);
+    }
     ensure!(
         values.len() == total,
         "truncated PR {key} list for {repo}#{n}"
     );
+    Ok(values)
+}
+
+// GitHub can end a PR's GraphQL connection at 250 commits despite a larger
+// totalCount. Compare the exact captured refs, retaining all pagination checks.
+fn compare_commit_nodes(
+    api: &mut impl Api,
+    repo: &str,
+    node: &Value,
+    total: usize,
+    observed: &[Value],
+) -> Result<Vec<Value>> {
+    let base = string(node, "baseRefOid")?;
+    let head = string(node, "headRefOid")?;
+    ensure!(sha(base) && sha(head), "invalid comparison commit identity");
+    let mut values = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut page = 1;
+    while values.len() < total {
+        let response = api.rest(&format!(
+            "repos/{repo}/compare/{base}...{head}?per_page=100&page={page}"
+        ))?;
+        ensure!(
+            string(&response["base_commit"], "sha")? == base
+                && number(&response, "total_commits")? as usize == total,
+            "comparison differs from captured PR commit range"
+        );
+        let commits = array(&response, "commits")?;
+        ensure!(
+            !commits.is_empty() && commits.len() <= 100,
+            "incomplete comparison commit page"
+        );
+        for commit in commits {
+            let oid = string(commit, "sha")?;
+            ensure!(
+                sha(oid) && seen.insert(oid.to_string()),
+                "invalid or duplicate comparison commit"
+            );
+            values.push(serde_json::json!({"commit":{"oid":oid}}));
+        }
+        ensure!(values.len() <= total, "comparison exceeds PR commit count");
+        page += 1;
+    }
+    ensure!(seen.contains(head), "comparison omits the captured PR head");
+    for commit in observed {
+        ensure!(
+            seen.contains(string(&commit["commit"], "oid")?),
+            "comparison omits an observed PR commit"
+        );
+    }
     Ok(values)
 }
 fn pull_request(api: &mut impl Api, repo: &str, node: &Value) -> Result<Item> {
@@ -426,12 +504,27 @@ fn pull_request(api: &mut impl Api, repo: &str, node: &Value) -> Result<Item> {
         head_commit: string(node, "headRefOid")?.into(),
         merge_commit: Some(merge),
         source_commits,
+        source_file_count: Some(usize::try_from(number(node, "changedFiles")?)?),
         files,
         associated_prs: vec![],
         review,
     };
     if item.source_commits.is_empty() {
         recover_stacked_source(api, repo, &mut item);
+    }
+    if let Some(expected) = item
+        .source_file_count
+        .filter(|count| *count != item.files.len())
+    {
+        item.review = Review {
+            status: "blocked".into(),
+            reason: Some(format!(
+                "Incomplete source file inventory: GitHub reports {expected} changed files, but only {} were collected. Recover the full immutable source diff before assigning a disposition.",
+                item.files.len()
+            )),
+            evidence: vec![item.diff_url.clone()],
+            ..Review::default()
+        };
     }
     Ok(item)
 }
@@ -468,6 +561,7 @@ fn recover_stacked_source(api: &mut impl Api, repo: &str, item: &mut Item) {
     match recovered {
         Ok((merge, files)) => {
             item.source_commits = vec![merge];
+            item.source_file_count = Some(files.len());
             item.files = files;
             // Recovering source evidence is not a behavioral disposition.
             item.review = Review::default();
@@ -591,6 +685,7 @@ fn direct_commit(api: &mut impl Api, repo: &str, node: &Value) -> Result<Item> {
         head_commit: oid.into(),
         merge_commit: None,
         source_commits: vec![oid.into()],
+        source_file_count: None,
         files,
         associated_prs: vec![],
         review: Review::default(),

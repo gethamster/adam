@@ -2,6 +2,8 @@
 
 Status of adam's feature parity against Vercel's `eve` (https://github.com/vercel/eve).
 
+**Current assessment (2026-11-17):** see [Adam and current Eve](upstream/eve-review-20261117.md) and its [per-change evidence](upstream/eve-review-20261117.json). The refreshed inventory contains 1,305 Eve records. Current Eve uses stream version 27 while Adam supports 21–25. The September checklist below is historical; its open-item list is superseded by the current assessment, and a ported historical feature does not establish current protocol parity.
+
 **Refreshed 2026-09-22 against `main` at `a2ddfbf` (PR #92).** Each row below cites the PR that closed or changed it
 (`#N`). The evidence sources listed after this note describe the original rewrite. HANDOFF.md "Known gaps" is the
 authoritative open-gap list, in priority order, and the table at the bottom of this file maps its items back to rows
