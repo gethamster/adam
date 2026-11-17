@@ -3,7 +3,8 @@
 This ledger inventories merged changes in `vercel/ai`, `vercel/chat`, and
 `vercel/eve`. It does not certify behavioral parity or publication. The
 [November 17 Eve assessment](eve-review-20261117.md) covers the refreshed inventory
-and distinguishes full source reviews, scoped findings, and unresolved behavior.
+and completes every Eve source-review disposition. Its [prioritized backlog](eve-gaps-20261117.md)
+separates confirmed missing behavior from present, adapted, superseded and inapplicable changes.
 
 The original
 Adam port began September 20, 2026, but retained no single complete set of
@@ -106,7 +107,10 @@ Partial receipts accumulate evidence while leaving the entire PR unfinished.
 Only an integrated `coverage: "complete"` receipt can assign a disposition:
 `implemented`, `already_present`, `adapted`, `duplicate_superseded`,
 `inapplicable`, or `blocked`. Every disposition needs a concrete reason and
-evidence. Implementation dispositions additionally need the exact Adam commit.
+evidence. `coverage` measures source-review completeness. A completely reviewed
+change with a partial implementation uses `coverage: "complete"` and `blocked`,
+with concrete remaining behavior; absent code alone does not leave its review
+`pending`. Implementation dispositions additionally need the exact Adam commit.
 An implementation counts as released only after the integration owner attaches
 the actual qualified release URL and its verification evidence. Conflicting
 complete receipts fail validation; a worker cannot overwrite another lane's
@@ -193,4 +197,4 @@ unset.
 
 The SDK27 completion receipts also bind the independently accepted ten-path/four-commit [Eve #3565 adaptation](receipts/eve-background-subagent-hooks-3565-completion.json). Both original partial receipts remain unchanged as historical evidence. Exact released-source tests, complete portable assertions and release/consumer proofs support the new disposition; matching source blobs alone do not.
 
-The partial [approval-response, resource-restoration, and workflow-dispatch adaptation](eve-approval-response-resource-workflows.md) records source-bound local proofs for Eve #3762, #3763, and #3983. Its [partial receipts](receipts/eve-approval-response-resource-workflows.json) keep review and release completion pending; the exact mixed-batch origin assertion now has local proof, while final coherent checks and delivery gates remain open.
+The partial [approval-response, resource-restoration, and workflow-dispatch adaptation](eve-approval-response-resource-workflows.md) records source-bound local proofs for Eve #3762, #3763, and #3983. Its [bounded receipts](receipts/eve-approval-response-resource-workflows.json) retain their original local qualification limits. The completed [Eve source assessment](eve-review-20261117.md) now supplies the whole-change dispositions; source-review completion does not extend those runtime checks or certify a new release.

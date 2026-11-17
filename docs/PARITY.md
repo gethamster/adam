@@ -2,7 +2,7 @@
 
 Status of adam's feature parity against Vercel's `eve` (https://github.com/vercel/eve).
 
-**Current assessment (2026-11-17):** see [Adam and current Eve](upstream/eve-review-20261117.md) and its [per-change evidence](upstream/eve-review-20261117.json). The refreshed inventory contains 1,305 Eve records. Current Eve uses stream version 27 while Adam supports 21–25. The September checklist below is historical; its open-item list is superseded by the current assessment, and a ported historical feature does not establish current protocol parity.
+**Current assessment (2026-11-17):** see [Adam and current Eve](upstream/eve-review-20261117.md) and its [per-change evidence](upstream/eve-review-20261117.json). The refreshed inventory contains 1,305 Eve records, all with completed source-review dispositions. The [prioritized missing-behavior backlog](upstream/eve-gaps-20261117.md) includes both review passes. Current Eve uses stream version 27 while Adam supports 21–25. The September checklist below is historical; its open-item list is superseded by the current assessment, and a ported historical feature does not establish current protocol parity.
 
 **Refreshed 2026-09-22 against `main` at `a2ddfbf` (PR #92).** Each row below cites the PR that closed or changed it
 (`#N`). The evidence sources listed after this note describe the original rewrite. HANDOFF.md "Known gaps" is the
@@ -142,9 +142,11 @@ Node IDs, source IDs and module-map keys are unchanged. Tests exercise actual di
 discovery and artifact writes with both Rust and Eve grammars, reserved punctuation,
 device-name suffixes, NFC/NFD Unicode and literal percent spellings. Oversized names
 propagate a filesystem error, preserve the last-good resource tree and clean staging.
-Actual execution is qualified on Darwin; no Windows execution is claimed. The source's
-separate channel-cache/generation cleanup remains unqualified, so whole #3849 stays
-pending in [the bounded receipt](upstream/receipts/discovery-diagnostics.json).
+Actual execution is qualified on Darwin; no Windows execution is claimed. The completed
+[source review](upstream/eve-review-20261117.json) closes whole #3849 as already present:
+Cargo's linked module identity needs no counterpart to the removed JavaScript global
+channel-cache plugin. The [bounded receipt](upstream/receipts/discovery-diagnostics.json)
+retains its original runtime and platform qualification limits.
 
 Verify with `cargo test -p adam-compiler --test discovery_diagnostics`.
 
