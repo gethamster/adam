@@ -446,6 +446,34 @@ mod deliver_task_input_responses_step_tests {
     }
 
     #[tokio::test]
+    async fn answer_delivery_identity_is_stable_for_retries_and_distinct_for_new_answers() {
+        let mut ids = Vec::new();
+        for (person, option) in [
+            ("user-1", "approve"),
+            ("user-1", "approve"),
+            ("user-2", "approve"),
+            ("user-1", "cancel"),
+        ] {
+            let mut answer = answer();
+            answer.auth = Some(json!({ "attributes": {}, "authenticator": "test",
+                "principalId": person, "principalType": "user" }));
+            answer.input_responses[0].option_id = Some(option.into());
+            let (engine, run_id) = park_hook(&answer.child_continuation_token).await;
+            deliver_task_input_responses_step(&engine, None, &answer, None, &["req-1".into()])
+                .await
+                .expect("answer delivered");
+            let received = drive_and_read(&engine, &run_id).await;
+            ids.push(received["taskDeliveryId"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(ids[0], ids[1], "the same durable answer keeps its identity");
+        assert_ne!(
+            ids[0], ids[2],
+            "another authenticated responder gets a new delivery"
+        );
+        assert_ne!(ids[0], ids[3], "a changed decision gets a new delivery");
+    }
+
+    #[tokio::test]
     async fn uses_the_persisted_child_address_after_its_continuation_alias_changes() {
         let mut answer = answer();
         answer.child_session_inbox = Some(SessionInboxAddress {
