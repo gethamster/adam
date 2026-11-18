@@ -1,0 +1,67 @@
+{
+  "source_commit": "e8e6b25980789abe5c7aaddb790ed0e2ec641c62",
+  "gap_keys": [
+    "steering-retires-unanswered-approvals"
+  ],
+  "behavior": [
+    "Default native ApprovalWaitMessagePolicy::Withdraw retires all unanswered approvals before steering reaches model preparation. Missing answers settle ignored/not_run and cannot be revived by typed approve or stale button.",
+    "Accepted responses, original requesters, original-turn result attribution and approval memory for surviving siblings are retained. No synthetic human approval response is created for withdrawal, so steering cannot replay after and dismiss a newly asked question.",
+    "Explicit runtime ApprovalWaitMessagePolicy::Join preserves same-wait conversation, authority, cold origin restoration and partial-answer semantics. The complete historical41-test native suite and longfollowup test retain their original authority assertions under this explicit policy.",
+    "Policy propagates from public TurnStepDependencies through CreateExecutionNodeStepInput to ToolLoopHarnessConfig. No StepInput wire field, authored agent property, NLP classifier or response authorization change.",
+    "Task-mode message deferral remains distinct. Open session-limit gates retain priority; queued messages behind them cannot withdraw guarded approvals. Delegated/framework text cannot retire human prompts."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked --offline -p adam-harness --test steering_approvals",
+      "passed": 4,
+      "log": "steering-approvals-native.log"
+    },
+    {
+      "command": "cargo test --locked --offline -p adam-harness --lib input_requests",
+      "passed": 58,
+      "log": "steering-approvals-input.log"
+    },
+    {
+      "command": "cargo test --locked --offline -p adam-harness --lib historical_approval_continuation",
+      "passed": 41,
+      "log": "steering-approvals-historical.log"
+    },
+    {
+      "command": "cargo test --locked --offline -p adam-harness --lib explicit_join_keeps_one_pending",
+      "passed": 1,
+      "log": "steering-approvals-join.log"
+    },
+    {
+      "command": "cargo test --locked --offline -p adam-harness --lib withdrawing_an_earlier_approval",
+      "passed": 2,
+      "log": "steering-approvals-ported.log"
+    },
+    {
+      "command": "cargo test --locked --offline -p adam-session --lib node_step::tests",
+      "passed": 13,
+      "log": "steering-approvals-node.log"
+    },
+    {
+      "command": "cargo clippy --locked --offline -p adam-harness -p adam-session --lib -- -D warnings",
+      "passed": true,
+      "log": "steering-approvals-clippy.log"
+    },
+    {
+      "command": "cargo clippy --locked --offline -p adam-harness --test steering_approvals -- -D warnings",
+      "passed": true,
+      "log": "steering-approvals-test-clippy.log"
+    }
+  ],
+  "documentation": "docs/concepts/default-harness.md",
+  "cli_component_publication": {
+    "status": "pending_accepted_source_publication",
+    "qualifies": "CLI packaging only; native steering behavior is qualified by focused source checks"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "119 actual tests and affected Clippy passed: default Withdraw stale text/button refusal, preserved explicit Join authority contracts, partial siblings, limit-gate priority and runtime node policy wiring. Root corrected task-owned facade rustfmt ordering."
+}

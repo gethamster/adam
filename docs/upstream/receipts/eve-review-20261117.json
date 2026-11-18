@@ -6583,9 +6583,10 @@
       "source_merge_commit": "b8382ef68551244cb37c9fea65b6510f9a84be42",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Reviewed all five test/matrix/harness/fixture effects against current steering transitions. Single no-free-text question withdrawal and ordinary approval routing have native counterparts; stale approval retirement on a steering message remains missing, with an explicit native regression asserting the older retained behavior. Confirmed remaining behavior: On an unrelated steering message, native approval batch resolution returns Continue while retaining the request; a later approval can still apply. Current upstream withdraws unanswered approvals on the steering path, settles calls not-run, and ignores stale approvals. This does not require cancelling an approval when newer policy intentionally joins a message into its existing wait.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-steering-approvals-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-steering-approvals-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/hitl/approval_input_requests.rs:93",
           "crates/adam-harness/src/input_requests.rs:1081",
@@ -6596,7 +6597,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approvals.ts#L243",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/intake.ts#L126"
         ],
-        "adam_commit": null,
+        "adam_commit": "e8e6b25980789abe5c7aaddb790ed0e2ec641c62",
         "release": null
       }
     },
