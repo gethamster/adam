@@ -142,6 +142,41 @@ impl AbortBoundSandboxSession {
 }
 
 impl SandboxSession for AbortBoundSandboxSession {
+    fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, BoxError>> {
+        self.sandbox.command_uid()
+    }
+
+    fn supports_ephemeral_credential_overlays(&self) -> bool {
+        self.sandbox.supports_ephemeral_credential_overlays()
+    }
+    fn install_credential_overlay(
+        &self,
+        overlay: adam_definitions::sandbox::SandboxCredentialOverlay,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        if !self.supports_ephemeral_credential_overlays() {
+            return Box::pin(async {
+                Err("This sandbox does not support ephemeral credential overlays.".into())
+            });
+        }
+        self.sandbox.install_credential_overlay(overlay)
+    }
+    fn remove_credential_overlay(
+        &self,
+        owner: String,
+        lease_id: String,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        if !self.supports_ephemeral_credential_overlays() {
+            return Box::pin(async {
+                Err("This sandbox does not support ephemeral credential overlays.".into())
+            });
+        }
+        self.sandbox.remove_credential_overlay(owner, lease_id)
+    }
+
+    fn supports_conditional_header_transforms(&self) -> bool {
+        self.sandbox.supports_conditional_header_transforms()
+    }
+
     fn acquire_operation_lease(
         &self,
     ) -> BoxFuture<
@@ -235,6 +270,11 @@ impl SandboxSession for AbortBoundSandboxSession {
         &self,
         policy: SandboxNetworkPolicy,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
+        if let Err(error) =
+            policy.ensure_conditional_header_support(self.supports_conditional_header_transforms())
+        {
+            return Box::pin(async move { Err(error) });
+        }
         self.sandbox.set_network_policy(policy)
     }
 }

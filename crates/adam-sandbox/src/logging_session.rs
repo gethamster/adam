@@ -45,6 +45,41 @@ impl LoggingSandboxSession {
 }
 
 impl SandboxSession for LoggingSandboxSession {
+    fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, BoxError>> {
+        self.session.command_uid()
+    }
+
+    fn supports_ephemeral_credential_overlays(&self) -> bool {
+        self.session.supports_ephemeral_credential_overlays()
+    }
+    fn install_credential_overlay(
+        &self,
+        overlay: adam_definitions::sandbox::SandboxCredentialOverlay,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        if !self.supports_ephemeral_credential_overlays() {
+            return Box::pin(async {
+                Err("This sandbox does not support ephemeral credential overlays.".into())
+            });
+        }
+        self.session.install_credential_overlay(overlay)
+    }
+    fn remove_credential_overlay(
+        &self,
+        owner: String,
+        lease_id: String,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        if !self.supports_ephemeral_credential_overlays() {
+            return Box::pin(async {
+                Err("This sandbox does not support ephemeral credential overlays.".into())
+            });
+        }
+        self.session.remove_credential_overlay(owner, lease_id)
+    }
+
+    fn supports_conditional_header_transforms(&self) -> bool {
+        self.session.supports_conditional_header_transforms()
+    }
+
     fn acquire_operation_lease(
         &self,
     ) -> BoxFuture<
@@ -151,6 +186,11 @@ impl SandboxSession for LoggingSandboxSession {
             "bootstrap set network policy: {}",
             format_network_policy(&policy)
         ));
+        if let Err(error) =
+            policy.ensure_conditional_header_support(self.supports_conditional_header_transforms())
+        {
+            return Box::pin(async move { Err(error) });
+        }
         self.session.set_network_policy(policy)
     }
 }
@@ -424,6 +464,7 @@ mod tests {
             allow: BTreeMap::from([(
                 "api.example.test".into(),
                 vec![DomainRule {
+                    match_: None,
                     transform: Some(vec![HeaderTransform {
                         headers: BTreeMap::from([
                             ("Authorization".into(), secrets[0].clone()),
@@ -482,6 +523,7 @@ mod tests {
                 "api.example.test".into(),
                 (0..100)
                     .map(|_| DomainRule {
+                        match_: None,
                         transform: Some(vec![HeaderTransform {
                             headers: BTreeMap::from([("X-Key".into(), "not-for-logs".into())]),
                         }]),

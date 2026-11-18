@@ -116,6 +116,7 @@ pub fn github_git_broker_network_policy(token: &str) -> SandboxNetworkPolicy {
         base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"))
     );
     let rule = vec![DomainRule {
+        match_: None,
         transform: Some(vec![HeaderTransform {
             headers: BTreeMap::from([("Authorization".to_string(), authorization)]),
         }]),
@@ -367,6 +368,7 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode("x-access-token:secret")
         );
         let expected_rule = vec![DomainRule {
+            match_: None,
             transform: Some(vec![HeaderTransform {
                 headers: BTreeMap::from([("Authorization".to_string(), authorization)]),
             }]),

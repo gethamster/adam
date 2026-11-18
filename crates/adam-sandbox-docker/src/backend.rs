@@ -818,6 +818,48 @@ struct DockerInternalSession {
 }
 
 impl InternalSandboxSession for DockerInternalSession {
+    fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, BoxError>> {
+        Box::pin(async move {
+            let user = self
+                .docker
+                .inspect_container(&self.container_id, None)
+                .await?
+                .config
+                .and_then(|config| config.user)
+                .unwrap_or_default();
+            Ok(numeric_command_uid(&user))
+        })
+    }
+
+    fn supports_ephemeral_credential_overlays(&self) -> bool {
+        true
+    }
+    fn install_credential_overlay(
+        &self,
+        overlay: adam_definitions::sandbox::SandboxCredentialOverlay,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async move {
+            self.egress
+                .install_credential_overlay(&self.container_id, overlay)
+                .await
+        })
+    }
+    fn remove_credential_overlay(
+        &self,
+        owner: String,
+        lease_id: String,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async move {
+            self.egress
+                .remove_credential_overlay(&self.container_id, &owner, &lease_id)
+                .await
+        })
+    }
+
+    fn supports_conditional_header_transforms(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -948,6 +990,18 @@ impl InternalSandboxSession for DockerInternalSession {
     }
 }
 
+fn numeric_command_uid(user: &str) -> Option<u32> {
+    if user.is_empty() {
+        return Some(0);
+    }
+    let uid = user.split(':').next()?;
+    if uid.bytes().all(|byte| byte.is_ascii_digit()) && !uid.is_empty() {
+        uid.parse().ok()
+    } else {
+        None
+    }
+}
+
 /// `rm [-rf] -- <path>`: the flags map one-to-one onto `removePath`'s options.
 fn remove_path_argv(options: &SandboxRemovePathOptions) -> Vec<String> {
     let flags = format!(
@@ -979,6 +1033,23 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn command_identity_uses_numeric_host_docker_user_only() {
+        for (user, expected) in [
+            ("", Some(0)),
+            ("0", Some(0)),
+            ("0:1000", Some(0)),
+            ("1000", Some(1000)),
+            ("1000:1001", Some(1000)),
+            ("sandbox", None),
+            ("root", None),
+            (" 1000", None),
+            ("4294967296", None),
+        ] {
+            assert_eq!(numeric_command_uid(user), expected, "{user:?}");
+        }
+    }
 
     /// A scratch app root shared by tests that do not inspect template markers.
     fn runtime_context() -> SandboxBackendRuntimeContext {

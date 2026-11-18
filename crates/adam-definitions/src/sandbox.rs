@@ -115,12 +115,44 @@ pub enum NetworkPolicyPreset {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DomainRule {
+    /// Conditions evaluated against the original request, before any header transforms.
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    pub match_: Option<SandboxNetworkMatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<Vec<HeaderTransform>>,
 }
 
+/// Request-header conditions for one network rule. All listed conditions must match.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxNetworkMatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<SandboxNetworkHeaderMatch>>,
+}
+
+/// A condition satisfied by one original request header; absent key or value is unconstrained.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxNetworkHeaderMatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<SandboxNetworkMatcher>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<SandboxNetworkMatcher>,
+}
+
+/// Matches one header key or value. Header key comparisons are case-insensitive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SandboxNetworkMatcher {
+    Exact(String),
+    StartsWith(String),
+    Regex(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HeaderTransform {
     pub headers: BTreeMap<String, String>,
 }
@@ -130,6 +162,73 @@ impl SandboxNetworkPolicy {
         SandboxNetworkPolicy::Preset(NetworkPolicyPreset::AllowAll);
     pub const DENY_ALL: SandboxNetworkPolicy =
         SandboxNetworkPolicy::Preset(NetworkPolicyPreset::DenyAll);
+
+    /// Conditional policies must never be sent to a provider that might ignore their conditions.
+    pub fn requires_conditional_header_transforms(&self) -> bool {
+        matches!(self, Self::Allow { allow } if allow.values().flatten().any(|rule| rule.match_.is_some()))
+    }
+
+    /// Rejects unsupported conditional policies before any policy is forwarded or widened.
+    pub fn ensure_conditional_header_support(
+        &self,
+        supported: bool,
+    ) -> Result<(), crate::BoxError> {
+        if self.requires_conditional_header_transforms() && !supported {
+            return Err("This sandbox does not support conditional header transforms.".into());
+        }
+        Ok(())
+    }
+}
+
+/// Runtime-only credential rules, excluded from the persistent base policy and captured state.
+/// `owner` selects one broker's slot; `lease_id` fences cleanup by an older invocation.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SandboxCredentialOverlay {
+    pub owner: String,
+    pub lease_id: String,
+    pub rules: BTreeMap<String, Vec<DomainRule>>,
+}
+
+impl std::fmt::Debug for SandboxCredentialOverlay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SandboxCredentialOverlay")
+            .field("owner", &self.owner)
+            .field("domains", &self.rules.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SandboxCredentialOverlay {
+    /// Every overlay rule must carry an explicit header key/value condition and a transform.
+    pub fn validate(&self) -> Result<(), crate::BoxError> {
+        let valid = !self.owner.is_empty()
+            && self.owner.len() <= 256
+            && !self.lease_id.is_empty()
+            && self.lease_id.len() <= 256
+            && !self.rules.is_empty()
+            && self.rules.values().all(|rules| {
+                !rules.is_empty()
+                    && rules.iter().all(|rule| {
+                        rule.match_
+                            .as_ref()
+                            .and_then(|matching| matching.headers.as_ref())
+                            .is_some_and(|headers| {
+                                !headers.is_empty()
+                                    && headers.iter().all(|header| {
+                                        header.key.is_some() && header.value.is_some()
+                                    })
+                            })
+                            && rule
+                                .transform
+                                .as_ref()
+                                .is_some_and(|transforms| !transforms.is_empty())
+                    })
+            });
+        if !valid {
+            return Err("Credential overlays require an owner, fresh lease identity and conditional header rules.".into());
+        }
+        Ok(())
+    }
 }
 
 /// Options for running one command in a sandbox.
@@ -215,6 +314,41 @@ pub trait SandboxOperationLease: Send + Sync {
 /// Public sandbox session exposed to authored lifecycle hooks and tools. Relative paths resolve
 /// from `/workspace`; absolute paths pass through.
 pub trait SandboxSession: Send + Sync {
+    /// Host-attested Unix identity used for ordinary sandbox commands; unknown is conservative.
+    fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, crate::BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Whether runtime-only, generation-fenced credential overlays are supported.
+    fn supports_ephemeral_credential_overlays(&self) -> bool {
+        false
+    }
+    /// Installs a broker's live overlay without changing persistent or captured base policy.
+    fn install_credential_overlay(
+        &self,
+        _overlay: SandboxCredentialOverlay,
+    ) -> BoxFuture<'_, Result<(), crate::BoxError>> {
+        Box::pin(async {
+            Err("This sandbox does not support ephemeral credential overlays.".into())
+        })
+    }
+    /// Removes only the named owner's exact lease; stale cleanup must not remove a successor.
+    fn remove_credential_overlay(
+        &self,
+        _owner: String,
+        _lease_id: String,
+    ) -> BoxFuture<'_, Result<(), crate::BoxError>> {
+        Box::pin(async {
+            Err("This sandbox does not support ephemeral credential overlays.".into())
+        })
+    }
+
+    /// Whether the provider verifies header conditions before injecting credentials.
+    /// Remote and older providers remain unsupported until they explicitly acknowledge support.
+    fn supports_conditional_header_transforms(&self) -> bool {
+        false
+    }
+
     /// Hold provider ownership across files and external effects. `None` means unsupported.
     fn acquire_operation_lease(
         &self,
@@ -275,6 +409,41 @@ pub trait RuntimeSandboxSession: SandboxSession {
 
 /// What a backend implements; the public surface is built on top of these primitives.
 pub trait InternalSandboxSession: Send + Sync {
+    /// Host-attested Unix identity used for ordinary sandbox commands; unknown is conservative.
+    fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, crate::BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Whether runtime-only, generation-fenced credential overlays are supported.
+    fn supports_ephemeral_credential_overlays(&self) -> bool {
+        false
+    }
+    /// Installs a broker's live overlay without changing persistent or captured base policy.
+    fn install_credential_overlay(
+        &self,
+        _overlay: SandboxCredentialOverlay,
+    ) -> BoxFuture<'_, Result<(), crate::BoxError>> {
+        Box::pin(async {
+            Err("This sandbox does not support ephemeral credential overlays.".into())
+        })
+    }
+    /// Removes only the named owner's exact lease; stale cleanup must not remove a successor.
+    fn remove_credential_overlay(
+        &self,
+        _owner: String,
+        _lease_id: String,
+    ) -> BoxFuture<'_, Result<(), crate::BoxError>> {
+        Box::pin(async {
+            Err("This sandbox does not support ephemeral credential overlays.".into())
+        })
+    }
+
+    /// Whether the provider verifies header conditions before injecting credentials.
+    /// Remote and older providers remain unsupported until they explicitly acknowledge support.
+    fn supports_conditional_header_transforms(&self) -> bool {
+        false
+    }
+
     /// Hold provider ownership across files and external effects. `None` means unsupported.
     fn acquire_operation_lease(
         &self,

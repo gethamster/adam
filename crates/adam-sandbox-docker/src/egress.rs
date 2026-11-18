@@ -25,23 +25,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adam_definitions::BoxError;
-use adam_definitions::sandbox::SandboxNetworkPolicy;
+use adam_definitions::sandbox::{SandboxCredentialOverlay, SandboxNetworkPolicy};
 use adam_sandbox_egress::{CertificateAuthority, EgressProxy, EgressProxyOptions};
 use bollard::Docker;
-use bollard::models::{ContainerCreateBody, EndpointSettings, HostConfig, NetworkingConfig};
+use bollard::models::{
+    ContainerCreateBody, EndpointSettings, HostConfig, NetworkCreateRequest, NetworkingConfig,
+};
 use bollard::query_parameters::{CreateContainerOptions, RemoveContainerOptions};
 use bytes::Bytes;
 
 use crate::exec::exec_collect_as;
 use crate::network::{
     ALLOW_NETWORK, DENY_NETWORK, apply_network_policy, attach_exclusively, connect,
-    container_networks, create_network_if_missing, disconnect, ensure_policy_networks,
+    container_networks, disconnect, ensure_policy_networks,
 };
 
 /// Name prefix of the per-session internal network an allow-listed session sits on.
 pub const EGRESS_NETWORK_PREFIX: &str = "adam-sandbox-egress-";
 /// Name prefix of the per-session relay container.
 pub const EGRESS_RELAY_PREFIX: &str = "adam-sandbox-egress-relay-";
+const EGRESS_OWNER_LABEL: &str = "adam.sandbox.egress-owner";
 /// The relay's DNS alias on the session network; `HTTP(S)_PROXY` point here.
 pub const EGRESS_PROXY_ALIAS: &str = "adam-egress-proxy";
 /// The port the relay listens on.
@@ -122,6 +125,7 @@ pub fn egress_exec_env() -> BTreeMap<String, String> {
 
 struct SessionEgress {
     proxy: EgressProxy,
+    owner: String,
 }
 
 /// Per-backend registry of live egress proxies, keyed by container id.
@@ -168,9 +172,14 @@ impl DockerEgress {
         policy: &SandboxNetworkPolicy,
     ) -> Result<(), BoxError> {
         let _guard = self.op_lock.lock().await;
-        if !is_domain_policy(policy) {
+        let has_overlays = self
+            .sessions
+            .lock()
+            .get(container_id)
+            .is_some_and(|session| session.proxy.has_credential_overlays());
+        if !is_domain_policy(policy) && !has_overlays {
             self.remembered.lock().remove(container_id);
-            self.teardown_locked(container_id).await;
+            self.teardown_locked(container_id).await?;
             return apply_network_policy(&self.docker, container_id, policy).await;
         }
 
@@ -188,23 +197,70 @@ impl DockerEgress {
                     .insert(container_id.to_string(), session);
                 Ok(())
             }
-            Err(error) => {
-                // Fail closed: whatever half-built state is left, the container ends up on the
-                // deny network.
-                self.remove_resources(container_id).await;
-                apply_network_policy(&self.docker, container_id, &SandboxNetworkPolicy::DENY_ALL)
-                    .await
-                    .ok();
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
+    }
+
+    async fn base_policy(&self, container_id: &str) -> Result<SandboxNetworkPolicy, BoxError> {
+        if let Some(policy) = self.remembered_policy(container_id) {
+            return Ok(policy);
+        }
+        let networks = container_networks(&self.docker, container_id).await?;
+        match networks.as_slice() {
+            [network] if network == ALLOW_NETWORK => Ok(SandboxNetworkPolicy::ALLOW_ALL),
+            [network] if network == DENY_NETWORK => Ok(SandboxNetworkPolicy::DENY_ALL),
+            _ => Err(
+                "The sandbox base network policy cannot be verified for credential brokering."
+                    .into(),
+            ),
+        }
+    }
+
+    pub async fn install_credential_overlay(
+        &self,
+        container_id: &str,
+        overlay: SandboxCredentialOverlay,
+    ) -> Result<(), BoxError> {
+        overlay.validate()?;
+        let _guard = self.op_lock.lock().await;
+        let base = self.base_policy(container_id).await?;
+        if !self.is_active(container_id) {
+            let session = self.start(container_id, &base).await?;
+            self.sessions
+                .lock()
+                .insert(container_id.to_string(), session);
+        }
+        self.remembered
+            .lock()
+            .entry(container_id.to_string())
+            .or_insert(base);
+        self.sessions
+            .lock()
+            .get(container_id)
+            .expect("proxy installed")
+            .proxy
+            .install_credential_overlay(overlay)
+    }
+
+    pub async fn remove_credential_overlay(
+        &self,
+        container_id: &str,
+        owner: &str,
+        lease_id: &str,
+    ) -> Result<(), BoxError> {
+        let _guard = self.op_lock.lock().await;
+        if let Some(session) = self.sessions.lock().get(container_id) {
+            session.proxy.remove_credential_overlay(owner, lease_id);
+        }
+        // No coarse-network or relay teardown: a local empty map is not global ownership proof.
+        Ok(())
     }
 
     /// Stops the proxy and removes the relay and session network, leaving the container on the
     /// deny network (fail closed). The remembered policy survives so a reopen can restore it.
     pub async fn suspend(&self, container_id: &str) -> Result<(), BoxError> {
         let _guard = self.op_lock.lock().await;
-        let attached_to_egress = self.teardown_locked(container_id).await;
+        let attached_to_egress = self.teardown_locked(container_id).await?;
         if attached_to_egress {
             apply_network_policy(&self.docker, container_id, &SandboxNetworkPolicy::DENY_ALL)
                 .await?;
@@ -215,45 +271,103 @@ impl DockerEgress {
     /// Tears everything down for a container that is about to be deleted.
     pub async fn forget(&self, container_id: &str) {
         let _guard = self.op_lock.lock().await;
-        self.teardown_locked(container_id).await;
+        if let Err(error) = self.teardown_locked(container_id).await {
+            tracing::warn!(%error, "Sandbox egress resources retained because ownership was not verified");
+        }
         self.remembered.lock().remove(container_id);
     }
 
-    /// Returns whether the container had (live or stale) egress resources.
-    async fn teardown_locked(&self, container_id: &str) -> bool {
+    /// Returns only resources whose current generation is proven to belong to this handle.
+    async fn owned_resources(
+        &self,
+        container_id: &str,
+        owner: Option<&str>,
+    ) -> Result<(Option<String>, Option<String>), BoxError> {
+        let (network, relay) = resource_names(container_id);
+        let relay = match self.docker.inspect_container(&relay, None).await {
+            Ok(info) => {
+                let claimed = info
+                    .config
+                    .and_then(|config| config.labels)
+                    .and_then(|labels| labels.get(EGRESS_OWNER_LABEL).cloned());
+                if owner.is_none() || claimed.as_deref() != owner {
+                    return Err(
+                        "Sandbox egress relay belongs to an unverified provider generation.".into(),
+                    );
+                }
+                Some(info.id.ok_or("Sandbox egress relay identity is missing.")?)
+            }
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => None,
+            Err(error) => return Err(error.into()),
+        };
+        let network = match self.docker.inspect_network(&network, None).await {
+            Ok(info) => {
+                let claimed = info
+                    .labels
+                    .and_then(|labels| labels.get(EGRESS_OWNER_LABEL).cloned());
+                if owner.is_none() || claimed.as_deref() != owner {
+                    return Err(
+                        "Sandbox egress network belongs to an unverified provider generation."
+                            .into(),
+                    );
+                }
+                Some(
+                    info.id
+                        .ok_or("Sandbox egress network identity is missing.")?,
+                )
+            }
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok((network, relay))
+    }
+
+    async fn teardown_locked(&self, container_id: &str) -> Result<bool, BoxError> {
         let session = self.sessions.lock().remove(container_id);
-        let stale = container_networks(&self.docker, container_id)
-            .await
-            .map(|networks| {
-                networks
-                    .iter()
-                    .any(|network| network.starts_with(EGRESS_NETWORK_PREFIX))
-            })
-            .unwrap_or(false);
-        let had_egress = session.is_some() || stale;
-        if had_egress {
-            self.remove_resources(container_id).await;
-        }
+        let resources = self
+            .owned_resources(
+                container_id,
+                session.as_ref().map(|session| session.owner.as_str()),
+            )
+            .await;
+        // Always revoke this handle's own proxy, even when foreign resources must remain.
         if let Some(session) = session {
             session.proxy.shutdown().await;
         }
-        had_egress
+        let (network, relay) = resources?;
+        let had_egress = network.is_some() || relay.is_some();
+        self.remove_resources(container_id, network, relay).await?;
+        Ok(had_egress)
     }
 
-    async fn remove_resources(&self, container_id: &str) {
-        let (network, relay) = resource_names(container_id);
-        disconnect(&self.docker, &network, container_id).await.ok();
-        self.docker
-            .remove_container(
-                &relay,
-                Some(RemoveContainerOptions {
-                    force: true,
-                    ..Default::default()
-                }),
-            )
-            .await
-            .ok();
-        self.docker.remove_network(&network).await.ok();
+    async fn remove_resources(
+        &self,
+        container_id: &str,
+        network: Option<String>,
+        relay: Option<String>,
+    ) -> Result<(), BoxError> {
+        if let Some(network) = &network {
+            disconnect(&self.docker, network, container_id).await?;
+        }
+        if let Some(relay) = relay {
+            self.docker
+                .remove_container(
+                    &relay,
+                    Some(RemoveContainerOptions {
+                        force: true,
+                        ..Default::default()
+                    }),
+                )
+                .await?;
+        }
+        if let Some(network) = network {
+            self.docker.remove_network(&network).await?;
+        }
+        Ok(())
     }
 
     async fn start(
@@ -261,6 +375,8 @@ impl DockerEgress {
         container_id: &str,
         policy: &SandboxNetworkPolicy,
     ) -> Result<SessionEgress, BoxError> {
+        // Reopen/takeover outside a credential lock must not destroy another SDK's live relay.
+        self.owned_resources(container_id, None).await?;
         if self.docker.inspect_image(&self.relay_image).await.is_err() {
             return Err(format!(
                 "domain-level network policies on the Docker backend route through an egress \
@@ -276,6 +392,7 @@ impl DockerEgress {
             .await?
             .clone();
         let token = adam_sandbox_egress::random_token()?;
+        let owner = adam_sandbox_egress::random_token()?;
         ensure_policy_networks(&self.docker).await?;
 
         let (bind_ip, relay_target, extra_hosts) = self.proxy_endpoint().await;
@@ -299,15 +416,28 @@ impl DockerEgress {
             },
         )
         .await?;
-        let session = SessionEgress { proxy };
+        let session = SessionEgress {
+            proxy,
+            owner: owner.clone(),
+        };
         let proxy_port = session.proxy.local_addr().port();
 
         let wired: Result<(), BoxError> = async {
-            self.remove_resources(container_id).await;
             let (network, relay) = resource_names(container_id);
-            create_network_if_missing(&self.docker, &network, true).await?;
+            self.docker
+                .create_network(NetworkCreateRequest {
+                    name: network.clone(),
+                    internal: Some(true),
+                    labels: Some(HashMap::from([
+                        ("adam.sandbox".to_string(), "1".to_string()),
+                        (EGRESS_OWNER_LABEL.to_string(), owner.clone()),
+                    ])),
+                    ..Default::default()
+                })
+                .await?;
 
             let labels = HashMap::from([
+                (EGRESS_OWNER_LABEL.to_string(), owner.clone()),
                 ("adam.sandbox".to_string(), "1".to_string()),
                 ("adam.sandbox.role".to_string(), "egress-relay".to_string()),
                 (
@@ -368,6 +498,11 @@ impl DockerEgress {
         match wired {
             Ok(()) => Ok(session),
             Err(error) => {
+                // Only clean up resources positively attributed to this attempted generation.
+                if let Ok((network, relay)) = self.owned_resources(container_id, Some(&owner)).await
+                {
+                    let _ = self.remove_resources(container_id, network, relay).await;
+                }
                 session.proxy.shutdown().await;
                 Err(error)
             }
@@ -462,44 +597,5 @@ pub fn resource_names(container_id: &str) -> (String, String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use adam_definitions::sandbox::DomainRule;
-
-    use super::*;
-
-    #[test]
-    fn only_a_non_empty_allow_list_needs_the_proxy() {
-        assert!(!is_domain_policy(&SandboxNetworkPolicy::ALLOW_ALL));
-        assert!(!is_domain_policy(&SandboxNetworkPolicy::DENY_ALL));
-        assert!(!is_domain_policy(&SandboxNetworkPolicy::Allow {
-            allow: BTreeMap::new()
-        }));
-        assert!(is_domain_policy(&SandboxNetworkPolicy::Allow {
-            allow: BTreeMap::from([("github.com".to_string(), vec![DomainRule::default()])]),
-        }));
-    }
-
-    #[test]
-    fn exec_env_points_every_client_at_the_relay_and_the_ca() {
-        let env = egress_exec_env();
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
-            assert_eq!(
-                env.get(key).map(String::as_str),
-                Some("http://adam-egress-proxy:3128")
-            );
-        }
-        assert_eq!(
-            env.get("SSL_CERT_FILE").map(String::as_str),
-            Some(EGRESS_CA_PATH)
-        );
-    }
-
-    #[test]
-    fn resource_names_derive_from_the_short_container_id() {
-        let (network, relay) = resource_names("0123456789abcdef0123");
-        assert_eq!(network, "adam-sandbox-egress-0123456789ab");
-        assert_eq!(relay, "adam-sandbox-egress-relay-0123456789ab");
-    }
-}
+#[path = "egress_tests.rs"]
+mod tests;

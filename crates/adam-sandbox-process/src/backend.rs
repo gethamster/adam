@@ -328,6 +328,52 @@ struct ProcessInternalSession {
 }
 
 impl InternalSandboxSession for ProcessInternalSession {
+    fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, BoxError>> {
+        Box::pin(async {
+            #[cfg(unix)]
+            {
+                // This executes the OS-owned host utility, never a sandbox-provided program.
+                let output = tokio::process::Command::new("/usr/bin/id")
+                    .arg("-u")
+                    .output()
+                    .await?;
+                if !output.status.success() {
+                    return Err("The host command identity could not be verified.".into());
+                }
+                Ok(std::str::from_utf8(&output.stdout)
+                    .ok()
+                    .and_then(|value| value.trim().parse().ok()))
+            }
+            #[cfg(not(unix))]
+            Ok(None)
+        })
+    }
+
+    fn supports_ephemeral_credential_overlays(&self) -> bool {
+        self.network.supports_conditional_header_transforms()
+    }
+    fn install_credential_overlay(
+        &self,
+        overlay: adam_definitions::sandbox::SandboxCredentialOverlay,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async move { self.network.install_credential_overlay(overlay).await })
+    }
+    fn remove_credential_overlay(
+        &self,
+        owner: String,
+        lease_id: String,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async move {
+            self.network
+                .remove_credential_overlay(&owner, &lease_id)
+                .await
+        })
+    }
+
+    fn supports_conditional_header_transforms(&self) -> bool {
+        self.network.supports_conditional_header_transforms()
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -445,6 +491,37 @@ mod tests {
     };
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_uid_is_host_attested_even_when_sandbox_command_output_is_forged() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = build_sandbox_session(Arc::new(ProcessInternalSession {
+            jail: Arc::new(Jail::open(directory.path()).unwrap()),
+            id: "uid-attestation".into(),
+            network: Arc::new(SessionNetwork::new(
+                Platform::current(),
+                HostTools::detect(),
+                false,
+                directory.path().join("ca.pem"),
+            )),
+        }));
+        let forged = session
+            .run(SandboxRunOptions::shell("printf 'forged-uid\\n'"))
+            .await
+            .unwrap();
+        assert_eq!(forged.stdout.trim(), "forged-uid");
+        let expected = std::process::Command::new("/usr/bin/id")
+            .arg("-u")
+            .output()
+            .unwrap();
+        let expected: u32 = std::str::from_utf8(&expected.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(session.command_uid().await.unwrap(), Some(expected));
+    }
 
     fn runtime_context(app_root: &Path) -> SandboxBackendRuntimeContext {
         SandboxBackendRuntimeContext {

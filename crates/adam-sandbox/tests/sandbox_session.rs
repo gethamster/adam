@@ -274,6 +274,7 @@ async fn forwards_set_network_policy_to_the_supplied_applier() {
             (
                 "github.com".to_string(),
                 vec![DomainRule {
+                    match_: None,
                     transform: Some(vec![HeaderTransform {
                         headers: [("authorization".to_string(), "Basic abc".to_string())].into(),
                     }]),

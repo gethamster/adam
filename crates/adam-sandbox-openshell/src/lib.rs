@@ -563,6 +563,7 @@ impl InternalSandboxSession for Remote {
         policy: SandboxNetworkPolicy,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
+            policy.ensure_conditional_header_support(false)?;
             if policy != SandboxNetworkPolicy::DENY_ALL {
                 return Err(
                     "OpenShell network policy widening requires operator configuration".into(),

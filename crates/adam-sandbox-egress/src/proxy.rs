@@ -12,6 +12,7 @@
 //! injection possible on an HTTPS request in the first place (a plain forward proxy can only see
 //! the encrypted bytes of a `CONNECT`ed HTTPS request; it cannot inject a header into it).
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -32,7 +33,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use parking_lot::RwLock;
 use tokio::net::{TcpListener, TcpStream};
 
-use adam_definitions::sandbox::SandboxNetworkPolicy;
+use adam_definitions::sandbox::{SandboxCredentialOverlay, SandboxNetworkPolicy};
 
 use crate::ca::CertificateAuthority;
 use crate::cert_resolver::DynamicCertResolver;
@@ -115,6 +116,7 @@ pub type LogFn = Arc<dyn Fn(&EgressLogEntry) + Send + Sync>;
 
 struct SharedState {
     policy: RwLock<SandboxNetworkPolicy>,
+    overlays: RwLock<BTreeMap<String, SandboxCredentialOverlay>>,
     ca: Arc<CertificateAuthority>,
     tls_config: Arc<rustls::ServerConfig>,
     outbound: OutboundClient,
@@ -246,6 +248,7 @@ impl EgressProxy {
 
         let state = Arc::new(SharedState {
             policy: RwLock::new(initial_policy),
+            overlays: RwLock::new(BTreeMap::new()),
             ca,
             tls_config,
             outbound,
@@ -320,6 +323,35 @@ impl EgressProxy {
     /// `CONNECT` tunnels alike — the check happens per request) is evaluated against.
     pub fn set_policy(&self, policy: SandboxNetworkPolicy) {
         *self.state.policy.write() = policy;
+    }
+
+    /// Installs a runtime-only credential generation without modifying the base policy.
+    pub fn install_credential_overlay(
+        &self,
+        overlay: SandboxCredentialOverlay,
+    ) -> Result<(), BoxError> {
+        overlay.validate()?;
+        let mut overlays = self.state.overlays.write();
+        if overlays.len() >= 64 && !overlays.contains_key(&overlay.owner) {
+            return Err("Too many active credential overlay owners.".into());
+        }
+        overlays.insert(overlay.owner.clone(), overlay);
+        Ok(())
+    }
+
+    /// A stale owner cannot revoke a successor's credentials or another broker's overlay.
+    pub fn remove_credential_overlay(&self, owner: &str, lease_id: &str) {
+        let mut overlays = self.state.overlays.write();
+        if overlays
+            .get(owner)
+            .is_some_and(|overlay| overlay.lease_id == lease_id)
+        {
+            overlays.remove(owner);
+        }
+    }
+
+    pub fn has_credential_overlays(&self) -> bool {
+        !self.state.overlays.read().is_empty()
     }
 
     /// Stops accepting connections and closes existing requests and TLS tunnels.
@@ -501,7 +533,7 @@ async fn forward_https(
         Ok(uri) => uri,
         Err(_) => return bad_gateway(),
     };
-    let decision = policy::evaluate(&state.policy.read(), host);
+    let decision = evaluate_request(state, host, req.headers());
     if !decision.allowed || !headers_allowed(&uri, &decision, state) {
         log_entry(state, req.method().as_str(), host, &path, false, None);
         return denied_response();
@@ -532,7 +564,7 @@ async fn handle_plain(req: Request<Incoming>, state: Arc<SharedState>) -> Respon
         .unwrap_or_else(|| "/".to_string());
     let method = req.method().to_string();
 
-    let decision = policy::evaluate(&state.policy.read(), &host);
+    let decision = evaluate_request(&state, &host, req.headers());
     if !decision.allowed || !headers_allowed(req.uri(), &decision, &state) {
         log_entry(&state, &method, &host, &path, false, None);
         return denied_response();
@@ -577,6 +609,22 @@ async fn forward(
         parts,
         streaming_body(body, Some(permit)),
     ))
+}
+
+fn evaluate_request(state: &SharedState, host: &str, headers: &hyper::HeaderMap) -> PolicyDecision {
+    let mut decision = policy::evaluate_request(&state.policy.read(), host, headers);
+    if !decision.allowed {
+        return decision;
+    }
+    // Overlays may inject credentials only where the separately owned base permits egress.
+    for overlay in state.overlays.read().values() {
+        let policy = SandboxNetworkPolicy::Allow {
+            allow: overlay.rules.clone(),
+        };
+        let matched = policy::evaluate_request(&policy, host, headers);
+        decision.inject_headers.extend(matched.inject_headers);
+    }
+    decision
 }
 
 fn headers_allowed(uri: &Uri, decision: &PolicyDecision, state: &SharedState) -> bool {
@@ -752,6 +800,7 @@ mod tests {
                 value
                     .map(|value| {
                         vec![DomainRule {
+                            match_: None,
                             transform: Some(vec![HeaderTransform {
                                 headers: BTreeMap::from([("authorization".into(), value.into())]),
                             }]),
@@ -760,6 +809,25 @@ mod tests {
                     .unwrap_or_default(),
             )]),
         }
+    }
+
+    fn conditional_credential_policy(placeholder: &str, real: &str) -> SandboxNetworkPolicy {
+        use adam_definitions::sandbox::{
+            SandboxNetworkHeaderMatch, SandboxNetworkMatch, SandboxNetworkMatcher,
+        };
+        let mut policy = credential_policy(Some(real));
+        let SandboxNetworkPolicy::Allow { allow } = &mut policy else {
+            unreachable!()
+        };
+        allow.get_mut("localhost").unwrap()[0].match_ = Some(SandboxNetworkMatch {
+            headers: Some(vec![SandboxNetworkHeaderMatch {
+                key: Some(SandboxNetworkMatcher::Exact("AUTHORIZATION".into())),
+                value: Some(SandboxNetworkMatcher::Regex(format!(
+                    "^(Bearer|token|Basic) {placeholder}$"
+                ))),
+            }]),
+        });
+        policy
     }
 
     #[tokio::test]
@@ -846,17 +914,57 @@ mod tests {
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        for (policy, expected) in [
-            (credential_policy(Some("old")), "old"),
-            (credential_policy(Some("new")), "new"),
-            (credential_policy(None), "none"),
+        for (policy, input, expected) in [
+            (credential_policy(Some("old")), None, "old"),
+            (credential_policy(Some("new")), None, "new"),
+            (credential_policy(None), None, "none"),
+            (
+                conditional_credential_policy("old-placeholder", "real-old"),
+                Some("Basic old-placeholder"),
+                "real-old",
+            ),
+            (
+                conditional_credential_policy("old-placeholder", "real-old"),
+                Some("token old-placeholder"),
+                "real-old",
+            ),
+            (
+                conditional_credential_policy("old-placeholder", "real-old"),
+                Some("Bearer old-placeholder"),
+                "real-old",
+            ),
+            (
+                conditional_credential_policy("old-placeholder", "real-old"),
+                None,
+                "none",
+            ),
+            (
+                conditional_credential_policy("old-placeholder", "real-old"),
+                Some("Bearer wrong"),
+                "Bearer wrong",
+            ),
+            (
+                conditional_credential_policy("new-placeholder", "real-new"),
+                Some("Bearer old-placeholder"),
+                "Bearer old-placeholder",
+            ),
+            (
+                conditional_credential_policy("new-placeholder", "real-new"),
+                Some("Bearer new-placeholder"),
+                "real-new",
+            ),
+            (
+                credential_policy(None),
+                Some("Bearer new-placeholder"),
+                "Bearer new-placeholder",
+            ),
         ] {
             proxy.set_policy(policy);
-            let req = Request::builder()
-                .uri("/")
-                .header(HOST, "localhost")
-                .body(Full::new(Bytes::new()))
-                .unwrap();
+            let mut request = Request::builder().uri("/").header(HOST, "localhost");
+            if let Some(input) = input {
+                request = request.header("Authorization", input);
+            }
+            let req = request.body(Full::new(Bytes::new())).unwrap();
             let response = sender.send_request(req).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(
@@ -864,6 +972,86 @@ mod tests {
                 expected
             );
         }
+        let overlay = |owner: &str, lease: &str, placeholder: &str, secret: &str| {
+            let SandboxNetworkPolicy::Allow { allow } =
+                conditional_credential_policy(placeholder, secret)
+            else {
+                unreachable!()
+            };
+            SandboxCredentialOverlay {
+                owner: owner.into(),
+                lease_id: lease.into(),
+                rules: allow,
+            }
+        };
+        proxy.set_policy(credential_policy(None));
+        proxy
+            .install_credential_overlay(overlay("git", "old", "old-placeholder", "old-secret"))
+            .unwrap();
+        proxy
+            .install_credential_overlay(overlay(
+                "other",
+                "other",
+                "other-placeholder",
+                "other-secret",
+            ))
+            .unwrap();
+        proxy
+            .install_credential_overlay(overlay("git", "new", "new-placeholder", "new-secret"))
+            .unwrap();
+        proxy.remove_credential_overlay("git", "old");
+        for (input, expected) in [
+            ("Bearer old-placeholder", "Bearer old-placeholder"),
+            ("Basic new-placeholder", "new-secret"),
+            ("token other-placeholder", "other-secret"),
+        ] {
+            let request = Request::builder()
+                .uri("/")
+                .header(HOST, "localhost")
+                .header("authorization", input)
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let response = sender.send_request(request).await.unwrap();
+            assert_eq!(
+                response.into_body().collect().await.unwrap().to_bytes(),
+                expected
+            );
+        }
+        // An overlay cannot widen a changed base, and a base change does not erase its owner.
+        proxy.set_policy(SandboxNetworkPolicy::DENY_ALL);
+        let request = Request::builder()
+            .uri("/")
+            .header(HOST, "localhost")
+            .header("authorization", "Bearer new-placeholder")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let response = sender.send_request(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        response.into_body().collect().await.unwrap();
+        proxy.set_policy(credential_policy(None));
+        proxy.remove_credential_overlay("git", "new");
+        assert!(
+            proxy.has_credential_overlays(),
+            "other broker must survive cleanup"
+        );
+        for (input, expected) in [
+            ("Bearer new-placeholder", "Bearer new-placeholder"),
+            ("Bearer other-placeholder", "other-secret"),
+        ] {
+            let request = Request::builder()
+                .uri("/")
+                .header(HOST, "localhost")
+                .header("authorization", input)
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let response = sender.send_request(request).await.unwrap();
+            assert_eq!(
+                response.into_body().collect().await.unwrap().to_bytes(),
+                expected
+            );
+        }
+        proxy.remove_credential_overlay("other", "other");
+        assert!(!proxy.has_credential_overlays());
         proxy.set_policy(SandboxNetworkPolicy::DENY_ALL);
         let req = Request::builder()
             .uri("/")
@@ -905,6 +1093,14 @@ mod tests {
             reqwest_client_trusting(ca.ca_cert_pem(), &format!("http://{}", proxy.local_addr()));
         let response = client
             .get(format!("https://localhost:{}/", upstream.port()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        proxy.set_policy(conditional_credential_policy("placeholder", "real-secret"));
+        let response = client
+            .get(format!("https://localhost:{}/", upstream.port()))
+            .header("authorization", "Bearer placeholder")
             .send()
             .await
             .unwrap();
@@ -1098,6 +1294,7 @@ mod tests {
         allow.insert(
             upstream_host,
             vec![DomainRule {
+                match_: None,
                 transform: Some(vec![HeaderTransform { headers }]),
             }],
         );
@@ -1126,6 +1323,23 @@ mod tests {
         assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
         assert!(mock_server.received_requests().await.unwrap().is_empty());
 
+        let host = mock_server.address().ip().to_string();
+        let SandboxNetworkPolicy::Allow { mut allow } =
+            conditional_credential_policy("placeholder", "real-secret")
+        else {
+            unreachable!()
+        };
+        let rules = allow.remove("localhost").unwrap();
+        allow.insert(host, rules);
+        proxy.set_policy(SandboxNetworkPolicy::Allow { allow });
+        let response = client
+            .get(format!("{}/ok", mock_server.uri()))
+            .header("authorization", "Bearer placeholder")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+        assert!(mock_server.received_requests().await.unwrap().is_empty());
         proxy.shutdown().await;
     }
 
@@ -1172,6 +1386,7 @@ mod tests {
         allow.insert(
             "localhost".to_string(),
             vec![DomainRule {
+                match_: None,
                 transform: Some(vec![HeaderTransform { headers }]),
             }],
         );

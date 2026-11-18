@@ -117,6 +117,7 @@ pub fn apply_network_policy(
     tap: &str,
     policy: &SandboxNetworkPolicy,
 ) -> Result<(), BoxError> {
+    policy.ensure_conditional_header_support(false)?;
     let bridge = match CoarseNetworkPolicy::classify(policy) {
         CoarseNetworkPolicy::AllowAll => &net.allow_bridge,
         CoarseNetworkPolicy::DenyAll => &net.deny_bridge,
@@ -222,5 +223,21 @@ mod tests {
                 "tap0".to_string()
             ]]
         );
+    }
+    #[test]
+    fn conditional_credentials_never_widen_to_a_coarse_bridge() {
+        let runner = RecordingRunner::default();
+        let policy: SandboxNetworkPolicy = serde_json::from_value(serde_json::json!({"allow":{"github.com":[{
+            "match":{"headers":[{"value":{"exact":"placeholder"}}]},"transform":[{"headers":{"authorization":"real-secret"}}]
+        }]}})).unwrap();
+        let error = apply_network_policy(
+            &runner,
+            &MicrovmNetworkConfig::default(),
+            "tap-test",
+            &policy,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("conditional"));
+        assert!(runner.calls.lock().is_empty());
     }
 }

@@ -1396,6 +1396,7 @@ dependencies = [
  "parking_lot",
  "pretty_assertions",
  "rcgen",
+ "regex",
  "reqwest 0.12.28",
  "rustls",
  "rustls-pemfile",

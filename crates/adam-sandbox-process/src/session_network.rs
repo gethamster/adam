@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use adam_definitions::BoxError;
-use adam_definitions::sandbox::SandboxNetworkPolicy;
+use adam_definitions::sandbox::{SandboxCredentialOverlay, SandboxNetworkPolicy};
 use adam_sandbox_egress::{CertificateAuthority, EgressProxy, EgressProxyOptions};
 
 use crate::network::{
@@ -64,6 +64,11 @@ impl SessionNetwork {
         }
     }
 
+    /// Header brokering requires OS enforcement, not optional proxy environment variables.
+    pub fn supports_conditional_header_transforms(&self) -> bool {
+        self.platform == Platform::MacOs && self.tools.sandbox_exec
+    }
+
     /// The policy last applied.
     pub fn policy(&self) -> SandboxNetworkPolicy {
         self.current.lock().clone()
@@ -72,6 +77,7 @@ impl SessionNetwork {
     /// Applies `policy`. A policy this host cannot enforce is still recorded, so every later
     /// command fails closed, and the error is returned.
     pub async fn apply(&self, policy: SandboxNetworkPolicy) -> Result<(), BoxError> {
+        policy.ensure_conditional_header_support(self.supports_conditional_header_transforms())?;
         let mut state = self.state.lock().await;
         let outcome = plan(&policy, self.platform, self.tools, self.best_effort);
         *self.current.lock() = policy.clone();
@@ -79,7 +85,13 @@ impl SessionNetwork {
         state.outcome = outcome.clone();
 
         match outcome {
-            Ok(enforcement) if enforcement.needs_proxy() => {
+            Ok(enforcement)
+                if enforcement.needs_proxy()
+                    || state
+                        .proxy
+                        .as_ref()
+                        .is_some_and(|running| running.proxy.has_credential_overlays()) =>
+            {
                 match &state.proxy {
                     Some(running) => running.proxy.set_policy(policy),
                     None => state.proxy = Some(self.start_proxy(policy).await?),
@@ -97,11 +109,56 @@ impl SessionNetwork {
         }
     }
 
+    /// Adds a live-only credential generation; captured policy remains the separate base.
+    pub async fn install_credential_overlay(
+        &self,
+        overlay: SandboxCredentialOverlay,
+    ) -> Result<(), BoxError> {
+        if !self.supports_conditional_header_transforms() {
+            return Err("This sandbox does not support ephemeral credential overlays.".into());
+        }
+        overlay.validate()?;
+        let mut state = self.state.lock().await;
+        if state.proxy.is_none() {
+            state.proxy = Some(self.start_proxy(state.policy.clone()).await?);
+        }
+        state
+            .proxy
+            .as_ref()
+            .expect("proxy installed")
+            .proxy
+            .install_credential_overlay(overlay)
+    }
+
+    pub async fn remove_credential_overlay(
+        &self,
+        owner: &str,
+        lease_id: &str,
+    ) -> Result<(), BoxError> {
+        if !self.supports_conditional_header_transforms() {
+            return Err("This sandbox does not support ephemeral credential overlays.".into());
+        }
+        let state = self.state.lock().await;
+        if let Some(running) = &state.proxy {
+            running.proxy.remove_credential_overlay(owner, lease_id);
+        }
+        // Credential cleanup owns only its matching live entry. It must not tear down a
+        // proxy/CA or restore shared routing that another provider generation may now use.
+        Ok(())
+    }
+
     /// How to run `cmd args` under the current policy, or the error that refuses it. Restarts
     /// the proxy if a shutdown stopped it.
     pub async fn launch(&self, cmd: &str, args: &[String]) -> Result<Launch, BoxError> {
         let mut state = self.state.lock().await;
-        let enforcement = state.outcome.clone().map_err(Box::new)?;
+        let mut enforcement = state.outcome.clone().map_err(Box::new)?;
+        if state
+            .proxy
+            .as_ref()
+            .is_some_and(|running| running.proxy.has_credential_overlays())
+        {
+            enforcement = Enforcement::SandboxExecProxyOnly;
+        }
         if enforcement.needs_proxy() && state.proxy.is_none() {
             state.proxy = Some(self.start_proxy(state.policy.clone()).await?);
         }
@@ -227,5 +284,141 @@ mod tests {
             .unwrap();
         assert!(network.launch("true", &[]).await.unwrap().env.is_empty());
         assert!(!ca_path.exists(), "the CA bundle goes with the proxy");
+    }
+    #[tokio::test]
+    async fn best_effort_and_unsupported_hosts_never_accept_conditional_credentials() {
+        let policy: SandboxNetworkPolicy = serde_json::from_value(serde_json::json!({"allow":{"github.com":[{
+            "match":{"headers":[{"value":{"exact":"placeholder"}}]},"transform":[{"headers":{"authorization":"real-secret"}}]
+        }]}})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (platform, tools, best_effort, supported) in [
+            (Platform::Linux, LINUX_TOOLS, true, false),
+            (Platform::Linux, LINUX_TOOLS, false, false),
+            (
+                Platform::MacOs,
+                HostTools {
+                    sandbox_exec: false,
+                    unshare_net: false,
+                },
+                true,
+                false,
+            ),
+            (
+                Platform::MacOs,
+                HostTools {
+                    sandbox_exec: true,
+                    unshare_net: false,
+                },
+                false,
+                true,
+            ),
+        ] {
+            let network =
+                SessionNetwork::new(platform, tools, best_effort, dir.path().join("ca.pem"));
+            assert_eq!(network.supports_conditional_header_transforms(), supported);
+            if !supported {
+                assert!(
+                    network
+                        .apply(policy.clone())
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains("conditional")
+                );
+                assert_eq!(network.policy(), SandboxNetworkPolicy::ALLOW_ALL);
+                assert!(!dir.path().join("ca.pem").exists());
+            }
+        }
+    }
+    fn overlay(owner: &str, lease_id: &str) -> SandboxCredentialOverlay {
+        let SandboxNetworkPolicy::Allow { allow } = serde_json::from_value(serde_json::json!({"allow":{"github.com":[{
+            "match":{"headers":[{"key":{"exact":"authorization"},"value":{"exact":"private-placeholder"}}]},
+            "transform":[{"headers":{"authorization":"real-private-secret"}}]
+        }]}})).unwrap() else { unreachable!() };
+        SandboxCredentialOverlay {
+            owner: owner.into(),
+            lease_id: lease_id.into(),
+            rules: allow,
+        }
+    }
+
+    #[tokio::test]
+    async fn ephemeral_overlays_never_enter_captured_base_and_stale_cleanup_preserves_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = SessionNetwork::new(
+            Platform::MacOs,
+            HostTools {
+                sandbox_exec: true,
+                unshare_net: false,
+            },
+            false,
+            dir.path().join("ca.pem"),
+        );
+        network
+            .install_credential_overlay(overlay("git", "old"))
+            .await
+            .unwrap();
+        network
+            .install_credential_overlay(overlay("other", "other"))
+            .await
+            .unwrap();
+        network
+            .install_credential_overlay(overlay("git", "new"))
+            .await
+            .unwrap();
+        network
+            .remove_credential_overlay("git", "old")
+            .await
+            .unwrap();
+        assert_eq!(network.policy(), SandboxNetworkPolicy::ALLOW_ALL);
+        let snapshot = serde_json::to_string(&network.policy()).unwrap();
+        assert!(!snapshot.contains("private"));
+        assert_eq!(
+            network.launch("git", &[]).await.unwrap().program,
+            crate::network::SANDBOX_EXEC_PATH
+        );
+        network.apply(SandboxNetworkPolicy::DENY_ALL).await.unwrap();
+        assert!(
+            network
+                .state
+                .lock()
+                .await
+                .proxy
+                .as_ref()
+                .unwrap()
+                .proxy
+                .has_credential_overlays()
+        );
+        assert_eq!(network.policy(), SandboxNetworkPolicy::DENY_ALL);
+        network
+            .remove_credential_overlay("git", "new")
+            .await
+            .unwrap();
+        assert!(
+            network
+                .state
+                .lock()
+                .await
+                .proxy
+                .as_ref()
+                .unwrap()
+                .proxy
+                .has_credential_overlays()
+        );
+        network
+            .remove_credential_overlay("other", "other")
+            .await
+            .unwrap();
+        assert!(network.state.lock().await.proxy.is_some());
+        assert!(network.launch("git", &[]).await.unwrap().env.is_empty());
+        network
+            .install_credential_overlay(overlay("git", "after"))
+            .await
+            .unwrap();
+        network.shutdown().await;
+        assert!(
+            network.state.lock().await.proxy.is_none(),
+            "stopping a session revokes all runtime-only overlays"
+        );
     }
 }

@@ -36,6 +36,41 @@ struct BuiltSandboxSession {
 }
 
 impl SandboxSession for BuiltSandboxSession {
+    fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, BoxError>> {
+        self.primitives.command_uid()
+    }
+
+    fn supports_ephemeral_credential_overlays(&self) -> bool {
+        self.primitives.supports_ephemeral_credential_overlays()
+    }
+    fn install_credential_overlay(
+        &self,
+        overlay: adam_definitions::sandbox::SandboxCredentialOverlay,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        if !self.supports_ephemeral_credential_overlays() {
+            return Box::pin(async {
+                Err("This sandbox does not support ephemeral credential overlays.".into())
+            });
+        }
+        self.primitives.install_credential_overlay(overlay)
+    }
+    fn remove_credential_overlay(
+        &self,
+        owner: String,
+        lease_id: String,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        if !self.supports_ephemeral_credential_overlays() {
+            return Box::pin(async {
+                Err("This sandbox does not support ephemeral credential overlays.".into())
+            });
+        }
+        self.primitives.remove_credential_overlay(owner, lease_id)
+    }
+
+    fn supports_conditional_header_transforms(&self) -> bool {
+        self.primitives.supports_conditional_header_transforms()
+    }
+
     fn acquire_operation_lease(
         &self,
     ) -> BoxFuture<
@@ -153,6 +188,11 @@ impl SandboxSession for BuiltSandboxSession {
         &self,
         policy: SandboxNetworkPolicy,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
+        if let Err(error) =
+            policy.ensure_conditional_header_support(self.supports_conditional_header_transforms())
+        {
+            return Box::pin(async move { Err(error) });
+        }
         self.primitives.set_network_policy(policy)
     }
 }
@@ -370,9 +410,14 @@ mod tests {
     struct FakePrimitives {
         id: String,
         files: Mutex<std::collections::HashMap<String, Bytes>>,
+        conditional_headers: bool,
+        policies: Mutex<Vec<SandboxNetworkPolicy>>,
     }
 
     impl InternalSandboxSession for FakePrimitives {
+        fn supports_conditional_header_transforms(&self) -> bool {
+            self.conditional_headers
+        }
         fn id(&self) -> &str {
             &self.id
         }
@@ -418,16 +463,54 @@ mod tests {
         }
         fn set_network_policy(
             &self,
-            _policy: SandboxNetworkPolicy,
+            policy: SandboxNetworkPolicy,
         ) -> BoxFuture<'_, Result<(), BoxError>> {
+            self.policies.lock().unwrap().push(policy);
             Box::pin(async { Ok(()) })
         }
+    }
+
+    #[tokio::test]
+    async fn conditional_policies_require_explicit_backend_capability_before_forwarding() {
+        let policy: SandboxNetworkPolicy = serde_json::from_value(serde_json::json!({"allow":{"github.com":[{
+            "match":{"headers":[{"key":{"exact":"authorization"},"value":{"exact":"placeholder"}}]},
+            "transform":[{"headers":{"authorization":"real-secret"}}]
+        }]}})).unwrap();
+        assert!(policy.requires_conditional_header_transforms());
+        for supported in [false, true] {
+            let backend = Arc::new(FakePrimitives {
+                id: "capability-test".into(),
+                files: Mutex::new(Default::default()),
+                conditional_headers: supported,
+                policies: Mutex::new(Vec::new()),
+            });
+            let session = crate::logging_session::create_logging_sandbox_session(
+                build_sandbox_session(backend.clone()),
+                None,
+            );
+            assert_eq!(session.supports_conditional_header_transforms(), supported);
+            let result = session.set_network_policy(policy.clone()).await;
+            assert_eq!(result.is_ok(), supported);
+            assert_eq!(
+                *backend.policies.lock().unwrap(),
+                if supported {
+                    vec![policy.clone()]
+                } else {
+                    vec![]
+                }
+            );
+        }
+        assert!(serde_json::from_value::<SandboxNetworkPolicy>(serde_json::json!({"allow":{"github.com":[{
+            "match":{"headers":[{"key":{"exact":"authorization"},"unknown":"ignored"}]},"transform":[]
+        }]}})).is_err());
     }
 
     fn session() -> Arc<dyn SandboxSession> {
         build_sandbox_session(Arc::new(FakePrimitives {
             id: "s1".into(),
             files: Mutex::new(std::collections::HashMap::new()),
+            conditional_headers: false,
+            policies: Mutex::new(Vec::new()),
         }))
     }
 
