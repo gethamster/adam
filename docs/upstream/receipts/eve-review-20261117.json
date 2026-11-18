@@ -10548,9 +10548,10 @@
       "source_merge_commit": "c1a6fb10465c0035c5223246e15d8ef59422dbde",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "This test-titled patch also adds production terminal sign-in suppression keyed by grant, principal and turn, plus retryable/reason protocol fields. Adam propagates authorization failure but has no remembered per-turn terminal failure identity; a later call can start the same sign-in again. Current Eve terminalSignInFailure checks projection failures before starting authorization. Compatibility epochs/types propagate identity, reason and retryability; projection stores them and approved-call failure events preserve them. This is production behavior despite the test-prefixed title. Confirmed remaining behavior: Native reports retryable=false failures but does not remember grant/principal/turn failure identity before another authorization request.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-terminal-signin-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-terminal-signin-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-connections/src/scoped_authorization.rs:219",
           "crates/adam-connections/src/scoped_authorization.rs:275",
@@ -10559,7 +10560,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/sign-ins.ts#L43",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/connections/scoped-authorization.ts#L180"
         ],
-        "adam_commit": null,
+        "adam_commit": "b383932ef0c0427edfb37d0ecb8fdb9375cce35d",
         "release": null
       }
     },

@@ -2,13 +2,17 @@
   "runtime_sdk_deployed": false,
   "hamster_deployment": "excluded_by_user",
   "cli_component_publication": {
-    "status": "automatic_build_failed_before_compilation_publication_pending",
+    "status": "qualified_through_signed_descendant",
     "accepted_source": "71b40efd60a7c41cb4f76f4403e302bcb15019bf",
     "failure": "Dagger GitRef.tree source fetch git exit128; native source compilation not reached",
     "failed_at": "2026-11-18T18:59:34Z",
     "own_artifact_claimed": false,
     "proof_directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-requester-terminal-context",
-    "runtime_sdk_deployed": false
+    "runtime_sdk_deployed": false,
+    "forward_source": "414466cfe8f9594bacf0531a652d09de731c587f",
+    "forward_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-requester-terminal-context/forward-recovery-publication-proof.json",
+    "verified_at": "2026-11-18T19:29:54.293780+00:00",
+    "original_failure_preserved": true
   },
   "batch": "requester-and-terminal-context",
   "source_commit": "a1fb977f28f510767c0094722502e7bc65c29356",

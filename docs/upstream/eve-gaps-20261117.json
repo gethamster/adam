@@ -3463,7 +3463,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/sign-ins.ts#L43",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/connections/scoped-authorization.ts#L180"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "b383932ef0c0427edfb37d0ecb8fdb9375cce35d",
+        "verification": "63 affected native checks passed: five new scoped/candidate controls, actual authored-tool/factory context roundtrip1, existing scoped authorization33, tool authorization22 and noninteractive approver2. Strict owning Harness/Connections and exact native target Clippy, formatting and diff checks passed. Terminal normal sign-in reasons are keyed to grant/principal including issuer and a native turn; repeat failures do not evict or prompt, later turns and distinct identities/grants remain eligible. Parent memo replacement leaves delayed original forks isolated. Framework approval candidates and noninteractive approver lookup do not read or poison normal failure bookkeeping.",
+        "evidence": "docs/upstream/integration/eve-terminal-signin-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "turn-input-commit-before-model",
@@ -22087,10 +22096,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "02b775f7e26b4c6955ae40f95b771ebe231828cc",
-    "implemented_gap_entries": 63,
-    "open_gap_entries": 585,
-    "evidence": "docs/upstream/integration/eve-pending-sign-in-attempt-20261118.json",
+    "source_commit": "b383932ef0c0427edfb37d0ecb8fdb9375cce35d",
+    "implemented_gap_entries": 64,
+    "open_gap_entries": 584,
+    "evidence": "docs/upstream/integration/eve-terminal-signin-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22455,6 +22464,14 @@
           "pending-sign-in-attempt-lookup"
         ],
         "evidence": "docs/upstream/integration/eve-pending-sign-in-attempt-20261118.json"
+      },
+      {
+        "source_commit": "b383932ef0c0427edfb37d0ecb8fdb9375cce35d",
+        "gap_entries": 1,
+        "gap_keys": [
+          "terminal-sign-in-failure-suppression"
+        ],
+        "evidence": "docs/upstream/integration/eve-terminal-signin-20261118.json"
       }
     ],
     "partial_batches": [
