@@ -34,6 +34,7 @@ htmd = "0.5"
 futures-core = "0.3"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 adam-discover.workspace = true
 pretty_assertions.workspace = true
 insta.workspace = true

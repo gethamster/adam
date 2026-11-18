@@ -24,6 +24,9 @@ struct Registry {
     starts: Mutex<usize>,
     executed: Mutex<Vec<(String, String, JsonValue, String)>>,
     completed: Mutex<Vec<String>>,
+    metadata_delay: Option<std::time::Duration>,
+    execution_delay: Option<std::time::Duration>,
+    execution_abort: Mutex<Option<adam_definitions::context::CancelToken>>,
 }
 impl Registry {
     fn new(names: &[&str], protected: bool) -> Arc<Self> {
@@ -40,6 +43,9 @@ impl Registry {
             starts: Mutex::new(0),
             executed: Mutex::new(vec![]),
             completed: Mutex::new(vec![]),
+            metadata_delay: None,
+            execution_delay: None,
+            execution_abort: Mutex::new(None),
         })
     }
 }
@@ -81,7 +87,13 @@ impl ConnectionRegistryAccess for Registry {
                 })
                 .collect())
         };
-        Box::pin(async move { result })
+        let delay = self.metadata_delay;
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            result
+        })
     }
     fn execute_tool(
         &self,
@@ -90,6 +102,7 @@ impl ConnectionRegistryAccess for Registry {
         input: JsonValue,
         call: ConnectionToolCall,
     ) -> BoxFuture<'_, Result<JsonValue, ConnectionToolError>> {
+        *self.execution_abort.lock() = Some(call.abort.clone());
         self.executed
             .lock()
             .push((name.into(), tool.into(), input, call.call_id));
@@ -100,7 +113,13 @@ impl ConnectionRegistryAccess for Registry {
             Some(message) => Err(ConnectionToolError::Other(message.into())),
             None => Ok(self.raw.clone()),
         };
-        Box::pin(async move { result })
+        let delay = self.execution_delay;
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            result
+        })
     }
     fn projects_model_output(&self, name: &str) -> bool {
         name != "api"
@@ -515,3 +534,6 @@ async fn mcp_error_results_become_errors_with_converted_nested_observations() {
     })
     .await;
 }
+
+#[path = "connection_tools_deadline_tests.rs"]
+mod deadline_tests;

@@ -10,10 +10,14 @@ use adam_context::nested_actions::{NestedToolAction, report_nested_tool_action};
 use adam_definitions::{
     authorization::AuthorizationSignal,
     connection::{ConnectionAuthError, ConnectionProtocol},
+    context::CancelToken,
     tool::{ToolContext, ToolError, ToolOutcome},
 };
 use adam_protocol::{JsonObject, JsonValue};
 use std::sync::Arc;
+use std::time::Duration;
+
+const CONNECTION_CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 pub(super) struct ExecuteTarget {
     pub connection: String,
@@ -135,18 +139,38 @@ async fn run_connection_tool(
             },
         )
     };
-    let raw = match registry
-        .execute_tool(
+    let turn = ctx.abort();
+    if turn.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+    // The fresh signal can abort this remote call without cancelling its owning turn.
+    let abort = CancelToken::any([turn.clone()]);
+    let outcome = tokio::select! {
+        biased;
+        _ = turn.cancelled() => return Err(ToolError::Cancelled),
+        result = registry.execute_tool(
             &target.connection,
             &tool.name,
             JsonValue::Object(input.clone()),
             ConnectionToolCall {
-                abort: ctx.abort().clone(),
+                abort: abort.clone(),
                 call_id: ctx.call_id().into(),
             },
-        )
-        .await
-    {
+        ) => result,
+        _ = tokio::time::sleep(CONNECTION_CALL_TIMEOUT) => {
+            if turn.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            abort.cancel();
+            let error = ToolError::message(format!(
+                "\"{}\" did not answer {} within {} minutes. It may still have run, so check before you retry.",
+                target.connection, tool.name, CONNECTION_CALL_TIMEOUT.as_secs() / 60,
+            ));
+            report(JsonValue::String(error.to_string()), true);
+            return Err(error);
+        }
+    };
+    let raw = match outcome {
         Ok(raw) => raw,
         Err(error) => {
             if matches!(
