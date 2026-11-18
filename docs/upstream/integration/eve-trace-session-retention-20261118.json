@@ -1,0 +1,37 @@
+{
+  "source_commit": "cfefdcbdd37beabc3bd987037de7e9a18931364b",
+  "source_commits": [
+    "a1a0a8c4cd2fe2216e2334d198d677968a6e942f",
+    "cfefdcbdd37beabc3bd987037de7e9a18931364b"
+  ],
+  "worker_commits": [
+    "37af10753a34dfd9a9589c1dc72a6befde65e9a1",
+    "1a849ae1c2f88c8eb006629d86b8ef253f2b11a2"
+  ],
+  "gap_keys": [
+    "trace-policy-session-retention",
+    "eve-4723-113",
+    "session-stream-readability-before-response"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/trace-session-retention-worker.json",
+  "worker_receipt_sha256": "f74ff7cd797e2cd852118e18a5f0d2869633200f7e414cf3a3ab133f90238344",
+  "followup_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/trace-session-retention-tombstone-followup-worker.json",
+  "followup_receipt_sha256": "147c0c04605a897043e2dc83436814914754c6202c28878f99de0ffea24042c9",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "explicit_exclusion": "session-stream-availability-and-terminal-close #3403 remains open; no terminal write/close change",
+  "verification_limits": [
+    "No live tenant or provider eval needed: native policy/ownership/HTTP/client/store behavior was exercised.",
+    "Two unrelated aggregated test-target lints in unchanged client_integration.rs/info_access.rs are preserved as failures in worker receipt; no all-target or full-suite pass claimed."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "80 distinct native checks, two subprocess probes and 96 real creation scenarios passed. Trusted initialized trace decisions select new-run retention, explicit overrides win, native zero terminal purge remains atomic. Payload-free ownership metadata and eager history admission return owner410 session_expired, unknown404, transient503 before stream headers; wrong owner403; default/reconnect avoid tail reads and client410 never retries. Eight owning libraries and selected native Clippy/fmt pass. Followup read2+realHTTP3 and affected Clippy pass for both past/future tombstone markers with retained chunks. Five reruns are not counted as new tests."
+}

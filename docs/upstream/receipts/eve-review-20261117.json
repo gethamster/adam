@@ -9346,16 +9346,17 @@
       "source_merge_commit": "66bdb2f202c232e5511fffde536274daef175771",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full source change distinguishes expired history from missing runs and emits terminal 410 session_expired, which the client does not retry. Native create_session_stream_response maps all tail/stream lookup errors to generic 404 Session not found and has no expired-history response contract. Confirmed remaining behavior: Distinguish expired retained session history and return nonretryable 410 session_expired.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-trace-session-retention-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-trace-session-retention-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-eve/src/request.rs:308",
           "crates/adam-channel-eve/src/request.rs:320",
           "https://github.com/vercel/eve/commit/66bdb2f202c232e5511fffde536274daef175771",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts#L404"
         ],
-        "adam_commit": null,
+        "adam_commit": "cfefdcbdd37beabc3bd987037de7e9a18931364b",
         "release": null
       }
     },
@@ -9418,16 +9419,17 @@
       "source_merge_commit": "7f5a5e6bf57181ac0531774e21799784637a0fd2",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full source change distinguishes expired history from missing runs and emits terminal 410 session_expired, which the client does not retry. Native create_session_stream_response maps all tail/stream lookup errors to generic 404 Session not found and has no expired-history response contract. Confirmed remaining behavior: Distinguish expired retained session history and return nonretryable 410 session_expired.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-trace-session-retention-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-trace-session-retention-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-eve/src/request.rs:308",
           "crates/adam-channel-eve/src/request.rs:320",
           "https://github.com/vercel/eve/commit/7f5a5e6bf57181ac0531774e21799784637a0fd2",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts#L404"
         ],
-        "adam_commit": null,
+        "adam_commit": "cfefdcbdd37beabc3bd987037de7e9a18931364b",
         "release": null
       }
     },
@@ -10110,9 +10112,10 @@
       "source_merge_commit": "3fea287bc76f7141096d7d2f305d546d7ae22480",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native Workflow engine already implements zero-retention terminal purge and retention sweeps, but session startup leaves StartOptions.retention unset and does not derive it from resolved trace capture or apply an authored session override. Stream-tail reads inspect chunks rather than run expiry metadata. Thus privacy-aligned retention and expired-session response mapping are missing at the session integration boundary, not in the engine foundation. Confirmed remaining behavior: Resolve session retention from full-direction trace capture unless explicitly overridden, pass it to owning/child workflows and reject expired history from run metadata even when chunk records remain.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-trace-session-retention-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-trace-session-retention-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/workflow_runtime.rs:311",
           "crates/adam-workflow/src/engine.rs:92",
@@ -10123,7 +10126,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session-event-stream.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts#L400"
         ],
-        "adam_commit": null,
+        "adam_commit": "cfefdcbdd37beabc3bd987037de7e9a18931364b",
         "release": null
       }
     },
@@ -13289,9 +13292,10 @@
       "source_merge_commit": "3d7eb49361a7dc8d7921ca4f71b63353bd219993",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native HTTP follow reads already skip tail lookup unless requested, but SessionRuntime.get_event_stream simply returns a lazy RunReadable and does not check session existence or retention before returning. Route errors are all mapped to 404. Thus cheap opens are present while unknown/expired history rejection before committing headers, including 410 retention semantics and transient 503, is absent. Confirmed remaining behavior: Perform cheap existence/retention validation before returning a following stream, preserving distinct unknown/expired/transient HTTP outcomes.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-trace-session-retention-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-trace-session-retention-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-eve/src/request.rs:307",
           "crates/adam-channel-eve/src/request.rs:317",
@@ -13301,7 +13305,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/workflow-runtime.ts#L382",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts#L351"
         ],
-        "adam_commit": null,
+        "adam_commit": "cfefdcbdd37beabc3bd987037de7e9a18931364b",
         "release": null
       }
     },
