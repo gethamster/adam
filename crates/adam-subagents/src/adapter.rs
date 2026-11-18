@@ -90,7 +90,7 @@ impl AdapterBehavior for SubagentAdapterBehavior {
                 StreamEventBody::InputRequested(data) => {
                     HookPayload::SubagentInputRequest(SubagentInputRequestHookPayload {
                         call_id: state.call_id.clone(),
-                        child_continuation_token,
+                        child_continuation_token: child_continuation_token.clone(),
                         child_session_id: child_session_id.clone(),
                         child_session_inbox,
                         event: SubagentInputRequestEvent {
@@ -126,13 +126,18 @@ impl AdapterBehavior for SubagentAdapterBehavior {
                 .resume(&state.parent_continuation_token, payload)
                 .await
             {
+                let diagnostic = adam_channel::capability_error::format_capability_error(
+                    error.as_ref(),
+                    &[&state.parent_continuation_token, &child_continuation_token],
+                );
                 tracing::warn!(
                     call_id = %state.call_id,
                     child_session_id = %child_session_id,
                     event_type = event.event_type(),
-                    parent_continuation_token = %state.parent_continuation_token,
                     subagent_name = %state.subagent_name,
-                    %error,
+                    error_id = %diagnostic.error_id,
+                    error = %diagnostic.message,
+                    error_detail = %diagnostic.detail,
                     "failed to forward a child event to its parent"
                 );
                 return Err(error);
@@ -681,11 +686,17 @@ mod tests {
     #[tokio::test]
     async fn warn_logs_a_structured_breadcrumb_and_rethrows_when_the_parent_resumehook_fails() {
         let _guard = lock_resumer();
-        let resumer = StdArc::new(FakeResumer::failing("parent gone"));
+        let resumer = StdArc::new(FakeResumer::failing(
+            "parent gone parent:cap/token parent%3Acap%2Ftoken child:cap/token child%3Acap%2Ftoken",
+        ));
         set_parent_hook_resumer(resumer.clone());
         let (_log_guard, events) = capture_logs();
 
-        let ctx = adapter_context(adapter_state_json(), child_context());
+        let mut state = adapter_state_json();
+        state.insert("parentContinuationToken".into(), json!("parent:cap/token"));
+        let mut child = child_context();
+        child.set(&CONTINUATION_TOKEN_KEY, "child:cap/token".into());
+        let ctx = adapter_context(state, child);
         let event = input_requested_event(1, "turn-0");
         let error = SubagentAdapterBehavior
             .on_event(&event, &ctx)
@@ -696,7 +707,53 @@ mod tests {
         let warning = warn_breadcrumb(&events);
         assert_eq!(warning["call_id"], "call-123");
         assert_eq!(warning["child_session_id"], "child-session");
-        assert_eq!(warning["parent_continuation_token"], "parent-token");
+        assert!(!warning.contains_key("parent_continuation_token"));
+        assert!(!warning["error_id"].is_empty());
+        for token in [
+            "parent:cap/token",
+            "parent%3Acap%2Ftoken",
+            "child:cap/token",
+            "child%3Acap%2Ftoken",
+        ] {
+            assert!(!format!("{warning:?}").contains(token));
+            assert!(
+                error.to_string().contains(token),
+                "original error is preserved"
+            );
+        }
+        let calls = resumer
+            .calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        assert_eq!(calls[0].0, "parent:cap/token");
+        assert!(
+            serde_json::to_string(&calls[0].1)
+                .unwrap()
+                .contains("child:cap/token")
+        );
+        drop(calls);
+        adam_channel::adapter::call_adapter_event_handler(&subagent_adapter(), &event, &ctx)
+            .await
+            .unwrap();
+        let logs = format!(
+            "{:?}",
+            events.lock().unwrap_or_else(|error| error.into_inner())
+        );
+        assert!(
+            logs.contains("adapter event handler threw"),
+            "canonical outer logger exercised"
+        );
+        for token in [
+            "parent:cap/token",
+            "parent%3Acap%2Ftoken",
+            "child:cap/token",
+            "child%3Acap%2Ftoken",
+        ] {
+            assert!(
+                !logs.contains(token),
+                "outer logger must also scrub known capabilities"
+            );
+        }
         assert_eq!(warning["subagent_name"], "linear");
         assert!(warning["error"].contains("parent gone"));
     }

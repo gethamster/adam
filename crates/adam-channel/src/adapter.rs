@@ -9,6 +9,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use adam_context::ContextReaderExt;
 use adam_protocol::{
     ChannelAudience, DeliverPayload, JsonObject, JsonValue, SessionWaitingData, StepInput,
     StreamEventBody, read_client_context,
@@ -377,10 +378,49 @@ pub async fn call_adapter_event_handler(
                 error,
             });
         }
+        let continuation = ctx
+            .ctx
+            .lock()
+            .get(&adam_context::keys::CONTINUATION_TOKEN_KEY)
+            .cloned();
+        let local_continuation = ctx.session.continuation().map(|address| address.token);
+        // This private framework state is read only to omit known secrets from diagnostics.
+        // It never authorizes a resume or changes the error/control path.
+        let state = ctx.state_snapshot();
+        let parent = (adapter.kind == "subagent")
+            .then(|| {
+                state
+                    .get("parentContinuationToken")
+                    .and_then(JsonValue::as_str)
+            })
+            .flatten();
+        let capabilities: Vec<&str> = [
+            continuation.as_deref(),
+            local_continuation.as_deref(),
+            parent,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|token| !token.is_empty())
+        .collect();
+        let diagnostic = if capabilities.is_empty()
+            || (adapter.kind == "subagent" && parent.is_none_or(str::is_empty))
+        {
+            crate::capability_error::format_capability_error(
+                &std::io::Error::other(
+                    "Adapter event handler failed without a bound continuation.",
+                ),
+                &[],
+            )
+        } else {
+            crate::capability_error::format_capability_error(error.as_ref(), &capabilities)
+        };
         tracing::error!(
             adapter_kind = %adapter.kind,
             event_type = event.event_type(),
-            error = %error,
+            error_id = %diagnostic.error_id,
+            error = %diagnostic.message,
+            error_detail = %diagnostic.detail,
             "adapter event handler threw — event swallowed"
         );
     }

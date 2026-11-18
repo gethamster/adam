@@ -138,13 +138,25 @@ pub async fn dispatch_to_claimed_agent_address(
             tool_name: identity.name,
         },
         Err(failure) => {
+            let logical = adam_protocol::inbox::session_command_hook_token(address.session_id());
+            let physical = adam_protocol::inbox::session_inbox_hook_token(&logical);
+            let parent = match &input.reply {
+                AgentReplyTarget::Reply { parent_token, .. } => parent_token.as_str(),
+                AgentReplyTarget::Steer => "",
+            };
+            let diagnostic = adam_channel::capability_error::format_capability_error(
+                &std::io::Error::other(failure.cause.clone()),
+                &[parent, &logical, &physical],
+            );
             tracing::warn!(
                 agent_id = %agent_id,
                 call_id = %read_dispatch_action(input.action).0,
                 node_id = %identity.node_id,
                 permanent = failure.permanent,
                 subagent_name = %identity.name,
-                error = %failure.cause,
+                error_id = %diagnostic.error_id,
+                error = %diagnostic.message,
+                error_detail = %diagnostic.detail,
                 "task agent delivery failed"
             );
             DispatchOutcome::Error {

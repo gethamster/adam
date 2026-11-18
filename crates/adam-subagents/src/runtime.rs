@@ -737,9 +737,15 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         )
                         .await
                     {
+                        let diagnostic = adam_channel::capability_error::format_capability_error(
+                            &std::io::Error::other(error),
+                            &[&message.reply_to],
+                        );
                         tracing::warn!(
                             invocation_id = %invocation_id,
-                            %error,
+                            error_id = %diagnostic.error_id,
+                            error = %diagnostic.message,
+                            error_detail = %diagnostic.detail,
                             "the not-admitted agent invocation's reply hook no longer exists"
                         );
                     }
@@ -1058,10 +1064,15 @@ impl SubagentChildRuntime {
                     )
                     .await
                 {
+                    let diagnostic = adam_channel::capability_error::format_capability_error(
+                        &std::io::Error::other(error),
+                        &[token],
+                    );
                     tracing::warn!(
                         call_id = %result.call_id,
-                        caller_token = %token,
-                        %error,
+                        error_id = %diagnostic.error_id,
+                        error = %diagnostic.message,
+                        error_detail = %diagnostic.detail,
                         "turn caller hook no longer exists"
                     );
                 }
@@ -1155,9 +1166,15 @@ impl SubagentChildRuntime {
                     )
                     .await
                 {
+                    let diagnostic = adam_channel::capability_error::format_capability_error(
+                        &std::io::Error::other(error),
+                        &[reply_to],
+                    );
                     tracing::warn!(
                         invocation_id = %invocation_id,
-                        %error,
+                        error_id = %diagnostic.error_id,
+                        error = %diagnostic.message,
+                        error_detail = %diagnostic.detail,
                         "an unresolvable agent invocation's reply hook no longer exists"
                     );
                 }
@@ -1504,9 +1521,15 @@ impl SubagentChildRuntime {
             )
             .await
         {
+            let diagnostic = adam_channel::capability_error::format_capability_error(
+                &std::io::Error::other(error),
+                &[reply_to],
+            );
             tracing::warn!(
                 call_id = %acknowledge,
-                %error,
+                error_id = %diagnostic.error_id,
+                error = %diagnostic.message,
+                error_detail = %diagnostic.detail,
                 "an agent-settled acknowledgement's reply hook no longer exists"
             );
         }
@@ -1823,9 +1846,9 @@ mod notify_turn_caller_tests {
             .cloned()
             .expect("warn breadcrumb");
         assert_eq!(warning.get("call_id").map(String::as_str), Some("call-1"));
-        assert_eq!(
-            warning.get("caller_token").map(String::as_str),
-            Some("missing-token")
-        );
+        assert!(!warning.contains_key("caller_token"));
+        assert!(!format!("{warning:?}").contains("missing-token"));
+        assert!(warning["error"].contains("[redacted]"));
+        assert!(!warning["error_id"].is_empty());
     }
 }

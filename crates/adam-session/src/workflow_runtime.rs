@@ -370,7 +370,19 @@ impl SessionRuntime {
         let collector_run_id = match started {
             Ok(handle) => handle.run_id().to_string(),
             Err(error) => {
-                tracing::warn!(%error, "failed to start activity collector");
+                let diagnostic = adam_channel::capability_error::format_capability_error(
+                    &error,
+                    &[
+                        input.continuation_token.as_deref().unwrap_or_default(),
+                        &token,
+                    ],
+                );
+                tracing::warn!(
+                    error_id = %diagnostic.error_id,
+                    error = %diagnostic.message,
+                    error_detail = %diagnostic.detail,
+                    "failed to start activity collector"
+                );
                 return Ok(None);
             }
         };
@@ -491,6 +503,22 @@ impl SessionRuntime {
     }
 }
 
+fn log_capability_failure(
+    message: &'static str,
+    error: &(dyn std::error::Error + 'static),
+    capabilities: &[&str],
+    command: Option<&str>,
+) {
+    let diagnostic = adam_channel::capability_error::format_capability_error(error, capabilities);
+    tracing::error!(
+        command,
+        error_id = %diagnostic.error_id,
+        error = %diagnostic.message,
+        error_detail = %diagnostic.detail,
+        "{message}"
+    );
+}
+
 fn active_command_result(command: &SessionCommand, session_id: &str) -> SessionCommandResult {
     match command {
         SessionCommand::Send(send) => {
@@ -542,11 +570,18 @@ fn inactive_command_result(command: &SessionCommand) -> SessionCommandResult {
 #[async_trait::async_trait]
 impl Runtime for SessionRuntime {
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
+        let continuation = input.continuation_token.clone().unwrap_or_default();
         let keyed_continuation = input
             .idempotency_key
             .as_ref()
             .and(input.continuation_token.clone());
         let session_id = self.start_session(input).await.map_err(|error| {
+            log_capability_failure(
+                "failed to start workflow run",
+                &error,
+                &[&continuation],
+                None,
+            );
             // Preserve the channel-layer error at the runtime seam. The transparent session
             // wrapper otherwise hides its type from MCP's structured error classification.
             match error {
@@ -578,12 +613,22 @@ impl Runtime for SessionRuntime {
         continuation_token: &str,
         command: SessionCommand,
     ) -> Result<SessionCommandResult, BoxError> {
-        Ok(self
-            .dispatch(
-                SessionAddress::Token(continuation_token.to_string()),
-                command,
-            )
-            .await?)
+        let kind = command.kind();
+        self.dispatch(
+            SessionAddress::Token(continuation_token.to_string()),
+            command,
+        )
+        .await
+        .map_err(|error| {
+            let physical = session_inbox_hook_token(continuation_token);
+            log_capability_failure(
+                "failed to dispatch session command",
+                &error,
+                &[continuation_token, &physical],
+                Some(kind),
+            );
+            Box::new(error) as BoxError
+        })
     }
 
     async fn dispatch_session(
@@ -591,9 +636,20 @@ impl Runtime for SessionRuntime {
         session_id: &str,
         command: SessionCommand,
     ) -> Result<SessionCommandResult, BoxError> {
-        Ok(self
-            .dispatch(SessionAddress::session(session_id), command)
-            .await?)
+        let kind = command.kind();
+        self.dispatch(SessionAddress::session(session_id), command)
+            .await
+            .map_err(|error| {
+                let logical = session_command_hook_token(session_id);
+                let physical = session_inbox_hook_token(&logical);
+                log_capability_failure(
+                    "failed to dispatch session command",
+                    &error,
+                    &[&logical, &physical],
+                    Some(kind),
+                );
+                Box::new(error) as BoxError
+            })
     }
 
     async fn resolve_continuation(
@@ -605,7 +661,16 @@ impl Runtime for SessionRuntime {
                 session_id: address.session_id,
             })),
             Err(error) if error.is_inactive_command_target() => Ok(None),
-            Err(error) => Err(Box::new(error)),
+            Err(error) => {
+                let physical = session_inbox_hook_token(continuation_token);
+                log_capability_failure(
+                    "failed to resolve session by continuation token",
+                    &error,
+                    &[continuation_token, &physical],
+                    None,
+                );
+                Err(Box::new(error))
+            }
         }
     }
 

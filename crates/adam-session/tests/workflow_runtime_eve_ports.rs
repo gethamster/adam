@@ -1240,3 +1240,129 @@ async fn does_not_inspect_continuation_ownership_after_accepting_a_root_candidat
         "{log:?}"
     );
 }
+
+// Native ingress failures retain their original types while only a redacted diagnostic is logged.
+mod capability_diagnostics {
+    use super::*;
+    use std::collections::BTreeMap;
+    type Events = Arc<parking_lot::Mutex<Vec<BTreeMap<String, String>>>>;
+    struct Visitor<'a>(&'a mut BTreeMap<String, String>);
+    impl tracing::field::Visit for Visitor<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().into(), format!("{value:?}"));
+        }
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().into(), value.into());
+        }
+    }
+    struct Capture(Events);
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = BTreeMap::new();
+            event.record(&mut Visitor(&mut fields));
+            self.0.lock().push(fields);
+        }
+    }
+
+    #[tokio::test]
+    async fn create_lookup_and_dispatch_log_no_known_capability_and_preserve_original_failures() {
+        install_bundle().await;
+        let token = "test:capability/秘密";
+        let encoded = "test%3Acapability%2F%E7%A7%98%E5%AF%86";
+        let physical = session_inbox_hook_token(token);
+        let encoded_physical = format!("eve%3Ainbox%3Av1%3A{encoded}");
+        let failure =
+            format!("backing-store outage for {token} {encoded} {physical} {encoded_physical}");
+        for operation in ["create", "activity-create", "lookup", "dispatch"] {
+            let h = harness();
+            if operation == "dispatch" {
+                seed_owner(
+                    &h,
+                    "private-test-session",
+                    token,
+                    Some("private-test-session"),
+                )
+                .await;
+            }
+            let events = Events::default();
+            let _guard = tracing::subscriber::set_default(Capture(events.clone()));
+            let error = match operation {
+                "create" | "activity-create" => {
+                    h.store
+                        .fail_when(failure.clone(), |event| event.kind == "run_created");
+                    let mut input = if operation == "activity-create" {
+                        activity_input("hello")
+                    } else {
+                        run_input("hello", RunMode::Conversation)
+                    };
+                    input.continuation_token = Some(token.into());
+                    match h.runtime.create_session(input).await {
+                        Err(error) => error,
+                        Ok(_) => panic!("start must fail before commit"),
+                    }
+                }
+                "lookup" => {
+                    h.store.fail_hook_reads(failure.clone());
+                    h.runtime.resolve_continuation(token).await.unwrap_err()
+                }
+                _ => {
+                    h.store
+                        .fail_when(failure.clone(), |event| event.kind == "hook_received");
+                    h.runtime
+                        .dispatch_continuation(token, send("hello"))
+                        .await
+                        .unwrap_err()
+                }
+            };
+            assert!(
+                error.to_string().contains(token),
+                "original error is returned for retry/classification"
+            );
+            assert!(
+                error
+                    .downcast_ref::<adam_session::error::SessionError>()
+                    .is_some()
+            );
+            let logs = events.lock();
+            let expected = match operation {
+                "create" => "failed to start workflow run",
+                "activity-create" => "failed to start activity collector",
+                "lookup" => "failed to resolve session by continuation token",
+                _ => "failed to dispatch session command",
+            };
+            let diagnostic = logs
+                .iter()
+                .find(|event| {
+                    event
+                        .get("message")
+                        .is_some_and(|message| message == expected)
+                })
+                .expect("actual transport failure diagnostic");
+            assert!(!diagnostic["error_id"].is_empty());
+            assert!(diagnostic["error"].contains("backing-store outage"));
+            assert!(diagnostic["error_detail"].contains("[redacted]"));
+            if operation == "dispatch" {
+                assert_eq!(diagnostic["command"], "send");
+            }
+            let text = format!("{logs:?}");
+            for capability in [token, encoded, physical.as_str(), encoded_physical.as_str()] {
+                assert!(
+                    !text.contains(capability),
+                    "{operation} diagnostic leaked known capability"
+                );
+            }
+            drop(logs);
+            h.store.disarm();
+        }
+    }
+}

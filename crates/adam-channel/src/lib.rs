@@ -26,6 +26,7 @@ pub mod adapter;
 pub mod adapter_context;
 pub mod attachment_error;
 pub mod audience;
+pub mod capability_error;
 pub mod channel_address;
 pub mod channel_operations;
 pub mod compiled_channel;
