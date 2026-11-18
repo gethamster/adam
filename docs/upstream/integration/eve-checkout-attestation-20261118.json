@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "source_commit": "f214cf6800dd595f8e1f6e3dadc9641e3b909f3a",
+  "closed_gap_entries": 0,
+  "status": "verified_prerequisite",
+  "gap_keys": [
+    "eve-5172-148",
+    "brokered-github-shell"
+  ],
+  "api": "SandboxSession/InternalSandboxSession::current_base_network_policy() -> BoxFuture<Result<Option<SandboxNetworkPolicy>,BoxError>>, default None; inherited Runtime surface forwards through Built/Logging/Lifecycle/Abort wrappers",
+  "contract": [
+    "None is unknown, never clean. Returned policies may contain legacy secrets and remain unlogged.",
+    "Read current base only, excluding all ephemeral overlays and lease generations. Snapshot is neither reconnect record nor credential lease.",
+    "Docker requires successful current-SDK initialization/change, current host ownership/running state/exact route and owned live proxy/relay generation or proven absence for coarse policies.",
+    "Fresh permissive initialization is explicit; missing capture/coarse route/overlay installation cannot initialize authority. Unknown/foreign/failed route proof returns None/error."
+  ],
+  "verification": {
+    "forwarding_default_logging_tests": 2,
+    "existing_egress_tests": 7,
+    "provider_tests": 3,
+    "new_native_owned_policy_tests": 1,
+    "new_native_unknown_policy_tests": 1,
+    "existing_native_isolation_tests": 1,
+    "total_unique_named_passes": 15,
+    "skips": 0,
+    "native_durations_seconds": [
+      0.95,
+      0.48,
+      1.38
+    ],
+    "native_cases": [
+      "backend::tests::current_base_snapshot_proves_clean_legacy_and_overlay_boundaries",
+      "backend::tests::missing_capture_and_coarse_routes_never_promote_unknown_base",
+      "backend::tests::isolated_credential_commands_hide_nonce_and_refuse_foreign_source_ownership"
+    ],
+    "assertions": [
+      "fresh known clean while capture omits networkPolicy",
+      "known authorization is retained and read exactly",
+      "unrelated base header rules survive explicit legacy cleanup",
+      "parent/child gh overlays never appear in snapshots or late capture",
+      "unknown reopened coarse state stays unknown, even after ephemeral overlay install",
+      "foreign/mismatched route cannot attest clean",
+      "unsupported default None and confidential reads emit no logging"
+    ],
+    "clippy": "five affected crates --lib --tests -D warnings: pass",
+    "gate_fix": "Equivalent contains_key assertion fixed in an existing egress policy test exposed by selected test Clippy target.",
+    "fmt": "affected files pass",
+    "diff_check": "pass",
+    "logs": {
+      "checkout-attestation-clippy.log": {
+        "sha256": "3db66c3e5f0daf49a1e52662b54816950fc667b697ece781c454cc0f3af0b348",
+        "bytes": 1103
+      },
+      "checkout-attestation-egress.log": {
+        "sha256": "a11cbc135b0a25d8c6ebb50a81faee245db63a2bb8b200ccfceef7cd9a46724d",
+        "bytes": 2485
+      },
+      "checkout-attestation-forwarding.log": {
+        "sha256": "2c59df709a16602a85f24258cfcc461184818712c077ea01f7a3ac8fa1fe3510",
+        "bytes": 1774
+      },
+      "checkout-attestation-native-isolation.log": {
+        "sha256": "cf993baba5fad907e6365e98fe164c82402715eb1ce5ff056a1c65091378c00b",
+        "bytes": 933
+      },
+      "checkout-attestation-native-owned.log": {
+        "sha256": "d5255bffd14aba8123cb0d74bdb32aab0cb98aa05e2ad3e4ddad9e2734fd4cba",
+        "bytes": 922
+      },
+      "checkout-attestation-native-unknown.log": {
+        "sha256": "a9825d54b035312efc241d0dcdb948d4069cef0bf700e37d4a5f7d1efc615c14",
+        "bytes": 918
+      },
+      "checkout-attestation-provider.log": {
+        "sha256": "d28a8e3eae7ffd151e1895b1f4057cf18debc2d4920bbd1e0f9fb09fce79c220",
+        "bytes": 1127
+      }
+    }
+  },
+  "limitations": [
+    "Prerequisite only: does not eliminate legacy policy start/restore window before channel reconciliation; P1#5172 remains open.",
+    "Current base and remembered/captured reconnect policy differ; consumer must reconcile known legacy durable restore data separately. Explicitly authored persistent base capture behavior remains unchanged.",
+    "Only Docker implements positive proof; unsupported providers default unknown.",
+    "No cross-SDK takeover/recovery or atomic read-modify-write authority introduced. Opt-in source lifetime ownership restriction remains."
+  ],
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  },
+  "combined_integration_checks": [
+    {
+      "command": "cargo test --offline --locked -p adam-git --test native_isolated_api -- --ignored --nocapture",
+      "passed": 2,
+      "seconds": 4.47,
+      "log": "git-api-canonical-snapshot.log",
+      "scope": "Actual API authorization, exact journal/cleanup/cancellation and 401/auth-only sign-in on combined snapshot and cold-replay source."
+    }
+  ]
+}

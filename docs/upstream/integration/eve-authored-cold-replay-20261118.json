@@ -1,0 +1,107 @@
+{
+  "source_commit": "37794a30518764d2d69d00da9210652d5104794a",
+  "gap_keys": [
+    "dynamic-tool-authored-cold-turn-replay"
+  ],
+  "behavior": [
+    "Authored active-turn callbacks best-effort rebind without opt-in; persisted names and explicit JSON closures authoritative.",
+    "Framework opted-in callbacks remain strict; missing selected Inline executor stays native Boundary.",
+    "Pending approval retains exact turn descriptor privately; approved call ID uses original closure while new Conversation model tools remain current.",
+    "Ordinary missing/throwing authored callbacks fail only affected call; independent tool and continuation work.",
+    "Finished-turn cold new message does not evaluate old turn resolver.",
+    "Private per-call retained descriptors absent in every settled native snapshot."
+  ],
+  "reused_checks": [
+    {
+      "check": "private binding unit",
+      "passed": 2,
+      "log": "authored-call-bindings-unit.log"
+    },
+    {
+      "check": "native process-cold session",
+      "passed": 1,
+      "cells": 6,
+      "childProcesses": 13,
+      "ignoredParentEntry": 1,
+      "log": "authored-cold-native.log",
+      "proof": "authored-cold-process-proof.json",
+      "binarySha256": "2a8bfbbfaade27c3bc12157fe73c5acd72e8fc8c965a32fa99d618dfe8183959",
+      "note": "Proof run preceded final lint-only var→var_os environment read; combined canonical run required for final exact source."
+    },
+    {
+      "check": "model_call tests",
+      "passed": 25,
+      "log": "authored-call-model-driver.log"
+    },
+    {
+      "check": "approval coordinator authority/origin",
+      "passed": 13,
+      "log": "authored-call-approval-authority.log"
+    },
+    {
+      "check": "runtime dynamic lifecycle",
+      "passed": 131,
+      "log": "authored-cold-runtime-final.log"
+    },
+    {
+      "check": "Inline completion",
+      "passed": 9,
+      "log": "authored-call-inline.log"
+    },
+    {
+      "check": "strict owning production lib Clippy",
+      "passed": true,
+      "log": "authored-cold-clippy-libs.log"
+    },
+    {
+      "check": "strict native test-target Clippy",
+      "passed": true,
+      "log": "authored-cold-clippy-native.log"
+    },
+    {
+      "check": "cargo fmt --all -- --check",
+      "passed": true
+    },
+    {
+      "check": "git diff --check",
+      "passed": true
+    }
+  ],
+  "canonical_checks": [
+    {
+      "command": "cargo test --offline --locked -p adam-session --test authored_dynamic_cold_replay -- --nocapture",
+      "passed": 1,
+      "cases": 6,
+      "child_processes": 13,
+      "log": "authored-cold-canonical.log",
+      "proof": "authored-cold-canonical-proof.json"
+    },
+    {
+      "command": "cargo clippy --offline --locked -p adam-harness -p adam-runtime -p adam-session --lib -- -D warnings",
+      "result": "passed"
+    },
+    {
+      "command": "cargo clippy --offline --locked -p adam-session --test authored_dynamic_cold_replay -- -D warnings",
+      "result": "passed"
+    }
+  ],
+  "limitations": [
+    "Explicit ToolDefinition::new_durable JSON closure contract only; arbitrary Rust captures/secrets are not serialized.",
+    "Retention covers current-format turn-scoped descriptors captured for new pending batches. Existing snapshots without that private per-call field retain prior behavior; no guessed legacy capture migration.",
+    "No generic evaluator/memo migration and no root-global callback fallback."
+  ],
+  "integration_notes": [
+    "An initial command selected the private ignored child entry without required host context; corrected to the parent fixture, with no source change.",
+    "Shared Clippy cache reused an older protocol artifact; refreshed only owning protocol source mtimes and reran successfully."
+  ],
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Canonical combined native fixture passed all six cases across 13 fresh OS child processes and real SQLite reopens in 73.78s. Affected harness/runtime/session libraries and exact native fixture passed strict Clippy; 180 unchanged focused worker checks reused on their stated base."
+}

@@ -494,7 +494,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/kernel.ts#L94",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/kernel.ts#L191"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "37794a30518764d2d69d00da9210652d5104794a",
+        "verification": "Canonical combined native fixture passed all six cases across 13 fresh OS child processes and real SQLite reopens in 73.78s. Affected harness/runtime/session libraries and exact native fixture passed strict Clippy; 180 unchanged focused worker checks reused on their stated base.",
+        "evidence": "docs/upstream/integration/eve-authored-cold-replay-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4150-46",
@@ -6395,7 +6404,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/session-store.ts#L277",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/cli/dev/tui/runner.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "baa31eaef1300f5d2ce561c9ae016fb93c72e70a",
+        "verification": "34 actual ClientTurnSource/translator cases passed, including six new cancellation races, plus existing native virtual-terminal normal cancellation and second Ctrl+C escape cases. TUI library/tests strict Clippy and formatting passed.",
+        "evidence": "docs/upstream/integration/eve-terminal-cancellation-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "approved-call-responder-context",
@@ -21803,15 +21821,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "01f4f4542fb199e44a8adc82a10e13f4a19a24f3",
-    "implemented_gap_entries": 33,
-    "open_gap_entries": 615,
-    "evidence": "docs/upstream/integration/eve-github-command-authorization-20261118.json",
+    "source_commit": "baa31eaef1300f5d2ce561c9ae016fb93c72e70a",
+    "implemented_gap_entries": 35,
+    "open_gap_entries": 613,
+    "evidence": "docs/upstream/integration/eve-terminal-cancellation-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21945,6 +21963,22 @@
           "eve-4869-127"
         ],
         "evidence": "docs/upstream/integration/eve-github-command-authorization-20261118.json"
+      },
+      {
+        "source_commit": "37794a30518764d2d69d00da9210652d5104794a",
+        "gap_entries": 1,
+        "gap_keys": [
+          "dynamic-tool-authored-cold-turn-replay"
+        ],
+        "evidence": "docs/upstream/integration/eve-authored-cold-replay-20261118.json"
+      },
+      {
+        "source_commit": "baa31eaef1300f5d2ce561c9ae016fb93c72e70a",
+        "gap_entries": 1,
+        "gap_keys": [
+          "turn-specific-tui-cancellation"
+        ],
+        "evidence": "docs/upstream/integration/eve-terminal-cancellation-20261118.json"
       }
     ],
     "partial_batches": [
@@ -21987,6 +22021,12 @@
       {
         "source_commit": "5cb41ef4e4df7456bb6eab39b96261b5044319b8",
         "evidence": "docs/upstream/integration/eve-inline-completion-20261118.json",
+        "status": "verified_prerequisite",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "f214cf68",
+        "evidence": "docs/upstream/integration/eve-checkout-attestation-20261118.json",
         "status": "verified_prerequisite",
         "closed_gap_entries": 0
       }

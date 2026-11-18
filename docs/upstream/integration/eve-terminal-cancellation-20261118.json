@@ -1,0 +1,47 @@
+{
+  "source_commit": "baa31eaef1300f5d2ce561c9ae016fb93c72e70a",
+  "gap_keys": [
+    "turn-specific-tui-cancellation"
+  ],
+  "behavior": [
+    "Cancellation before identity waits for the first accepted turn from the observation; no request omits turnId.",
+    "A key after identity captures the observed turn immediately; all retries preserve that exact ID and session.",
+    "Completion, failed dispatch, dropped observation and explicit detach release pending identity waits without targeting subsequent work.",
+    "TurnSource.cancel reuses the same per-observation control as stream keys. Idle explicit session-wide /cancel keeps its existing semantics."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --offline --locked -p adam-tui --lib client_turns::tests",
+      "passed": 34
+    },
+    {
+      "check": "native virtual-terminal cooperatively_cancels_a_running_response_on_ctrl_c_and_preserves_the_prompt",
+      "passed": 1
+    },
+    {
+      "check": "native virtual-terminal interrupts_a_pending_cancel_on_ctrl_c_and_arms_the_next_press_to_exit",
+      "passed": 1
+    },
+    {
+      "command": "cargo clippy --offline --locked -p adam-tui --lib --tests -- -D warnings",
+      "result": "passed"
+    },
+    {
+      "command": "cargo fmt --all -- --check; git diff --check",
+      "result": "passed"
+    }
+  ],
+  "limitations": [
+    "Verification used scripted client transport and the native virtual-terminal renderer."
+  ],
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "34 actual ClientTurnSource/translator cases passed, including six new cancellation races, plus existing native virtual-terminal normal cancellation and second Ctrl+C escape cases. TUI library/tests strict Clippy and formatting passed."
+}
