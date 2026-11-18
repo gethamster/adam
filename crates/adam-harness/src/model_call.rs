@@ -172,6 +172,9 @@ pub enum HarnessStreamPart {
 #[derive(Clone)]
 pub struct ModelCallSettings {
     pub model: SharedModel,
+    /// Session-owned capability captured before callbacks can reset temporary context.
+    pub inline_completion_journal:
+        Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     pub instructions: Vec<SystemMessage>,
     pub tools: ModelToolSet,
     pub headers: std::collections::BTreeMap<String, String>,
@@ -521,7 +524,7 @@ async fn check_inline_admission(
     settings: &ModelCallSettings,
     parts: &mpsc::UnboundedSender<HarnessStreamPart>,
 ) -> HarnessResult<()> {
-    let result = if let Some(journal) = crate::inline_completion::current_journal() {
+    let result = if let Some(journal) = &settings.inline_completion_journal {
         journal.check_admission().await
     } else if settings
         .tools
@@ -544,6 +547,7 @@ struct ToolTask {
     input: JsonValue,
     execute: WrappedExecuteFn,
     completion_on_abort_ms: Option<u32>,
+    journal: Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     project: Option<ToModelOutputFn>,
     applied: Option<crate::applied_session::AppliedSession>,
 }
@@ -567,7 +571,7 @@ fn spawn_tool(
             ..
         } = &task;
         let lease = if task.completion_on_abort_ms.is_some() {
-            match crate::inline_completion::current_journal() {
+            match &task.journal {
                 Some(journal) => {
                     journal
                         .begin(crate::inline_completion::InlineCompletionCall {
@@ -784,6 +788,7 @@ async fn drive(
                     input: resume.input.clone(),
                     execute,
                     completion_on_abort_ms: tool.completion_on_abort_ms,
+                    journal: settings.inline_completion_journal.clone(),
                     project: tool.to_model_output.clone(),
                     applied: applied.clone(),
                 },
@@ -1208,6 +1213,7 @@ async fn drive(
                                     input: execute_input.clone(),
                                     execute,
                                     completion_on_abort_ms: tool.completion_on_abort_ms,
+                                    journal: settings.inline_completion_journal.clone(),
                                     project: tool.to_model_output.clone(),
                                     applied: applied.clone(),
                                 },
@@ -1652,6 +1658,7 @@ mod tests {
     fn settings(model: MockModel, tools: ModelToolSet) -> ModelCallSettings {
         ModelCallSettings {
             model: Arc::new(model),
+            inline_completion_journal: crate::inline_completion::current_journal(),
             instructions: Vec::new(),
             tools,
             headers: std::collections::BTreeMap::new(),

@@ -80,6 +80,7 @@ fn boundary() -> HarnessError {
 fn settings(tools: ModelToolSet, abort: CancelToken, calls: Arc<AtomicUsize>) -> ModelCallSettings {
     let names = tools.keys().cloned().collect::<Vec<_>>();
     ModelCallSettings {
+        inline_completion_journal: adam_harness::inline_completion::current_journal(),
         model: Arc::new(MockModel::respond(move |_| {
             calls.fetch_add(1, Ordering::SeqCst);
             MockModelResponse {
@@ -329,4 +330,70 @@ async fn pending_private_operation_denies_approved_executor_and_model() {
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(state.begins.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn captured_pending_journal_denies_model_after_context_reset_without_selected_tools() {
+    let state = Arc::new(State::default());
+    state.pending.lock().insert("old-operation".into());
+    let mut context = ContextContainer::new();
+    context.set_virtual_context(
+        &INLINE_COMPLETION_JOURNAL_KEY,
+        Arc::new(Journal(state)) as Arc<dyn InlineCompletionJournal>,
+    );
+    let context = share(context);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let run = scoped(context.clone(), async {
+        let captured = settings(ModelToolSet::new(), CancelToken::new(), calls.clone());
+        context.lock().clear_virtual_context();
+        assert!(adam_harness::inline_completion::current_journal().is_none());
+        run_model_step(captured, vec![ModelMessage::user_text("safe new turn")])
+    })
+    .await;
+    let (stream, outcome) = run.into_parts();
+    let _ = bounded(stream.collect::<Vec<_>>()).await;
+    assert!(
+        bounded(outcome.wait())
+            .await
+            .unwrap_err()
+            .is_boundary_hook()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn captured_journal_begins_and_acknowledges_selected_tool_after_context_reset() {
+    let state = Arc::new(State::default());
+    let mut context = ContextContainer::new();
+    context.set_virtual_context(
+        &INLINE_COMPLETION_JOURNAL_KEY,
+        Arc::new(Journal(state.clone())) as Arc<dyn InlineCompletionJournal>,
+    );
+    let context = share(context);
+    let release = Arc::new(Notify::new());
+    release.notify_one();
+    let tools = ModelToolSet::from([(
+        "protected".into(),
+        tool(
+            "protected",
+            Some(20),
+            Arc::new(Notify::new()),
+            release,
+            false,
+        ),
+    )]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let run = scoped(context.clone(), async {
+        let captured = settings(tools, CancelToken::new(), calls.clone());
+        context.lock().clear_virtual_context();
+        run_model_step(captured, vec![ModelMessage::user_text("run")])
+    })
+    .await;
+    let (stream, outcome) = run.into_parts();
+    let _ = bounded(stream.collect::<Vec<_>>()).await;
+    bounded(outcome.wait()).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(state.begins.load(Ordering::SeqCst), 1);
+    assert_eq!(state.acknowledgements.load(Ordering::SeqCst), 1);
+    assert!(state.pending.lock().is_empty());
 }

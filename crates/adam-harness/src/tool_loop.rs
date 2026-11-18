@@ -192,6 +192,7 @@ impl ToolLoopHarness {
                 == Some(true),
         );
         let mut step = StepExecution {
+            inline_completion_journal: crate::inline_completion::current_journal(),
             config: &self.config,
             generation,
             attempt_index: 0,
@@ -630,6 +631,7 @@ enum RecoveryResult {
 }
 
 struct StepExecution<'a> {
+    inline_completion_journal: Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     config: &'a ToolLoopHarnessConfig,
     generation: GenerationSteering,
     attempt_index: u32,
@@ -1670,6 +1672,7 @@ impl<'a> StepExecution<'a> {
             .as_ref()
             .and_then(|store| store.lock().get(&AUTH_KEY).cloned().flatten());
         let mut call = ModelCallState {
+            inline_completion_journal: self.inline_completion_journal.clone(),
             config,
             emit: emit.clone(),
             store: store.clone(),
@@ -2144,6 +2147,7 @@ fn drain_store(
 
 /// Per-step model call state shared by attempts and recovery stages.
 struct ModelCallState<'a> {
+    inline_completion_journal: Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     config: &'a ToolLoopHarnessConfig,
     emit: Option<HarnessEmitFn>,
     store: Option<SharedContext>,
@@ -2448,6 +2452,7 @@ impl<'a> ModelCallState<'a> {
                 session: &self.session,
             };
             let execution = StepExecution {
+                inline_completion_journal: self.inline_completion_journal.clone(),
                 config,
                 generation: self.generation.clone(),
                 attempt_index: 0,
@@ -2557,6 +2562,7 @@ impl<'a> ModelCallState<'a> {
         });
 
         let settings = ModelCallSettings {
+            inline_completion_journal: self.inline_completion_journal.clone(),
             model: self.model.clone(),
             instructions: instructions.clone(),
             tools: prepared.effective_tools.clone(),
