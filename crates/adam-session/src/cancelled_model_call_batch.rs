@@ -3,9 +3,10 @@
 //!
 //! Cancellation must not throw away work that already committed inside the batch: the last
 //! completed model call is the checkpoint, and the interrupted context contributes only the
-//! slots that must move forward regardless (delivery ids, trace and instrumentation state).
+//! slots that must move forward regardless (current caller, delivery ids, trace and instrumentation).
 
 use adam_context::SharedContext;
+use adam_context::keys::AUTH_KEY;
 use adam_context::serialize_context;
 use adam_context::serialized_dynamic_model_selection::preserve_serialized_session_dynamic_model_selection;
 use adam_harness::types::{HarnessSession, StepInput, StepResult};
@@ -92,12 +93,16 @@ pub async fn create_cancelled_model_call_batch_result(
         Some(checkpoint) => checkpoint.serialized_context.clone(),
         None => before_batch_context.clone(),
     };
-    match interrupted_context.get(TURN_DELIVERY_IDS_SLOT) {
-        Some(value) => {
-            checkpoint_context.insert(TURN_DELIVERY_IDS_SLOT.to_string(), value.clone());
-        }
-        None => {
-            checkpoint_context.remove(TURN_DELIVERY_IDS_SLOT);
+    // A rollback must not reinstate an earlier caller or discard explicit anonymous auth.
+    // Initiator and turn ownership remain part of the checkpoint, not this live projection.
+    for slot in [AUTH_KEY.name(), TURN_DELIVERY_IDS_SLOT] {
+        match interrupted_context.get(slot) {
+            Some(value) => {
+                checkpoint_context.insert(slot.to_string(), value.clone());
+            }
+            None => {
+                checkpoint_context.remove(slot);
+            }
         }
     }
     let serialized_context = preserve_serialized_instrumentation_state(
@@ -139,6 +144,9 @@ pub async fn create_cancelled_model_call_batch_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adam_context::ContextReaderExt;
+    use adam_context::keys::{INITIATOR_AUTH_KEY, SESSION_ID_KEY};
+    use adam_protocol::SessionAuthContext;
     use serde_json::json;
 
     fn object(value: serde_json::Value) -> JsonObject {
@@ -191,5 +199,61 @@ mod tests {
             context.get("eve.sessionId"),
             Some(&json!("checkpoint-session"))
         );
+    }
+
+    #[tokio::test]
+    async fn cancelled_checkpoints_preserve_current_caller_presence_and_anonymous_auth() {
+        let old: SessionAuthContext = serde_json::from_value(json!({
+            "attributes": {}, "authenticator": "test", "issuer": "test",
+            "principalId": "old", "principalType": "user", "subject": "old"
+        }))
+        .unwrap();
+        let current: SessionAuthContext = serde_json::from_value(json!({
+            "attributes": {"fresh": "yes"}, "authenticator": "test", "issuer": "test",
+            "principalId": "current", "principalType": "user", "subject": "current"
+        }))
+        .unwrap();
+        let old_context = object(json!({
+            "eve.auth": old, "eve.initiatorAuth": old, "eve.sessionId": "session",
+            "eve.turnDeliveryIds": ["old-delivery"]
+        }));
+        for completed in [false, true] {
+            // None is absent; Some(None) is an explicit anonymous identity.
+            for auth in [None, Some(None), Some(Some(current.clone()))] {
+                let mut interrupted = adam_context::ContextContainer::new();
+                if let Some(auth) = &auth {
+                    interrupted.set(&AUTH_KEY, auth.clone());
+                }
+                // A changed initiator must not be copied from an interrupted callback.
+                interrupted.set(&INITIATOR_AUTH_KEY, Some(current.clone()));
+                interrupted.set(&SESSION_ID_KEY, "interrupted-session".into());
+                let ctx = adam_context::share(interrupted);
+                let checkpoint = completed.then(|| CompletedModelCallCheckpoint {
+                    result: StepResult::park(HarnessSession::default()),
+                    serialized_context: old_context.clone(),
+                });
+                let result = create_cancelled_model_call_batch_result(
+                    &old_context,
+                    checkpoint.as_ref(),
+                    &ctx,
+                    &HarnessSession::default(),
+                    None,
+                )
+                .await
+                .unwrap();
+                let durable: DurableStepResult =
+                    serde_json::from_value(serde_json::to_value(result).unwrap()).unwrap();
+                let restored = adam_context::deserialize_context(durable.fields.serialized_context)
+                    .await
+                    .unwrap();
+                assert_eq!(restored.get(&AUTH_KEY), auth.as_ref());
+                assert_eq!(restored.get(&INITIATOR_AUTH_KEY), Some(&Some(old.clone())));
+                assert_eq!(
+                    restored.get(&SESSION_ID_KEY).map(String::as_str),
+                    Some("session")
+                );
+                assert!(!restored.has(&adam_context::keys::TURN_DELIVERY_IDS_KEY));
+            }
+        }
     }
 }

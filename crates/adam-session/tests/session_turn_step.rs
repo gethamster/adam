@@ -853,6 +853,127 @@ async fn checkpoints_completed_batched_model_calls_when_explicit_cancellation_ab
     assert_eq!(history.last(), Some(&assistant("model call 50")));
 }
 
+/// A cancelled first call restores history from before delivery, but retains the delivered
+/// caller, including an explicitly anonymous caller. The resumed step reads a fresh context.
+#[tokio::test]
+async fn cancellation_before_first_checkpoint_retains_the_delivered_caller_after_cold_resume() {
+    for auth in [Some(correction_auth()), None] {
+        let mut context = serialized_context(RunMode::Conversation).await;
+        context.insert("eve.auth".into(), json!(original_auth()));
+        context.insert("eve.initiatorAuth".into(), json!(original_auth()));
+        let abort = adam_definitions::context::CancelToken::new();
+        let token = abort.clone();
+        let expected = auth.clone();
+        let mut step = Step::new(
+            context,
+            durable_state(&stub_session()),
+            script(move |session, _| {
+                assert_eq!(
+                    live(|ctx| ctx.get(&AUTH_KEY).cloned()),
+                    Some(expected.clone())
+                );
+                token.cancel();
+                Ok(StepResult::new(StepNext::Continue, session))
+            }),
+        );
+        step.abort = Some(abort);
+        step.input = Some(deliver(json!({
+            "auth": auth, "payloads": [{"message": "cancel this call"}]
+        })));
+        let result = turn_step(step).await.expect("cancelled turn");
+        assert_eq!(result.action, DurableStepAction::Cancelled);
+        assert_eq!(
+            result.fields.serialized_context.get("eve.auth"),
+            Some(&json!(auth))
+        );
+        assert_eq!(
+            result.fields.serialized_context.get("eve.initiatorAuth"),
+            Some(&json!(original_auth()))
+        );
+        assert_eq!(
+            result.fields.session_state.snapshot.session.history.len(),
+            1
+        );
+        let roundtrip: DurableStepResult =
+            serde_json::from_value(serde_json::to_value(result).unwrap()).unwrap();
+        let expected = auth.clone();
+        let resumed = turn_step(Step::new(
+            roundtrip.fields.serialized_context,
+            roundtrip.fields.session_state,
+            script(move |session, _| {
+                let current = adam_context::current_context().expect("resumed step context");
+                let projection = adam_context::session_provider::derive_session(
+                    &current,
+                    session.state.as_ref(),
+                )
+                .unwrap();
+                assert_eq!(projection.auth.current, expected);
+                assert_eq!(projection.auth.initiator, Some(original_auth()));
+                Ok(StepResult::new(
+                    StepNext::Done(StepDone::output("resumed")),
+                    session,
+                ))
+            }),
+        ))
+        .await
+        .expect("safe resumed turn");
+        assert_eq!(done_output(&resumed), Some(json!("resumed")));
+    }
+}
+
+#[tokio::test]
+async fn cancellation_keeps_refreshed_caller_claims_from_the_interrupted_call() {
+    let current = SessionAuthContext {
+        attributes: serde_json::from_value(json!({"refreshed": "yes"})).unwrap(),
+        ..original_auth()
+    };
+    let expected = current.clone();
+    let abort = adam_definitions::context::CancelToken::new();
+    let token = abort.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |session, _| {
+            let call = counter.fetch_add(1, Ordering::SeqCst);
+            let mut next = session;
+            if call == 0 {
+                next.history.push(assistant("completed call"));
+            } else {
+                live(|ctx| {
+                    ctx.set(&AUTH_KEY, Some(expected.clone()));
+                });
+                token.cancel();
+                next.history.push(assistant("uncommitted call"));
+            }
+            Ok(StepResult::new(StepNext::Continue, next))
+        }),
+    );
+    step.abort = Some(abort);
+    step.model_calls_per_step = 3;
+    step.input = Some(deliver(json!({
+        "auth": original_auth(), "payloads": [{"message": "run the chain"}]
+    })));
+    let result = turn_step(step).await.expect("checkpointed cancellation");
+    assert_eq!(result.action, DurableStepAction::Cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        history_json(&result.fields.session_state),
+        json!([
+            {"content": "completed call", "role": "assistant"}
+        ])
+    );
+    let context = adam_context::deserialize_context(result.fields.serialized_context)
+        .await
+        .expect("rehydrated caller context");
+    assert_eq!(context.get(&AUTH_KEY), Some(&Some(current)));
+    assert_eq!(
+        context.get(&adam_context::keys::INITIATOR_AUTH_KEY),
+        Some(&Some(original_auth()))
+    );
+}
+
 /// eve: "keeps one model call per Workflow step by default".
 #[tokio::test]
 async fn keeps_one_model_call_per_workflow_step_by_default() {
