@@ -32,8 +32,10 @@ pub use audience::{discord_audience, discord_instrumentation_metadata};
 pub use channel::{
     DiscordApiConfig, DiscordChannel, DiscordChannelConfig, DiscordChannelContext,
     DiscordChannelCredentials, DiscordChannelEvents, DiscordChannelState, DiscordCommandResult,
-    DiscordCommandResultValue, DiscordContext, DiscordHandle, DiscordReceiveTarget,
-    DiscordRequestOptions, OnCommandFn, discord_channel, discord_on_command, try_discord_channel,
+    DiscordCommandResultValue, DiscordContext, DiscordHandle, DiscordInputResponseContext,
+    DiscordInputResponseInteraction, DiscordInputResponseResult, DiscordInputResponseResultValue,
+    DiscordReceiveTarget, DiscordRequestOptions, OnCommandFn, OnInputResponseFn, discord_channel,
+    discord_on_command, discord_on_input_response, try_discord_channel,
 };
 pub use clock::{DiscordClock, FakeDiscordClock, SystemDiscordClock};
 pub use defaults::{default_discord_auth, default_events, default_on_command};

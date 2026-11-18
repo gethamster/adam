@@ -30,7 +30,7 @@ use crate::api::{
 };
 use crate::audience::{discord_audience, discord_instrumentation_metadata};
 use crate::clock::SystemDiscordClock;
-use crate::defaults::{default_events, default_on_command};
+use crate::defaults::{default_events, default_input_response_auth, default_on_command};
 use crate::hitl::{
     build_freeform_modal_response, derive_component_input_responses, derive_modal_input_responses,
     is_discord_freeform_component,
@@ -54,6 +54,62 @@ pub type DiscordChannel = Channel;
 #[derive(Clone)]
 pub struct DiscordContext {
     pub discord: DiscordHandle,
+}
+
+/// Verified Discord interaction that answers a pending input request.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DiscordInputResponseInteraction {
+    Component(DiscordComponentInteraction),
+    ModalSubmit(DiscordModalSubmitInteraction),
+}
+
+impl DiscordInputResponseInteraction {
+    /// The verified Discord user who pressed or submitted the control.
+    pub fn user(&self) -> &crate::inbound::DiscordUser {
+        match self {
+            Self::Component(interaction) => &interaction.user,
+            Self::ModalSubmit(interaction) => &interaction.user,
+        }
+    }
+}
+
+/// Context passed to the input-response admission hook before delivering an answer.
+#[derive(Clone)]
+pub struct DiscordInputResponseContext {
+    pub discord: DiscordHandle,
+    /// Verified presser identity; identifying a user does not itself authorize an approval.
+    pub default_auth: SessionAuthContext,
+}
+
+/// Accepted input-response admission. `auth: None` deliberately delivers an anonymous answer.
+#[derive(Clone, Debug, Default)]
+pub struct DiscordInputResponseResultValue {
+    pub auth: Option<SessionAuthContext>,
+}
+
+/// `Some` admits the response; `None` drops it and leaves the request pending.
+pub type DiscordInputResponseResult = Option<DiscordInputResponseResultValue>;
+
+/// Maps or rejects a verified component/modal responder before session delivery.
+pub type OnInputResponseFn = Arc<
+    dyn Fn(
+            DiscordInputResponseContext,
+            DiscordInputResponseInteraction,
+        ) -> BoxFuture<'static, Result<DiscordInputResponseResult, BoxError>>
+        + Send
+        + Sync,
+>;
+
+/// Builds an input-response admission hook from an async closure.
+pub fn discord_on_input_response<F, Fut>(f: F) -> OnInputResponseFn
+where
+    F: Fn(DiscordInputResponseContext, DiscordInputResponseInteraction) -> Fut
+        + Send
+        + Sync
+        + 'static,
+    Fut: Future<Output = Result<DiscordInputResponseResult, BoxError>> + Send + 'static,
+{
+    Arc::new(move |ctx, interaction| Box::pin(f(ctx, interaction)))
 }
 
 /// Channel-owned Discord context returned by `context()`, handed to `deliver` and event
@@ -187,6 +243,10 @@ pub struct DiscordChannelConfig {
     pub turn_policy: Option<TurnPolicy>,
     /// Inbound command hook. Defaults to [`crate::defaults::default_on_command`].
     pub on_command: Option<OnCommandFn>,
+    /// Maps or rejects button/select/modal answers. Defaults to the verified presser's auth.
+    /// With custom `on_command`, an absent mapper drops every answer. `None` or errors returned
+    /// by the hook drop the answer; `Some({ auth: None })` explicitly admits anonymously.
+    pub on_input_response: Option<OnInputResponseFn>,
     pub events: Option<DiscordChannelEvents>,
 }
 
@@ -651,9 +711,10 @@ async fn handle_interaction(
             handle_command_interaction(config, interaction, on_command, from, wait_until).await
         }
         DiscordInteraction::Component(interaction) => {
-            handle_component_interaction(interaction, from, wait_until)
+            handle_component_interaction(config, interaction, from, wait_until)
         }
         DiscordInteraction::ModalSubmit(interaction) => Ok(handle_modal_submit_interaction(
+            config,
             interaction,
             from,
             wait_until,
@@ -698,6 +759,7 @@ async fn handle_command_interaction(
 }
 
 fn handle_component_interaction(
+    config: Arc<DiscordChannelConfig>,
     interaction: DiscordComponentInteraction,
     from: ChannelFrom,
     wait_until: WaitUntilFn,
@@ -713,10 +775,10 @@ fn handle_component_interaction(
 
     let input_responses = derive_component_input_responses(&interaction);
     if !input_responses.is_empty() {
-        let channel_id = interaction.channel_id.clone();
         let conversation_id = interaction.message_id.clone();
         wait_until(Box::pin(dispatch_input_responses(
-            channel_id,
+            config,
+            DiscordInputResponseInteraction::Component(interaction),
             conversation_id,
             input_responses,
             from,
@@ -731,19 +793,20 @@ fn handle_component_interaction(
 }
 
 fn handle_modal_submit_interaction(
+    config: Arc<DiscordChannelConfig>,
     interaction: DiscordModalSubmitInteraction,
     from: ChannelFrom,
     wait_until: WaitUntilFn,
 ) -> ChannelResponse {
     let input_responses = derive_modal_input_responses(&interaction);
     if !input_responses.is_empty() {
-        let channel_id = interaction.channel_id.clone();
         let conversation_id = interaction
             .message_id
             .clone()
             .unwrap_or_else(|| interaction.id.clone());
         wait_until(Box::pin(dispatch_input_responses(
-            channel_id,
+            config,
+            DiscordInputResponseInteraction::ModalSubmit(interaction),
             conversation_id,
             input_responses,
             from,
@@ -802,11 +865,68 @@ async fn dispatch_command(
 }
 
 async fn dispatch_input_responses(
-    channel_id: String,
+    config: Arc<DiscordChannelConfig>,
+    interaction: DiscordInputResponseInteraction,
     conversation_id: String,
     input_responses: Vec<InputResponse>,
     from: ChannelFrom,
 ) {
+    let (application_id, channel_id, guild_id, interaction_id, interaction_token, channel_type) =
+        match &interaction {
+            DiscordInputResponseInteraction::Component(value) => (
+                &value.application_id,
+                &value.channel_id,
+                &value.guild_id,
+                &value.id,
+                &value.token,
+                value.channel_type,
+            ),
+            DiscordInputResponseInteraction::ModalSubmit(value) => (
+                &value.application_id,
+                &value.channel_id,
+                &value.guild_id,
+                &value.id,
+                &value.token,
+                value.channel_type,
+            ),
+        };
+    let channel_id = channel_id.clone();
+    let default_auth = default_input_response_auth(&interaction);
+    let result = if let Some(handler) = &config.on_input_response {
+        let state = DiscordChannelState {
+            audience: Some(discord_audience(channel_type)),
+            application_id: Some(application_id.clone()),
+            channel_id: Some(channel_id.clone()),
+            guild_id: guild_id.clone(),
+            conversation_id: Some(conversation_id.clone()),
+            interaction_token: Some(interaction_token.clone()),
+            initial_response_sent: true,
+            has_message_anchor: conversation_id != *interaction_id,
+        };
+        let ctx = DiscordInputResponseContext {
+            discord: build_discord_handle(&config, None, new_state_handle(state)),
+            default_auth,
+        };
+        match handler(ctx, interaction).await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::error!("input response handler failed");
+                return;
+            }
+        }
+    } else if config.on_command.is_some() {
+        tracing::warn!(
+            "dropped a Discord input response: on_command is customized; set on_input_response to admit answers"
+        );
+        return;
+    } else {
+        Some(DiscordInputResponseResultValue {
+            auth: Some(default_auth),
+        })
+    };
+    let Some(result) = result else {
+        return;
+    };
     let token = discord_continuation_token(&channel_id, Some(&conversation_id));
     let source = match from(&token) {
         Ok(source) => source,
@@ -819,7 +939,7 @@ async fn dispatch_input_responses(
         .respond(
             input_responses,
             ChannelRespondOptions {
-                auth: None,
+                auth: result.auth,
                 ..Default::default()
             },
         )
@@ -1354,6 +1474,258 @@ mod tests {
         let responses = dispatched[0].1.payload.input_responses.as_ref().unwrap();
         assert_eq!(responses[0].option_id.as_deref(), Some("approve"));
         assert_eq!(responses[0].request_id, "call_1");
+    }
+
+    fn responder_payload(kind: &str, user: &str, guild: bool) -> JsonValue {
+        let components = render_input_request_components(&serde_json::from_value(serde_json::json!({
+            "action":{"callId":"call_1","kind":"tool-call","toolName":"approve_tool","input":{}},
+            "kind":"tool-approval","requestId":"approval_1","prompt":"Approve?",
+            "display": if kind == "select" { Some("select") } else { None },
+            "options": if kind == "modal" { serde_json::json!(null) } else { serde_json::json!([{"id":"approve","label":"Approve"}]) },
+        })).unwrap()).unwrap();
+        let custom_id = &components[0]["components"][0]["custom_id"];
+        let mut payload = serde_json::json!({
+            "application_id":"APP1", "channel_id":"C01", "id":format!("I-{user}"), "token":"synthetic",
+            "message":{"id":"M01"}, "version":1,
+            "type": if kind == "modal" { 5 } else { 3 },
+            "data": if kind == "modal" {
+                serde_json::json!({"custom_id": custom_id, "components":[{"components":[{"custom_id":"eve_freeform_text","value":"Raw <answer> & text"}]}]})
+            } else {
+                serde_json::json!({"custom_id":custom_id,"component_type":if kind=="select"{3}else{2},"values":if kind=="select"{vec!["approve"]}else{vec![]}})
+            },
+        });
+        if guild {
+            payload["guild_id"] = serde_json::json!("G01");
+            payload["channel_type"] = serde_json::json!(0);
+            payload["member"] =
+                serde_json::json!({"nick":"Verified nickname","user":{"id":user,"username":user}});
+        } else {
+            payload["channel_type"] = serde_json::json!(1);
+            payload["user"] = serde_json::json!({"id":user,"username":user});
+        }
+        payload
+    }
+
+    #[tokio::test]
+    async fn answers_buttons_selects_and_modals_as_each_verified_guild_or_dm_presser() {
+        let (key, public_key) = test_keys();
+        let channel = discord_channel(DiscordChannelConfig {
+            credentials: Some(DiscordChannelCredentials {
+                public_key: Some(public_key),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        for guild in [true, false] {
+            for kind in ["button", "select", "modal"] {
+                for user in ["U_REQUESTER", "U_OTHER"] {
+                    let payload = responder_payload(kind, user, guild);
+                    let fired = fire_post(
+                        &channel,
+                        signed_request(&key, &payload.to_string()),
+                        &["C01:M01"],
+                    )
+                    .await;
+                    assert_eq!(fired.response.status, StatusCode::OK);
+                    let sends = fired.runtime.dispatch_calls.lock();
+                    assert_eq!(sends.len(), 1, "{kind}/{guild}/{user}");
+                    let (token, send) = &sends[0];
+                    assert_eq!(token, "discord:C01:M01");
+                    let auth = send
+                        .auth
+                        .as_ref()
+                        .expect("explicit responder auth")
+                        .as_ref()
+                        .expect("default verified principal");
+                    assert_eq!(
+                        auth.principal_id,
+                        if guild {
+                            format!("discord:G01:{user}")
+                        } else {
+                            format!("discord:{user}")
+                        }
+                    );
+                    assert_eq!(
+                        auth.attributes["interaction_id"],
+                        adam_protocol::AuthAttributeValue::One(format!("I-{user}"))
+                    );
+                    if guild {
+                        assert_eq!(
+                            auth.attributes["member_nick"],
+                            adam_protocol::AuthAttributeValue::One("Verified nickname".into())
+                        );
+                    }
+                    let answer = &send.payload.input_responses.as_ref().unwrap()[0];
+                    assert_eq!(answer.request_id, "approval_1");
+                    if kind == "modal" {
+                        assert_eq!(answer.text.as_deref(), Some("Raw <answer> & text"));
+                    } else {
+                        assert_eq!(answer.option_id.as_deref(), Some("approve"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn response_admission_distinguishes_mapped_anonymous_missing_and_rejected_answers() {
+        let (key, public_key) = test_keys();
+        for mode in [
+            "default-auth",
+            "mapped",
+            "anonymous",
+            "none",
+            "error",
+            "unconfigured",
+        ] {
+            let mapper = if mode == "unconfigured" {
+                None
+            } else {
+                Some(discord_on_input_response(
+                    move |ctx, interaction| async move {
+                        assert_eq!(interaction.user().id, "U_REQUESTER");
+                        assert_eq!(ctx.default_auth.principal_id, "discord:G01:U_REQUESTER");
+                        tokio::task::yield_now().await;
+                        let state = read_discord_state(&ctx.discord.state);
+                        assert_eq!(state.conversation_id.as_deref(), Some("M01"));
+                        assert!(state.has_message_anchor);
+                        match mode {
+                            "none" => Ok(None),
+                            "error" => Err("synthetic admission failure".into()),
+                            "anonymous" => Ok(Some(DiscordInputResponseResultValue { auth: None })),
+                            "mapped" => Ok(Some(DiscordInputResponseResultValue {
+                                auth: Some(SessionAuthContext {
+                                    principal_id: "application:user:requester".into(),
+                                    ..ctx.default_auth
+                                }),
+                            })),
+                            _ => Ok(Some(DiscordInputResponseResultValue {
+                                auth: Some(ctx.default_auth),
+                            })),
+                        }
+                    },
+                ))
+            };
+            let channel = discord_channel(DiscordChannelConfig {
+                credentials: Some(DiscordChannelCredentials {
+                    public_key: Some(public_key.clone()),
+                    ..Default::default()
+                }),
+                on_command: Some(discord_on_command(|_, _| async { Ok(None) })),
+                on_input_response: mapper,
+                ..Default::default()
+            });
+            for kind in ["button", "select", "modal"] {
+                let fired = fire_post(
+                    &channel,
+                    signed_request(
+                        &key,
+                        &responder_payload(kind, "U_REQUESTER", true).to_string(),
+                    ),
+                    &["C01:M01"],
+                )
+                .await;
+                assert_eq!(fired.response.status, StatusCode::OK);
+                let sends = fired.runtime.dispatch_calls.lock();
+                if ["none", "error", "unconfigured"].contains(&mode) {
+                    assert!(sends.is_empty(), "{mode}/{kind}");
+                    assert!(fired.runtime.create_calls.lock().is_empty());
+                    continue;
+                }
+                assert_eq!(sends.len(), 1, "{mode}/{kind}");
+                let auth = sends[0]
+                    .1
+                    .auth
+                    .as_ref()
+                    .expect("admission always supplies explicit auth/null");
+                if mode == "anonymous" {
+                    assert!(auth.is_none());
+                } else {
+                    assert_eq!(
+                        auth.as_ref().unwrap().principal_id,
+                        if mode == "mapped" {
+                            "application:user:requester"
+                        } else {
+                            "discord:G01:U_REQUESTER"
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unanchored_modal_admission_keeps_the_interaction_address_and_explicit_auth() {
+        let (key, public_key) = test_keys();
+        let channel = discord_channel(DiscordChannelConfig {
+            credentials: Some(DiscordChannelCredentials {
+                public_key: Some(public_key),
+                ..Default::default()
+            }),
+            on_input_response: Some(discord_on_input_response(|ctx, _| async move {
+                let state = read_discord_state(&ctx.discord.state);
+                assert!(!state.has_message_anchor);
+                assert_eq!(state.conversation_id.as_deref(), Some("I-U_REQUESTER"));
+                Ok(Some(DiscordInputResponseResultValue {
+                    auth: Some(ctx.default_auth),
+                }))
+            })),
+            ..Default::default()
+        });
+        let mut payload = responder_payload("modal", "U_REQUESTER", false);
+        payload.as_object_mut().unwrap().remove("message");
+        let fired = fire_post(
+            &channel,
+            signed_request(&key, &payload.to_string()),
+            &["C01:I-U_REQUESTER"],
+        )
+        .await;
+        assert_eq!(fired.response.status, StatusCode::OK);
+        let sends = fired.runtime.dispatch_calls.lock();
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0].0, "discord:C01:I-U_REQUESTER");
+        assert_eq!(
+            sends[0]
+                .1
+                .auth
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .principal_id,
+            "discord:U_REQUESTER"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_signatures_never_invoke_responder_admission() {
+        let (_key, public_key) = test_keys();
+        let calls = Arc::new(AtomicU64::new(0));
+        let observed = calls.clone();
+        let channel = discord_channel(DiscordChannelConfig {
+            credentials: Some(DiscordChannelCredentials {
+                public_key: Some(public_key),
+                ..Default::default()
+            }),
+            on_input_response: Some(discord_on_input_response(move |_, _| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                async { Ok(None) }
+            })),
+            ..Default::default()
+        });
+        let (other_key, _) = test_keys();
+        let fired = fire_post(
+            &channel,
+            signed_request(
+                &other_key,
+                &responder_payload("button", "U_REQUESTER", true).to_string(),
+            ),
+            &["C01:M01"],
+        )
+        .await;
+        assert_eq!(fired.response.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(fired.runtime.dispatch_calls.lock().is_empty());
     }
 
     #[tokio::test]

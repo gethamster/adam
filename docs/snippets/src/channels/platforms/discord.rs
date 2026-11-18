@@ -2,10 +2,11 @@
 
 use adam::channels::discord::channel::{
     DiscordChannel, DiscordChannelConfig, DiscordChannelCredentials,
+    DiscordInputResponseResultValue,
 };
 use adam::channels::discord::defaults::default_discord_auth;
 use adam::channels::discord::inbound::DiscordCommandInteraction;
-use adam::channels::discord::{discord_channel, discord_on_command};
+use adam::channels::discord::{discord_channel, discord_on_command, discord_on_input_response};
 
 /// `agent/channels/discord.rs`: application id, bot token, and public key resolved from
 /// `DISCORD_APPLICATION_ID` / `DISCORD_BOT_TOKEN` / `DISCORD_PUBLIC_KEY` at request time.
@@ -29,6 +30,11 @@ pub fn discord_channel_with_on_command() -> DiscordChannel {
                 ))
             },
         )),
+        on_input_response: Some(discord_on_input_response(|ctx, _interaction| async move {
+            Ok(Some(DiscordInputResponseResultValue {
+                auth: Some(ctx.default_auth),
+            }))
+        })),
         ..Default::default()
     })
 }

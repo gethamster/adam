@@ -10,53 +10,87 @@ use crate::api::DiscordMessageBody;
 use crate::api::split_discord_message_content;
 use crate::channel::{
     DiscordChannelEvents, DiscordCommandResult, DiscordCommandResultValue, DiscordContext,
+    DiscordInputResponseInteraction,
 };
 use crate::hitl::render_input_request_components;
-use crate::inbound::DiscordCommandInteraction;
+use crate::inbound::{DiscordCommandInteraction, DiscordMember, DiscordUser};
 
 /// Builds the default [`SessionAuthContext`] for a Discord command interaction: authenticator
 /// `discord-interaction`, guild-scoped issuer/principal id when invoked in a guild (else
 /// user-scoped), and `principalType` `service` for bot actors or `user` otherwise. Copies the
 /// channel, interaction, user, guild, and member-nick attributes.
 pub fn default_discord_auth(interaction: &DiscordCommandInteraction) -> SessionAuthContext {
+    discord_auth(
+        &interaction.channel_id,
+        &interaction.id,
+        interaction.guild_id.as_deref(),
+        interaction.member.as_ref(),
+        &interaction.user,
+    )
+}
+
+pub(crate) fn default_input_response_auth(
+    interaction: &DiscordInputResponseInteraction,
+) -> SessionAuthContext {
+    match interaction {
+        DiscordInputResponseInteraction::Component(value) => discord_auth(
+            &value.channel_id,
+            &value.id,
+            value.guild_id.as_deref(),
+            value.member.as_ref(),
+            &value.user,
+        ),
+        DiscordInputResponseInteraction::ModalSubmit(value) => discord_auth(
+            &value.channel_id,
+            &value.id,
+            value.guild_id.as_deref(),
+            value.member.as_ref(),
+            &value.user,
+        ),
+    }
+}
+
+fn discord_auth(
+    channel_id: &str,
+    interaction_id: &str,
+    guild_id: Option<&str>,
+    member: Option<&DiscordMember>,
+    user: &DiscordUser,
+) -> SessionAuthContext {
     let mut attributes: AuthAttributes = AuthAttributes::new();
     attributes.insert(
         "channel_id".to_string(),
-        AuthAttributeValue::One(interaction.channel_id.clone()),
+        AuthAttributeValue::One(channel_id.to_string()),
     );
     attributes.insert(
         "interaction_id".to_string(),
-        AuthAttributeValue::One(interaction.id.clone()),
+        AuthAttributeValue::One(interaction_id.to_string()),
     );
     attributes.insert(
         "user_id".to_string(),
-        AuthAttributeValue::One(interaction.user.id.clone()),
+        AuthAttributeValue::One(user.id.clone()),
     );
     attributes.insert(
         "username".to_string(),
-        AuthAttributeValue::One(interaction.user.username.clone()),
+        AuthAttributeValue::One(user.username.clone()),
     );
-    if let Some(guild_id) = &interaction.guild_id {
+    if let Some(guild_id) = guild_id {
         attributes.insert(
             "guild_id".to_string(),
-            AuthAttributeValue::One(guild_id.clone()),
+            AuthAttributeValue::One(guild_id.to_string()),
         );
     }
-    if let Some(nick) = interaction
-        .member
-        .as_ref()
-        .and_then(|member| member.nick.clone())
-    {
+    if let Some(nick) = member.and_then(|member| member.nick.clone()) {
         attributes.insert("member_nick".to_string(), AuthAttributeValue::One(nick));
     }
 
-    let issuer = match &interaction.guild_id {
+    let issuer = match guild_id {
         Some(guild_id) => format!("discord:{guild_id}"),
         None => "discord".to_string(),
     };
-    let principal_id = match &interaction.guild_id {
-        Some(guild_id) => format!("discord:{guild_id}:{}", interaction.user.id),
-        None => format!("discord:{}", interaction.user.id),
+    let principal_id = match guild_id {
+        Some(guild_id) => format!("discord:{guild_id}:{}", user.id),
+        None => format!("discord:{}", user.id),
     };
 
     SessionAuthContext {
@@ -64,12 +98,7 @@ pub fn default_discord_auth(interaction: &DiscordCommandInteraction) -> SessionA
         authenticator: "discord-interaction".to_string(),
         issuer: Some(issuer),
         principal_id,
-        principal_type: if interaction.user.is_bot {
-            "service"
-        } else {
-            "user"
-        }
-        .to_string(),
+        principal_type: if user.is_bot { "service" } else { "user" }.to_string(),
         subject: None,
     }
 }

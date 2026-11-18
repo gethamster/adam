@@ -101,6 +101,7 @@ pub fn github_allow_list() -> adam::SandboxNetworkPolicy {
             (
                 "github.com".to_string(),
                 vec![adam::DomainRule {
+                    match_: None,
                     transform: Some(vec![adam::HeaderTransform {
                         headers: ::std::collections::BTreeMap::from([(
                             "authorization".to_string(),

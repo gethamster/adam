@@ -93,6 +93,11 @@ pub fn discord_channel_with_on_command() -> DiscordChannel {
                 }))
             },
         )),
+        on_input_response: Some(discord_on_input_response(|ctx, _interaction| async move {
+            Ok(Some(DiscordInputResponseResultValue {
+                auth: Some(ctx.default_auth),
+            }))
+        })),
         ..Default::default()
     })
 }
@@ -127,6 +132,20 @@ opens a modal (`build_freeform_modal_response`). When the user responds, the par
 Select option IDs must fit Discord's 100-character value limit. An overlong ID fails before the
 request is posted; accepted IDs return unchanged as the answer. Labels and descriptions may be
 shortened for display.
+
+Buttons, selects, and modal submissions answer as the verified Discord user who made them, using
+the same guild or DM principal as commands. Approval policy still decides whether that responder
+may settle the request; identifying the presser does not grant approval.
+
+Set `on_input_response` with `discord_on_input_response` to map or reject responders. Its context
+provides `default_auth` and a Discord handle. Return `Ok(Some(DiscordInputResponseResultValue {
+auth: Some(ctx.default_auth) }))` to admit that identity, `Ok(None)` to drop the answer, or an error
+to drop it after logging a safe failure. An accepted result with `auth: None` deliberately delivers
+an anonymous answer. Rejected answers leave the pending request unchanged.
+
+If you customize `on_command`, also configure `on_input_response` with matching identity and
+admission rules. Until then, button/select answers and modal submissions are dropped, preventing
+the default Discord principal from bypassing your command policy or mismatching your mapped users.
 
 ### Proactive sessions
 
