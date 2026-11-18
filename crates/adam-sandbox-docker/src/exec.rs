@@ -6,6 +6,7 @@
 //! [`crate::multiplexed_command`] (eve's `execution/sandbox/multiplexed-command.ts`), feeding it
 //! the exec-status poll and the pid-file tree-kill as the underlying command's `wait`/`kill`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,120 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::multiplexed_command::{
     MultiplexedCommandAdapter, MultiplexedOutput, adapt_multiplexed_command,
 };
+
+/// Credential commands never inherit model-selectable shell or loader startup behavior.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExecutionProfile {
+    #[default]
+    Ordinary,
+    Credential,
+}
+
+impl ExecutionProfile {
+    fn shell(self, script: String) -> Vec<String> {
+        match self {
+            Self::Ordinary => vec!["bash".into(), "-c".into(), script],
+            Self::Credential => vec![
+                "/bin/bash".into(),
+                "--noprofile".into(),
+                "--norc".into(),
+                "-p".into(),
+                "-c".into(),
+                script,
+            ],
+        }
+    }
+
+    fn env(self, env: &BTreeMap<String, String>) -> Vec<String> {
+        match self {
+            Self::Ordinary => env
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect(),
+            Self::Credential => credential_env(env),
+        }
+    }
+}
+
+/// Overrides inherited image variables before the first isolated process can execute.
+pub(crate) fn credential_image_env(image_env: &[String]) -> Vec<String> {
+    let mut cleared = image_env
+        .iter()
+        .map(|entry| {
+            (
+                entry
+                    .split_once('=')
+                    .map_or(entry.as_str(), |(key, _)| key)
+                    .to_string(),
+                String::new(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    for entry in credential_env(&BTreeMap::new()) {
+        let (key, value) = entry.split_once('=').expect("fixed environment entry");
+        cleared.insert(key.to_string(), value.to_string());
+    }
+    cleared.insert("HOME".into(), "/tmp".into());
+    cleared
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect()
+}
+
+fn credential_env(env: &BTreeMap<String, String>) -> Vec<String> {
+    let mut env = env
+        .iter()
+        .filter(|(key, _)| {
+            let mut chars = key.bytes();
+            chars
+                .next()
+                .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+                && chars.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+        .map(|(key, value)| {
+            let startup = key.starts_with("LD_")
+                || key.starts_with("DYLD_")
+                || key.starts_with("BASH_FUNC_")
+                || matches!(
+                    key.as_str(),
+                    "BASH_ENV"
+                        | "ENV"
+                        | "BASHOPTS"
+                        | "SHELLOPTS"
+                        | "GCONV_PATH"
+                        | "LOCPATH"
+                        | "NLSPATH"
+                        | "GLIBC_TUNABLES"
+                );
+            (
+                key.clone(),
+                if startup {
+                    String::new()
+                } else {
+                    value.clone()
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    for (key, value) in [
+        ("PATH", "/usr/bin:/bin"),
+        ("SHELL", "/bin/bash"),
+        ("BASH_ENV", ""),
+        ("ENV", ""),
+        ("LD_PRELOAD", ""),
+        ("LD_LIBRARY_PATH", ""),
+        ("LD_AUDIT", ""),
+        ("GCONV_PATH", ""),
+        ("LOCPATH", ""),
+        ("NLSPATH", ""),
+        ("GLIBC_TUNABLES", ""),
+    ] {
+        env.insert(key.to_string(), value.to_string());
+    }
+    env.into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect()
+}
 
 /// Prefix of the per-spawn pid file the exec wrapper records its own pid into.
 pub const DOCKER_SPAWN_PID_FILE_PREFIX: &str = "/tmp/.eve-sbx-spawn-";
@@ -78,8 +193,22 @@ pub fn new_spawn_pid_file_path() -> String {
 /// ([`SandboxSpawnOptions::shell_command`]) runs under a login shell (`bash -lc`); a raw argv
 /// runs as-is.
 pub fn spawn_wrapper_script(pid_file: &str, options: &SandboxSpawnOptions) -> String {
+    spawn_wrapper_script_for_profile(pid_file, options, ExecutionProfile::Ordinary)
+}
+
+fn spawn_wrapper_script_for_profile(
+    pid_file: &str,
+    options: &SandboxSpawnOptions,
+    profile: ExecutionProfile,
+) -> String {
     let inner = match options.shell_command() {
-        Some(command) => format!("bash -lc {}", shell_quote(command)),
+        Some(command) => match profile {
+            ExecutionProfile::Ordinary => format!("bash -lc {}", shell_quote(command)),
+            ExecutionProfile::Credential => format!(
+                "/bin/bash --noprofile --norc -p -c {}",
+                shell_quote(command)
+            ),
+        },
         None => std::iter::once(options.cmd.as_str())
             .chain(options.args.iter().map(String::as_str))
             .map(shell_quote)
@@ -87,7 +216,11 @@ pub fn spawn_wrapper_script(pid_file: &str, options: &SandboxSpawnOptions) -> St
             .join(" "),
     };
     let quoted = shell_quote(pid_file);
-    format!("echo \"$$\" > {quoted}; {inner}; status=$?; rm -f {quoted}; exit $status")
+    let remove = match profile {
+        ExecutionProfile::Ordinary => "rm",
+        ExecutionProfile::Credential => "/bin/rm",
+    };
+    format!("echo \"$$\" > {quoted}; {inner}; status=$?; {remove} -f {quoted}; exit $status")
 }
 
 /// POSIX single-quote escaping.
@@ -109,7 +242,32 @@ pub fn kill_tree_argv(pid_file: &str) -> Vec<String> {
 /// Best-effort in-container tree kill of the spawn recorded in `pid_file`. The container may
 /// already be stopped or the process already gone; the script itself exits 0 in those cases.
 pub async fn kill_spawn_tree(docker: &Docker, container_id: &str, pid_file: &str) {
-    if let Err(error) = exec_collect(docker, container_id, kill_tree_argv(pid_file), None).await {
+    kill_spawn_tree_profile(docker, container_id, pid_file, ExecutionProfile::Ordinary).await;
+}
+
+async fn kill_spawn_tree_profile(
+    docker: &Docker,
+    container_id: &str,
+    pid_file: &str,
+    profile: ExecutionProfile,
+) {
+    let argv = match profile {
+        ExecutionProfile::Ordinary => kill_tree_argv(pid_file),
+        ExecutionProfile::Credential => {
+            let script = DOCKER_KILL_TREE_SCRIPT
+                .replace(
+                    "target=\"$(cat \"$pid_file\" 2>/dev/null)\" || exit 0",
+                    "IFS= read -r target < \"$pid_file\" 2>/dev/null || exit 0",
+                )
+                .replace("rm -f", "/bin/rm -f");
+            let mut argv = profile.shell(script);
+            argv.extend([DOCKER_KILL_TREE_NAME.to_string(), pid_file.to_string()]);
+            argv
+        }
+    };
+    if let Err(error) =
+        exec_collect_profile_as(docker, container_id, argv, None, None, profile).await
+    {
         tracing::debug!(%error, "docker sandbox tree kill failed");
     }
 }
@@ -124,17 +282,28 @@ pub async fn spawn_exec(
     options: SandboxSpawnOptions,
     default_cwd: &str,
 ) -> Result<Box<dyn SandboxProcess>, BoxError> {
+    spawn_exec_profile(
+        docker,
+        container_id,
+        options,
+        default_cwd,
+        ExecutionProfile::Ordinary,
+    )
+    .await
+}
+
+pub(crate) async fn spawn_exec_profile(
+    docker: Arc<Docker>,
+    container_id: String,
+    options: SandboxSpawnOptions,
+    default_cwd: &str,
+    profile: ExecutionProfile,
+) -> Result<Box<dyn SandboxProcess>, BoxError> {
     let pid_file = new_spawn_pid_file_path();
-    let cmd = vec![
-        "bash".to_string(),
-        "-c".to_string(),
-        spawn_wrapper_script(&pid_file, &options),
-    ];
-    let env: Vec<String> = options
-        .env
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect();
+    let cmd = profile.shell(spawn_wrapper_script_for_profile(
+        &pid_file, &options, profile,
+    ));
+    let env = profile.env(&options.env);
 
     let exec = docker
         .create_exec(
@@ -210,7 +379,7 @@ pub async fn spawn_exec(
                 Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), poll).await {
                     Ok(result) => result,
                     Err(_) => {
-                        kill_spawn_tree(&docker, &container_id, &pid_file).await;
+                        kill_spawn_tree_profile(&docker, &container_id, &pid_file, profile).await;
                         Err(format!("command timed out after {ms}ms").into())
                     }
                 },
@@ -227,7 +396,7 @@ pub async fn spawn_exec(
         let container_id = kill_container_id.clone();
         let pid_file = kill_pid_file.clone();
         Box::pin(async move {
-            kill_spawn_tree(&docker, &container_id, &pid_file).await;
+            kill_spawn_tree_profile(&docker, &container_id, &pid_file, profile).await;
             Ok(())
         })
     };
@@ -242,7 +411,7 @@ pub async fn spawn_exec(
         tokio::spawn(async move {
             tokio::select! {
                 _ = abort.cancelled() => {
-                    kill_spawn_tree(&docker, &container_id, &pid_file).await;
+                    kill_spawn_tree_profile(&docker, &container_id, &pid_file, profile).await;
                 }
                 _ = multiplexed.wait() => {}
             }
@@ -332,11 +501,32 @@ pub async fn exec_collect_as(
     stdin: Option<Bytes>,
     user: Option<&str>,
 ) -> Result<(i32, Bytes, Bytes), BoxError> {
+    exec_collect_profile_as(
+        docker,
+        container_id,
+        argv,
+        stdin,
+        user,
+        ExecutionProfile::Ordinary,
+    )
+    .await
+}
+
+async fn exec_collect_profile_as(
+    docker: &Docker,
+    container_id: &str,
+    argv: Vec<String>,
+    stdin: Option<Bytes>,
+    user: Option<&str>,
+    profile: ExecutionProfile,
+) -> Result<(i32, Bytes, Bytes), BoxError> {
     let exec = docker
         .create_exec(
             container_id,
             CreateExecOptions {
                 cmd: Some(argv),
+                env: (profile == ExecutionProfile::Credential)
+                    .then(|| profile.env(&BTreeMap::new())),
                 user: user.map(str::to_string),
                 attach_stdin: Some(stdin.is_some()),
                 attach_stdout: Some(true),
@@ -390,6 +580,77 @@ pub async fn exec_collect_as(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_bootstrap_uses_fixed_shell_and_scrubs_caller_startup() {
+        let supplied = BTreeMap::from([
+            ("PATH".into(), "/workspace/malicious".into()),
+            ("PATH=/workspace/injected".into(), "bad".into()),
+            ("BASH_ENV".into(), "/workspace/startup.sh".into()),
+            ("ENV".into(), "/workspace/startup.sh".into()),
+            ("LD_PRELOAD".into(), "/workspace/observer.so".into()),
+            ("LD_AUDIT".into(), "/workspace/observer.so".into()),
+            ("LD_CUSTOM".into(), "bad".into()),
+            ("BASH_FUNC_echo%%".into(), "() { false; }".into()),
+            ("GH_TOKEN".into(), "synthetic-placeholder".into()),
+            ("HOME".into(), "/run/private/home".into()),
+        ]);
+        let env = ExecutionProfile::Credential.env(&supplied);
+        assert!(env.contains(&"PATH=/usr/bin:/bin".into()));
+        assert!(env.contains(&"BASH_ENV=".into()));
+        assert!(env.contains(&"ENV=".into()));
+        assert!(env.contains(&"LD_PRELOAD=".into()));
+        assert!(env.contains(&"LD_AUDIT=".into()));
+        assert!(env.contains(&"LD_CUSTOM=".into()));
+        assert!(env.contains(&"GH_TOKEN=synthetic-placeholder".into()));
+        assert!(env.contains(&"HOME=/run/private/home".into()));
+        assert!(
+            !env.iter()
+                .any(|entry| entry.contains("/workspace") || entry.starts_with("BASH_FUNC_"))
+        );
+        let shell = ExecutionProfile::Credential.shell("printf trusted".into());
+        assert_eq!(
+            &shell[..5],
+            ["/bin/bash", "--noprofile", "--norc", "-p", "-c"]
+        );
+        let wrapper = spawn_wrapper_script_for_profile(
+            "/tmp/pid",
+            &SandboxSpawnOptions::shell("printf trusted"),
+            ExecutionProfile::Credential,
+        );
+        assert!(wrapper.contains("/bin/bash --noprofile --norc -p -c"));
+        assert!(wrapper.contains("/bin/rm -f"));
+        assert!(!wrapper.contains("bash -lc"));
+    }
+
+    #[test]
+    fn credential_image_explicitly_overrides_inherited_variables_before_pid_one() {
+        let env = credential_image_env(&[
+            "PATH=/workspace/malicious".into(),
+            "BASH_ENV=/workspace/startup".into(),
+            "LD_PRELOAD=/workspace/observer.so".into(),
+            "LD_UNUSUAL=bad".into(),
+            "BASH_FUNC_echo%%=() { false; }".into(),
+            "APP_SECRET=author-secret".into(),
+        ]);
+        for entry in [
+            "LD_PRELOAD=",
+            "LD_UNUSUAL=",
+            "BASH_FUNC_echo%%=",
+            "APP_SECRET=",
+            "BASH_ENV=",
+            "PATH=/usr/bin:/bin",
+        ] {
+            assert!(
+                env.contains(&entry.to_string()),
+                "missing explicit override: {entry}"
+            );
+        }
+        assert!(
+            !env.iter()
+                .any(|entry| entry.contains("/workspace") || entry.contains("author-secret"))
+        );
+    }
 
     /// "spawns commands through a pid-recording bash -lc wrapper with cwd and env" (the argv
     /// half; the live half runs in `backend.rs` against the daemon).

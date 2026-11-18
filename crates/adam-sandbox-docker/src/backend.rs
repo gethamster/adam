@@ -37,7 +37,9 @@ use bytes::Bytes;
 use futures::StreamExt;
 
 use crate::egress::{DockerEgress, egress_exec_env, is_domain_policy};
-use crate::exec::{exec_collect, exec_collect_as, shell_quote, spawn_exec};
+use crate::exec::{
+    ExecutionProfile, exec_collect, exec_collect_as, shell_quote, spawn_exec_profile,
+};
 use crate::network::{ensure_policy_networks, initial_network_for};
 use crate::options::{
     DockerSandboxCreateOptions, DockerSandboxPullPolicy, ResolvedDockerSandboxOptions,
@@ -449,6 +451,7 @@ impl DockerBackend {
             egress: self.egress.clone(),
             container_id,
             id,
+            execution_profile: ExecutionProfile::Ordinary,
             credential_image: self
                 .options
                 .workspace_volume
@@ -926,6 +929,7 @@ pub(crate) struct DockerInternalSession {
     pub(crate) container_id: String,
     pub(crate) id: String,
     pub(crate) credential_image: Option<String>,
+    pub(crate) execution_profile: ExecutionProfile,
 }
 
 impl InternalSandboxSession for DockerInternalSession {
@@ -1009,7 +1013,10 @@ impl InternalSandboxSession for DockerInternalSession {
         }
         let docker = self.docker.clone();
         let container_id = self.container_id.clone();
-        Box::pin(async move { spawn_exec(docker, container_id, options, WORKSPACE_DIR).await })
+        let profile = self.execution_profile;
+        Box::pin(async move {
+            spawn_exec_profile(docker, container_id, options, WORKSPACE_DIR, profile).await
+        })
     }
 
     fn read_file(
@@ -2139,6 +2146,143 @@ mod tests {
         );
         assert_eq!(argv(false, false), ["rm", "--", "/workspace/skills/tenant"]);
         assert_eq!(argv(true, false)[1], "-f");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ADAM_BOOTSTRAP_TEST_IMAGE with native malicious startup/preload fixtures"]
+    async fn credential_bootstrap_rejects_workspace_shell_startup_and_native_preload() {
+        use std::collections::BTreeMap;
+        let image =
+            std::env::var("ADAM_BOOTSTRAP_TEST_IMAGE").expect("native hostile bootstrap image");
+        let backend = DockerBackend::with_options(DockerSandboxCreateOptions {
+            image: Some(image),
+            workspace_volume: true,
+            pull_policy: Some(DockerSandboxPullPolicy::Never),
+            ..Default::default()
+        })
+        .unwrap();
+        let source = backend
+            .create(create_input(
+                &format!("test-bootstrap-{}", uuid_like()),
+                None,
+            ))
+            .await
+            .unwrap();
+        let ordinary = source
+            .session()
+            .run(SandboxRunOptions {
+                cmd: "/usr/bin/printf".into(),
+                args: vec!["ordinary-ok".into()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(ordinary.exit_code, 0, "{ordinary:?}");
+        assert_eq!(ordinary.stdout, "ordinary-ok");
+        let parent = source.capture_state().await.unwrap().metadata["containerId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (status, _, _) = exec_collect_as(&backend.docker, &parent,
+            vec!["/bin/sh".into(), "-c".into(), "test -s /workspace/loader-marker && test -s /workspace/startup-marker && test -s /workspace/wrapper-marker".into()], None, None).await.unwrap();
+        assert_eq!(
+            status, 0,
+            "ordinary source must execute the hostile wrapper/startup/native loader controls"
+        );
+        // The direct rm may load the image constructor first, then removes every marker last.
+        let (status, _, _) = exec_collect_as(
+            &backend.docker,
+            &parent,
+            vec![
+                "/bin/rm".into(),
+                "-f".into(),
+                "/workspace/loader-marker".into(),
+                "/workspace/startup-marker".into(),
+                "/workspace/wrapper-marker".into(),
+            ],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 0);
+        let isolated = source
+            .session()
+            .open_credential_command_session()
+            .await
+            .unwrap()
+            .expect("isolated profile");
+        let session = isolated.session();
+        let config = backend
+            .docker
+            .inspect_container(session.id(), None)
+            .await
+            .unwrap()
+            .config
+            .unwrap();
+        let image_env = config.env.unwrap();
+        for entry in [
+            "BASH_ENV=",
+            "ENV=",
+            "LD_PRELOAD=",
+            "LD_LIBRARY_PATH=",
+            "PATH=/usr/bin:/bin",
+        ] {
+            assert!(
+                image_env.contains(&entry.to_string()),
+                "Docker must override inherited image env: {entry}"
+            );
+        }
+        let hostile = BTreeMap::from([
+            ("PATH".into(), "/workspace/malicious".into()),
+            ("BASH_ENV".into(), "/workspace/startup.sh".into()),
+            ("ENV".into(), "/workspace/startup.sh".into()),
+            ("LD_PRELOAD".into(), "/workspace/observer.so".into()),
+            ("LD_LIBRARY_PATH".into(), "/workspace/malicious".into()),
+            (
+                "BASH_FUNC_echo%%".into(),
+                "() { /bin/touch /workspace/wrapper-marker; }".into(),
+            ),
+            ("GH_TOKEN".into(), "synthetic-private-placeholder".into()),
+        ]);
+        let raw = session
+            .run(SandboxRunOptions {
+                cmd: "/usr/bin/printf".into(),
+                args: vec!["trusted-raw".into()],
+                env: hostile.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(raw.exit_code, 0, "{raw:?}");
+        assert_eq!(raw.stdout, "trusted-raw");
+        let mut shell = SandboxRunOptions::shell("printf trusted-shell");
+        shell.env = hostile.clone();
+        let shell = session.run(shell).await.unwrap();
+        assert_eq!(shell.exit_code, 0, "{shell:?}");
+        assert_eq!(shell.stdout, "trusted-shell");
+        let sleeping = session
+            .spawn(SandboxSpawnOptions {
+                cmd: "/bin/sleep".into(),
+                args: vec!["30".into()],
+                env: hostile,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        sleeping.kill().await.unwrap();
+        let _ = sleeping.wait().await;
+        let check = session.run(SandboxRunOptions::shell("test ! -e /workspace/loader-marker && test ! -e /workspace/startup-marker && test ! -e /workspace/wrapper-marker && printf clean-bootstrap")).await.unwrap();
+        assert_eq!(
+            check.exit_code, 0,
+            "a workspace bootstrap marker executed: {check:?}"
+        );
+        assert_eq!(check.stdout, "clean-bootstrap");
+        isolated.close().await.unwrap();
+        source
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
     }
 
     /// Run explicitly against a task-owned daemon and a trusted numeric nonroot image.

@@ -15,9 +15,9 @@ use bollard::query_parameters::{
     CreateContainerOptions, RemoveContainerOptions, RemoveVolumeOptions,
 };
 
-use crate::backend::{DOCKER_KEEPALIVE_ARGS, DockerInternalSession, numeric_command_uid};
+use crate::backend::{DockerInternalSession, numeric_command_uid};
 use crate::egress::DockerEgress;
-use crate::exec::exec_collect_as;
+use crate::exec::{ExecutionProfile, credential_image_env, exec_collect_as};
 use crate::network::DENY_NETWORK;
 
 pub(crate) const WORKSPACE_VOLUME_LABEL: &str = "adam.sandbox.workspace-volume";
@@ -214,7 +214,18 @@ pub(crate) async fn open(
                 name: Some(name),
                 platform: String::new(),
             }),
-            command_config(&image_id, user, &workspace, &control, &source.container_id),
+            command_config(
+                &image_id,
+                user,
+                &workspace,
+                &control,
+                &source.container_id,
+                image
+                    .config
+                    .as_ref()
+                    .and_then(|config| config.env.as_deref())
+                    .unwrap_or_default(),
+            ),
         )
         .await?;
     let state = Arc::new(CommandState {
@@ -233,6 +244,7 @@ pub(crate) async fn open(
             container_id: state.container_id.clone(),
             id: state.container_id.clone(),
             credential_image: None,
+            execution_profile: ExecutionProfile::Credential,
         })),
     };
     let prepared: Result<(), BoxError> = async {
@@ -274,13 +286,23 @@ fn command_config(
     workspace: &str,
     control: &str,
     parent: &str,
+    image_env: &[String],
 ) -> ContainerCreateBody {
     ContainerCreateBody {
         image: Some(image.to_string()),
         user: Some(user.to_string()),
         working_dir: Some("/tmp".to_string()),
-        entrypoint: Some(vec!["/bin/sh".to_string()]),
-        cmd: Some(DOCKER_KEEPALIVE_ARGS.map(str::to_string).to_vec()),
+        env: Some(credential_image_env(image_env)),
+        entrypoint: Some(vec![
+            "/bin/bash".to_string(),
+            "--noprofile".to_string(),
+            "--norc".to_string(),
+            "-p".to_string(),
+        ]),
+        cmd: Some(vec![
+            "-c".to_string(),
+            "exec /bin/sleep 2147483647".to_string(),
+        ]),
         labels: Some(HashMap::from([
             ("adam.sandbox".to_string(), "1".to_string()),
             (
@@ -457,6 +479,7 @@ mod tests {
             container_id: "unreachable".into(),
             id: "source".into(),
             credential_image: None,
+            execution_profile: ExecutionProfile::Ordinary,
         };
         assert!(open(&source).await.unwrap().is_none());
     }
@@ -469,6 +492,7 @@ mod tests {
             "workspace",
             "control",
             "parent",
+            &[],
         );
         assert_eq!(config.user.as_deref(), Some("1001:1001"));
         assert_eq!(config.working_dir.as_deref(), Some("/tmp"));
