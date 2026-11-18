@@ -6248,7 +6248,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/auth.ts#L32",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/inbound.ts#L26"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "3aa4fc217721328f79808ffbf92f6dd0b19849a4",
+        "verification": "All527 owning Slack native tests and strict library Clippy/fmt passed first attempt. Twenty signed default/imperative message/mention/DM scenarios compare actual button/modal principal and issuer across differing Connect/Grid teams, distinct installations, absent/blank fallback and no-team identity. Twelve user/bot builder cases and three full-envelope parser cases passed. Event attributes, custom mapped auth, bot credentials and verified private-recipient association remain intact. No live Slack client or tenant.",
+        "evidence": "docs/upstream/integration/eve-slack-installation-principal-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "tool-cross-channel-send-context",
@@ -22019,10 +22028,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "304332ed57475e0f47b1f3944c59f04a680fe111",
-    "implemented_gap_entries": 57,
-    "open_gap_entries": 591,
-    "evidence": "docs/upstream/integration/eve-unscoped-user-authorization-20261118.json",
+    "source_commit": "3aa4fc217721328f79808ffbf92f6dd0b19849a4",
+    "implemented_gap_entries": 58,
+    "open_gap_entries": 590,
+    "evidence": "docs/upstream/integration/eve-slack-installation-principal-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22339,6 +22348,14 @@
           "github-unscoped-user-authorization"
         ],
         "evidence": "docs/upstream/integration/eve-unscoped-user-authorization-20261118.json"
+      },
+      {
+        "source_commit": "3aa4fc217721328f79808ffbf92f6dd0b19849a4",
+        "gap_entries": 1,
+        "gap_keys": [
+          "slack-installation-principal-identity"
+        ],
+        "evidence": "docs/upstream/integration/eve-slack-installation-principal-20261118.json"
       }
     ],
     "partial_batches": [
