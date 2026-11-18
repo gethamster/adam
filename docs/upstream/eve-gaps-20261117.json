@@ -22344,6 +22344,12 @@
         "evidence": "docs/upstream/integration/eve-git-proxy-fixture-20261118.json",
         "status": "verified_prerequisite",
         "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "812f0103b8a7e3eda60d8349abc485524688a8b7",
+        "evidence": "docs/upstream/integration/eve-private-checkout-20261118.json",
+        "status": "verified_prerequisite_consumer_inactive",
+        "closed_gap_entries": 0
       }
     ]
   }

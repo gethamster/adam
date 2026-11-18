@@ -100,7 +100,9 @@
   "runtime_sdk_deployed": false,
   "hamster_deployment": "excluded_by_user",
   "native_evidence_qualification": {
-    "status": "correction_recorded_followup_host_id_assertion_pending",
-    "note": "Earlier guarded no-op fixture compared SandboxSession.id(), a logical session key, and overstated that equality as immutable container-ID proof. Independent Docker guard fixtures attest actual container ownership. Combined checkout fixture is adding captured+host-inspected containerId comparison; no full Git contract closure is claimed."
+    "status": "corrected_native_host_container_identity_verified",
+    "correction_source_commit": "170d6b84",
+    "followup_evidence": "docs/upstream/integration/eve-private-checkout-20261118.json",
+    "note": "Original no-op equality used logical SandboxSession.id and overstated physical identity. Corrected native no-op now compares actual capture metadata.containerId and host-inspects identical64hexCID+Running before/after restore. Original evidence retained; independent guard ownership proof remains valid."
   }
 }

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "source_commit": "812f0103b8a7e3eda60d8349abc485524688a8b7",
+  "source_commits": [
+    "170d6b84",
+    "812f0103b8a7e3eda60d8349abc485524688a8b7"
+  ],
+  "worker_commits": [
+    "861c3272d648713ec480371da251932ff74e39c3",
+    "7892bbe47674c7d1364d2dbf7dd47b0c8b7f0928"
+  ],
+  "closed_gap_entries": 0,
+  "status": "verified_prerequisite_default_consumer_unactivated",
+  "verification": "Actual workflow/provider/journal/Docker private-CAS native1 and corrected no-op physical-CID native1 passed, plus checkout19, owning channel/Git-native Clippy and formatting. Standalone staging3/application10 controls are distinct from integrated native proof.",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-private-checkout-worker.json",
+  "scope_limits": [
+    "No successful authenticated fixed-github.com fetch claim. Local TLS proxy, Docker relay and private CAS legs remain explicitly separate.",
+    "Production default credentialed checkout remains inactive until synthetic fixed-target refusal, independent gh preservation and lifecycle acceptance finish.",
+    "Cross-SDK recovery remains refused; unknown apply/repair retains pause, worker and pending journal."
+  ],
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  }
+}

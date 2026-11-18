@@ -8,7 +8,39 @@
   "runtime_sdk_deployed": false,
   "hamster_deployment": "excluded_by_user",
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "batch": "slack-action-token",
+    "source_commit": "a897389b20f347b92f32306433fd07f41ef13755",
+    "source_tree": "9dc44adacf9baff5bbb1792fa42fcb895488f58c",
+    "build_id": "48f6141e10287565718360ce23d33efb79b6eab72ab20fec8026357bd275a8b4",
+    "build_state": "failed",
+    "outcome": {
+      "code": "build_failed",
+      "status": "failed"
+    },
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T17:24:59+00:00",
+      "queued_at": "2026-11-18T17:25:10+00:00",
+      "started_at": "2026-11-18T17:25:24+00:00",
+      "finished_at": "2026-11-18T17:32:07+00:00"
+    },
+    "required_checks": [],
+    "result_logs": [
+      {
+        "name": "logs/build.log",
+        "sha256": "794be6588f7a160784bfb1297822847dad4ce291b2f6830d95ffabecc96cdcbd",
+        "size": 147234
+      }
+    ],
+    "retained_log_sha256_and_bytes_verified": true,
+    "failure_diagnostic": "build-failure-diagnostic.json",
+    "failure": "cc link failed exit4: collect2 internal compiler error Segmentation fault while linking ahash build script; cargo exit101",
+    "artifact": null,
+    "publication_receipts": {},
+    "signed_feed_own_qualification": "not achieved; no artifact or own point",
+    "cli_packaging_smoke": "not run: build failed before package",
+    "native_behavior_proof": "Parent reports520native checks and Clippy passed; separate from managed packaging",
+    "mutations": "No rebuild/requeue/pipeline/point/deployment action taken",
+    "blocker": "Automatic exact-source build failed in native toolchain; awaiting parent recovery direction within existing workflow."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -16,5 +48,9 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "All520 owning Slack native tests and strict library Clippy passed. Five new cases and enhanced signed imperative/installation fixtures cover token source/precedence/blank handling, identity unchanged, no carryover, Debug redaction and omission from actual model-facing input fields, channel state and outbound replies. No model or live Slack search/expiry was invoked; no such proof is claimed."
+  "verification": "All520 owning Slack native tests and strict library Clippy passed. Five new cases and enhanced signed imperative/installation fixtures cover token source/precedence/blank handling, identity unchanged, no carryover, Debug redaction and omission from actual model-facing input fields, channel state and outbound replies. No model or live Slack search/expiry was invoked; no such proof is claimed.",
+  "publication_recovery": {
+    "status": "next_verified_changed_source_pending",
+    "note": "Automatic a897 source build failed while collect2 segfaulted linking ahash build script; no source compile diagnostic or artifact. Next changed-source automatic publication may forward-qualify this contained fix; failed source own artifact remains unclaimed."
+  }
 }
