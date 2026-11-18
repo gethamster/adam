@@ -59,6 +59,7 @@ async fn settled_session() -> HarnessSession {
         &pending,
         Some(&StepInput {
             attributed_input_responses: Some(vec![AttributedInputResponse {
+                source_delivery_id: None,
                 auth: Some(actor()),
                 response: response("settled", "cancel"),
             }]),
@@ -120,6 +121,7 @@ async fn resolve_sibling(limit: bool) {
         let delivery = StepInput {
             input_responses: Some(vec![response("settled", "cancel")]),
             attributed_input_responses: Some(vec![AttributedInputResponse {
+                source_delivery_id: None,
                 auth,
                 response: answer,
             }]),

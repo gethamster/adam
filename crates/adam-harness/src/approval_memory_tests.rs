@@ -168,3 +168,77 @@ async fn public_approval_input_and_a_mismatched_call_cannot_create_consent_memor
     })
     .await;
 }
+
+#[tokio::test]
+async fn coalesced_original_deliveries_keep_chronology_and_same_delivery_denial_ties() {
+    use crate::approval_delivery_coordinator::coordinate_approval_delivery;
+    use crate::messages::coalesce_turn_inputs;
+    use crate::types::{HarnessToolMap, StepInput};
+    use adam_protocol::AttributedInputResponse;
+
+    scoped(share(ContextContainer::new()), async {
+        for same_original_delivery in [false, true] {
+            let session = park(&HarnessSession::default(), "earlier-denial");
+            let session = park(&session, "later-acceptance");
+            let actor: SessionAuthContext = serde_json::from_value(json!({
+                "attributes":{},"authenticator":"test","principalId":"alice","principalType":"user"
+            }))
+            .unwrap();
+            let earlier = StepInput {
+                attributed_input_responses: Some(vec![AttributedInputResponse {
+                    source_delivery_id: Some("delivery-one".into()),
+                    auth: Some(actor.clone()),
+                    response: response("earlier-denial", false),
+                }]),
+                ..Default::default()
+            };
+            let later = StepInput {
+                attributed_input_responses: Some(vec![AttributedInputResponse {
+                    source_delivery_id: Some(
+                        if same_original_delivery {
+                            "delivery-one"
+                        } else {
+                            "delivery-two"
+                        }
+                        .into(),
+                    ),
+                    auth: Some(actor),
+                    response: response("later-acceptance", true),
+                }]),
+                ..Default::default()
+            };
+            let combined = coalesce_turn_inputs(&earlier, &later);
+            let coordinated = coordinate_approval_delivery(
+                100,
+                &session,
+                Some(&combined),
+                &HarnessToolMap::new(),
+            )
+            .await
+            .unwrap();
+            let remembered = remember_decisions(
+                &coordinated.session,
+                &[
+                    response("earlier-denial", false),
+                    response("later-acceptance", true),
+                ],
+            );
+            assert_eq!(
+                approval_memory(&remembered).remembered["caller/tool/resource"].outcome,
+                if same_original_delivery {
+                    RememberedApprovalOutcome::Declined
+                } else {
+                    RememberedApprovalOutcome::Accepted
+                }
+            );
+            let settlements =
+                get_approval_audit_state(coordinated.session.state.as_ref()).settlements;
+            assert_eq!(settlements.len(), 2);
+            assert_eq!(
+                settlements[0].response_order == settlements[1].response_order,
+                same_original_delivery
+            );
+        }
+    })
+    .await;
+}

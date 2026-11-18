@@ -1482,6 +1482,7 @@ mod tests {
         );
         let input = StepInput {
             attributed_input_responses: Some(vec![AttributedInputResponse {
+                source_delivery_id: None,
                 auth: Some(responder()),
                 response: InputResponse {
                     option_id: Some("approve".into()),

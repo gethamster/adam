@@ -61,6 +61,7 @@ pub struct ApprovalEvaluation {
     memory: Arc<ApprovalMemory>,
     issued: Arc<Mutex<Vec<Weak<RememberRequest>>>>,
     scope: String,
+    namespaces: Vec<String>,
     pub recheck: bool,
 }
 
@@ -78,7 +79,18 @@ impl ApprovalEvaluation {
     }
 
     fn key(&self, key: &str) -> String {
-        serde_json::to_string(&(&self.scope, key)).expect("approval key serializes")
+        serde_json::to_string(&(&self.scope, &self.namespaces, key))
+            .expect("approval key serializes")
+    }
+
+    /// Narrows memory with a stable resource or wrapper identity, preserving final-tool binding.
+    pub fn scoped(&self, namespace: impl Into<String>) -> Self {
+        let mut namespaces = self.namespaces.clone();
+        namespaces.push(namespace.into());
+        Self {
+            namespaces,
+            ..self.clone()
+        }
     }
 
     pub fn read(&self, key: &str) -> ApprovalMemoryEntry {
@@ -118,15 +130,28 @@ pub struct EvaluatedApproval {
 
 pub async fn evaluate_approval(
     policy: &ApprovalPolicy,
+    context: ApprovalContext,
+    memory: ApprovalMemory,
+    recheck: bool,
+) -> Result<EvaluatedApproval, BoxError> {
+    evaluate_approval_scoped(policy, context, memory, recheck, None).await
+}
+
+/// Evaluate an initial request or revalidate an already accepted exact call. A recheck may
+/// revoke execution with `Denied`; a fresh ask neither re-prompts nor grants remembered consent.
+pub async fn evaluate_approval_scoped(
+    policy: &ApprovalPolicy,
     mut context: ApprovalContext,
     memory: ApprovalMemory,
     recheck: bool,
+    namespace: Option<String>,
 ) -> Result<EvaluatedApproval, BoxError> {
     let issued = Arc::new(Mutex::new(Vec::new()));
     let evaluation = ApprovalEvaluation {
         memory: Arc::new(memory),
         issued: issued.clone(),
         scope: String::new(),
+        namespaces: namespace.into_iter().collect(),
         recheck,
     };
     context.evaluation = Some(evaluation.for_context(&context));

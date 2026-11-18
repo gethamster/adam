@@ -666,6 +666,74 @@ mod tests {
         append_pending_input_batch(session, event, None, requests, None, response_messages)
     }
 
+    fn append_with_policy_memory(
+        session: &HarnessSession,
+        event: Option<PendingInputBatchEvent>,
+        requests: Vec<InputRequest>,
+        response_messages: Vec<ModelMessage>,
+    ) -> HarnessSession {
+        use adam_definitions::approval::{
+            Approval, ApprovalStatus, RememberRequest, approval_evaluation,
+        };
+        let mut context = adam_context::ContextContainer::new();
+        context.set(
+            &adam_context::keys::SESSION_KEY,
+            adam_context::keys::Session {
+                auth: Default::default(),
+                parent: None,
+                session_id: session.session_id.clone(),
+                turn: adam_protocol::SessionTurn {
+                    id: "turn".into(),
+                    sequence: 1,
+                },
+            },
+        );
+        adam_context::with_context(&adam_context::share(context), || {
+            for request in &requests {
+                let mut tool = crate::execute_tool::HarnessToolDefinition::new(
+                    &request.action.tool_name,
+                    "test",
+                    Default::default(),
+                );
+                tool.approval = Some(Approval::Policy(std::sync::Arc::new(|context| {
+                    Box::pin(async move {
+                        let evaluation = approval_evaluation(&context).unwrap();
+                        let key = context
+                            .tool_input
+                            .as_ref()
+                            .and_then(|input| input.get("workspace"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("once");
+                        Ok(evaluation.ask(RememberRequest {
+                            key: key.into(),
+                            state: None,
+                        }))
+                    })
+                })));
+                let tools = crate::tools::build_tool_set_from_definitions(
+                    &HashSet::new(),
+                    &crate::background_tools::create_background_tool_call_batch(),
+                    None,
+                    None,
+                    &[tool],
+                )
+                .unwrap();
+                assert_eq!(
+                    futures::executor::block_on(crate::tools::resolve_tool_approval(
+                        &tools,
+                        &request.action.tool_name,
+                        &request.action.call_id,
+                        &JsonValue::Object(request.action.input.clone()),
+                        None,
+                    ))
+                    .unwrap(),
+                    Some(ApprovalStatus::UserApproval)
+                );
+            }
+            append(session, event, requests, response_messages)
+        })
+    }
+
     fn resolve(
         session: &HarnessSession,
         step_input: Option<&StepInput>,
@@ -1519,7 +1587,7 @@ mod tests {
     fn does_not_apply_an_approval_grant_to_already_pending_calls_with_the_same_key() {
         let mut session = create_harness_session();
         for index in 1..=3 {
-            session = append(
+            session = append_with_policy_memory(
                 &session,
                 None,
                 vec![collection_approval(
@@ -1556,7 +1624,14 @@ mod tests {
             &second.session,
             Some(&responses_input(vec![response("approval-3", "cancel")])),
         );
-        assert_eq!(get_approved_tools(&third.session, None), ids(&["bash"]));
+        assert_eq!(get_approved_tools(&third.session, None), HashSet::new());
+        let remembered = crate::approval_memory::approval_memory(&third.session);
+        assert!(remembered.pending.is_empty());
+        assert_eq!(remembered.remembered.len(), 1);
+        assert_eq!(
+            remembered.remembered.values().next().unwrap().outcome,
+            adam_definitions::approval::RememberedApprovalOutcome::Declined
+        );
         assert!(!has_pending_input_batch(third.session.state.as_ref()));
     }
 
@@ -1582,19 +1657,19 @@ mod tests {
                     .unwrap_or("undefined")
             ))
         };
-        let mut session = append(
+        let mut session = append_with_policy_memory(
             &create_harness_session(),
             None,
             vec![scoped("approval-1", "call-1", "workspace-a")],
             vec![batch_output("call-1", "notion__notion-update-page")],
         );
-        session = append(
+        session = append_with_policy_memory(
             &session,
             None,
             vec![scoped("approval-2", "call-2", "workspace-b")],
             vec![batch_output("call-2", "notion__notion-update-page")],
         );
-        session = append(
+        session = append_with_policy_memory(
             &session,
             None,
             vec![scoped("approval-3", "call-3", "workspace-a")],
@@ -1625,11 +1700,44 @@ mod tests {
 
         assert_eq!(
             get_approved_tools(&second.session, Some(key_ref)),
-            ids(&["notion__notion-update-page:workspace-a"])
+            HashSet::new()
         );
         assert_eq!(
             get_pending_input_request_ids(second.session.state.as_ref()),
             ids(&["approval-2"])
+        );
+        let remembered = crate::approval_memory::approval_memory(&second.session);
+        assert_eq!(remembered.remembered.len(), 1);
+        assert_eq!(
+            remembered.remembered.values().next().unwrap().outcome,
+            adam_definitions::approval::RememberedApprovalOutcome::Declined
+        );
+        assert_eq!(remembered.pending.len(), 1);
+        let third = resolve_with_key(
+            &second.session,
+            Some(&responses_input(vec![response("approval-2", "approve")])),
+            key_ref,
+        );
+        let remembered = crate::approval_memory::approval_memory(&third.session);
+        assert!(remembered.pending.is_empty());
+        assert_eq!(remembered.remembered.len(), 2);
+        assert_eq!(
+            remembered
+                .remembered
+                .values()
+                .filter(|entry| entry.outcome
+                    == adam_definitions::approval::RememberedApprovalOutcome::Accepted)
+                .count(),
+            1
+        );
+        assert_eq!(
+            remembered
+                .remembered
+                .values()
+                .filter(|entry| entry.outcome
+                    == adam_definitions::approval::RememberedApprovalOutcome::Declined)
+                .count(),
+            1
         );
     }
 

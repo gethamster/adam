@@ -6,7 +6,7 @@ use std::sync::Arc;
 use adam_context::keys::RuntimeModelReference;
 use adam_context::{build_callback_context, current_context};
 use adam_definitions::approval::{
-    ApprovalContext, ApprovalMemory, ApprovalStatus, evaluate_approval,
+    ApprovalContext, ApprovalMemory, ApprovalStatus, evaluate_approval_scoped,
 };
 use adam_definitions::context::{CancelToken, SessionContext};
 use adam_definitions::tool::{ToolError, ToolOutcome};
@@ -32,6 +32,7 @@ use crate::types::HarnessToolMap;
 
 pub struct BuildToolSetInput<'a> {
     pub approval_memory: Option<&'a ApprovalMemory>,
+    /// Compatibility input only; name-based recorded grants are not policy authority.
     pub approved_tools: &'a HashSet<String>,
     pub background_batch: &'a BackgroundToolCallBatch,
     pub capabilities: Option<&'a SessionCapabilities>,
@@ -77,7 +78,6 @@ pub fn build_tool_set(input: BuildToolSetInput<'_>) -> HarnessResult<ModelToolSe
         let approval = definition.approval.as_ref().map(|_| {
             build_approval_fn(
                 definition,
-                input.approved_tools.clone(),
                 input.approval_memory.cloned().unwrap_or_default(),
             )
         });
@@ -335,16 +335,16 @@ pub fn build_tool_set_with_provider_tools(
 
 fn build_approval_fn(
     definition: &HarnessToolDefinition,
-    approved_tools: HashSet<String>,
     approval_memory: ApprovalMemory,
 ) -> ToolApprovalFn {
     let approval = definition.approval.clone();
+    let approval_key = definition.approval_key.clone();
     let tool_name = definition.name.clone();
     Arc::new(
         move |tool_input: JsonValue, call_id: String, abort: Option<CancelToken>| {
             let approval = approval.clone();
+            let approval_key = approval_key.clone();
             let tool_name = tool_name.clone();
-            let approved_tools = approved_tools.clone();
             let approval_memory = approval_memory.clone();
             Box::pin(async move {
                 let Some(approval) = approval else {
@@ -353,19 +353,25 @@ fn build_approval_fn(
                 let callback = build_callback_context()?;
                 let session: Arc<dyn SessionContext> = Arc::new(callback);
                 let recheck = adam_context::approval_recheck::is_approval_recheck();
-                let evaluated = evaluate_approval(
+                let namespace = approval_key
+                    .as_ref()
+                    .map(|key| key(&tool_input))
+                    .transpose()
+                    .map_err(HarnessError::from_box)?;
+                let evaluated = evaluate_approval_scoped(
                     approval.request_policy(),
                     ApprovalContext {
                         evaluation: None,
                         session,
                         abort: abort.unwrap_or_default(),
-                        approved_tools,
+                        approved_tools: HashSet::new(),
                         call_id: call_id.clone(),
                         tool_input: tool_input.as_object().map(|_| tool_input.clone()),
                         tool_name: tool_name.clone(),
                     },
                     approval_memory,
                     recheck,
+                    namespace,
                 )
                 .await
                 .map_err(HarnessError::from_box)?;
@@ -1375,6 +1381,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn once_keeps_authored_input_approval_keys_independent() {
+        scoped(session_scope(default_session()), async {
+            let mut tool = value_tool("delete", json!("ok"));
+            tool.approval = Some(adam_model::once());
+            tool.approval_key = Some(Arc::new(|input| {
+                Ok(input["workspace"].as_str().unwrap().to_string())
+            }));
+            let first = build(&tool_map(vec![tool.clone()]));
+            let input = json!({"workspace":"one"});
+            assert_eq!(
+                resolve_tool_approval(&first, "delete", "call-one", &input, None)
+                    .await
+                    .unwrap(),
+                Some(ApprovalStatus::UserApproval)
+            );
+            let request: InputRequest = serde_json::from_value(json!({
+                "action":{"kind":"tool-call","callId":"call-one","toolName":"delete","input":input},
+                "kind":"tool-approval","prompt":"Delete?","requestId":"approval-one",
+            }))
+            .unwrap();
+            let parked = append_pending_input_batch(
+                &HarnessSession::default(),
+                None,
+                None,
+                vec![request],
+                None,
+                vec![],
+            );
+            let response = StepInput {
+                input_responses: Some(vec![InputResponse {
+                    request_id: "approval-one".into(),
+                    option_id: Some("approve".into()),
+                    text: None,
+                }]),
+                ..Default::default()
+            };
+            let resolved =
+                resolve_pending_input(false, None, None, None, false, &parked, Some(&response))
+                    .unwrap();
+            let memory = crate::approval_memory::approval_memory(&resolved.session);
+            let rebuilt = build_tool_set_from_definitions_with_memory(
+                &HashSet::new(),
+                &create_background_tool_call_batch(),
+                None,
+                None,
+                &[tool],
+                Some(&memory),
+            )
+            .unwrap();
+            assert_eq!(
+                resolve_tool_approval(&rebuilt, "delete", "same-workspace", &input, None)
+                    .await
+                    .unwrap(),
+                Some(ApprovalStatus::Approved { reason: None })
+            );
+            assert_eq!(
+                resolve_tool_approval(
+                    &rebuilt,
+                    "delete",
+                    "other-workspace",
+                    &json!({"workspace":"two"}),
+                    None
+                )
+                .await
+                .unwrap(),
+                Some(ApprovalStatus::UserApproval)
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_tool_without_approval_stays_unset_when_another_tool_has_an_override() {
         let mut bash = value_tool("bash", json!("ok"));
         bash.approval = Some(adam_model::always());
@@ -1598,7 +1676,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn input_aware_approval_skips_when_the_compound_key_is_in_approved_tools() {
+    async fn input_aware_approval_does_not_receive_an_unproven_legacy_compound_grant() {
         let mut tool = value_tool("vercel__list_projects", json!("ok"));
         tool.approval = Some(approval_policy(|ctx| {
             if ctx.approved_tools.contains(&ctx.tool_name) {
@@ -1637,7 +1715,7 @@ mod tests {
                 None
             )
             .await,
-            Some(ApprovalStatus::NotApplicable)
+            Some(ApprovalStatus::UserApproval)
         );
         assert_eq!(
             resolve_approval(

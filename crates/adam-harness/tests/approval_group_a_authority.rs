@@ -83,6 +83,7 @@ fn cold(session: &HarnessSession) -> HarnessSession {
 fn answer(id: &str, option: Option<&str>, auth: Option<SessionAuthContext>) -> StepInput {
     StepInput {
         attributed_input_responses: Some(vec![AttributedInputResponse {
+            source_delivery_id: None,
             auth,
             response: InputResponse {
                 request_id: id.into(),

@@ -568,6 +568,7 @@ async fn another_actor_cannot_unlock_workflow_approval_after_sqlite_recovery() {
     bob.principal_id = "bob".into();
     f.step(Some(StepInput {
         attributed_input_responses: Some(vec![adam_protocol::AttributedInputResponse {
+            source_delivery_id: None,
             auth: Some(bob),
             response,
         }]),
@@ -625,6 +626,7 @@ async fn current_workflow_response_policy_denial_keeps_the_same_request_until_al
     let request = original[0].requests[0].clone();
     let response = || StepInput {
         attributed_input_responses: Some(vec![adam_protocol::AttributedInputResponse {
+            source_delivery_id: None,
             auth: Some(actor()),
             response: InputResponse {
                 request_id: request.request_id.clone(),

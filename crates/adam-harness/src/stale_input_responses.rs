@@ -368,6 +368,7 @@ mod tests {
     fn converts_an_attributed_stale_question_selection_using_its_option_label() {
         let step_input = StepInput {
             attributed_input_responses: Some(vec![AttributedInputResponse {
+                source_delivery_id: None,
                 auth: Some(SessionAuthContext {
                     attributes: Default::default(),
                     authenticator: "test".into(),

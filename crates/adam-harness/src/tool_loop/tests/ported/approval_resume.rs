@@ -74,6 +74,36 @@ fn two_pending() -> HarnessSession {
     )
 }
 
+async fn two_issued_once_pending(context: adam_context::SharedContext) -> HarnessSession {
+    adam_context::scoped(context, async {
+        let (tool, _) = bash_tool(Some(Approval::once()));
+        let tools = crate::tools::build_tool_set_from_definitions(
+            &std::collections::HashSet::new(),
+            &crate::background_tools::create_background_tool_call_batch(),
+            None,
+            None,
+            &[tool],
+        )
+        .unwrap();
+        for (call_id, command) in [("call-1", "pwd"), ("call-2", "whoami")] {
+            assert_eq!(
+                crate::tools::resolve_tool_approval(
+                    &tools,
+                    "bash",
+                    call_id,
+                    &json!({"command":command}),
+                    None
+                )
+                .await
+                .unwrap(),
+                Some(adam_definitions::approval::ApprovalStatus::UserApproval)
+            );
+        }
+        two_pending()
+    })
+    .await
+}
+
 /// The `bash` test tool: records each execution, answers `/workspace` for `pwd` and `eve`
 /// otherwise, and projects its output as `canonical:<output>`.
 fn bash_tool(approval: Option<Approval>) -> (HarnessToolDefinition, Executions) {
@@ -250,13 +280,13 @@ async fn keeps_prompting_a_once_tool_while_a_sibling_approval_is_still_pending()
     let model = ScriptedModel::new(|_, _| Ok(call_ls()));
     let (tool, executions) = bash_tool(Some(Approval::once()));
     let collector = EventCollector::new();
+    let ctx = test_context();
+    let pending = two_issued_once_pending(ctx.clone()).await;
 
     let result = adam_context::scoped(
-        test_context(),
-        resume_harness(&model, tool, &collector).run_step(
-            two_pending(),
-            Some(approve_all(&[("approval-1", "approve")])),
-        ),
+        ctx,
+        resume_harness(&model, tool, &collector)
+            .run_step(pending, Some(approve_all(&[("approval-1", "approve")]))),
     )
     .await
     .unwrap();
@@ -282,49 +312,59 @@ async fn keeps_prompting_a_once_tool_while_a_sibling_approval_is_still_pending()
 }
 
 #[tokio::test]
-async fn auto_allows_a_once_tool_after_every_pending_approval_with_its_key_is_settled() {
-    let model = queued_model(vec![
-        text_answer("Ran pwd."),
-        call_ls(),
-        text_answer("All done."),
-    ]);
-    let (tool, executions) = bash_tool(Some(Approval::once()));
-    let collector = EventCollector::new();
-    let harness = resume_harness(&model, tool, &collector);
-    let ctx = test_context();
+async fn once_reuses_accepted_final_decisions_and_revokes_a_later_denial() {
+    for second_decision in ["approve", "cancel"] {
+        let model = queued_model(vec![
+            text_answer("Ran pwd."),
+            call_ls(),
+            text_answer("All done."),
+        ]);
+        let (tool, executions) = bash_tool(Some(Approval::once()));
+        let collector = EventCollector::new();
+        let harness = resume_harness(&model, tool, &collector);
+        let ctx = test_context();
+        let pending = two_issued_once_pending(ctx.clone()).await;
 
-    let first = adam_context::scoped(
-        ctx.clone(),
-        harness.run_step(
-            two_pending(),
-            Some(approve_all(&[
-                ("approval-1", "approve"),
-                ("approval-2", "cancel"),
-            ])),
-        ),
-    )
-    .await
-    .unwrap();
-    assert!(first.next.is_continue(), "{:?}", first.next);
-    let mut result = first;
-    for _ in 0..10 {
-        if !result.next.is_continue() {
-            break;
+        let first = adam_context::scoped(
+            ctx.clone(),
+            harness.run_step(
+                pending,
+                Some(approve_all(&[
+                    ("approval-1", "approve"),
+                    ("approval-2", second_decision),
+                ])),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(first.next.is_continue(), "{:?}", first.next);
+        let mut result = first;
+        for _ in 0..10 {
+            if !result.next.is_continue() {
+                break;
+            }
+            result = adam_context::scoped(ctx.clone(), harness.run_step(result.session, None))
+                .await
+                .unwrap();
         }
-        result = adam_context::scoped(ctx.clone(), harness.run_step(result.session, None))
-            .await
-            .unwrap();
-    }
 
-    assert_eq!(requested_call_ids(&collector), Vec::<String>::new());
-    let executions = executions.lock().clone();
-    assert_eq!(executions.len(), 2);
-    assert_eq!(
-        executions[1],
-        (json!({ "command": "ls" }), "call-3".to_string())
-    );
-    assert_eq!(model.calls(), 3);
-    assert_last_answer(&result.session, "All done.");
+        let executions = executions.lock().clone();
+        if second_decision == "approve" {
+            assert_eq!(requested_call_ids(&collector), Vec::<String>::new());
+            assert_eq!(executions.len(), 3);
+            assert_eq!(
+                executions[2],
+                (json!({"command":"ls"}), "call-3".to_string())
+            );
+            assert_eq!(model.calls(), 3);
+            assert_last_answer(&result.session, "All done.");
+        } else {
+            assert_eq!(requested_call_ids(&collector), vec!["call-3"]);
+            assert_eq!(executions.len(), 1);
+            assert_eq!(model.calls(), 2);
+            assert!(result.next.is_park());
+        }
+    }
 }
 
 #[tokio::test]

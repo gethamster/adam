@@ -54,6 +54,7 @@ fn park(session: &HarnessSession, id: &str, caller: Option<SessionAuthContext>) 
 
 fn answer(id: &str, responder: &str) -> AttributedInputResponse {
     AttributedInputResponse {
+        source_delivery_id: None,
         auth: Some(actor(responder)),
         response: InputResponse {
             request_id: id.into(),

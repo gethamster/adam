@@ -18,6 +18,13 @@ pub const CLIENT_CONTEXT_KEY: &str = "__eveClientContext";
 /// One input response bound to the principal that produced it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AttributedInputResponse {
+    /// Runtime-owned identity of the original delivery, preserved across queue coalescing.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "sourceDeliveryId"
+    )]
+    pub source_delivery_id: Option<String>,
     pub auth: Option<SessionAuthContext>,
     pub response: InputResponse,
 }

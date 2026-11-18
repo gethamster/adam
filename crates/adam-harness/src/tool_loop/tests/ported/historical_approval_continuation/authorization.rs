@@ -77,6 +77,7 @@ async fn attributed_answers_keep_their_own_principal_instead_of_borrowing_the_ac
         .remove(0);
     let attributed = |auth| StepInput {
         attributed_input_responses: Some(vec![adam_protocol::AttributedInputResponse {
+            source_delivery_id: None,
             auth,
             response: response.clone(),
         }]),

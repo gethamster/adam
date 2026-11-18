@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::approval_evaluation::{
     ApprovalAsk, ApprovalEvaluation, ApprovalMemory, ApprovalMemoryEntry, RememberRequest,
     RememberedApproval, RememberedApprovalOutcome, approval_evaluation, evaluate_approval,
+    evaluate_approval_scoped,
 };
 use crate::connection::{ConnectionAuthError, TokenResult, ToolAuthOptions, ToolAuthProvider};
 use crate::context::{CancelToken, SessionContext};
@@ -59,6 +60,8 @@ pub struct ApprovalContext {
     pub session: Arc<dyn SessionContext>,
     /// Cancels policy work when the active model generation is cancelled.
     pub abort: CancelToken,
+    /// Retained for source compatibility. The runtime supplies no legacy name-based grants;
+    /// use [`approval_evaluation`] for policy-issued scoped consent.
     pub approved_tools: HashSet<String>,
     /// Runtime evaluation capability. Use [`approval_evaluation`] for final-tool scoping.
     pub evaluation: Option<ApprovalEvaluation>,

@@ -55,7 +55,8 @@ fn scoped_policy() -> ApprovalPolicy {
         Box::pin(async move {
             // A framework connection wrapper delegates to the policy for the resolved tool.
             context.tool_name = "issues__delete".into();
-            let evaluation = approval_evaluation(&context).unwrap();
+            context.evaluation = approval_evaluation(&context);
+            let evaluation = context.evaluation.as_ref().unwrap();
             let key = context.tool_input.as_ref().unwrap()["resource"]
                 .as_str()
                 .unwrap();
@@ -233,6 +234,57 @@ fn once_ignores_legacy_name_grants_without_evaluation_provenance() {
         context.approved_tools.insert(context.tool_name.clone());
         assert_eq!(
             approval.request_policy()(context).await.unwrap(),
+            ApprovalStatus::UserApproval
+        );
+    });
+}
+
+#[test]
+fn recheck_does_not_issue_consent_for_a_changed_key_or_bypass_an_independent_initial_prompt() {
+    futures::executor::block_on(async {
+        let policy = scoped_policy();
+        let original = evaluate_approval(
+            &policy,
+            context("alice", "one"),
+            ApprovalMemory::default(),
+            false,
+        )
+        .await
+        .unwrap()
+        .remember
+        .unwrap();
+        let mut memory = ApprovalMemory::default();
+        memory.remembered.insert(
+            original.key.clone(),
+            RememberedApproval {
+                outcome: RememberedApprovalOutcome::Accepted,
+                request_id: "accepted-original-call".into(),
+                state: None,
+            },
+        );
+        memory.pending.insert(original.key);
+        // The already accepted original call may continue, but issues no new remembered grant.
+        let recheck = evaluate_approval(&policy, context("alice", "one"), memory.clone(), true)
+            .await
+            .unwrap();
+        assert_eq!(recheck.status, ApprovalStatus::NotApplicable);
+        assert!(recheck.remember.is_none());
+        assert_eq!(
+            evaluate_approval(&policy, context("alice", "one"), memory.clone(), false)
+                .await
+                .unwrap()
+                .status,
+            ApprovalStatus::UserApproval
+        );
+        let changed = evaluate_approval(&policy, context("alice", "two"), memory.clone(), true)
+            .await
+            .unwrap();
+        assert!(changed.remember.is_none());
+        assert_eq!(
+            evaluate_approval(&policy, context("alice", "two"), memory, false)
+                .await
+                .unwrap()
+                .status,
             ApprovalStatus::UserApproval
         );
     });

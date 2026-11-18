@@ -295,6 +295,7 @@ async fn park(caller: Option<SessionAuthContext>, policy: bool, mixed: bool) -> 
 fn answer(request: &str, auth: Option<SessionAuthContext>, option: &str) -> StepInput {
     StepInput {
         attributed_input_responses: Some(vec![AttributedInputResponse {
+            source_delivery_id: None,
             auth,
             response: InputResponse {
                 request_id: request.into(),

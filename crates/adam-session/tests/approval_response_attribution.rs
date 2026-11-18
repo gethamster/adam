@@ -39,6 +39,7 @@ async fn a_settled_answer_replay_cannot_replace_a_siblings_explicit_sender() {
             &session,
             Some(&StepInput {
                 attributed_input_responses: Some(vec![AttributedInputResponse {
+                    source_delivery_id: None,
                     auth: Some(actor("alice")),
                     response: response("settled"),
                 }]),
@@ -69,6 +70,7 @@ async fn a_settled_answer_replay_cannot_replace_a_siblings_explicit_sender() {
         let delivery = StepInput {
             input_responses: first.step_input.unwrap().input_responses,
             attributed_input_responses: Some(vec![AttributedInputResponse {
+                source_delivery_id: None,
                 auth: attributed.clone(),
                 response: response("protected"),
             }]),

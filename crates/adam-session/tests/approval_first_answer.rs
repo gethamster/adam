@@ -27,6 +27,7 @@ fn answers(responses: &[(&str, &str, Option<&str>)]) -> StepInput {
             responses
                 .iter()
                 .map(|(id, option, text)| AttributedInputResponse {
+                    source_delivery_id: None,
                     auth: Some(actor()),
                     response: InputResponse {
                         request_id: (*id).into(),

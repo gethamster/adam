@@ -264,6 +264,7 @@ async fn original_requester_reaches_policy_after_real_park_and_sqlite_engine_reo
     let request_id = request.request_id.clone();
     let input = StepInput {
         attributed_input_responses: Some(vec![AttributedInputResponse {
+            source_delivery_id: None,
             auth: Some(actor("bob")),
             response: InputResponse {
                 request_id: request_id.clone(),

@@ -16,6 +16,7 @@ async fn deferred_partial_answers_wait_but_complete_or_answered_question_batches
     let response = partial.input_responses.take().unwrap().remove(0);
     let attributed = StepInput {
         attributed_input_responses: Some(vec![adam_protocol::AttributedInputResponse {
+            source_delivery_id: None,
             auth: Some(actor("allowed")),
             response,
         }]),

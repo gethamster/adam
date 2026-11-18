@@ -74,6 +74,7 @@ async fn legacy_policy_ignoring_principal_keeps_the_verified_responder_after_rec
     });
     let delivery = StepInput {
         attributed_input_responses: Some(vec![AttributedInputResponse {
+            source_delivery_id: None,
             auth: Some(actor("bob")),
             response: InputResponse {
                 request_id: "approval-publish".into(),

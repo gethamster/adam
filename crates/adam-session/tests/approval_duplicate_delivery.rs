@@ -20,6 +20,7 @@ use serde_json::json;
 fn answer(request_id: &str) -> StepInput {
     StepInput {
         attributed_input_responses: Some(vec![AttributedInputResponse {
+            source_delivery_id: None,
             auth: Some(SessionAuthContext {
                 attributes: Default::default(),
                 authenticator: "verified-fixture".into(),

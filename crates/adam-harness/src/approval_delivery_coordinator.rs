@@ -403,33 +403,40 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
     let candidates_at_start: Vec<ActiveApprovalCandidate> =
         get_approval_audit_state(session.state.as_ref()).active_candidates;
 
-    let delivered: Vec<(Option<SessionAuthContext>, bool, InputResponse)> = step_input
+    let delivered: Vec<(
+        Option<SessionAuthContext>,
+        bool,
+        InputResponse,
+        Option<String>,
+    )> = step_input
         .as_ref()
         .and_then(|input| input.attributed_input_responses.clone())
         .unwrap_or_default()
         .into_iter()
-        .map(|entry| (entry.auth, true, entry.response))
+        .map(|entry| (entry.auth, true, entry.response, entry.source_delivery_id))
         .chain(
             step_input
                 .as_ref()
                 .and_then(|input| input.input_responses.clone())
                 .unwrap_or_default()
                 .into_iter()
-                .map(|response| (None, false, response)),
+                .map(|response| (None, false, response, None)),
         )
         .collect();
-    let response_order = if delivered.iter().any(|(_, _, response)| {
-        requests.iter().any(|request| {
+    let mut response_orders = std::collections::HashMap::new();
+    for (_, _, response, source) in &delivered {
+        if requests.iter().any(|request| {
             request.request_id == response.request_id && is_approval_request(request)
         }) && !settled_request_ids.contains(response.request_id.as_str())
-    }) {
-        let (order, state) = begin_approval_response_delivery(session.state.as_ref())?;
-        session = session.with_state(Some(state));
-        Some(order)
-    } else {
-        None
-    };
-    for (attributed_responder, attributed, response) in delivered {
+            && !response_orders.contains_key(source)
+        {
+            let (order, state) = begin_approval_response_delivery(session.state.as_ref())?;
+            session = session.with_state(Some(state));
+            response_orders.insert(source.clone(), order);
+        }
+    }
+    for (attributed_responder, attributed, response, source) in delivered {
+        let response_order = response_orders.get(&source).copied();
         let Some(request) = requests
             .iter()
             .find(|r| r.request_id == response.request_id)

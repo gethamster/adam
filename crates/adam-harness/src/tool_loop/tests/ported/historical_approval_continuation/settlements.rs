@@ -52,6 +52,7 @@ async fn projects_one_recorded_answer_instead_of_an_attributed_settled_repeat() 
         .remove(0);
     let input = StepInput {
         attributed_input_responses: Some(vec![adam_protocol::AttributedInputResponse {
+            source_delivery_id: None,
             auth: None,
             response,
         }]),

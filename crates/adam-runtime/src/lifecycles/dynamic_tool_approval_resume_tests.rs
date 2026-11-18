@@ -233,6 +233,7 @@ fn pending_approval_session(session_id: &str, response_authorization: bool) -> H
 fn respond(option_id: &str) -> StepInput {
     StepInput {
         attributed_input_responses: Some(vec![AttributedInputResponse {
+            source_delivery_id: None,
             auth: Some(responder()),
             response: InputResponse {
                 option_id: Some(option_id.into()),
@@ -569,6 +570,7 @@ fn respond_all(option_id: &str, request_ids: &[&str]) -> StepInput {
             request_ids
                 .iter()
                 .map(|request_id| AttributedInputResponse {
+                    source_delivery_id: None,
                     auth: Some(responder()),
                     response: InputResponse {
                         option_id: Some(option_id.into()),

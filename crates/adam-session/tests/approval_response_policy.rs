@@ -60,6 +60,7 @@ async fn cancellation_requires_authorization_after_cold_recovery() {
         );
         let input = StepInput {
             attributed_input_responses: Some(vec![AttributedInputResponse {
+                source_delivery_id: None,
                 auth: Some(SessionAuthContext {
                     attributes: Default::default(),
                     authenticator: "verified-fixture".into(),
