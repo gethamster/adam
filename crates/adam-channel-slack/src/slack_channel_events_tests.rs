@@ -2107,7 +2107,17 @@ fn compiled_adapter_context(
     adam_channel::adapter::ChannelAdapter,
     adam_channel::adapter_context::AdapterContext,
 ) {
-    let adapter = crate::testing::with_state(channel, thread_state());
+    compiled_adapter_context_with_state(channel, thread_state())
+}
+
+fn compiled_adapter_context_with_state(
+    channel: &crate::slack_channel::SlackChannel,
+    state: JsonValue,
+) -> (
+    adam_channel::adapter::ChannelAdapter,
+    adam_channel::adapter_context::AdapterContext,
+) {
+    let adapter = crate::testing::with_state(channel, state);
     let mut container = ContextContainer::new();
     container.set(&adam_context::keys::SESSION_ID_KEY, "sess_1".to_string());
     container.set(&adam_context::keys::AUTH_KEY, None);
@@ -2200,7 +2210,7 @@ async fn persists_the_responder_mapping_for_later_approval_candidate_feedback() 
         .unwrap();
 
     assert_eq!(
-        ctx.state_snapshot().get("approvalResponderUsers"),
+        ctx.state_snapshot().get("slackUsersByPrincipal"),
         Some(&json!({ "slack:T01:U_APPROVER": "U_APPROVER" }))
     );
 
@@ -2458,5 +2468,152 @@ async fn authored_approval_controls_disable_text_answers_without_discarding_mess
             .unwrap()
             .unwrap();
         assert_eq!(control.input_responses, sends[0].payload.input_responses);
+        assert_eq!(
+            ctx.state_snapshot()["slackUsersByPrincipal"],
+            json!({"slack:T01:U_APPROVER":"U_APPROVER"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn retains_the_first_custom_principal_recipient_across_a_later_signed_speaker() {
+    let server = ok_server().await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_app_mention: Some(Arc::new(|_, message| {
+            Box::pin(async move {
+                let user = message.author.as_ref().unwrap().user_id.as_str();
+                let auth = SessionAuthContext {
+                    attributes: [(
+                        "user_id".into(),
+                        AuthAttributeValue::One("U_INSTALLER".into()),
+                    )]
+                    .into(),
+                    authenticator: "application".into(),
+                    issuer: Some("okta".into()),
+                    principal_id: if user == "U_ALICE" {
+                        "okta|alice"
+                    } else {
+                        "okta|bob"
+                    }
+                    .into(),
+                    principal_type: "user".into(),
+                    subject: None,
+                };
+                Ok(Some(crate::slack_channel::SlackMentionOutcome {
+                    auth: Some(auth),
+                    ..Default::default()
+                }))
+            })
+        })),
+        credentials: SlackChannelCredentials {
+            bot_token: Some(SlackBotToken::from("xoxb-test")),
+            signing_secret: Some(crate::testing::SIGNING_SECRET.into()),
+            webhook_verifier: None,
+        },
+        transport: test_transport(&server),
+        clock: crate::testing::fixed_clock(),
+        ..Default::default()
+    });
+    let body = |user, id| {
+        json!({"type":"event_callback","team_id":"T01","event_id":id,
+        "authorizations":[{"is_bot":true,"user_id":"U_INSTALLER"}],
+        "event":{"type":"app_mention","user":user,"channel":"C01","ts":"1700000000.000001","thread_ts":"1700000000.000001","text":"hello"}}).to_string()
+    };
+    let first = fire_post_with(
+        &channel,
+        crate::testing::signed_event_request(&body("U_ALICE", "EvAlice")),
+        &[],
+    )
+    .await;
+    let initial = first.runtime.create_calls.lock()[0].clone();
+    let seed = initial.adapter.state.as_ref().unwrap();
+    assert_eq!(
+        seed["slackUsersByPrincipal"],
+        json!({"okta|alice":"U_ALICE"})
+    );
+    assert_eq!(
+        initial.input.state.as_ref().unwrap()["slackUsersByPrincipal"],
+        seed["slackUsersByPrincipal"]
+    );
+    let (adapter, ctx) = compiled_adapter_context_with_state(&channel, json!(seed));
+    let mut challenge = authorization_required_event();
+    challenge.principal_id = Some("okta|alice".into());
+    let event = adam_protocol::message::StreamEventBody::AuthorizationRequired(challenge);
+    adam_context::scoped(ctx.ctx.clone(), adapter.behavior.on_event(&event, &ctx))
+        .await
+        .unwrap();
+
+    let later = fire_post_with(
+        &channel,
+        crate::testing::signed_event_request(&body("U_BOB", "EvBob")),
+        &["C01:1700000000.000001"],
+    )
+    .await;
+    let send = resume_sends(&later).remove(0);
+    assert_eq!(
+        send.auth.as_ref().unwrap().as_ref().unwrap().principal_id,
+        "okta|bob"
+    );
+    assert_eq!(
+        send.payload.state.as_ref().unwrap()["slackUsersByPrincipal"],
+        json!({"okta|bob":"U_BOB"})
+    );
+    adapter.behavior.deliver(&send.payload, &ctx).await.unwrap();
+    assert_eq!(
+        ctx.state_snapshot()["slackUsersByPrincipal"],
+        json!({"okta|alice":"U_ALICE","okta|bob":"U_BOB"})
+    );
+
+    adam_context::scoped(ctx.ctx.clone(), adapter.behavior.on_event(&event, &ctx))
+        .await
+        .unwrap();
+    let private = requests_to(&server, "chat.postEphemeral").await;
+    assert_eq!(private.len(), 2, "{private:?}");
+    assert!(private.iter().all(|message| message["user"] == "U_ALICE"));
+    assert!(
+        private[0]
+            .to_string()
+            .contains("https://connect.example.com/a/sca_1")
+    );
+    assert!(private[0].to_string().contains("AAA-BBB"));
+    let public = requests_to(&server, "chat.postMessage").await;
+    assert!(!public.is_empty());
+    assert!(
+        !json!(public)
+            .to_string()
+            .contains("https://connect.example.com/a/sca_1")
+    );
+    assert!(!json!(public).to_string().contains("AAA-BBB"));
+}
+
+#[tokio::test]
+async fn recipient_patches_refuse_unbound_or_multiple_associations_without_erasing_prior_users() {
+    let server = ok_server().await;
+    let channel = hitl_channel(&server);
+    let (adapter, ctx) = compiled_adapter_context_with_state(
+        &channel,
+        merged_state(json!({"slackUsersByPrincipal":{"okta|alice":"U_ALICE"}})),
+    );
+    for state in [
+        json!({"slackUsersByPrincipal":{"okta|alice":"U_FORGED"}}),
+        json!({"triggeringUserId":"U_BOB","slackUsersByPrincipal":{"okta|alice":"U_ALICE","okta|bob":"U_BOB"}}),
+        json!({"triggeringUserId":"U_BOB","slackUsersByPrincipal":{"okta|alice":"U_FORGED"}}),
+        json!({"triggeringUserId":"U_BOB","slackUsersByPrincipal":{"":"U_BOB"}}),
+    ] {
+        adapter
+            .behavior
+            .deliver(
+                &adam_protocol::DeliverPayload {
+                    state: Some(state.as_object().unwrap().clone()),
+                    ..Default::default()
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            ctx.state_snapshot()["slackUsersByPrincipal"],
+            json!({"okta|alice":"U_ALICE"})
+        );
     }
 }

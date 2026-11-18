@@ -110,12 +110,8 @@ pub struct SlackChannelState {
     /// Pending interactive cards, keyed by input-request id. See
     /// [`Self::pending_auth_message_ts`] for why this is never `skip_serializing_if`-omitted.
     pub pending_approval_cards: BTreeMap<String, SlackPendingApprovalCard>,
-    /// Approval candidate id to the Slack user who clicked, for ephemeral candidate feedback. See
-    /// [`Self::pending_auth_message_ts`] for why this is never `skip_serializing_if`-omitted.
-    pub pending_approval_candidate_users: BTreeMap<String, String>,
-    /// Responder principal id to the Slack user id that answered, for answered-card attribution.
-    /// See [`Self::pending_auth_message_ts`] for why this is never `skip_serializing_if`-omitted.
-    pub approval_responder_users: BTreeMap<String, String>,
+    /// Admitted principal to verified Slack recipient, retained across later speakers in this thread.
+    pub slack_users_by_principal: BTreeMap<String, String>,
 }
 
 impl SlackChannelState {
@@ -135,8 +131,7 @@ impl SlackChannelState {
             "lastReasoningTypingStatus": JsonValue::Null,
             "pendingAuthMessageTs": {},
             "pendingApprovalCards": {},
-            "pendingApprovalCandidateUsers": {},
-            "approvalResponderUsers": {},
+            "slackUsersByPrincipal": {},
         }))
         .expect("literal state object")
     }
@@ -312,7 +307,7 @@ pub type SlackEventContext = ChannelContext<SlackChannelContext>;
 #[derive(Clone, Debug)]
 pub struct SlackAuthorizationEventContext {
     thread: SlackThread,
-    /// Hydrated per-session channel state — read `triggering_user_id` to target the delivery.
+    /// Hydrated per-session state; resolve the event principal in `slack_users_by_principal`.
     pub state: SlackChannelState,
 }
 
@@ -915,6 +910,14 @@ impl SlackInboundEventContext {
             .respond(
                 input_responses,
                 adam_channel::channel_operations::ChannelRespondOptions {
+                    state: Some(crate::auth::with_slack_principal(
+                        JsonObject::new(),
+                        options.auth.as_ref(),
+                        self.envelope
+                            .event()
+                            .get("user")
+                            .and_then(JsonValue::as_str),
+                    )),
                     auth: options.auth,
                     ..Default::default()
                 },
@@ -1248,6 +1251,11 @@ pub async fn receive_on_slack(
         );
     }
 
+    let state = crate::auth::with_slack_principal(
+        state,
+        input.auth.as_ref(),
+        deps.triggering_user_id.as_deref(),
+    );
     (deps.from)(&crate::api::slack_continuation_token(
         &channel_id,
         &continuation_thread_ts,
@@ -1467,7 +1475,7 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
             ))
         })
         .deliver(move |payload, channel: SlackEventContext| async move {
-            // `pendingApprovalCards` and `approvalResponderUsers` arrive as state patches from the
+            // `pendingApprovalCards` and `slackUsersByPrincipal` arrive as state patches from the
             // interactivity route; merge them into the live adapter state before the harness starts.
             if let Some(cards) = payload
                 .extra
@@ -1479,10 +1487,18 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
             if let Some(responders) = payload
                 .state
                 .as_ref()
-                .and_then(|state| state.get("approvalResponderUsers"))
+                .and_then(|state| state.get("slackUsersByPrincipal"))
                 .and_then(JsonValue::as_object)
             {
-                merge_approval_responders(&channel, responders);
+                merge_slack_principals(
+                    &channel,
+                    responders,
+                    payload
+                        .state
+                        .as_ref()
+                        .and_then(|state| state.get("triggeringUserId"))
+                        .and_then(JsonValue::as_str),
+                );
             }
             Ok(
                 adam_channel::adapter::default_deliver_result(&payload).map(|input| {
@@ -1568,12 +1584,24 @@ fn merge_pending_approval_cards(channel: &SlackEventContext, cards: &JsonObject)
     });
 }
 
-fn merge_approval_responders(channel: &SlackEventContext, responders: &JsonObject) {
+fn merge_slack_principals(
+    channel: &SlackEventContext,
+    responders: &JsonObject,
+    stamped_user: Option<&str>,
+) {
+    if responders.len() != 1 {
+        return;
+    }
+    let Some(stamped_user) = stamped_user.filter(|user| !user.is_empty()) else {
+        return;
+    };
     channel.channel.update_state(|state| {
         for (principal_id, user_id) in responders {
-            if let Some(user_id) = user_id.as_str() {
+            if let Some(user_id) = user_id.as_str().filter(|user| *user == stamped_user)
+                && !principal_id.is_empty()
+            {
                 state
-                    .approval_responder_users
+                    .slack_users_by_principal
                     .insert(principal_id.clone(), user_id.to_string());
             }
         }
@@ -1666,40 +1694,6 @@ fn merge_slack_events(
         Some(override_handler) => Some(constrain_authorization_required(override_handler)),
     };
 
-    let wrapped_candidate: SlackEventHandler<ApprovalCandidateData> = Arc::new(
-        move |data: ApprovalCandidateData,
-              channel: SlackEventContext,
-              ctx: Arc<dyn SessionContext>| {
-            let candidate_handler = candidate_handler.clone();
-            Box::pin(async move {
-                if data.outcome == adam_protocol::ApprovalCandidateOutcome::Pending
-                    && let Some(responder_user_id) = channel
-                        .channel
-                        .state()
-                        .approval_responder_users
-                        .get(&data.responder_principal_id)
-                        .cloned()
-                {
-                    let candidate_id = data.candidate_id.clone();
-                    channel.channel.update_state(|state| {
-                        state
-                            .pending_approval_candidate_users
-                            .insert(candidate_id, responder_user_id);
-                    });
-                }
-                let outcome = data.outcome;
-                let candidate_id = data.candidate_id.clone();
-                candidate_handler(data, channel.clone(), ctx).await?;
-                if outcome != adam_protocol::ApprovalCandidateOutcome::Pending {
-                    channel.channel.update_state(|state| {
-                        state.pending_approval_candidate_users.remove(&candidate_id);
-                    });
-                }
-                Ok(())
-            })
-        },
-    );
-
     let wrapped_turn_started: SlackEventHandler<TurnStartedData> = Arc::new(
         move |data: TurnStartedData, channel: SlackEventContext, ctx: Arc<dyn SessionContext>| {
             let turn_started_handler = turn_started_handler.clone();
@@ -1717,7 +1711,7 @@ fn merge_slack_events(
     );
 
     SlackChannelInternalEvents {
-        approval_candidate: Some(wrapped_candidate),
+        approval_candidate: Some(candidate_handler),
         approval_settled: events
             .approval_settled
             .clone()

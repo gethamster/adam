@@ -52,6 +52,7 @@ pub struct SlackSessionOperations {
     resolve_session: ChannelResolveSession,
     source: ChannelSource,
     state: Arc<Mutex<JsonObject>>,
+    verified_slack_user_id: Option<String>,
 }
 
 impl std::fmt::Debug for SlackSessionOperations {
@@ -83,12 +84,18 @@ pub fn bind_slack_session_operations(
     input: BindSlackSessionOperationsInput,
 ) -> Result<SlackSessionOperations, BoxError> {
     let source = (input.from)(&input.address)?;
+    let verified_slack_user_id = input
+        .state
+        .get("triggeringUserId")
+        .and_then(adam_protocol::JsonValue::as_str)
+        .map(str::to_string);
     Ok(SlackSessionOperations {
         address: input.address,
         default_auth: input.default_auth,
         resolve_session: input.resolve_session,
         source,
         state: Arc::new(Mutex::new(input.state)),
+        verified_slack_user_id,
     })
 }
 
@@ -106,12 +113,17 @@ impl SlackSessionOperations {
         message: impl Into<UserContent>,
         options: SlackSendOptions,
     ) -> Result<Session, BoxError> {
-        let state = self.state_snapshot();
+        let auth = self.auth(options.auth);
+        let state = crate::auth::with_slack_principal(
+            self.state_snapshot(),
+            auth.as_ref(),
+            self.verified_slack_user_id.as_deref(),
+        );
         self.source
             .send(
                 message,
                 ChannelSendOptions {
-                    auth: self.auth(options.auth),
+                    auth,
                     context: options.context,
                     output_schema: options.output_schema,
                     title: options.title,
@@ -129,15 +141,21 @@ impl SlackSessionOperations {
         input_responses: Vec<InputResponse>,
         options: SlackRespondOptions,
     ) -> Result<Session, BoxError> {
+        let auth = self.auth(options.auth);
+        let state = crate::auth::with_slack_principal(
+            options.state.unwrap_or_default(),
+            auth.as_ref(),
+            self.verified_slack_user_id.as_deref(),
+        );
         self.source
             .respond(
                 input_responses,
                 ChannelRespondOptions {
                     idempotency_key: None,
-                    auth: self.auth(options.auth),
+                    auth,
                     context: options.context,
                     output_schema: options.output_schema,
-                    state: options.state,
+                    state: Some(state),
                 },
             )
             .await

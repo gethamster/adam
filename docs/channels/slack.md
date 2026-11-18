@@ -344,8 +344,14 @@ undelivered request and posts no fallback, so private delivery fails closed.
 Authorization prompts split public status from private credentials. A sign-in challenge (OAuth
 URL, device code) is a credential. Anyone who completes it binds their identity to the session's
 connection. The default `authorization.required` handler posts a public, link-free status in the
-thread, delivers the actual challenge ephemerally to the triggering user (device code included),
-and then updates that public status when `authorization.completed` fires. The handler receives a
+thread, delivers the actual challenge ephemerally to the Slack user recorded for the event’s
+`principal_id` (device code included), and then updates that public status when
+`authorization.completed` fires. Accepted signed messages and input responses record the
+application principal’s association with their verified Slack author or responder before delivery,
+including the first turn. Later speakers preserve other principals’ associations. This recipient
+map does not grant approval permission. An absent or unmapped event principal receives no private
+challenge; the public status reports that private delivery was unavailable without exposing the
+link or code. Approval candidate feedback likewise uses the event’s responder principal. The handler receives a
 `SlackAuthorizationEventContext` with `post_ephemeral`, `post_direct_message` (needs the `im:write`
 scope), and `state`. There is, intentionally, no public `post` and no raw API access.
 

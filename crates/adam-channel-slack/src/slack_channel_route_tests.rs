@@ -248,6 +248,14 @@ async fn signed_messages_propagate_only_their_own_action_token_into_default_auth
                 Some("T_INSTALLATION")
             );
             assert_eq!(state.team_id.as_deref(), Some("T_AUTHOR"));
+            assert_eq!(
+                state.slack_users_by_principal,
+                std::collections::BTreeMap::from([("slack:T_AUTHOR:U01".into(), "U01".into())])
+            );
+            assert_eq!(
+                input.input.state.as_ref().unwrap()["slackUsersByPrincipal"],
+                json!({"slack:T_AUTHOR:U01":"U01"})
+            );
             if let Some(token) = expected {
                 let model_input = (
                     &input.input.message,
@@ -543,6 +551,12 @@ async fn sends_from_the_flat_message_context_with_slack_derived_auth() {
     let channel = slack_channel(SlackChannelConfig {
         on_app_mention: Some(on_mention(|ctx, _message| async move {
             ctx.operations
+                .set_state_field("triggeringUserId", json!("U_FORGED"));
+            ctx.operations.set_state_field(
+                "slackUsersByPrincipal",
+                json!({"other:principal":"U_FORGED", "slack:T01:U01":"U_FORGED"}),
+            );
+            ctx.operations
                 .send("Imperative follow-up", Default::default())
                 .await?;
             Ok(None)
@@ -585,6 +599,14 @@ async fn sends_from_the_flat_message_context_with_slack_derived_auth() {
     assert_eq!(state.thread_ts.as_deref(), Some("1700000000.000300"));
     assert_eq!(state.triggering_message_ts.as_deref(), Some(ts.as_str()));
     assert_eq!(state.triggering_user_id.as_deref(), Some("U01"));
+    assert_eq!(
+        state.slack_users_by_principal,
+        std::collections::BTreeMap::from([("slack:T01:U01".into(), "U01".into())])
+    );
+    assert_eq!(
+        input.input.state.as_ref().unwrap()["slackUsersByPrincipal"],
+        json!({"slack:T01:U01":"U01"})
+    );
 }
 
 #[tokio::test]
@@ -2495,4 +2517,153 @@ async fn logs_and_drops_the_dm_when_on_direct_message_throws() {
 
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(fired.runtime.create_calls.lock().is_empty());
+}
+
+#[tokio::test]
+async fn bound_responses_stamp_only_the_admitted_principal_and_original_signed_user() {
+    let server = slack_server().await;
+    for mode in ["default", "custom", "anonymous"] {
+        let channel = slack_channel(SlackChannelConfig {
+            on_app_mention: Some(on_mention(move |ctx, _| async move {
+                ctx.operations
+                    .set_state_field("triggeringUserId", json!("U_FORGED"));
+                let auth = match mode {
+                    "custom" => {
+                        let mut auth = crate::auth::build_slack_auth_context(Default::default());
+                        auth.principal_id = "okta|alice".into();
+                        Some(Some(auth))
+                    }
+                    "anonymous" => Some(None),
+                    _ => None,
+                };
+                ctx.operations.respond(vec![adam_protocol::InputResponse {request_id: "question-1".into(), option_id: None, text: Some("answer".into())}], crate::session_operations::SlackRespondOptions {
+                    auth,
+                    state: Some(json!({"triggeringUserId":"U_FORGED","slackUsersByPrincipal":{"other:principal":"U_FORGED"}}).as_object().unwrap().clone()),
+                    ..Default::default()
+                }).await?;
+                Ok(None)
+            })),
+            ..config(&server)
+        });
+        let (body, _, _) = mention_body(MentionOverrides {
+            thread_ts: Some("1700000000.000001"),
+            ..Default::default()
+        });
+        let fired = fire_post_with(
+            &channel,
+            signed_event_request(&body),
+            &["C01:1700000000.000001"],
+        )
+        .await;
+        let commands = fired.runtime.dispatch_calls.lock();
+        let send = commands
+            .iter()
+            .find_map(|(_, command)| {
+                if let adam_protocol::SessionCommand::Send(send) = command {
+                    Some(send)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let state = send.payload.state.as_ref().unwrap();
+        assert_eq!(state["triggeringUserId"], "U01", "{mode}");
+        let expected = match mode {
+            "custom" => Some(json!({"okta|alice":"U01"})),
+            "anonymous" => None,
+            _ => Some(json!({"slack:T01:U01":"U01"})),
+        };
+        assert_eq!(
+            state.get("slackUsersByPrincipal"),
+            expected.as_ref(),
+            "{mode}"
+        );
+        assert_eq!(
+            send.payload.input_responses.as_ref().unwrap()[0]
+                .text
+                .as_deref(),
+            Some("answer")
+        );
+        if mode == "anonymous" {
+            assert_eq!(send.auth, Some(None));
+        }
+    }
+}
+
+#[tokio::test]
+async fn generic_event_sends_and_responses_map_only_a_present_signed_platform_user() {
+    let server = slack_server().await;
+    for user in [Some("U_SIGNED"), None] {
+        let channel = slack_channel(SlackChannelConfig {
+            on_event: Some(on_event(|ctx, _| async move {
+                let mut auth = crate::auth::build_slack_auth_context(Default::default());
+                auth.principal_id = "okta|alice".into();
+                let target = SlackReceiveTarget {
+                    channel_id: "C01".into(),
+                    thread_ts: Some("1700000000.000001".into()),
+                    ..Default::default()
+                };
+                ctx.send(
+                    "generic",
+                    SlackEventSendOptions {
+                        auth: Some(auth.clone()),
+                        target,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+                ctx.respond(
+                    vec![adam_protocol::InputResponse {
+                        request_id: "question-1".into(),
+                        option_id: None,
+                        text: Some("generic answer".into()),
+                    }],
+                    crate::slack_channel::SlackEventRespondOptions {
+                        auth: Some(auth),
+                        target: SlackSessionTarget {
+                            channel_id: "C01".into(),
+                            thread_ts: "1700000000.000001".into(),
+                        },
+                    },
+                )
+                .await?;
+                Ok(())
+            })),
+            ..config(&server)
+        });
+        let body = event_body(json!({"type":"reaction_added","user":user}), None, "T01");
+        let fired = fire_post_with(
+            &channel,
+            signed_event_request(&body),
+            &["C01:1700000000.000001"],
+        )
+        .await;
+        let commands = fired.runtime.dispatch_calls.lock();
+        let sends: Vec<_> = commands
+            .iter()
+            .filter_map(|(_, command)| {
+                if let adam_protocol::SessionCommand::Send(send) = command {
+                    Some(send)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(sends.len(), 2);
+        for send in sends {
+            let expected = user.map(|user| json!({"okta|alice":user}));
+            assert_eq!(
+                send.payload
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .get("slackUsersByPrincipal"),
+                expected.as_ref()
+            );
+            assert_eq!(
+                send.auth.as_ref().unwrap().as_ref().unwrap().principal_id,
+                "okta|alice"
+            );
+        }
+    }
 }

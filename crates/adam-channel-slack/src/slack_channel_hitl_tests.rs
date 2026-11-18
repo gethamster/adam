@@ -550,7 +550,7 @@ async fn resumes_hitl_button_answers_with_the_approving_slack_user_auth() {
         .payload
         .state
         .as_ref()
-        .and_then(|state| state.get("approvalResponderUsers"))
+        .and_then(|state| state.get("slackUsersByPrincipal"))
         .cloned()
         .unwrap_or(JsonValue::Null);
     assert_eq!(
@@ -633,7 +633,7 @@ async fn authorizes_hitl_button_answers_before_resuming_with_the_returned_auth()
         send.payload
             .state
             .as_ref()
-            .and_then(|state| state.get("approvalResponderUsers"))
+            .and_then(|state| state.get("slackUsersByPrincipal"))
             .cloned(),
         Some(json!({ "employee:ada": "U_APPROVER" }))
     );
@@ -864,79 +864,118 @@ async fn opens_routed_freeform_modals_with_installation_scoped_credentials_and_m
 #[tokio::test]
 async fn resumes_freeform_modal_answers_with_the_submitting_slack_user_auth() {
     let server = slack_server().await;
-    let channel = slack_channel(config(&server));
-    let metadata = json!({
-        "continuationToken": "C01:1700000000.000001",
-        "channelId": "C01",
-        "installationTeamId": "T01",
-        "messageChannelId": "C01",
-        "threadTs": "1700000000.000001",
-        "messageTs": "1700000000.000010",
-        "requestId": "call_abc123",
-    })
-    .to_string();
+    for mode in ["default", "custom", "anonymous"] {
+        let channel = slack_channel(SlackChannelConfig {
+            on_input_response: if mode == "default" {
+                None
+            } else {
+                Some(Arc::new(move |ctx, _| {
+                    Box::pin(async move {
+                        let auth = (mode == "custom").then(|| {
+                            let mut auth = ctx.default_auth;
+                            auth.principal_id = "okta|answerer".into();
+                            auth
+                        });
+                        Ok(Some(SlackInputResponseAdmission { auth }))
+                    })
+                }))
+            },
+            ..config(&server)
+        });
+        let metadata = json!({
+            "continuationToken": "C01:1700000000.000001",
+            "channelId": "C01",
+            "installationTeamId": "T01",
+            "messageChannelId": "C01",
+            "threadTs": "1700000000.000001",
+            "messageTs": "1700000000.000010",
+            "requestId": "call_abc123",
+        })
+        .to_string();
 
-    let fired = fire_post_with(
-        &channel,
-        signed_interaction_request(&json!({
-            "type": "view_submission",
-            "team": { "id": "T01" },
-            "user": { "id": "U_ANSWERER", "username": "ada", "team_id": "T01" },
-            "view": {
-                "callback_id": crate::hitl::HITL_FREEFORM_MODAL_CALLBACK_ID,
-                "private_metadata": metadata,
-                "state": {
-                    "values": {
-                        crate::hitl::HITL_FREEFORM_MODAL_BLOCK_ID: {
-                            crate::hitl::HITL_FREEFORM_MODAL_ACTION_ID: {
-                                "type": "plain_text_input",
-                                "value": "<!channel> & <@U1>",
+        let fired = fire_post_with(
+            &channel,
+            signed_interaction_request(&json!({
+                "type": "view_submission",
+                "team": { "id": "T01" },
+                "user": { "id": "U_ANSWERER", "username": "ada", "team_id": "T01" },
+                "view": {
+                    "callback_id": crate::hitl::HITL_FREEFORM_MODAL_CALLBACK_ID,
+                    "private_metadata": metadata,
+                    "state": {
+                        "values": {
+                            crate::hitl::HITL_FREEFORM_MODAL_BLOCK_ID: {
+                                crate::hitl::HITL_FREEFORM_MODAL_ACTION_ID: {
+                                    "type": "plain_text_input",
+                                    "value": "<!channel> & <@U1>",
+                                },
                             },
                         },
                     },
                 },
-            },
-        })),
-        &["C01:1700000000.000001"],
-    )
-    .await;
+            })),
+            &["C01:1700000000.000001"],
+        )
+        .await;
 
-    assert_eq!(fired.response.status, http::StatusCode::OK);
-    assert!(fired.response.collect_body().await.unwrap().is_empty());
-    let send = {
-        let dispatched = fired.runtime.dispatch_calls.lock();
-        dispatched
+        assert_eq!(fired.response.status, http::StatusCode::OK);
+        assert!(fired.response.collect_body().await.unwrap().is_empty());
+        let send = {
+            let dispatched = fired.runtime.dispatch_calls.lock();
+            dispatched
+                .iter()
+                .find_map(|(_, command)| match command {
+                    SessionCommand::Send(send) => Some(send.clone()),
+                    _ => None,
+                })
+                .expect("a resume send")
+        };
+        let principal = match mode {
+            "custom" => Some("okta|answerer"),
+            "anonymous" => None,
+            _ => Some("slack:T01:U_ANSWERER"),
+        };
+        assert_eq!(
+            send.auth.clone().flatten().map(|auth| auth.principal_id),
+            principal.map(str::to_string)
+        );
+        let expected = principal.map(|principal| {
+            let mut map = serde_json::Map::new();
+            map.insert(principal.into(), json!("U_ANSWERER"));
+            JsonValue::Object(map)
+        });
+        assert_eq!(
+            send.payload
+                .state
+                .as_ref()
+                .unwrap()
+                .get("slackUsersByPrincipal"),
+            expected.as_ref()
+        );
+        if mode == "anonymous" {
+            assert_eq!(send.auth, Some(None));
+        }
+        let responses = send.payload.input_responses.clone().unwrap();
+        assert_eq!(responses[0].request_id, "call_abc123");
+        assert_eq!(responses[0].text.as_deref(), Some("<!channel> & <@U1>"));
+        let requests = server.received_requests().await.unwrap();
+        let update = requests
             .iter()
-            .find_map(|(_, command)| match command {
-                SessionCommand::Send(send) => Some(send.clone()),
-                _ => None,
-            })
-            .expect("a resume send")
-    };
-    assert_eq!(
-        send.auth.clone().flatten().map(|auth| auth.principal_id),
-        Some("slack:T01:U_ANSWERER".to_string())
-    );
-    let responses = send.payload.input_responses.clone().unwrap();
-    assert_eq!(responses[0].request_id, "call_abc123");
-    assert_eq!(responses[0].text.as_deref(), Some("<!channel> & <@U1>"));
-    let requests = server.received_requests().await.unwrap();
-    let update = requests
-        .iter()
-        .find(|request| request.url.path() == "/api/chat.update")
-        .expect("answered modal updates its card");
-    let body: JsonValue = serde_json::from_slice(&update.body).unwrap();
-    assert_eq!(body["channel"], "C01");
-    assert_eq!(body["ts"], "1700000000.000010");
-    assert_eq!(body["text"], "Answered: &lt;!channel&gt; &amp; &lt;@U1&gt;");
-    assert_eq!(
-        body["blocks"][0]["text"]["text"],
-        ":white_check_mark: *&lt;!channel&gt; &amp; &lt;@U1&gt;*"
-    );
-    assert_eq!(
-        body["blocks"][1]["elements"][0]["text"],
-        "Answered by <@U_ANSWERER>"
-    );
+            .find(|request| request.url.path() == "/api/chat.update")
+            .expect("answered modal updates its card");
+        let body: JsonValue = serde_json::from_slice(&update.body).unwrap();
+        assert_eq!(body["channel"], "C01");
+        assert_eq!(body["ts"], "1700000000.000010");
+        assert_eq!(body["text"], "Answered: &lt;!channel&gt; &amp; &lt;@U1&gt;");
+        assert_eq!(
+            body["blocks"][0]["text"]["text"],
+            ":white_check_mark: *&lt;!channel&gt; &amp; &lt;@U1&gt;*"
+        );
+        assert_eq!(
+            body["blocks"][1]["elements"][0]["text"],
+            "Answered by <@U_ANSWERER>"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

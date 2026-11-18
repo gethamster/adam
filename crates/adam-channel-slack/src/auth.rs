@@ -2,7 +2,41 @@
 
 use std::collections::BTreeMap;
 
-use adam_protocol::{AuthAttributeValue, AuthAttributes, SessionAuthContext};
+use adam_protocol::{AuthAttributeValue, AuthAttributes, JsonObject, SessionAuthContext};
+
+use crate::slack_channel::SlackChannelState;
+
+/// Resolves only the recipient recorded for the event's principal in this Slack thread.
+pub fn slack_user_id_for_principal(
+    state: &SlackChannelState,
+    principal: Option<&str>,
+) -> Option<String> {
+    state
+        .slack_users_by_principal
+        .get(principal.filter(|principal| !principal.is_empty())?)
+        .cloned()
+        .filter(|user| !user.is_empty())
+}
+
+/// Only the bound verified platform user may stamp an admitted principal's recipient.
+pub(crate) fn with_slack_principal(
+    mut state: JsonObject,
+    auth: Option<&SessionAuthContext>,
+    user: Option<&str>,
+) -> JsonObject {
+    state.remove("slackUsersByPrincipal");
+    let user = user.filter(|user| !user.is_empty());
+    state.insert(
+        "triggeringUserId".into(),
+        user.map_or(adam_protocol::JsonValue::Null, |user| user.into()),
+    );
+    if let (Some(auth), Some(user)) = (auth.filter(|auth| !auth.principal_id.is_empty()), user) {
+        let mut association = JsonObject::new();
+        association.insert(auth.principal_id.clone(), user.into());
+        state.insert("slackUsersByPrincipal".into(), association.into());
+    }
+    state
+}
 
 /// The authenticator name stamped on every Slack-derived auth context.
 pub const SLACK_WEBHOOK_AUTHENTICATOR: &str = "slack-webhook";

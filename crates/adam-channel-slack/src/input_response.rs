@@ -1,49 +1,20 @@
 //! HITL response admission (`public/channels/slack/input-response.ts`).
 
-use adam_protocol::{JsonObject, JsonValue, SessionAuthContext};
+use adam_protocol::{JsonObject, SessionAuthContext};
 
 use crate::api::{SlackBindingInput, build_slack_binding};
 use crate::auth::{SlackAuthContextInput, build_slack_auth_context};
-use crate::hitl::{SlackHitlAction, derive_hitl_response};
 use crate::interactions::InteractionHandlerDeps;
 use crate::slack_channel::{
     SlackInputResponseAdmission, SlackInputResponseContext, SlackInputResponseSubmission,
 };
 
-/// State patch recording which Slack user answered a tool approval, so later approval-candidate
-/// feedback and the answered-card attribution can name them.
-///
-/// Returns `None` unless the submission is a block-actions click that settled a tool approval and
-/// the admission hook returned an authenticated principal.
-pub fn approval_responder_state_patch(
+/// Recipient association derived from this accepted signed response, including questions/modals.
+pub(crate) fn slack_responder_state_patch(
     submission: &SlackInputResponseSubmission,
     auth: Option<&SessionAuthContext>,
-) -> Option<JsonObject> {
-    let SlackInputResponseSubmission::BlockActions { actions, user, .. } = submission else {
-        return None;
-    };
-    let principal_id = auth.map(|auth| auth.principal_id.clone())?;
-    let settles_approval = actions.iter().any(|action| {
-        derive_hitl_response(&SlackHitlAction {
-            action_id: action.action_id.clone(),
-            value: action.value.clone(),
-            selected_option_value: action.selected_option_value.clone(),
-        })
-        .and_then(|derived| derived.kind)
-        .is_some()
-    });
-    if !settles_approval {
-        return None;
-    }
-
-    let mut responders = JsonObject::new();
-    responders.insert(principal_id, JsonValue::String(user.id.clone()));
-    let mut patch = JsonObject::new();
-    patch.insert(
-        "approvalResponderUsers".to_string(),
-        JsonValue::Object(responders),
-    );
-    Some(patch)
+) -> JsonObject {
+    crate::auth::with_slack_principal(JsonObject::new(), auth, Some(&submission.user().id))
 }
 
 /// Runs the channel's HITL admission hook, returning `None` when the response is rejected.

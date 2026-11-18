@@ -27,7 +27,7 @@ use crate::hitl::{
     derive_hitl_response, is_freeform_action, is_hitl_action,
 };
 use crate::inbound_content::read_slack_text_object;
-use crate::input_response::{approval_responder_state_patch, authorize_input_response};
+use crate::input_response::{authorize_input_response, slack_responder_state_patch};
 use crate::interaction_cards::{update_answered_freeform_card, update_answered_hitl_card};
 use crate::session_operations::{BindSlackSessionOperationsInput, bind_slack_session_operations};
 use crate::slack_channel::{
@@ -510,7 +510,10 @@ async fn dispatch_block_input_responses(
             submission.input_responses().to_vec(),
             adam_channel::channel_operations::ChannelRespondOptions {
                 auth: result.auth.clone(),
-                state: approval_responder_state_patch(&submission, result.auth.as_ref()),
+                state: Some(slack_responder_state_patch(
+                    &submission,
+                    result.auth.as_ref(),
+                )),
                 ..Default::default()
             },
         )
@@ -770,6 +773,10 @@ async fn dispatch_view_input_response(
             submission.input_responses().to_vec(),
             adam_channel::channel_operations::ChannelRespondOptions {
                 auth: result.auth.clone(),
+                state: Some(slack_responder_state_patch(
+                    &submission,
+                    result.auth.as_ref(),
+                )),
                 ..Default::default()
             },
         )

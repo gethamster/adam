@@ -17,7 +17,8 @@ use serde_json::json;
 use crate::action_status::describe_action_requests;
 use crate::api::{SlackPostInput, SlackUploadFilesOptions};
 use crate::auth::{
-    SlackAuthContextInput, build_slack_auth_context, slack_user_id_from_auth_context,
+    SlackAuthContextInput, build_slack_auth_context, slack_user_id_for_principal,
+    slack_user_id_from_auth_context,
 };
 use crate::card::FileUpload;
 use crate::clock::{SharedClock, now_ms};
@@ -511,12 +512,10 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
     SlackChannelInternalEvents {
         approval_candidate: handler!(|event, channel, ctx| {
             let event: adam_protocol::ApprovalCandidateData = event;
-            let user_id = channel
-                .channel
-                .state()
-                .pending_approval_candidate_users
-                .get(&event.candidate_id)
-                .cloned();
+            let user_id = slack_user_id_for_principal(
+                &channel.channel.state(),
+                Some(&event.responder_principal_id),
+            );
             if event.outcome == ApprovalCandidateOutcome::Pending {
                 if let Some(user_id) = user_id {
                     channel
@@ -567,10 +566,7 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
             } else {
                 "Cancel"
             };
-            let user_id = state
-                .approval_responder_users
-                .get(&event.responder_principal_id)
-                .cloned();
+            let user_id = slack_user_id_for_principal(&state, Some(&event.responder_principal_id));
             let mut blocks: Vec<JsonValue> = Vec::new();
             for block in &card.message_blocks {
                 if !block_contains_request_action(block, &event.request_id) {
@@ -843,14 +839,8 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
                 .and_then(|authorization| authorization.display_name.clone())
                 .unwrap_or_else(|| format_connection_display_name(&event.name));
             let state = channel.channel.state();
-            let triggering_user_id = match &event.candidate_id {
-                None => slack_user_id_from_auth_context(ctx.session().auth.current.as_ref())
-                    .or_else(|| state.triggering_user_id.clone()),
-                Some(candidate_id) => state
-                    .pending_approval_candidate_users
-                    .get(candidate_id)
-                    .cloned(),
-            };
+            let recipient_user_id =
+                slack_user_id_for_principal(&state, event.principal_id.as_deref());
             let challenge_url = event
                 .authorization
                 .as_ref()
@@ -862,7 +852,7 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
                 && !state.pending_auth_message_ts.contains_key(&event.name)
             {
                 let public_text =
-                    build_auth_required_public_text(&display_name, triggering_user_id.is_some());
+                    build_auth_required_public_text(&display_name, recipient_user_id.is_some());
                 match channel.channel.thread.post(public_text).await {
                     Ok(sent) if !sent.id.is_empty() => {
                         channel.channel.update_state(|state| {
@@ -883,9 +873,9 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
             }
 
             // The challenge is user-specific: the sign-in link (and device code) must only ever be
-            // visible to the triggering user, never posted into the shared thread.
-            if let (Some(triggering_user_id), Some(challenge_url)) =
-                (triggering_user_id, challenge_url)
+            // visible to the event principal, never posted into the shared thread.
+            if let (Some(recipient_user_id), Some(challenge_url)) =
+                (recipient_user_id, challenge_url)
             {
                 let user_code = event
                     .authorization
@@ -906,7 +896,7 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
                     .channel
                     .thread
                     .post_ephemeral(
-                        &triggering_user_id,
+                        &recipient_user_id,
                         SlackPostInput::blocks(blocks, Some(text)),
                     )
                     .await

@@ -4,11 +4,11 @@
 //! authorization flow (e.g. signing in to Linear). The challenge is a credential: anyone in a
 //! shared thread could complete a posted sign-in link and bind their own identity to the
 //! session. The default handler therefore posts a link-free public status while delivering the
-//! actual challenge as an ephemeral "Sign in" message visible only to the triggering user.
+//! actual challenge as an ephemeral "Sign in" message visible only to the event principal.
 //!
-//! When no user can be targeted (no triggering user id, no challenge URL, or the ephemeral
-//! delivery fails), the public status still leaves the shared thread with safe progress
-//! feedback. The matching `authorization.completed` handler edits that status post in place to
+//! When the event principal has no recorded Slack recipient, the public status reports that
+//! private delivery is unavailable. Challenge delivery errors still leave the shared thread with
+//! safe, link-free progress feedback. The matching `authorization.completed` handler edits that status post in place to
 //! surface the outcome (`authorized` / `declined` / `failed` / `timed-out`).
 
 use adam_protocol::{AuthorizationOutcome, JsonValue};
@@ -32,12 +32,13 @@ pub fn format_connection_display_name(connection_name: &str) -> String {
 /// Public status text for an authorization challenge (`buildAuthRequiredPublicText`).
 ///
 /// Deliberately link-free: it must stay safe to post in a shared thread. When the channel
-/// cannot identify a triggering user (rare -- schedule-initiated sessions or events that lack
-/// actor metadata) the text drops the "Connect with" call-to-action since there's no one to act
-/// on it.
+/// cannot resolve the event principal to a recorded Slack recipient, the text reports that
+/// private delivery is unavailable.
 pub fn build_auth_required_public_text(display_name: &str, has_user: bool) -> String {
     if !has_user {
-        return format!("Authorization required for {display_name} (no triggering user)");
+        return format!(
+            "Authorization required for {display_name} (couldn't send the sign-in link privately)"
+        );
     }
     format!("Connect with {display_name} to continue")
 }
@@ -145,7 +146,7 @@ mod tests {
         fn notes_the_missing_actor_when_no_user_is_known() {
             assert_eq!(
                 build_auth_required_public_text("Linear", false),
-                "Authorization required for Linear (no triggering user)",
+                "Authorization required for Linear (couldn't send the sign-in link privately)",
             );
         }
     }

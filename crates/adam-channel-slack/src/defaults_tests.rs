@@ -171,7 +171,7 @@ fn auth_required_event(
         step_index: 0,
         turn_id: "turn_0".to_string(),
         attempt_id: None,
-        principal_id: None,
+        principal_id: Some("slack:T01:U777".into()),
         principal_identity: None,
         authorization: Some(ConnectionAuthorizationChallenge {
             url: Some(
@@ -716,7 +716,7 @@ async fn previews_the_triggering_message_and_updates_the_routed_dm_card_after_se
 #[tokio::test]
 async fn sends_candidate_progress_privately() {
     let (server, channel_ctx, _unused) = channel_stub(json!({
-        "pendingApprovalCandidateUsers": { "candidate-1": "U777" },
+        "slackUsersByPrincipal": { "slack:T1:U777": "U777" },
     }))
     .await;
     let session_ctx = session_context(Some(slack_auth("U777")));
@@ -758,7 +758,7 @@ async fn sends_candidate_progress_privately() {
 #[tokio::test]
 async fn routes_candidate_progress_from_event_identity_instead_of_ambient_auth() {
     let (server, channel_ctx, _unused) = channel_stub(json!({
-        "pendingApprovalCandidateUsers": { "candidate-1": "U777" },
+        "slackUsersByPrincipal": { "slack:T1:U777": "U777" },
         "teamId": "T1",
     }))
     .await;
@@ -787,9 +787,9 @@ async fn routes_candidate_progress_from_event_identity_instead_of_ambient_auth()
     let ephemerals = requests_to(&server, "chat.postEphemeral").await;
     assert_eq!(ephemerals[0]["user"], json!("U777"));
     let mut expected = BTreeMap::new();
-    expected.insert("candidate-1".to_string(), "U777".to_string());
+    expected.insert("slack:T1:U777".to_string(), "U777".to_string());
     assert_eq!(
-        channel_ctx.channel.state().pending_approval_candidate_users,
+        channel_ctx.channel.state().slack_users_by_principal,
         expected
     );
 }
@@ -797,7 +797,7 @@ async fn routes_candidate_progress_from_event_identity_instead_of_ambient_auth()
 #[tokio::test]
 async fn delivers_an_immediate_rejection_through_the_responder_mapping() {
     let (server, channel_ctx, _unused) = channel_stub(json!({
-        "pendingApprovalCandidateUsers": { "candidate-1": "U777" },
+        "slackUsersByPrincipal": { "slack:T1:U777": "U777" },
     }))
     .await;
     let session_ctx = session_context(Some(slack_auth("U777")));
@@ -832,10 +832,10 @@ async fn delivers_an_immediate_rejection_through_the_responder_mapping() {
 
 #[tokio::test]
 async fn updates_the_shared_card_only_after_settlement() {
-    let mut approval_responder_users = BTreeMap::new();
-    approval_responder_users.insert("slack:T1:U777".to_string(), "U777".to_string());
+    let mut slack_users_by_principal = BTreeMap::new();
+    slack_users_by_principal.insert("slack:T1:U777".to_string(), "U777".to_string());
     let (server, channel_ctx, _unused) = channel_stub(json!({
-        "approvalResponderUsers": approval_responder_users,
+        "slackUsersByPrincipal": slack_users_by_principal,
         "pendingApprovalCards": {
             "approval-1": {
                 "messageBlocks": [
@@ -890,10 +890,10 @@ async fn updates_the_shared_card_only_after_settlement() {
 
 #[tokio::test]
 async fn settles_the_request_when_its_buttons_carry_tool_approval_metadata() {
-    let mut approval_responder_users = BTreeMap::new();
-    approval_responder_users.insert("slack:T1:U777".to_string(), "U777".to_string());
+    let mut slack_users_by_principal = BTreeMap::new();
+    slack_users_by_principal.insert("slack:T1:U777".to_string(), "U777".to_string());
     let (server, channel_ctx, _unused) = channel_stub(json!({
-        "approvalResponderUsers": approval_responder_users,
+        "slackUsersByPrincipal": slack_users_by_principal,
         "pendingApprovalCards": {
             "approval-1": {
                 "messageBlocks": [
@@ -962,10 +962,10 @@ async fn keeps_earlier_grouped_cards_settled_when_approvals_are_answered_out_of_
             json!({ "messageBlocks": message_blocks, "messageTs": "123.456" }),
         );
     }
-    let mut approval_responder_users = BTreeMap::new();
-    approval_responder_users.insert("slack:T1:U777".to_string(), "U777".to_string());
+    let mut slack_users_by_principal = BTreeMap::new();
+    slack_users_by_principal.insert("slack:T1:U777".to_string(), "U777".to_string());
     let (server, channel_ctx, _unused) = channel_stub(json!({
-        "approvalResponderUsers": approval_responder_users,
+        "slackUsersByPrincipal": slack_users_by_principal,
         "pendingApprovalCards": JsonValue::Object(pending_approval_cards),
     }))
     .await;
@@ -1018,8 +1018,9 @@ async fn keeps_earlier_grouped_cards_settled_when_approvals_are_answered_out_of_
 // -------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn posts_a_public_status_and_delivers_the_challenge_ephemerally_to_the_triggering_user() {
-    let (server, channel_ctx, _unused) = channel_stub(json!({ "triggeringUserId": "U777" })).await;
+async fn posts_a_public_status_and_delivers_the_challenge_ephemerally_to_the_event_principal() {
+    let (server, channel_ctx, _unused) =
+        channel_stub(json!({ "slackUsersByPrincipal": { "slack:T01:U777": "U777" } })).await;
     let session_ctx = session_context(None);
 
     (default_events(crate::testing::fixed_clock())
@@ -1063,7 +1064,7 @@ async fn posts_a_public_status_and_delivers_the_challenge_ephemerally_to_the_tri
 #[tokio::test]
 async fn does_not_post_a_public_status_for_candidate_scoped_authorization() {
     let (server, channel_ctx, _unused) = channel_stub(json!({
-        "pendingApprovalCandidateUsers": { "candidate-1": "U777" },
+        "slackUsersByPrincipal": { "slack:T01:U777": "U777" },
         "triggeringUserId": "U_OTHER",
     }))
     .await;
@@ -1085,9 +1086,9 @@ async fn does_not_post_a_public_status_for_candidate_scoped_authorization() {
 }
 
 #[tokio::test]
-async fn uses_only_the_candidate_mapping_for_candidate_scoped_challenges() {
+async fn uses_only_the_event_principal_for_candidate_scoped_challenges() {
     let (server, channel_ctx, _unused) = channel_stub(json!({
-        "pendingApprovalCandidateUsers": { "candidate-1": "U_CANDIDATE" },
+        "slackUsersByPrincipal": { "slack:T01:U777": "U_CANDIDATE" },
         "triggeringUserId": "U_STALE",
     }))
     .await;
@@ -1143,9 +1144,9 @@ async fn does_not_leak_a_candidate_challenge_when_its_mapping_is_missing() {
 }
 
 #[tokio::test]
-async fn targets_the_current_slack_caller_instead_of_stale_channel_state() {
+async fn targets_the_event_principal_instead_of_the_current_caller() {
     let (server, channel_ctx, _unused) =
-        channel_stub(json!({ "triggeringUserId": "U_FIRST" })).await;
+        channel_stub(json!({ "triggeringUserId": "U_FIRST", "slackUsersByPrincipal": { "slack:T01:U777": "U777" } })).await;
     let current_caller = session_context(Some(slack_auth("U_CURRENT")));
 
     (default_events(crate::testing::fixed_clock())
@@ -1160,12 +1161,13 @@ async fn targets_the_current_slack_caller_instead_of_stale_channel_state() {
     .unwrap();
 
     let ephemerals = requests_to(&server, "chat.postEphemeral").await;
-    assert_eq!(ephemerals[0]["user"], json!("U_CURRENT"));
+    assert_eq!(ephemerals[0]["user"], json!("U777"));
 }
 
 #[tokio::test]
 async fn renders_the_device_user_code_in_the_ephemeral_blocks_and_fallback_text() {
-    let (server, channel_ctx, _unused) = channel_stub(json!({ "triggeringUserId": "U777" })).await;
+    let (server, channel_ctx, _unused) =
+        channel_stub(json!({ "slackUsersByPrincipal": { "slack:T01:U777": "U777" } })).await;
     let session_ctx = session_context(None);
 
     (default_events(crate::testing::fixed_clock())
@@ -1191,7 +1193,8 @@ async fn renders_the_device_user_code_in_the_ephemeral_blocks_and_fallback_text(
 
 #[tokio::test]
 async fn renders_the_challenge_display_name_instead_of_the_title_cased_connection_name() {
-    let (server, channel_ctx, _unused) = channel_stub(json!({ "triggeringUserId": "U777" })).await;
+    let (server, channel_ctx, _unused) =
+        channel_stub(json!({ "slackUsersByPrincipal": { "slack:T01:U777": "U777" } })).await;
     let session_ctx = session_context(None);
 
     (default_events(crate::testing::fixed_clock())
@@ -1220,40 +1223,41 @@ async fn renders_the_challenge_display_name_instead_of_the_title_cased_connectio
 }
 
 #[tokio::test]
-async fn posts_a_link_free_public_status_when_there_is_no_triggering_user() {
-    let (server, channel_ctx, _unused) = channel_stub(json!({})).await;
-    let session_ctx = session_context(None);
+async fn posts_a_link_free_public_status_when_the_event_principal_is_unmapped() {
+    for principal in [None, Some("unknown"), Some("")] {
+        let (server, channel_ctx, _unused) = channel_stub(json!({"triggeringUserId":"U_STALE", "slackUsersByPrincipal":{"slack:T1:U_CURRENT":"U_CURRENT"}, "pendingApprovalCandidateUsers":{"candidate-1":"U_STALE"}})).await;
+        let session_ctx = session_context(Some(slack_auth("U_CURRENT")));
+        let mut event = auth_required_event(None, Some("PRIVATE-CODE"), None, None);
+        event.principal_id = principal.map(str::to_string);
 
-    (default_events(crate::testing::fixed_clock())
-        .authorization_required
-        .clone()
-        .unwrap())(
-        auth_required_event(None, None, None, None),
-        channel_ctx.clone(),
-        session_ctx,
-    )
-    .await
-    .unwrap();
+        (default_events(crate::testing::fixed_clock())
+            .authorization_required
+            .clone()
+            .unwrap())(event, channel_ctx.clone(), session_ctx)
+        .await
+        .unwrap();
 
-    assert!(requests_to(&server, "chat.postEphemeral").await.is_empty());
-    let posts = requests_to(&server, "chat.postMessage").await;
-    assert_eq!(posts.len(), 1);
-    assert_eq!(
-        posts[0]["markdown_text"],
-        json!("Authorization required for Notion (no triggering user)")
-    );
-    assert!(
-        !posts[0]["markdown_text"]
-            .as_str()
-            .unwrap()
-            .contains("https://")
-    );
-    let mut expected = BTreeMap::new();
-    expected.insert("notion".to_string(), "dm1".to_string());
-    assert_eq!(
-        channel_ctx.channel.state().pending_auth_message_ts,
-        expected
-    );
+        assert!(requests_to(&server, "chat.postEphemeral").await.is_empty());
+        let posts = requests_to(&server, "chat.postMessage").await;
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0]["markdown_text"],
+            json!("Authorization required for Notion (couldn't send the sign-in link privately)")
+        );
+        assert!(
+            !posts[0]["markdown_text"]
+                .as_str()
+                .unwrap()
+                .contains("https://")
+        );
+        assert!(!json!(posts).to_string().contains("PRIVATE-CODE"));
+        let mut expected = BTreeMap::new();
+        expected.insert("notion".to_string(), "dm1".to_string());
+        assert_eq!(
+            channel_ctx.channel.state().pending_auth_message_ts,
+            expected
+        );
+    }
 }
 
 #[tokio::test]
@@ -1291,7 +1295,7 @@ async fn keeps_the_link_free_public_status_when_the_ephemeral_delivery_fails() {
         .await;
     let transport = single_attempt_transport(&server);
     let (channel_ctx, session_ctx) = test_channel_context(
-        channel_state(json!({ "triggeringUserId": "U777" })),
+        channel_state(json!({ "slackUsersByPrincipal": { "slack:T01:U777": "U777" } })),
         transport,
         "C123:111.222",
     );
@@ -1323,7 +1327,7 @@ async fn keeps_the_link_free_public_status_when_the_ephemeral_delivery_fails() {
 #[tokio::test]
 async fn reuses_an_existing_public_status_when_authorization_is_already_pending() {
     let (server, channel_ctx, _unused) = channel_stub(json!({
-        "triggeringUserId": "U777",
+        "slackUsersByPrincipal": {"slack:T01:U777": "U777"},
         "pendingAuthMessageTs": { "notion": "ts0" },
     }))
     .await;
@@ -1379,7 +1383,8 @@ fn auth_completed_event(
 
 #[tokio::test]
 async fn shows_that_the_session_is_resuming_after_authorization_succeeds() {
-    let (server, channel_ctx, _unused) = channel_stub(json!({ "triggeringUserId": "U777" })).await;
+    let (server, channel_ctx, _unused) =
+        channel_stub(json!({ "slackUsersByPrincipal": { "slack:T01:U777": "U777" } })).await;
     let session_ctx = session_context(None);
 
     (default_events(crate::testing::fixed_clock())
@@ -1475,7 +1480,8 @@ async fn renders_the_challenge_display_name_in_the_completion_status() {
 
 #[tokio::test]
 async fn stays_silent_when_no_public_status_was_recorded() {
-    let (server, channel_ctx, _unused) = channel_stub(json!({ "triggeringUserId": "U777" })).await;
+    let (server, channel_ctx, _unused) =
+        channel_stub(json!({ "slackUsersByPrincipal": { "slack:T01:U777": "U777" } })).await;
     let session_ctx = session_context(None);
 
     (default_events(crate::testing::fixed_clock())

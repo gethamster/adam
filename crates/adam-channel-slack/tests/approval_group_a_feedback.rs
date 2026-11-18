@@ -74,7 +74,7 @@ async fn fixture() -> (MockServer, SlackEventContext, Arc<dyn SessionContext>) {
     let session = adam_channel::session::build_session_handle(ctx.clone());
     let state: SharedAdapterState = Arc::new(Mutex::new(json!({
         "channelId":"C123", "threadTs":"111.222", "teamId":"T1",
-        "pendingApprovalCandidateUsers":{"candidate-1":"U_APPROVER"},
+        "slackUsersByPrincipal":{"slack:T1:U_APPROVER":"U_APPROVER"},
         "pendingApprovalCards":{"approval-1":{
             "messageChannelId":"C123", "messageTs":"111.333",
             "messageBlocks":[{"type":"section", "text":{"type":"mrkdwn", "text":"Approve publish?"}}]
