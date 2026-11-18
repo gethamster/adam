@@ -562,10 +562,7 @@ impl SessionInputQueue {
                         || first.task_delivery_id.is_some()
                         || next.task_delivery_id.is_some()
                         || !authenticated
-                        || !super::turn_principal::same_turn_principal(
-                            first.auth.as_ref().and_then(Option::as_ref),
-                            next.auth.as_ref().and_then(Option::as_ref),
-                        )
+                        || first.auth != next.auth
                         || (caller.is_some() && next.caller.is_some())
                     {
                         break;
