@@ -212,6 +212,7 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "url",
+ "wiremock",
 ]
 
 [[package]]
@@ -495,12 +496,14 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "pretty_assertions",
+ "rcgen",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "wiremock",
