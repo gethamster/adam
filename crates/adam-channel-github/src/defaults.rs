@@ -10,7 +10,7 @@ use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use crate::BoxError;
 use crate::api::GitHubApiOptions;
 use crate::auth::{GitHubBotNameResolver, GitHubChannelCredentials};
-use crate::checkout::{GitHubCheckoutInput, checkout_github_repository};
+use crate::checkout::checkout_boundary_error;
 use crate::github_channel::{
     GitHubChannelContext, GitHubInboundContext, GitHubInboundResult, GitHubProgressConfig,
 };
@@ -283,65 +283,13 @@ fn render_reply_instruction(
 }
 
 async fn checkout_repository_for_turn(
-    channel: &ChannelContext<GitHubChannelContext>,
-    ctx: &dyn SessionContext,
-    options: &GitHubDefaultEventOptions,
+    _channel: &ChannelContext<GitHubChannelContext>,
+    _ctx: &dyn SessionContext,
+    _options: &GitHubDefaultEventOptions,
 ) -> Result<(), BoxError> {
-    let state = channel.channel.state.clone();
-    let result: Result<(), BoxError> = async {
-        let sandbox = ctx.get_sandbox().await?;
-        let sandbox: std::sync::Arc<dyn adam_definitions::sandbox::SandboxSession> = sandbox;
-        let checkout = checkout_github_repository(
-            &sandbox,
-            GitHubCheckoutInput {
-                api: options.api.clone(),
-                base_ref: state.base_ref.clone(),
-                base_sha: state.base_sha.clone(),
-                credentials: options.credentials.clone(),
-                default_branch: state.default_branch.clone(),
-                head_ref: state.head_ref.clone(),
-                head_sha: state.head_sha.clone(),
-                include_base: state.pull_request_number.is_some(),
-                installation_id: state.installation_id,
-                owner: Some(state.owner.clone()),
-                pull_request_number: state.pull_request_number,
-                repo: Some(state.repo.clone()),
-                ..Default::default()
-            },
-        )
-        .await?;
-        let mut patch = serde_json::Map::new();
-        patch.insert(
-            "checkoutPath".to_string(),
-            serde_json::Value::String(checkout.path),
-        );
-        patch.insert(
-            "headSha".to_string(),
-            serde_json::Value::String(checkout.sha),
-        );
-        patch.insert(
-            "baseRef".to_string(),
-            checkout
-                .base_ref
-                .map(serde_json::Value::String)
-                .unwrap_or(serde_json::Value::Null),
-        );
-        let mut locked = channel.state.lock();
-        locked.extend(patch);
-        Ok(())
-    }
-    .await;
-    if let Err(error) = result {
-        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
-        while let Some(current) = cause {
-            if current.is::<adam_channel::ChannelBoundaryError>() {
-                return Err(error);
-            }
-            cause = current.source();
-        }
-        tracing::warn!("GitHub checkout failed before model execution.");
-    }
-    Ok(())
+    // Sandbox lookup can restart a container and restore a captured credential policy. Refuse
+    // this unsupported boundary before lookup; model admission alone cannot close that window.
+    Err(checkout_boundary_error())
 }
 
 async fn post_comment_chunks(

@@ -71,27 +71,27 @@ pub struct GitHubCheckoutInput {
 
 /// Clones a described GitHub repository ref into the given sandbox.
 ///
-/// Called by the channel's `turn.started` handler before model tool execution. The current
-/// provider contract cannot attest isolated credential execution or clean existing checkout
-/// authority, so this boundary fails critically. The token-free immutable-target probe and
-/// ephemeral checkout implementation remain private until the host can attest that boundary.
+/// The default channel handler refuses before sandbox lookup, which could restart a source
+/// and restore old credential authority. This entry point also fails critically before any
+/// probe or token mint. Its private implementation stays disabled until legacy restoration
+/// and shared workspace synchronization have verified boundaries.
 ///
-/// The installation token lives only in a matching ephemeral firewall overlay. Fixed Git
-/// commands receive an opaque Basic placeholder, and cleanup removes only the exact checkout
-/// lease. Until a provider positively attests clean existing authority and isolated credential
-/// execution, this entry point fails critically before any probe or token minting.
+/// Checkout credentials belong only to an exact ephemeral overlay. The supported isolated
+/// `gh api` command path is separate from this fixed checkout workflow.
 ///
 /// Channel-internal; not part of the public GitHub channel API.
 pub async fn checkout_github_repository(
     _sandbox: &Arc<dyn SandboxSession>,
     _input: GitHubCheckoutInput,
 ) -> Result<GitHubCheckout, BoxError> {
-    // The existing provider API cannot yet attest that an old captured/base policy contains
-    // no checkout authority or isolate a credential command from ordinary sandbox processes.
-    // Do not let an apparent no-op turn silently inherit that unknown authority.
-    Err(Box::new(adam_channel::ChannelBoundaryError::new(
+    Err(checkout_boundary_error())
+}
+
+/// Also used before the default handler looks up a sandbox: lookup may restore old authority.
+pub(crate) fn checkout_boundary_error() -> BoxError {
+    Box::new(adam_channel::ChannelBoundaryError::new(
         "GitHub checkout requires verified clean credential state and isolated credential execution.",
-    )))
+    ))
 }
 
 // Kept separate so the token-free immutable-target path can be restored when the host supplies

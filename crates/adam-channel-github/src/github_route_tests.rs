@@ -1091,13 +1091,14 @@ async fn turn_started_adds_an_eyes_reaction_to_the_triggering_comment() {
         },
         state,
     );
-    (harness.events.turn_started.clone().unwrap())(
+    let error = (harness.events.turn_started.clone().unwrap())(
         event(json!({ "sequence": 0, "turnId": "t1" })),
         harness.context(),
         harness.session.clone(),
     )
     .await
-    .unwrap();
+    .unwrap_err();
+    assert!(error.is::<adam_channel::ChannelBoundaryError>());
     let paths: Vec<String> = server
         .received_requests()
         .await
@@ -1213,7 +1214,7 @@ fn mock_sandbox(
 
 /// Minimal [`SandboxAccess`], mirroring `adam-tools/tests/common/mod.rs::FakeSandboxAccess`:
 /// always resolves to the same sandbox, with no-op lifecycle operations this test never drives.
-struct MockSandboxAccess(Arc<MockSandbox>);
+struct MockSandboxAccess(Arc<MockSandbox>, Arc<AtomicUsize>);
 
 impl SandboxAccess for MockSandboxAccess {
     fn capture_state(
@@ -1230,6 +1231,7 @@ impl SandboxAccess for MockSandboxAccess {
     fn get(
         &self,
     ) -> adam_channel::BoxFuture<'_, Result<Option<Arc<dyn SandboxSession>>, BoxError>> {
+        self.1.fetch_add(1, Ordering::SeqCst);
         let sandbox = self.0.clone() as Arc<dyn SandboxSession>;
         Box::pin(async { Ok(Some(sandbox)) })
     }
@@ -1250,6 +1252,7 @@ impl SandboxAccess for MockSandboxAccess {
 /// The default handler must preserve the critical marker through its ordinary soft-failure path.
 #[tokio::test]
 async fn turn_started_stops_before_model_when_checkout_credential_authority_is_unverified() {
+    let sandbox_restores = Arc::new(AtomicUsize::new(0));
     let head_sha = "c".repeat(40);
     let sandbox = mock_sandbox(|_| panic!("unverified checkout must not run any command"));
     let mut state = issue_state();
@@ -1266,7 +1269,10 @@ async fn turn_started_stops_before_model_when_checkout_credential_authority_is_u
             ..Default::default()
         },
         state,
-        Some(Arc::new(MockSandboxAccess(sandbox.clone())) as Arc<dyn SandboxAccess>),
+        Some(
+            Arc::new(MockSandboxAccess(sandbox.clone(), sandbox_restores.clone()))
+                as Arc<dyn SandboxAccess>,
+        ),
     );
     let error = (harness.events.turn_started.clone().unwrap())(
         event(json!({"sequence":0,"turnId":"t1"})),
@@ -1289,6 +1295,11 @@ async fn turn_started_stops_before_model_when_checkout_credential_authority_is_u
             .get("checkoutPath")
             .and_then(Value::as_str)
             .is_none()
+    );
+    assert_eq!(
+        sandbox_restores.load(Ordering::SeqCst),
+        0,
+        "critical denial must precede provider restore/start"
     );
     assert!(sandbox.command_log.lock().is_empty());
 }
