@@ -311,6 +311,14 @@ pub trait SandboxOperationLease: Send + Sync {
     fn generation(&self) -> u64;
 }
 
+/// Native quiescence of one exact workspace source while its isolated command applies changes.
+/// This authority is never serialized. Explicit close must positively restore the owned source;
+/// an error retains the lease for retry and must prevent a caller from acknowledging cleanup.
+pub trait SandboxWorkspaceMutationLease: Send + Sync {
+    fn id(&self) -> &str;
+    fn close(&self) -> BoxFuture<'_, Result<(), BoxError>>;
+}
+
 /// Provider-owned isolated command environment sharing only the parent workspace and control volume.
 /// Credentials are runtime-only; this handle is never captured as persistent sandbox state.
 pub trait SandboxCredentialCommandSession: Send + Sync {
@@ -320,6 +328,14 @@ pub trait SandboxCredentialCommandSession: Send + Sync {
     fn control_path(&self) -> &str;
     /// Normal sandbox commands executed in the isolated process and network namespaces.
     fn session(&self) -> Arc<dyn SandboxSession>;
+    /// Quiesces the positively owned workspace source after every credential overlay is revoked.
+    /// Providers refuse competing writers and retain cleanup through cancellation. `None` means
+    /// unsupported; callers must never substitute an ordinary operation lease or sandbox command.
+    fn acquire_workspace_mutation_lease(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxWorkspaceMutationLease>>, BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
     /// Stops only this isolated environment and its credential proxy, using immutable ownership.
     /// Callers must await cleanup; provider drop cleanup is a cancellation backstop.
     fn close(&self) -> BoxFuture<'_, Result<(), BoxError>>;

@@ -564,11 +564,15 @@ impl DockerBackend {
         self.ensure_linux_daemon().await?;
         let docker = self.docker.clone();
         let container_name = Self::container_name(&input.session_key);
+        let _workspace_admission = self.egress.workspace_mutations.admission.lock().await;
         let admission = self.egress.lock_credential_restore().await;
         let running = self.container_running(&container_name).await?;
         let existing_id = if running.is_some() {
             let id = self.container_id(&container_name).await?;
             self.egress.ensure_credential_source_owner(&id).await?;
+            self.egress
+                .workspace_mutations
+                .ensure_source_unfenced(&id)?;
             Some(id)
         } else {
             None
@@ -1004,6 +1008,10 @@ impl SandboxBackendHandle for DockerSandboxHandle {
 
     fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
+            let _admission = self.egress.workspace_mutations.admission.lock().await;
+            self.egress
+                .workspace_mutations
+                .ensure_source_unfenced(&self.container_id)?;
             self.egress
                 .ensure_credential_source_owner(&self.container_id)
                 .await?;
@@ -1040,6 +1048,10 @@ impl SandboxBackendHandle for DockerSandboxHandle {
 
     fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
+            let _admission = self.egress.workspace_mutations.admission.lock().await;
+            self.egress
+                .workspace_mutations
+                .ensure_source_unfenced(&self.container_id)?;
             // The proxy lives in this process; park the container on the deny network until a
             // reopen restores the allow-list.
             self.egress.suspend(&self.container_id).await?;
@@ -1298,6 +1310,10 @@ fn parent_dir(path: &str) -> String {
         None => ".".to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_mutation_tests.rs"]
+mod workspace_mutation_tests;
 
 #[cfg(test)]
 mod tests {

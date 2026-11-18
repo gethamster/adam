@@ -133,6 +133,8 @@ struct SessionEgress {
 mod restore;
 #[path = "network_snapshot.rs"]
 mod snapshot;
+#[path = "workspace_mutation.rs"]
+pub(crate) mod workspace_mutation;
 pub(crate) use restore::CredentialRestoreGuard;
 
 /// Per-backend registry of live egress proxies, keyed by container id.
@@ -151,6 +153,7 @@ pub struct DockerEgress {
     /// Isolated children inherit live base policy from their same-owner source session.
     credential_children: parking_lot::Mutex<HashMap<String, HashSet<String>>>,
     credential_owner: tokio::sync::OnceCell<String>,
+    pub(crate) workspace_mutations: workspace_mutation::WorkspaceMutations,
     restore_requirements: parking_lot::Mutex<
         HashMap<String, adam_definitions::sandbox::SandboxCredentialRestoreRequirement>,
     >,
@@ -169,6 +172,7 @@ impl DockerEgress {
             current_base: parking_lot::Mutex::new(HashMap::new()),
             credential_children: parking_lot::Mutex::new(HashMap::new()),
             credential_owner: tokio::sync::OnceCell::new(),
+            workspace_mutations: Default::default(),
             restore_requirements: parking_lot::Mutex::new(HashMap::new()),
         }
     }
@@ -259,6 +263,8 @@ impl DockerEgress {
         policy: &SandboxNetworkPolicy,
     ) -> Result<(), BoxError> {
         self.ensure_credential_source_owner(container_id).await?;
+        self.workspace_mutations
+            .ensure_base_allowed(container_id, policy)?;
         if let Some(requirement) = self.restore_requirements.lock().get(container_id).copied() {
             requirement.ensure_policy(policy)?;
         }
@@ -392,6 +398,8 @@ impl DockerEgress {
     ) -> Result<(), BoxError> {
         overlay.validate()?;
         let _guard = self.op_lock.lock().await;
+        self.workspace_mutations
+            .ensure_worker_unfenced(container_id)?;
         self.ensure_credential_source_owner(container_id).await?;
         let base = self.base_policy(container_id).await?;
         if !self.is_active(container_id) {

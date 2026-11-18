@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use adam_definitions::sandbox::{SandboxCredentialCommandSession, SandboxSession};
 use adam_definitions::{BoxError, BoxFuture};
@@ -158,6 +159,11 @@ pub(crate) async fn open(
     let Some(image) = &source.credential_image else {
         return Ok(None);
     };
+    let admission = source.egress.workspace_mutations.admission.lock().await;
+    source
+        .egress
+        .workspace_mutations
+        .ensure_source_unfenced(&source.container_id)?;
     source
         .egress
         .ensure_credential_source_owner(&source.container_id)
@@ -220,6 +226,7 @@ pub(crate) async fn open(
                 &workspace,
                 &control,
                 &source.container_id,
+                source.egress.credential_owner().await?,
                 image
                     .config
                     .as_ref()
@@ -233,6 +240,7 @@ pub(crate) async fn open(
         egress: source.egress.clone(),
         container_id: created.id,
         closed: tokio::sync::Mutex::new(false),
+        closing: Arc::new(AtomicBool::new(false)),
     });
     // From this point every error and future cancellation owns immutable-ID cleanup.
     let handle = DockerCredentialCommandSession {
@@ -273,6 +281,7 @@ pub(crate) async fn open(
         Ok(())
     }
     .await;
+    drop(admission);
     if let Err(error) = prepared {
         handle.close().await?;
         return Err(error);
@@ -286,6 +295,7 @@ fn command_config(
     workspace: &str,
     control: &str,
     parent: &str,
+    owner: &str,
     image_env: &[String],
 ) -> ContainerCreateBody {
     ContainerCreateBody {
@@ -304,6 +314,7 @@ fn command_config(
             "exec /bin/sleep 2147483647".to_string(),
         ]),
         labels: Some(HashMap::from([
+            (CREDENTIAL_OWNER_LABEL.to_string(), owner.to_string()),
             ("adam.sandbox".to_string(), "1".to_string()),
             (
                 "adam.sandbox.role".to_string(),
@@ -348,6 +359,7 @@ struct CommandState {
     egress: Arc<DockerEgress>,
     container_id: String,
     closed: tokio::sync::Mutex<bool>,
+    closing: Arc<AtomicBool>,
 }
 
 impl CommandState {
@@ -356,6 +368,15 @@ impl CommandState {
         if *closed {
             return Ok(());
         }
+        self.closing.store(true, Ordering::Release);
+        self.egress
+            .workspace_mutations
+            .close_for_worker(&self.container_id)
+            .await?;
+        let _admission = self.egress.workspace_mutations.admission.lock().await;
+        self.egress
+            .workspace_mutations
+            .ensure_worker_unfenced(&self.container_id)?;
         self.egress.forget(&self.container_id).await;
         match self
             .docker
@@ -394,6 +415,20 @@ impl SandboxCredentialCommandSession for DockerCredentialCommandSession {
     }
     fn session(&self) -> Arc<dyn SandboxSession> {
         self.session.clone()
+    }
+    fn acquire_workspace_mutation_lease(
+        &self,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<Box<dyn adam_definitions::sandbox::SandboxWorkspaceMutationLease>>, BoxError>,
+    > {
+        Box::pin(crate::egress::workspace_mutation::acquire(
+            self.state.docker.clone(),
+            self.state.egress.clone(),
+            self.parent_scope_id.clone(),
+            self.state.container_id.clone(),
+            self.state.closing.clone(),
+        ))
     }
     fn close(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(self.state.close())
@@ -492,6 +527,7 @@ mod tests {
             "workspace",
             "control",
             "parent",
+            "owner-generation",
             &[],
         );
         assert_eq!(config.user.as_deref(), Some("1001:1001"));

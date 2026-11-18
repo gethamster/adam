@@ -17,8 +17,7 @@ pub(crate) struct CredentialRestoreGuard<'a> {
 }
 
 impl DockerEgress {
-    /// Native regression observes lease preservation without returning confidential rule values.
-    #[cfg(test)]
+    /// Observes lease presence without returning confidential rule values.
     pub(crate) fn locally_has_credential_overlays(&self, container: &str) -> bool {
         self.sessions
             .lock()
