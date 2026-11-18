@@ -133,7 +133,7 @@ impl ObservedStore {
 
 fn observe(run_id: Option<&str>, request: &CreateEvent) -> Observed {
     let (token, payload) = match &request.data {
-        EventData::HookReceived { token, payload } => (token.clone(), Some(payload.clone())),
+        EventData::HookReceived { token, payload, .. } => (token.clone(), Some(payload.clone())),
         EventData::RunCancelled { cancel_reason } => {
             (None, cancel_reason.clone().map(JsonValue::String))
         }

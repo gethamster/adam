@@ -259,6 +259,7 @@ pub fn materialize_append(
         }
         EventData::HookCreated {
             token,
+            purpose,
             token_retention_until,
             metadata,
             is_webhook,
@@ -283,6 +284,7 @@ pub fn materialize_append(
                         run_id: run_id.clone(),
                         hook_id,
                         token: token.clone(),
+                        purpose: *purpose,
                         metadata: metadata.clone(),
                         created_at: now,
                         is_webhook: *is_webhook,
@@ -294,13 +296,25 @@ pub fn materialize_append(
                 }
             }
         }
-        EventData::HookReceived { .. } => {
+        EventData::HookReceived {
+            token,
+            expected_purpose,
+            ..
+        } => {
             let hook_id = require_correlation()?;
             let existing = view
                 .hook
                 .clone()
                 .ok_or_else(|| WorldError::HookNotFound(hook_id.clone()))?;
-            if existing.disposed || existing.run_id != run_id {
+            if existing.disposed
+                || existing.run_id != run_id
+                || token.as_ref().is_some_and(|token| token != &existing.token)
+                || expected_purpose.is_some_and(|purpose| {
+                    existing.purpose != Some(purpose)
+                        || existing.is_webhook
+                        || existing.is_system != (purpose == HookPurpose::SessionInbox)
+                })
+            {
                 return Err(WorldError::HookNotFound(existing.token.clone()));
             }
             wake_at = Some(now);

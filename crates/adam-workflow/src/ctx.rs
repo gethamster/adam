@@ -1,7 +1,7 @@
 //! The workflow-side context: every durable effect a body performs is registered here as an
 //! operation with a replay-stable correlation id, and delivered back by the executor.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 use crate::error::{StepError, StructuredError, WorkflowError};
-use crate::model::{AttributeChange, JsonValue};
+use crate::model::{AttributeChange, HookPurpose, JsonValue};
 use crate::streams::RunWritable;
 
 /// The engine handle a step body receives.
@@ -66,6 +66,8 @@ pub struct HookOptions {
     /// Explicit token; generated when absent.
     pub token: Option<String>,
     pub metadata: Option<JsonValue>,
+    /// Framework callback authority, persisted independently of caller-provided payloads.
+    pub purpose: Option<HookPurpose>,
     pub is_system: bool,
     pub is_webhook: bool,
     /// Keep the token reserved for this long after the run ends.
@@ -87,6 +89,7 @@ pub(crate) struct StepOp {
 pub(crate) struct HookOp {
     pub token: String,
     pub metadata: Option<JsonValue>,
+    pub purpose: Option<HookPurpose>,
     pub is_system: bool,
     pub is_webhook: bool,
     pub retention_until: Option<DateTime<Utc>>,
@@ -132,6 +135,8 @@ pub(crate) struct RunState {
     pub started_at: DateTime<Utc>,
     pub mint: u64,
     pub ops: indexmap::IndexMap<String, Op>,
+    /// Exact current-run hook identities already retained by the durable journal.
+    pub recorded_hook_tokens: HashMap<String, String>,
     pub clock: DateTime<Utc>,
     pub cancelled: bool,
     pub random_counter: u64,
@@ -313,6 +318,11 @@ impl WorkflowCtx {
                 "`create_hook()` was called with an empty string token. Pass a non-empty token, or omit the `token` option to use a generated one."
             ),
             Some(token) => token,
+            None if options.purpose.is_some() => state
+                .recorded_hook_tokens
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(crate::ids::create_callback_hook_token),
             None => {
                 // Deterministic: replay must mint the same token.
                 let mut hasher = Sha256::new();
@@ -327,6 +337,7 @@ impl WorkflowCtx {
             Op::Hook(HookOp {
                 token: token.clone(),
                 metadata: options.metadata,
+                purpose: options.purpose,
                 is_system: options.is_system,
                 is_webhook: options.is_webhook,
                 retention_until,

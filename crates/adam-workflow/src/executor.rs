@@ -18,6 +18,10 @@ use crate::ctx::{Op, RunState, StepCtx, WorkflowCtx};
 use crate::engine::Engine;
 use crate::error::{StepError, StructuredError, WorkflowError, WorldError};
 use crate::model::*;
+
+#[cfg(test)]
+#[path = "callback_hook_replay_tests.rs"]
+mod callback_hook_replay_tests;
 use crate::store::{RunLease, StoreNotice, load_all_events};
 
 /// Why an execution attempt returned.
@@ -113,6 +117,16 @@ async fn execute_run_inner(
         })
         .unwrap_or(run.created_at);
 
+    let recorded_hook_tokens = match recorded_hook_tokens(&run_id, &events) {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            fail_run(&engine, &run_id, &error).await?;
+            store
+                .release_lease(&run_id, &lease.worker_id, None, u64::MAX)
+                .await?;
+            return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
+        }
+    };
     let state = Arc::new(Mutex::new(RunState {
         run_id: run_id.clone(),
         workflow_name: run.workflow_name.clone(),
@@ -120,6 +134,7 @@ async fn execute_run_inner(
         started_at,
         mint: 0,
         ops: indexmap::IndexMap::new(),
+        recorded_hook_tokens,
         clock: run.created_at,
         cancelled: false,
         random_counter: 0,
@@ -165,6 +180,37 @@ fn merge_event(events: &mut Vec<Event>, event: Event) {
     }
     events.push(event);
     events.sort_by_key(|e| e.slot);
+}
+
+fn recorded_hook_tokens(
+    run_id: &str,
+    events: &[Event],
+) -> Result<HashMap<String, String>, WorkflowError> {
+    let mut tokens = HashMap::new();
+    for event in events {
+        let token = match &event.data {
+            EventData::HookCreated { token, .. } | EventData::HookConflict { token, .. } => token,
+            _ => continue,
+        };
+        let Some(id) = event.correlation_id.as_ref().filter(|id| !id.is_empty()) else {
+            return Err(WorkflowError::ReplayDivergence(
+                "A recorded hook has no operation identity.".into(),
+            ));
+        };
+        if event.run_id != run_id || token.is_empty() {
+            return Err(WorkflowError::ReplayDivergence(
+                "A recorded hook does not belong to the current run.".into(),
+            ));
+        }
+        if let Some(previous) = tokens.insert(id.clone(), token.clone())
+            && previous != *token
+        {
+            return Err(WorkflowError::ReplayDivergence(
+                "Conflicting capabilities were recorded for one hook operation.".into(),
+            ));
+        }
+    }
+    Ok(tokens)
 }
 
 async fn fail_run(engine: &Engine, run_id: &str, error: &WorkflowError) -> Result<(), WorldError> {
@@ -549,6 +595,7 @@ impl Executor {
                             id.clone(),
                             EventData::HookCreated {
                                 token: hook.token.clone(),
+                                purpose: hook.purpose,
                                 token_retention_until: hook.retention_until,
                                 metadata: hook.metadata.clone(),
                                 is_webhook: hook.is_webhook,
@@ -775,12 +822,21 @@ impl Executor {
                     abort.abort();
                 }
             }
-            (Op::Hook(hook), EventData::HookCreated { token, .. }) => {
+            (Op::Hook(hook), EventData::HookCreated { token, purpose, .. }) => {
                 if token != &hook.token {
                     return Err(WorkflowError::ReplayDivergence(format!(
-                        "hook event hook_created for {correlation} belongs to token \"{token}\", but the current hook consumer expects \"{}\"",
-                        hook.token
+                        "The hook_created capability for {correlation} does not match its current consumer."
                     )));
+                }
+                match purpose {
+                    // Historical untyped hooks never acquire authority from current code.
+                    None => hook.purpose = None,
+                    Some(_) if purpose != &hook.purpose => {
+                        return Err(WorkflowError::ReplayDivergence(
+                            "The recorded hook purpose does not match its current consumer.".into(),
+                        ));
+                    }
+                    Some(_) => {}
                 }
                 hook.created = true;
                 hook.materializing = false;

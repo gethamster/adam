@@ -198,6 +198,15 @@ pub struct Step {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
+/// The framework operation a public callback may resume. Missing purpose grants no callback access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HookPurpose {
+    RemoteReply,
+    SessionInbox,
+    ConnectionAuthorization,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hook {
@@ -206,6 +215,8 @@ pub struct Hook {
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<JsonValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<HookPurpose>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub is_webhook: bool,
@@ -406,6 +417,8 @@ pub enum EventData {
     },
     HookCreated {
         token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<HookPurpose>,
         #[serde(
             default,
             rename = "tokenRetentionUntil",
@@ -430,6 +443,12 @@ pub enum EventData {
     HookReceived {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+        #[serde(
+            default,
+            rename = "expectedPurpose",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expected_purpose: Option<HookPurpose>,
         payload: JsonValue,
     },
     HookDisposed {

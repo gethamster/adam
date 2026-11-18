@@ -18,6 +18,10 @@ use crate::streams::{RunReadable, RunReadableOptions, RunWritable};
 use crate::sweeper::{Sweeper, SweeperHandle};
 use crate::worker::{Worker, WorkerHandle};
 
+#[cfg(test)]
+#[path = "callback_hook_tests.rs"]
+mod callback_hook_tests;
+
 /// Engine-wide settings.
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -278,10 +282,44 @@ impl Engine {
         resume_id: Option<String>,
     ) -> Result<ResumedHook, WorldError> {
         let hook = self.store.get_hook_by_token(token).await?;
+        self.resume_resolved_hook(hook, payload, resume_id, None)
+            .await
+    }
+
+    /// Resumes only the exact hook whose persisted purpose authorizes this callback route.
+    /// Purpose and system/webhook checks precede the write; token reuse cannot select another hook.
+    pub async fn resume_hook_for_purpose(
+        &self,
+        token: &str,
+        payload: JsonValue,
+        allowed: &[HookPurpose],
+    ) -> Result<ResumedHook, WorldError> {
+        let hook = self.store.get_hook_by_token(token).await?;
+        if hook.is_webhook
+            || hook
+                .purpose
+                .is_none_or(|purpose| !allowed.contains(&purpose))
+            || hook.is_system != (hook.purpose == Some(HookPurpose::SessionInbox))
+        {
+            return Err(WorldError::HookNotFound(token.to_string()));
+        }
+        let purpose = hook.purpose;
+        self.resume_resolved_hook(hook, payload, None, purpose)
+            .await
+    }
+
+    async fn resume_resolved_hook(
+        &self,
+        hook: Hook,
+        payload: JsonValue,
+        resume_id: Option<String>,
+        expected_purpose: Option<HookPurpose>,
+    ) -> Result<ResumedHook, WorldError> {
         let mut request = CreateEvent::new(
             Some(&hook.hook_id),
             EventData::HookReceived {
-                token: Some(token.to_string()),
+                token: Some(hook.token.clone()),
+                expected_purpose,
                 payload,
             },
         );

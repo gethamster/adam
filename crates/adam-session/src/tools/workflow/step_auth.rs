@@ -43,7 +43,7 @@ use adam_protocol::{
     SubagentAuthorizationEvent, SubagentAuthorizationEventHookPayload, WorkflowToolRequest,
     WorkflowToolRunRef,
 };
-use adam_workflow::{HookHandle, HookOptions, WorkflowCtx};
+use adam_workflow::{HookHandle, HookOptions, HookPurpose, WorkflowCtx};
 use futures::FutureExt;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
@@ -197,7 +197,10 @@ impl WorkflowBodyAuthorization {
     /// Mints the challenge for a recorded `Required` error, reports it, waits for the sign-in
     /// callback and records the result for the next `get_token`.
     async fn sign_in(&self, error: ConnectionAuthError) -> Result<(), ConnectionAuthError> {
-        let hook = self.ctx.create_hook(HookOptions::default());
+        let hook = self.ctx.create_hook(HookOptions {
+            purpose: Some(HookPurpose::ConnectionAuthorization),
+            ..Default::default()
+        });
         self.context
             .lock()
             .set(&AUTHORIZATION_HOOK_KEY, hook.token().to_string());

@@ -35,7 +35,7 @@ async fn post(engine: &Engine, token: &str) -> ChannelResponse {
 
 #[tokio::test]
 async fn missing_callback_hook_returns_only_the_documented_settled_response() {
-    let (engine, run_id, _) = pending_hook(false, false).await;
+    let (engine, run_id, _) = pending_hook(false, false, Some(HookPurpose::RemoteReply), 1).await;
     let before = engine.store().list_events(&run_id, 0, 100).await.unwrap();
     let response = post(&engine, "unknown-capability").await;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
@@ -57,7 +57,8 @@ async fn missing_callback_hook_returns_only_the_documented_settled_response() {
 #[tokio::test]
 async fn storage_failures_before_and_after_commit_never_claim_a_settled_target() {
     for mode in [ChaosMode::BeforeCommit, ChaosMode::AfterCommit] {
-        let (engine, run_id, token) = pending_hook(false, false).await;
+        let (engine, run_id, token) =
+            pending_hook(false, false, Some(HookPurpose::RemoteReply), 1).await;
         let before = engine.store().list_events(&run_id, 0, 100).await.unwrap();
         let chaos = Arc::new(ChaosStore::new(engine.store().clone(), 1, mode));
         let failing = Engine::new(

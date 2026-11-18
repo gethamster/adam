@@ -15,7 +15,7 @@ use adam_protocol::{
     SubagentInputRequestHookPayload, SubagentResult, TokenUsage, is_input_request,
 };
 use adam_tasks::inbox_token::read_task_id_from_inbox_token;
-use adam_workflow::{Engine, WorldError};
+use adam_workflow::{Engine, HookPurpose, WorldError};
 use http::StatusCode;
 
 use crate::agent_handle_errors::REMOTE_AGENT_FAILED;
@@ -374,24 +374,26 @@ pub async fn handle_session_callback_request(
     }
 }
 
-// Callback capabilities belong to ordinary invocation reply hooks. System hooks have
-// predictable addresses and webhook hooks authorize a different payload contract.
+// A callback token grants only its persisted invocation-reply purpose. Authored, sign-in,
+// session and webhook hooks have different payload and authority contracts.
 async fn resume_callback_hook(
     engine: &Engine,
     token: &str,
     payload: JsonValue,
 ) -> Result<(), WorldError> {
-    let hook = engine.get_hook_by_token(token).await?;
-    if hook.is_system || hook.is_webhook {
-        return Err(WorldError::HookNotFound(token.to_string()));
-    }
-    engine.resume_hook(token, payload).await?;
+    engine
+        .resume_hook_for_purpose(token, payload, &[HookPurpose::RemoteReply])
+        .await?;
     Ok(())
 }
 
 #[cfg(test)]
 #[path = "callback_route_disposition_tests.rs"]
 mod disposition_tests;
+
+#[cfg(test)]
+#[path = "callback_route_purpose_tests.rs"]
+mod purpose_tests;
 
 #[cfg(test)]
 mod tests {
@@ -403,6 +405,8 @@ mod tests {
     pub(super) async fn pending_hook(
         is_system: bool,
         is_webhook: bool,
+        purpose: Option<HookPurpose>,
+        count: usize,
     ) -> (Arc<Engine>, String, String) {
         use adam_workflow::{
             EngineConfig, HookOptions, MemoryStore, StartOptions, WorkflowRegistry, workflow_id,
@@ -424,10 +428,19 @@ mod tests {
                     token: Some(token),
                     is_system,
                     is_webhook,
+                    purpose,
                     ..Default::default()
                 });
                 hook.get_conflict().await?;
-                hook.next().await
+                let mut messages = Vec::new();
+                for _ in 0..count {
+                    messages.push(hook.next().await?);
+                }
+                Ok(if count == 1 {
+                    messages.remove(0)
+                } else {
+                    JsonValue::Array(messages)
+                })
             })
         });
         let engine = Engine::new(
@@ -450,7 +463,8 @@ mod tests {
     #[tokio::test]
     async fn callback_cannot_resume_a_predictable_system_inbox_or_a_webhook() {
         for (system, webhook) in [(true, false), (false, true)] {
-            let (engine, run_id, token) = pending_hook(system, webhook).await;
+            let (engine, run_id, token) =
+                pending_hook(system, webhook, Some(HookPurpose::RemoteReply), 1).await;
             let before = engine.store().list_events(&run_id, 0, 100).await.unwrap();
             assert!(matches!(
                 resume_callback_hook(&engine, &token, json!({"forged": true})).await,
@@ -466,7 +480,8 @@ mod tests {
 
     #[tokio::test]
     async fn callback_capability_still_delivers_to_its_invocation_hook() {
-        let (engine, run_id, token) = pending_hook(false, false).await;
+        let (engine, run_id, token) =
+            pending_hook(false, false, Some(HookPurpose::RemoteReply), 1).await;
         let payload = json!({"result": "legitimate"});
         resume_callback_hook(&engine, &token, payload.clone())
             .await

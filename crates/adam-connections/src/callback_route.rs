@@ -72,8 +72,9 @@ impl AuthorizationCallbackPayload {
     }
 }
 
-/// Resumes the exact authorization attempt through the session inbox. Implemented by the
-/// session tier (`resumeAuthorizationCallback`).
+/// Resumes the exact authorization attempt through a persisted session/sign-in hook purpose.
+/// Implementations must reject other hook purposes before writing, using the exact resolved
+/// hook identity rather than looking the token up again (`resumeAuthorizationCallback`).
 pub trait ResumeAuthorizationCallback: Send + Sync {
     fn resume(
         &self,

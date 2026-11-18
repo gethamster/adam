@@ -481,7 +481,7 @@ async fn preserves_child_hitl_coordinates_and_routes_advertised_inboxes() {
         let call_id = format!("call-1:{token}");
         let child_request = |request_id: &str, step_index: u64| {
             let mut payload = json!({
-                "callId": "call-1",
+                "callId": call_id,
                 "childContinuationToken": "child-continuation",
                 "childSessionId": "child-1",
                 "event": {
@@ -557,7 +557,7 @@ async fn forwards_background_authorization_as_an_owner_authorization_request() {
         .reply(
             &token,
             json!({
-                "callId": "call-1",
+                "callId": call_id,
                 "childSessionId": "child-1",
                 "event": {
                     "data": {

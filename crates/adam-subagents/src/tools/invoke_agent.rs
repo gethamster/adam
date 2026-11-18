@@ -13,7 +13,7 @@ use adam_protocol::{
 };
 use adam_session::tools::workflow::agent_delegate::WorkflowDelegateCall;
 use adam_session::tools::workflow::workflow::send_owner_message;
-use adam_workflow::{HookOptions, WorkflowCtx};
+use adam_workflow::{HookOptions, HookPurpose, WorkflowCtx};
 
 /// One reply delivered to the invoking run's hook.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,7 +90,10 @@ pub async fn invoke_agent(
 ) -> Result<JsonValue, InvokeAgentError> {
     validate_agent_input(&input)?;
     let ctx: &WorkflowCtx = call.ctx;
-    let replies = ctx.create_hook(HookOptions::default());
+    let replies = ctx.create_hook(HookOptions {
+        purpose: Some(HookPurpose::RemoteReply),
+        ..Default::default()
+    });
     let invocation_id =
         invocation_id.unwrap_or_else(|| format!("{}:{}", call.from.call_id, replies.token()));
 

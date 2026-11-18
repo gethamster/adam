@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use adam_protocol::JsonValue;
-use adam_workflow::{HookHandle, HookOptions, WorkflowCtx};
+use adam_workflow::{HookHandle, HookOptions, HookPurpose, WorkflowCtx};
 use futures::FutureExt;
 use parking_lot::Mutex;
 
@@ -160,6 +160,7 @@ impl SessionInbox {
         let hook = self.ctx.create_hook(HookOptions {
             token: Some(session_inbox_hook_token(token)),
             metadata: Some(JsonValue::Object(metadata)),
+            purpose: Some(HookPurpose::SessionInbox),
             is_system: true,
             ..Default::default()
         });

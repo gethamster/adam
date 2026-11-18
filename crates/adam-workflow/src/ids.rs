@@ -36,6 +36,11 @@ pub fn create_hook_token() -> String {
     format!("hook_{}", create_ulid())
 }
 
+/// Mints an unguessable framework callback capability, retained by the hook creation journal.
+pub(crate) fn create_callback_hook_token() -> String {
+    format!("hk_{}", hex::encode(rand::random::<[u8; 32]>()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
