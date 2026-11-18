@@ -6150,7 +6150,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/defaults.ts#L624",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/slackChannel.ts#L460"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "45e75a486b66299264d47cf17b6ec0f7e1ebe1cc",
+        "verification": "524 owning Slack native tests and two feedback integration tests passed; strict owning library Clippy and formatting passed. Signed Alice then Bob events retain exact principal-to-user mappings; sign-in and candidate/settled private messages use only the event principal. Forged authored maps, anonymous/missing users and ambient/candidate decoys fail closed. Actual route/adapter and loopback Slack requests were exercised; no live Slack tenant.",
+        "evidence": "docs/upstream/integration/eve-slack-event-principal-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "slack-final-reply-fallback",
@@ -21974,10 +21983,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "3769e281a8a677325c766b4ca8d87617ca51bdd8",
-    "implemented_gap_entries": 52,
-    "open_gap_entries": 596,
-    "evidence": "docs/upstream/integration/eve-connection-approver-20261118.json",
+    "source_commit": "45e75a486b66299264d47cf17b6ec0f7e1ebe1cc",
+    "implemented_gap_entries": 53,
+    "open_gap_entries": 595,
+    "evidence": "docs/upstream/integration/eve-slack-event-principal-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22268,6 +22277,14 @@
           "connection-callback-approver-context"
         ],
         "evidence": "docs/upstream/integration/eve-connection-approver-20261118.json"
+      },
+      {
+        "source_commit": "45e75a486b66299264d47cf17b6ec0f7e1ebe1cc",
+        "gap_entries": 1,
+        "gap_keys": [
+          "slack-event-principal-private-delivery"
+        ],
+        "evidence": "docs/upstream/integration/eve-slack-event-principal-20261118.json"
       }
     ],
     "partial_batches": [

@@ -2985,9 +2985,10 @@
       "source_merge_commit": "8d6cd3e497c8c15ba3168106de4d719ea3ff2ecd",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Initial state is supported by native channel send, but Slack state records triggering users and candidate/responder maps rather than the unified principal-to-Slack-user map. Authorization-required still chooses current auth or stale triggering user, so event-principal delivery including custom-auth first turn is absent. Approval candidate feedback shares the same mapping deficiency. Documentation/tests clarify link-free public notice and private recipient correctness. Confirmed remaining behavior: Record verified message/responding principal to Slack user mappings before first-turn delivery and target sign-in/candidate feedback from the event principal, without fallback to another current caller.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-slack-event-principal-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-slack-event-principal-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-slack/src/defaults.rs:837",
           "crates/adam-channel-slack/src/defaults.rs:845",
@@ -2997,7 +2998,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/defaults.ts#L624",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/slackChannel.ts#L460"
         ],
-        "adam_commit": null,
+        "adam_commit": "45e75a486b66299264d47cf17b6ec0f7e1ebe1cc",
         "release": null
       }
     },
@@ -13817,8 +13818,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: remote-settled-callback-not-pending shipped at 394bf0914711abc8e7aba2f6115989446f66d370, with focused behavior verification in docs/upstream/integration/eve-settled-callback-20261118.json. This source still contributes open gaps: dynamic-remote-child-credential-binding, current-remote-agent-protocol, exhausted-turn-step-recovery, session-delivery-outcomes, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, session-usage-policy-and-approved-window, session-unique-provider-call-identities, budget-continuation-held-turn, extension-distribution-version-contract, v27-delivery-line-facts, slack-event-principal-private-delivery, typed-channel-delivery-preservation, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, hook-turn-cancel, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, dynamic-per-model-memoization, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: slack-event-principal-private-delivery shipped at 45e75a486b66299264d47cf17b6ec0f7e1ebe1cc, with focused behavior verification in docs/upstream/integration/eve-slack-event-principal-20261118.json. This source still contributes open gaps: dynamic-remote-child-credential-binding, current-remote-agent-protocol, exhausted-turn-step-recovery, session-delivery-outcomes, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, session-usage-policy-and-approved-window, session-unique-provider-call-identities, budget-continuation-held-turn, extension-distribution-version-contract, v27-delivery-line-facts, typed-channel-delivery-preservation, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, hook-turn-cancel, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, dynamic-per-model-memoization, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-slack-event-principal-20261118.json",
           "docs/upstream/integration/eve-settled-callback-20261118.json",
           "docs/upstream/integration/eve-terminal-cancellation-20261118.json",
           "docs/upstream/integration/eve-approval-memory-20261117.json",

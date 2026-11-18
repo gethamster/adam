@@ -1,0 +1,21 @@
+{
+  "source_commit": "45e75a486b66299264d47cf17b6ec0f7e1ebe1cc",
+  "gap_keys": [
+    "slack-event-principal-private-delivery"
+  ],
+  "worker_commit": "27ca9337c68c03277368ed64b3ecf7001075bfcb",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-event-principal-worker.json",
+  "worker_receipt_sha256": "b7c02b29470e1498644172ee53eaefffd8e6403de6de0062576e2b1edf6f4239",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "524 owning Slack native tests and two feedback integration tests passed; strict owning library Clippy and formatting passed. Signed Alice then Bob events retain exact principal-to-user mappings; sign-in and candidate/settled private messages use only the event principal. Forged authored maps, anonymous/missing users and ambient/candidate decoys fail closed. Actual route/adapter and loopback Slack requests were exercised; no live Slack tenant."
+}
