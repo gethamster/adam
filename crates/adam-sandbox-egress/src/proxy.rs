@@ -699,6 +699,10 @@ fn log_entry(
 }
 
 #[cfg(test)]
+#[path = "proxy_git_tests.rs"]
+mod git_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
