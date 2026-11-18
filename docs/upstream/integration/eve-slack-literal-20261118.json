@@ -1,0 +1,20 @@
+{
+  "source_commit": "7f1299a3ac8f51b514cd79131d40a93992c623a4",
+  "gap_keys": [
+    "eve-5517-204"
+  ],
+  "worker_commit": "0c473b8c5bc4a5664c6645d9c9534de8121d3254",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-literal-worker.json",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "All515 owning Slack native tests and strict library Clippy passed, including four new renderer/settlement cases and four enhanced native HTTP fixtures for posted prompts, click settlement/chat.update, modal views.open and raw freeform answer/caller identity. Formatting passed; no live Slack-client visual check."
+}

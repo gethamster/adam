@@ -5934,7 +5934,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/request-card-render.ts#L78"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "7f1299a3ac8f51b514cd79131d40a93992c623a4",
+        "verification": "All515 owning Slack native tests and strict library Clippy passed, including four new renderer/settlement cases and four enhanced native HTTP fixtures for posted prompts, click settlement/chat.update, modal views.open and raw freeform answer/caller identity. Formatting passed; no live Slack-client visual check.",
+        "evidence": "docs/upstream/integration/eve-slack-literal-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5529-207",
@@ -21911,15 +21920,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "dbf6a9b82136741b8713578a494e8d345941e501",
-    "implemented_gap_entries": 45,
-    "open_gap_entries": 603,
-    "evidence": "docs/upstream/integration/eve-approved-schema-20261118.json",
+    "source_commit": "7f1299a3ac8f51b514cd79131d40a93992c623a4",
+    "implemented_gap_entries": 46,
+    "open_gap_entries": 602,
+    "evidence": "docs/upstream/integration/eve-slack-literal-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22149,6 +22158,14 @@
           "approved-call-current-schema-and-availability"
         ],
         "evidence": "docs/upstream/integration/eve-approved-schema-20261118.json"
+      },
+      {
+        "source_commit": "7f1299a3ac8f51b514cd79131d40a93992c623a4",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5517-204"
+        ],
+        "evidence": "docs/upstream/integration/eve-slack-literal-20261118.json"
       }
     ],
     "partial_batches": [

@@ -17067,9 +17067,10 @@
       "source_merge_commit": "e81c76d5893a8f767026b4bb6c42f1acd5e3394c",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full original plus rebased merge reviewed. Native Slack HITL directly interpolates request.prompt, tool JSON and answer_label into mrkdwn and fallback text, while current Eve escapes &, < and >. Authored general cards intentionally remain unchanged. Confirmed remaining behavior: Escape untrusted approval/question prompts, tool inputs and answers in Slack blocks/fallbacks/settled cards; keep modal plain-text title decoded.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-slack-literal-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-slack-literal-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-slack/src/hitl.rs:252",
           "crates/adam-channel-slack/src/hitl.rs:375",
@@ -17077,7 +17078,7 @@
           "https://github.com/vercel/eve/commit/e81c76d5893a8f767026b4bb6c42f1acd5e3394c.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/request-card-render.ts#L78"
         ],
-        "adam_commit": null,
+        "adam_commit": "7f1299a3ac8f51b514cd79131d40a93992c623a4",
         "release": null
       }
     },
