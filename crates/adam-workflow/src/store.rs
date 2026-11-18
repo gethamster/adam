@@ -73,6 +73,8 @@ pub trait WorldStore: Send + Sync + 'static {
     /// Appends one event. `run_id` is `None` only for `run_created` (the store mints or accepts
     /// `params.run_id`). Slots are dense and allocated at commit; a stale `event_count` never
     /// rejects the write, the skipped events come back on the result.
+    /// Native stores also purge explicit [`RunRetention::Zero`] payloads atomically with a
+    /// terminal append. The engine retains an idempotent purge fallback for other stores.
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,

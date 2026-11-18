@@ -19,6 +19,10 @@ use crate::materialize::{EntityView, hook_is_active, materialize_append, materia
 use crate::model::*;
 use crate::store::*;
 
+#[cfg(test)]
+#[path = "zero_retention_tests.rs"]
+mod zero_retention_tests;
+
 #[derive(Clone, Debug)]
 struct StreamRecord {
     chunks: Vec<Bytes>,
@@ -209,6 +213,27 @@ fn create_run(
     Ok((event, run))
 }
 
+fn purge_run_payloads(state: &mut State, run_id: &str, now: DateTime<Utc>) {
+    let Some(record) = state.runs.get_mut(run_id) else {
+        return;
+    };
+    record.run.expired_at.get_or_insert(now);
+    record.run.input = serde_json::Value::Null;
+    record.run.output = None;
+    record.run.error = None;
+    record.run.error_code = None;
+    record.run.cancel_reason = None;
+    record.run.execution_context = None;
+    record.events.clear();
+    record.steps.clear();
+    record.waits.clear();
+    let hook_ids = std::mem::take(&mut record.hook_ids);
+    for id in hook_ids {
+        state.hooks.remove(&id);
+    }
+    state.streams.retain(|(id, _), _| id != run_id);
+}
+
 impl WorldStore for MemoryStore {
     fn create_event<'a>(
         &'a self,
@@ -220,7 +245,7 @@ impl WorldStore for MemoryStore {
             let now = self.clock.now();
             let result = {
                 let mut state = self.state.lock();
-                match run_id {
+                let result = match run_id {
                     None => {
                         let (event, run) = create_run(&mut state, &request, &params, now)?;
                         EventResult {
@@ -254,7 +279,13 @@ impl WorldStore for MemoryStore {
                             wait,
                         }
                     }
+                };
+                // Commit terminal state and explicit-zero payload deletion under one lock.
+                // The returned result still tells the current executor how its attempt ended.
+                if result.run.is_terminal() && result.run.retention == RunRetention::Zero {
+                    purge_run_payloads(&mut state, &result.run.run_id, now);
                 }
+                result
             };
             self.notify(StoreNotice::RunEvent {
                 run_id: result.run.run_id.clone(),
@@ -854,20 +885,7 @@ impl WorldStore for MemoryStore {
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
             let mut state = self.state.lock();
-            let Some(record) = state.runs.get_mut(run_id) else {
-                return Ok(());
-            };
-            record.run.expired_at = Some(now);
-            record.run.input = serde_json::Value::Null;
-            record.run.output = None;
-            record.events.clear();
-            record.steps.clear();
-            record.waits.clear();
-            let hook_ids = std::mem::take(&mut record.hook_ids);
-            for id in hook_ids {
-                state.hooks.remove(&id);
-            }
-            state.streams.retain(|(id, _), _| id != run_id);
+            purge_run_payloads(&mut state, run_id, now);
             Ok(())
         })
     }

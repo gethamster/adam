@@ -253,10 +253,22 @@ impl Engine {
             )
             .await
         {
-            Ok(_) => Ok(()),
-            Err(WorldError::EntityConflict(_)) => Ok(()),
+            Ok(result) => self.purge_terminal_payloads(&result.run).await,
+            Err(WorldError::EntityConflict(_) | WorldError::RunExpired(_)) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    /// Native stores delete at terminal commit; this preserves the explicit-zero engine
+    /// behavior for custom stores that enforce deletion through `purge_run` instead.
+    pub(crate) async fn purge_terminal_payloads(
+        &self,
+        run: &WorkflowRun,
+    ) -> Result<(), WorldError> {
+        if run.is_terminal() && run.retention == RunRetention::Zero {
+            self.store.purge_run(&run.run_id, self.clock.now()).await?;
+        }
+        Ok(())
     }
 
     /// The active hook owning `token` (`getHookByToken`). Hooks of ended runs are not found.

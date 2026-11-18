@@ -8,7 +8,7 @@ use crate::ids::slot_to_event_id;
 use crate::model::*;
 
 /// The retention sweep deadline to stamp on a run that just went terminal. `Zero`-retention runs
-/// are purged synchronously at completion instead (see `executor::Executor::finish`), so they
+/// are purged atomically with a terminal append by the native stores instead, so they
 /// never need a sweep deadline.
 pub fn retention_expiry(
     retention: RunRetention,

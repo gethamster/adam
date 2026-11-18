@@ -231,7 +231,8 @@ async fn fail_run(engine: &Engine, run_id: &str, error: &WorkflowError) -> Resul
         )
         .await
     {
-        Ok(_) | Err(WorldError::EntityConflict(_)) => Ok(()),
+        Ok(result) => engine.purge_terminal_payloads(&result.run).await,
+        Err(WorldError::EntityConflict(_)) => Ok(()),
         Err(error) => Err(error),
     }
 }
@@ -963,9 +964,7 @@ impl Executor {
             Err(WorldError::EntityConflict(_)) => store.get_run(&run_id).await?,
             Err(error) => return Err(error),
         };
-        if terminal.retention == RunRetention::Zero {
-            store.purge_run(&run_id, self.engine.clock().now()).await?;
-        }
+        self.engine.purge_terminal_payloads(&terminal).await?;
         store
             .release_lease(&run_id, &self.lease.worker_id, None, u64::MAX)
             .await?;

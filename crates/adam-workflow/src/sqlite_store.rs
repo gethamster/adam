@@ -458,6 +458,36 @@ impl SqliteStore {
     }
 }
 
+async fn purge_run_payloads(
+    connection: &mut sqlx::SqliteConnection,
+    run_id: &str,
+    now: DateTime<Utc>,
+) -> StoreResult<()> {
+    sqlx::query(
+        "UPDATE runs SET expired_at = COALESCE(expired_at, ?), input = 'null', output = NULL, error = NULL, error_code = NULL, cancel_reason = NULL, execution_context = NULL WHERE run_id = ?",
+    )
+    .bind(ts(now))
+    .bind(run_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(storage)?;
+    for table in [
+        "events",
+        "steps",
+        "waits",
+        "hooks",
+        "streams",
+        "stream_chunks",
+    ] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE run_id = ?"))
+            .bind(run_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(storage)?;
+    }
+    Ok(())
+}
+
 impl WorldStore for SqliteStore {
     fn create_event<'a>(
         &'a self,
@@ -636,6 +666,10 @@ impl WorldStore for SqliteStore {
                     }
                 }
             };
+            // Terminal commit and explicit-zero deletion share the same durable transaction.
+            if result.run.is_terminal() && result.run.retention == RunRetention::Zero {
+                purge_run_payloads(&mut tx, &result.run.run_id, now).await?;
+            }
             tx.commit().await.map_err(storage)?;
             self.notify(StoreNotice::RunEvent {
                 run_id: result.run.run_id.clone(),
@@ -1232,28 +1266,7 @@ impl WorldStore for SqliteStore {
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
             let (mut tx, _write_permit) = self.write_transaction().await?;
-            sqlx::query(
-                "UPDATE runs SET expired_at = ?, input = 'null', output = NULL WHERE run_id = ?",
-            )
-            .bind(ts(now))
-            .bind(run_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(storage)?;
-            for table in [
-                "events",
-                "steps",
-                "waits",
-                "hooks",
-                "streams",
-                "stream_chunks",
-            ] {
-                sqlx::query(&format!("DELETE FROM {table} WHERE run_id = ?"))
-                    .bind(run_id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage)?;
-            }
+            purge_run_payloads(&mut tx, run_id, now).await?;
             tx.commit().await.map_err(storage)?;
             Ok(())
         })
