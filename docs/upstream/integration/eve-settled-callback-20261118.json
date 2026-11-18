@@ -81,5 +81,83 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "62 distinct cases passed: seven new settled-callback cases, 18 existing callback cases, 28 parent notification cases, five HTTP controls, four native Reqwest controls, and owning strict Clippy. Real Engine/child-runtime journaled notification keeps the actual child continuation after late or exhausted acknowledgement and sends no duplicate on replay."
+  "verification": "62 distinct cases passed: seven new settled-callback cases, 18 existing callback cases, 28 parent notification cases, five HTTP controls, four native Reqwest controls, and owning strict Clippy. Real Engine/child-runtime journaled notification keeps the actual child continuation after late or exhausted acknowledgement and sends no duplicate on replay.",
+  "qualification": {
+    "status": "paired_sender_receiver_verified",
+    "receiver_source_commit": "dd002e4c3304e69e091941809f742e9007fbb417",
+    "sender_source_commit": "394bf0914711abc8e7aba2f6115989446f66d370",
+    "paired_scope_complete": true,
+    "note": "Initially reopened after receiver was observed flattening storage errors to terminal404; corrected before final paired qualification."
+  },
+  "receiver_followup": {
+    "schema_version": 1,
+    "worker": "/root/late_workflow_questions",
+    "source_commit": "fd5d466a5f6e1b6cedc26b60b22e24cb50caf729",
+    "base_commit": "2b2afe250fd87cfc468981d1bfcf556efcc1351d",
+    "status": "verified_receiver_disposition_fix_ready_for_root",
+    "closed_gap_entries": 0,
+    "gap_keys": [
+      "remote-settled-callback-not-pending",
+      "callback-hook-purpose-isolation"
+    ],
+    "scope": "Standalone receiver disposition only; full callback hook purpose isolation remains an unverified protected candidate.",
+    "behavior": [
+      "Only existing WorldError::is_inactive_target maps to documented CALLBACK_NOT_PENDING404.",
+      "Storage/unknown delivery errors return safe500, without raw capability/error details or a terminal not-pending code.",
+      "A lost acknowledgement after committed native HookReceived remains an unconfirmed delivery; the queued child result can still complete normally."
+    ],
+    "checks": [
+      {
+        "command": "cargo test --offline --locked -p adam-subagents --lib callback_route",
+        "passed": 29,
+        "failed": 0,
+        "ignored": 0,
+        "new_native_cases": 2
+      },
+      {
+        "command": "cargo clippy --offline --locked -p adam-subagents --lib -- -D warnings",
+        "result": "passed"
+      },
+      {
+        "command": "rustfmt --check owned files; git diff --cached --check",
+        "result": "passed"
+      }
+    ],
+    "native_acceptance": [
+      "Actual HTTP handler missingtoken\u2192documented404 with no journal change.",
+      "Actual HTTP handler with native ChaosStore beforecommit\u2192safe500, zero journal effects.",
+      "Actual HTTP handler with native ChaosStore aftercommit\u2192safe500, one HookReceived, then original Engine executes and returns exact child output."
+    ],
+    "logs": {
+      "callback-disposition-native.log": {
+        "bytes": 5449,
+        "sha256": "d2c767a2bb8b963947d5448c26055356d37e7c8e2c2386985e6fabe4c8555983"
+      },
+      "callback-disposition-clippy.log": {
+        "bytes": 2529,
+        "sha256": "cdcaa979b6b248db4cf12e69c473fe258c6fea9c2d64739ba32d69f9daf36299"
+      }
+    },
+    "resources": {
+      "cargo_sessions": [],
+      "cargo_lane": "released back to /root/github_integration",
+      "shared_target_size_kib": 16593500,
+      "shared_target_bound_gib": 16,
+      "own_target_directories": 0,
+      "daemon_resources": 0,
+      "worktree": "clean at standalone commit; retained active for protected full purpose candidate"
+    },
+    "protected_purpose_candidate": {
+      "stash": "a324cad814e413f4e16531127ec30ee40f53335e",
+      "source_copies": "callback-purpose-before-disposition/files",
+      "prior_stash": "7974f6eddf4dfeb96f23d8741b21a8e2805a25d6",
+      "initial_branch": "codex/p1-callback-hook-purpose"
+    },
+    "requested_scope": {
+      "hamster_deployment": "excluded_by_user",
+      "external_writes": false,
+      "push_owner": "/root"
+    },
+    "verified_at": "2026-11-18T15:38:11.707553+00:00"
+  }
 }

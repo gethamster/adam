@@ -109,7 +109,71 @@
     "Public answer_text is string data only. Auth omission/explicit anonymity retain existing delivery semantics."
   ],
   "cli_component_publication": {
-    "status": "pending_source_acceptance"
+    "source_commit": "62097d84175ec00210879856480602296eb8745c",
+    "source_tree": "82f2ae9a87d7563121cf802c614b611664d760ce",
+    "build_id": "bbae2cfeddd026c5632653d3b904b713c172c829f1f794bc009f0a0484cedfa3",
+    "build_state": "succeeded",
+    "queued_at": 1795014976,
+    "started_at": 1795014987,
+    "finished_at": 1795016198,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifact": {
+      "bytes": 22610916,
+      "sha256": "1aab68865added6e05d0402167cc1e3868dea1945b0f177366fcfb47ac3a85f5",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/62097d84175ec00210879856480602296eb8745c/1aab68865added6e05d0402167cc1e3868dea1945b0f177366fcfb47ac3a85f5/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "packaging_smoke_completed_at": "2026-11-18T15:37:19.724941+00:00",
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "66c9cfe058d5f8c8c19af6ff5e1e8b3a0d72b1656e79757877206c8595274ef0",
+      "signature_verified": true,
+      "preview_generation": 5778,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "62097d84175ec00210879856480602296eb8745c",
+        "version": "62097d84175ec00210879856480602296eb8745c"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "0b660fb5d166babcd31087302bdefa65e30de698fa6ce8649ac92f2d5c6c18ab",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/62097d84175ec00210879856480602296eb8745c/1aab68865added6e05d0402167cc1e3868dea1945b0f177366fcfb47ac3a85f5.json"
+      }
+    },
+    "publication_receipt": {
+      "digests": [
+        "6ba10ee1ce45bbb0a29ea9594a3c7ea2fede8fe88d8509cad41cebb8662460f4"
+      ],
+      "generation": 5778,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "limitation": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "batch": "authenticated-typed-answers",
+    "commit_created_at": 1795014969,
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22610916,
+        "sha256": "1aab68865added6e05d0402167cc1e3868dea1945b0f177366fcfb47ac3a85f5",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/62097d84175ec00210879856480602296eb8745c/1aab68865added6e05d0402167cc1e3868dea1945b0f177366fcfb47ac3a85f5/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "62097d84175ec00210879856480602296eb8745c",
+      "target": "local-linux-x86_64"
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "retained_and_public_bytes_verified": true,
+    "actual_fresh_cli_smoke": true,
+    "own_point_readback_observed": true,
+    "acceptance_observation_upper_bound": "2026-11-18T15:17:15.886975+00:00",
+    "accepted_canonical_source_reported_by_parent": true,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T15:16:09+00:00",
+      "queued_at": "2026-11-18T15:16:16+00:00",
+      "started_at": "2026-11-18T15:16:27+00:00",
+      "finished_at": "2026-11-18T15:36:38+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1270.725
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
