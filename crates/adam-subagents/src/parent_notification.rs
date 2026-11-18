@@ -194,8 +194,11 @@ pub fn settled_turn_callback_body(result: &SubagentChildResult, session_id: &str
     })
 }
 
-/// Posts one settled turn to a `callback`-addressed caller (the callback branch of
-/// `notifyTurnCallerStep` / `postTurnCallback`), failing on a non-2xx response.
+/// The bounded registration-race window for a settled remote reply.
+pub const NOT_PENDING_RETRY_DELAYS_MS: [u64; 5] = [250, 500, 1_000, 2_000, 4_000];
+
+/// Posts one settled turn; a documented no-longer-pending acknowledgement preserves the child
+/// after the bounded registration window. Other failures retain the durable step's retry policy.
 pub async fn post_turn_callback(
     http: &dyn crate::http::RemoteHttp,
     url: &str,
@@ -203,7 +206,33 @@ pub async fn post_turn_callback(
     session_id: &str,
 ) -> Result<(), String> {
     let body = settled_turn_callback_body(result, session_id);
-    crate::callback_step::post_session_callback_request(http, url, &body, "Turn").await
+    let mut delays = NOT_PENDING_RETRY_DELAYS_MS.into_iter();
+    loop {
+        let response = crate::callback_step::send_session_callback_request(http, url, &body, true)
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.ok() {
+            return Ok(());
+        }
+        if !crate::callback_step::is_callback_not_pending(&response) {
+            return Err(format!(
+                "Turn callback failed with HTTP {}.",
+                response.status
+            ));
+        }
+        let Some(delay) = delays.next() else {
+            tracing::warn!(
+                call_id = %result.call_id,
+                child_session_id = %session_id,
+                kind = body.get("kind").and_then(JsonValue::as_str),
+                "turn caller no longer waits for this result"
+            );
+            return Ok(());
+        };
+        // This runs inside the existing journaled notification step, never a workflow body.
+        #[allow(clippy::disallowed_methods)]
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
 }
 
 /// Resolves the caller that created a delegated conversation session
@@ -1116,3 +1145,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "settled_callback_tests.rs"]
+mod settled_callback_tests;

@@ -292,6 +292,21 @@ pub async fn post_session_callback_request(
     ))
 }
 
+/// Documented acknowledgement for a reply hook that is no longer awaiting its result.
+pub(crate) const REMOTE_CALLBACK_NOT_PENDING: &str = "CALLBACK_NOT_PENDING";
+/// Earlier peers identify the same acknowledgement with this exact response error.
+pub(crate) const REMOTE_CALLBACK_NOT_PENDING_MESSAGE: &str = "Session callback not pending.";
+
+/// Classifies only the documented HTTP response, never arbitrary transport error text.
+pub(crate) fn is_callback_not_pending(response: &HttpResponse) -> bool {
+    response.status == 404
+        && response.json().is_some_and(|body| {
+            body.get("code").and_then(JsonValue::as_str) == Some(REMOTE_CALLBACK_NOT_PENDING)
+                || body.get("error").and_then(JsonValue::as_str)
+                    == Some(REMOTE_CALLBACK_NOT_PENDING_MESSAGE)
+        })
+}
+
 /// Sends the configured session terminal callback.
 pub async fn fire_session_callback(
     http: &dyn RemoteHttp,
@@ -352,7 +367,7 @@ pub async fn fire_task_event_callback(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Port of `subagents/callback-step.test.ts` (`describe("fireSessionCallbackStep")`) and
     //! `execution/session-callback-request.test.ts` (`describe("postSessionCallbackRequest")`).
     //!
@@ -516,7 +531,7 @@ mod tests {
 
     /// Captures every tracing event logged while the guard is alive (eve's `vi.spyOn(console,
     /// "error")`).
-    fn capture_logs() -> (
+    pub(crate) fn capture_logs() -> (
         tracing::subscriber::DefaultGuard,
         std::sync::Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
     ) {
