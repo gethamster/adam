@@ -6,20 +6,17 @@ use crate::primitives::coding_agent_env::in_coding_agent;
 
 /// The OS command that opens a URL in the default browser, per platform.
 fn os_open_command(url: &str) -> (&'static str, Vec<String>) {
-    if cfg!(target_os = "macos") {
-        ("open", vec![url.to_string()])
-    } else if cfg!(target_os = "windows") {
-        (
-            "cmd",
-            vec![
-                "/c".to_string(),
-                "start".to_string(),
-                String::new(),
-                url.to_string(),
-            ],
-        )
-    } else {
-        ("xdg-open", vec![url.to_string()])
+    os_open_command_for(std::env::consts::OS, url)
+}
+
+fn os_open_command_for(platform: &str, url: &str) -> (&'static str, Vec<String>) {
+    match platform {
+        "macos" => ("open", vec![url.to_string()]),
+        "windows" => (
+            "rundll32",
+            vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()],
+        ),
+        _ => ("xdg-open", vec![url.to_string()]),
     }
 }
 
@@ -36,7 +33,7 @@ pub fn parse_web_url(candidate: &str) -> Option<String> {
 /// print the URL for the user to open by hand.
 pub fn open_url(url: &str) {
     // Only ever hand the OS opener a real web URL, never an arbitrary scheme
-    // or a shell-significant argument.
+    // or an arbitrary command. The URL is always one argument to a direct opener.
     let Some(url) = parse_web_url(url) else {
         return;
     };
@@ -93,6 +90,15 @@ mod tests {
     fn os_open_command_includes_the_url_for_the_current_platform() {
         let (_command, args) = os_open_command("https://slack.com/app_redirect?app=A0&team=T0");
         assert!(args.contains(&"https://slack.com/app_redirect?app=A0&team=T0".to_string()));
+    }
+
+    #[test]
+    fn windows_opener_passes_query_characters_as_one_direct_argument() {
+        let url =
+            parse_web_url("https://example.com/signin?a=1&b=two|three%25&c=(four)^five").unwrap();
+        let (command, args) = os_open_command_for("windows", &url);
+        assert_eq!(command, "rundll32");
+        assert_eq!(args, ["url.dll,FileProtocolHandler", url.as_str()]);
     }
 
     /// eve: "refuses any non-web scheme rather than handing it to the opener"
