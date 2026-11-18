@@ -319,6 +319,12 @@ impl EgressProxy {
         &self.state.ca
     }
 
+    /// Reads the current base policy without any runtime-only credential overlays.
+    /// The returned policy may contain authored header secrets and must not be logged.
+    pub fn current_base_policy(&self) -> SandboxNetworkPolicy {
+        self.state.policy.read().clone()
+    }
+
     /// Replaces the live network policy every subsequent request (on new and already-open
     /// `CONNECT` tunnels alike — the check happens per request) is evaluated against.
     pub fn set_policy(&self, policy: SandboxNetworkPolicy) {

@@ -142,6 +142,17 @@ impl AbortBoundSandboxSession {
 }
 
 impl SandboxSession for AbortBoundSandboxSession {
+    fn current_base_network_policy(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
+        Box::pin(async move {
+            crate::sandbox_filesystem_abort::ensure_active(&self.abort)?;
+            let policy = self.sandbox.current_base_network_policy().await?;
+            crate::sandbox_filesystem_abort::ensure_active(&self.abort)?;
+            Ok(policy)
+        })
+    }
+
     fn open_credential_command_session(
         &self,
     ) -> BoxFuture<

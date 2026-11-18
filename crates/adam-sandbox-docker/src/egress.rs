@@ -129,6 +129,9 @@ struct SessionEgress {
     owner: String,
 }
 
+#[path = "network_snapshot.rs"]
+mod snapshot;
+
 /// Per-backend registry of live egress proxies, keyed by container id.
 pub struct DockerEgress {
     docker: Arc<Docker>,
@@ -140,6 +143,8 @@ pub struct DockerEgress {
     /// The last domain policy applied per container, kept across stop so a reopened session
     /// re-establishes it.
     remembered: parking_lot::Mutex<HashMap<String, SandboxNetworkPolicy>>,
+    /// Successful current-owner base initialization; never serialized or inferred from capture.
+    current_base: parking_lot::Mutex<HashMap<String, SandboxNetworkPolicy>>,
     /// Isolated children inherit live base policy from their same-owner source session.
     credential_children: parking_lot::Mutex<HashMap<String, HashSet<String>>>,
     credential_owner: tokio::sync::OnceCell<String>,
@@ -155,6 +160,7 @@ impl DockerEgress {
             op_lock: tokio::sync::Mutex::new(()),
             sessions: parking_lot::Mutex::new(HashMap::new()),
             remembered: parking_lot::Mutex::new(HashMap::new()),
+            current_base: parking_lot::Mutex::new(HashMap::new()),
             credential_children: parking_lot::Mutex::new(HashMap::new()),
             credential_owner: tokio::sync::OnceCell::new(),
         }
@@ -248,7 +254,13 @@ impl DockerEgress {
                     .into(),
             );
         }
+        self.current_base.lock().remove(container_id);
         let result = self.apply_locked(container_id, policy).await;
+        if result.is_ok() {
+            self.current_base
+                .lock()
+                .insert(container_id.to_string(), policy.clone());
+        }
         // If a host routing transition fails, children become stricter until an explicit retry.
         self.propagate_child_policy(
             container_id,
@@ -270,6 +282,9 @@ impl DockerEgress {
                 if let Some(session) = sessions.get(child) {
                     session.proxy.set_policy(policy.clone());
                     remembered.insert(child.clone(), policy.clone());
+                    self.current_base
+                        .lock()
+                        .insert(child.clone(), policy.clone());
                 }
             }
         }
@@ -281,10 +296,16 @@ impl DockerEgress {
         child: &str,
     ) -> Result<(), BoxError> {
         let _guard = self.op_lock.lock().await;
-        let policy = self.base_policy(source).await?;
+        let policy = self
+            .current_base_locked(source)
+            .await?
+            .ok_or("The sandbox current base policy is unproven for credential commands.")?;
         let session = self.start(child, &policy).await?;
         self.sessions.lock().insert(child.to_string(), session);
-        self.remembered.lock().insert(child.to_string(), policy);
+        self.remembered
+            .lock()
+            .insert(child.to_string(), policy.clone());
+        self.current_base.lock().insert(child.to_string(), policy);
         self.credential_children
             .lock()
             .entry(source.to_string())
@@ -392,10 +413,18 @@ impl DockerEgress {
         let _guard = self.op_lock.lock().await;
         self.ensure_credential_source_owner(container_id).await?;
         self.propagate_child_policy(container_id, &SandboxNetworkPolicy::DENY_ALL);
+        let previous = self.current_base.lock().remove(container_id);
         let attached_to_egress = self.teardown_locked(container_id).await?;
         if attached_to_egress {
             apply_network_policy(&self.docker, container_id, &SandboxNetworkPolicy::DENY_ALL)
                 .await?;
+            self.current_base
+                .lock()
+                .insert(container_id.to_string(), SandboxNetworkPolicy::DENY_ALL);
+        } else if let Some(policy) = previous {
+            self.current_base
+                .lock()
+                .insert(container_id.to_string(), policy);
         }
         Ok(())
     }
@@ -404,6 +433,7 @@ impl DockerEgress {
     pub async fn forget(&self, container_id: &str) {
         let _guard = self.op_lock.lock().await;
         self.propagate_child_policy(container_id, &SandboxNetworkPolicy::DENY_ALL);
+        self.current_base.lock().remove(container_id);
         {
             let mut children = self.credential_children.lock();
             children.remove(container_id);

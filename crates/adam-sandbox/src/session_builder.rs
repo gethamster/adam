@@ -36,6 +36,12 @@ struct BuiltSandboxSession {
 }
 
 impl SandboxSession for BuiltSandboxSession {
+    fn current_base_network_policy(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
+        self.primitives.current_base_network_policy()
+    }
+
     fn open_credential_command_session(
         &self,
     ) -> BoxFuture<
@@ -524,6 +530,11 @@ mod tests {
             conditional_headers: false,
             policies: Mutex::new(Vec::new()),
         }))
+    }
+
+    #[tokio::test]
+    async fn unsupported_current_base_snapshot_is_unknown() {
+        assert_eq!(session().current_base_network_policy().await.unwrap(), None);
     }
 
     #[tokio::test]

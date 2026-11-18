@@ -328,6 +328,15 @@ pub trait SandboxCredentialCommandSession: Send + Sync {
 /// Public sandbox session exposed to authored lifecycle hooks and tools. Relative paths resolve
 /// from `/workspace`; absolute paths pass through.
 pub trait SandboxSession: Send + Sync {
+    /// Reads the provider-verified current base policy, excluding ephemeral credential overlays.
+    /// `None` means unknown, never clean. The result may contain legacy secrets: do not log it
+    /// or use it as a serializable credential lease or reconnect record.
+    fn current_base_network_policy(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Opens provider-verified command isolation before any credential is resolved or leased.
     /// `None` means unsupported; ordinary commands must never substitute for this boundary.
     fn open_credential_command_session(
@@ -431,6 +440,15 @@ pub trait RuntimeSandboxSession: SandboxSession {
 
 /// What a backend implements; the public surface is built on top of these primitives.
 pub trait InternalSandboxSession: Send + Sync {
+    /// Reads the provider-verified current base policy, excluding ephemeral credential overlays.
+    /// `None` means unknown, never clean. The result may contain legacy secrets: do not log it
+    /// or use it as a serializable credential lease or reconnect record.
+    fn current_base_network_policy(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Opens provider-verified command isolation before any credential is resolved or leased.
     /// `None` means unsupported; ordinary commands must never substitute for this boundary.
     fn open_credential_command_session(

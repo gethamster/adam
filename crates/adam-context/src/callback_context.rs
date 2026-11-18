@@ -113,6 +113,12 @@ impl RuntimeSandboxLifecycle {
 }
 
 impl SandboxSession for RuntimeSandboxLifecycle {
+    fn current_base_network_policy(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
+        self.sandbox.current_base_network_policy()
+    }
+
     fn open_credential_command_session(
         &self,
     ) -> BoxFuture<

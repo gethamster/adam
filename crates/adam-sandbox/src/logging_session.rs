@@ -45,6 +45,12 @@ impl LoggingSandboxSession {
 }
 
 impl SandboxSession for LoggingSandboxSession {
+    fn current_base_network_policy(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
+        self.session.current_base_network_policy()
+    }
+
     fn open_credential_command_session(
         &self,
     ) -> BoxFuture<
@@ -337,6 +343,12 @@ mod tests {
     }
 
     impl InternalSandboxSession for FakePrimitives {
+        fn current_base_network_policy(
+            &self,
+        ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
+            let policy = self.policies.lock().last().cloned();
+            Box::pin(async move { Ok(policy) })
+        }
         fn id(&self) -> &str {
             "s1"
         }
@@ -408,6 +420,33 @@ mod tests {
         fn kill(&self) -> BoxFuture<'_, Result<(), BoxError>> {
             Box::pin(async { Ok(()) })
         }
+    }
+
+    #[tokio::test]
+    async fn current_base_snapshot_forwards_legacy_headers_without_logging_them() {
+        let policy: SandboxNetworkPolicy =
+            serde_json::from_value(serde_json::json!({"allow":{"github.com":[{
+                "transform":[{"headers":{"Authorization":"synthetic-legacy-secret"}}]
+            }]}}))
+            .unwrap();
+        let primitives = FakePrimitives::success();
+        primitives.policies.lock().push(policy.clone());
+        let messages = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let emitted = messages.clone();
+        let session = create_logging_sandbox_session(
+            build_sandbox_session(Arc::new(primitives)),
+            Some(Arc::new(move |message| {
+                emitted.lock().push(message.to_string())
+            })),
+        );
+        assert_eq!(
+            session.current_base_network_policy().await.unwrap(),
+            Some(policy)
+        );
+        assert!(
+            messages.lock().is_empty(),
+            "a confidential read must remain unlogged"
+        );
     }
 
     #[tokio::test]

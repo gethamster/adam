@@ -263,7 +263,7 @@ mod tests {
             let decision = evaluate_request(&policy, "github.com", &headers);
             assert!(decision.allowed);
             assert_eq!(
-                decision.inject_headers.get("authorization").is_some(),
+                decision.inject_headers.contains_key("authorization"),
                 injected
             );
             assert_eq!(

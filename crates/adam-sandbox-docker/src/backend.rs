@@ -664,10 +664,10 @@ impl SandboxBackend for DockerBackend {
             match fresh_policy {
                 // Template-less containers start on allow-all for base setup; the configured
                 // policy applies after it.
-                Some(policy) if policy != SandboxNetworkPolicy::ALLOW_ALL => {
+                Some(policy) => {
+                    // Even permissive fresh state is explicitly initialized and verified by this owner.
                     self.egress.apply(&container_id, &policy).await?;
                 }
-                Some(_) => {}
                 None => {
                     // Reopen: restore an allow-listed session's egress; otherwise leave the
                     // container's coarse network as it was.
@@ -748,10 +748,10 @@ impl SandboxBackend for DockerBackend {
                 self.run_base_setup(&build_id).await?;
                 if self.options.network_policy != SandboxNetworkPolicy::ALLOW_ALL {
                     log("applying network policy");
-                    self.egress
-                        .apply(&build_id, &self.options.network_policy)
-                        .await?;
                 }
+                self.egress
+                    .apply(&build_id, &self.options.network_policy)
+                    .await?;
                 let session = self.internal_session(build_id.clone(), input.template_key.clone());
                 let logging = create_logging_sandbox_session(session, input.log.clone());
 
@@ -933,6 +933,16 @@ pub(crate) struct DockerInternalSession {
 }
 
 impl InternalSandboxSession for DockerInternalSession {
+    fn current_base_network_policy(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
+        Box::pin(async move {
+            self.egress
+                .current_base_network_policy(&self.container_id)
+                .await
+        })
+    }
+
     fn open_credential_command_session(
         &self,
     ) -> BoxFuture<
@@ -2146,6 +2156,233 @@ mod tests {
         );
         assert_eq!(argv(false, false), ["rm", "--", "/workspace/skills/tenant"]);
         assert_eq!(argv(true, false)[1], "-f");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ADAM_ISOLATION_TEST_IMAGE and a task-owned Docker daemon"]
+    async fn current_base_snapshot_proves_clean_legacy_and_overlay_boundaries() {
+        use adam_definitions::sandbox::SandboxCredentialOverlay;
+        let image = std::env::var("ADAM_ISOLATION_TEST_IMAGE").expect("trusted native image");
+        let backend = DockerBackend::with_options(DockerSandboxCreateOptions {
+            image: Some(image.clone()),
+            workspace_volume: true,
+            pull_policy: Some(DockerSandboxPullPolicy::Never),
+            ..Default::default()
+        })
+        .unwrap();
+        let session_key = format!("test-base-snapshot-{}", uuid_like());
+        let source = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        let session = source.session();
+        let capture = source.capture_state().await.unwrap();
+        assert!(!capture.metadata.contains_key(NETWORK_POLICY_METADATA_KEY));
+        assert_eq!(
+            session.current_base_network_policy().await.unwrap(),
+            Some(SandboxNetworkPolicy::ALLOW_ALL)
+        );
+        let legacy: SandboxNetworkPolicy = serde_json::from_value(serde_json::json!({"allow":{
+            "github.com":[{"transform":[{"headers":{"Authorization":"synthetic-legacy-checkout"}}]}],
+            "api.github.com":[], "example.com":[{"transform":[{"headers":{"x-application":"retained"}}]}]
+        }})).unwrap();
+        session.set_network_policy(legacy.clone()).await.unwrap();
+        assert_eq!(
+            session.current_base_network_policy().await.unwrap(),
+            Some(legacy.clone())
+        );
+        let SandboxNetworkPolicy::Allow { allow } = serde_json::from_value(serde_json::json!({"allow":{"api.github.com":[{
+            "match":{"headers":[{"key":{"exact":"authorization"},"value":{"exact":"synthetic-gh-placeholder"}}]},
+            "transform":[{"headers":{"Authorization":"synthetic-gh-lease-secret"}}]
+        }]}})).unwrap() else { unreachable!() };
+        session
+            .install_credential_overlay(SandboxCredentialOverlay {
+                owner: "adam.github.gh".into(),
+                lease_id: "parent-lease".into(),
+                rules: allow.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            session.current_base_network_policy().await.unwrap(),
+            Some(legacy.clone())
+        );
+        let isolated = session
+            .open_credential_command_session()
+            .await
+            .unwrap()
+            .expect("known owned base");
+        let child = isolated.session();
+        child
+            .install_credential_overlay(SandboxCredentialOverlay {
+                owner: "adam.github.gh".into(),
+                lease_id: "child-lease".into(),
+                rules: allow,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            child.current_base_network_policy().await.unwrap(),
+            Some(legacy.clone())
+        );
+        let SandboxNetworkPolicy::Allow { mut allow } = legacy else {
+            unreachable!()
+        };
+        allow.insert("github.com".into(), Vec::new());
+        let clean = SandboxNetworkPolicy::Allow { allow };
+        session.set_network_policy(clean.clone()).await.unwrap();
+        assert_eq!(
+            session.current_base_network_policy().await.unwrap(),
+            Some(clean.clone())
+        );
+        assert_eq!(
+            child.current_base_network_policy().await.unwrap(),
+            Some(clean.clone())
+        );
+        let late_capture = serde_json::to_string(&source.capture_state().await.unwrap()).unwrap();
+        assert!(
+            !late_capture.contains("synthetic-gh") && !late_capture.contains("synthetic-legacy")
+        );
+        assert!(late_capture.contains("x-application") && late_capture.contains("retained"));
+        let foreign_backend = DockerBackend::with_options(DockerSandboxCreateOptions {
+            image: Some(image),
+            workspace_volume: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let parent_id = capture.metadata["containerId"].as_str().unwrap();
+        let foreign = foreign_backend.internal_session(parent_id.to_string(), session_key);
+        assert_eq!(foreign.current_base_network_policy().await.unwrap(), None);
+        // Host-route mismatch cannot produce a clean attestation from remembered state.
+        crate::network::apply_network_policy(
+            &backend.docker,
+            parent_id,
+            &SandboxNetworkPolicy::ALLOW_ALL,
+        )
+        .await
+        .unwrap();
+        assert_eq!(session.current_base_network_policy().await.unwrap(), None);
+        crate::network::attach_exclusively(
+            &backend.docker,
+            parent_id,
+            &crate::egress::resource_names(parent_id).0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            session.current_base_network_policy().await.unwrap(),
+            Some(clean)
+        );
+        session
+            .remove_credential_overlay("adam.github.gh".into(), "parent-lease".into())
+            .await
+            .unwrap();
+        session
+            .set_network_policy(SandboxNetworkPolicy::ALLOW_ALL)
+            .await
+            .unwrap();
+        assert_eq!(
+            session.current_base_network_policy().await.unwrap(),
+            Some(SandboxNetworkPolicy::ALLOW_ALL)
+        );
+        isolated.close().await.unwrap();
+        source
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ADAM_ISOLATION_TEST_IMAGE and a task-owned Docker daemon"]
+    async fn missing_capture_and_coarse_routes_never_promote_unknown_base() {
+        use adam_definitions::sandbox::SandboxCredentialOverlay;
+        let image = std::env::var("ADAM_ISOLATION_TEST_IMAGE").expect("trusted native image");
+        let options = DockerSandboxCreateOptions {
+            image: Some(image),
+            pull_policy: Some(DockerSandboxPullPolicy::Never),
+            ..Default::default()
+        };
+        let creator = DockerBackend::with_options(options.clone()).unwrap();
+        let session_key = format!("test-unproven-snapshot-{}", uuid_like());
+        let source = creator
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        let capture = source.capture_state().await.unwrap();
+        assert!(!capture.metadata.contains_key(NETWORK_POLICY_METADATA_KEY));
+        assert_eq!(
+            source
+                .session()
+                .current_base_network_policy()
+                .await
+                .unwrap(),
+            Some(SandboxNetworkPolicy::ALLOW_ALL)
+        );
+        let reopened_backend = DockerBackend::with_options(options).unwrap();
+        let reopened = reopened_backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened
+                .session()
+                .current_base_network_policy()
+                .await
+                .unwrap(),
+            None,
+            "missing capture and AllowAll must not attest clean"
+        );
+        let SandboxNetworkPolicy::Allow { allow } = serde_json::from_value(serde_json::json!({"allow":{"api.github.com":[{
+            "match":{"headers":[{"key":{"exact":"authorization"},"value":{"exact":"synthetic-unknown-placeholder"}}]},
+            "transform":[{"headers":{"authorization":"synthetic-unknown-lease"}}]
+        }]}})).unwrap() else { unreachable!() };
+        reopened
+            .session()
+            .install_credential_overlay(SandboxCredentialOverlay {
+                owner: "adam.github.gh".into(),
+                lease_id: "unknown-lease".into(),
+                rules: allow,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened
+                .session()
+                .current_base_network_policy()
+                .await
+                .unwrap(),
+            None,
+            "an overlay cannot initialize base authority"
+        );
+        assert!(
+            !matches!(
+                source.session().current_base_network_policy().await,
+                Ok(Some(_))
+            ),
+            "a foreign retained proxy cannot appear clean from coarse state"
+        );
+        reopened
+            .session()
+            .remove_credential_overlay("adam.github.gh".into(), "unknown-lease".into())
+            .await
+            .unwrap();
+        reopened
+            .session()
+            .set_network_policy(SandboxNetworkPolicy::ALLOW_ALL)
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened
+                .session()
+                .current_base_network_policy()
+                .await
+                .unwrap(),
+            Some(SandboxNetworkPolicy::ALLOW_ALL)
+        );
+        reopened
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
