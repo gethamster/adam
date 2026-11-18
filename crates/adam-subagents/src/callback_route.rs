@@ -357,7 +357,18 @@ pub async fn handle_session_callback_request(
                 Ok(_) => {
                     ChannelResponse::json(StatusCode::ACCEPTED, &serde_json::json!({ "ok": true }))
                 }
-                Err(_) => json_error(StatusCode::NOT_FOUND, "Session callback not pending."),
+                Err(error) if error.is_inactive_target() => ChannelResponse::json(
+                    StatusCode::NOT_FOUND,
+                    &serde_json::json!({
+                        "error": crate::callback_step::REMOTE_CALLBACK_NOT_PENDING_MESSAGE,
+                        "code": crate::callback_step::REMOTE_CALLBACK_NOT_PENDING,
+                        "ok": false,
+                    }),
+                ),
+                Err(_) => json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Session callback delivery could not be confirmed.",
+                ),
             }
         }
     }
@@ -379,13 +390,20 @@ async fn resume_callback_hook(
 }
 
 #[cfg(test)]
+#[path = "callback_route_disposition_tests.rs"]
+mod disposition_tests;
+
+#[cfg(test)]
 mod tests {
     //! Port of `subagents/callback-route.test.ts`.
 
     use super::*;
     use serde_json::json;
 
-    async fn pending_hook(is_system: bool, is_webhook: bool) -> (Arc<Engine>, String, String) {
+    pub(super) async fn pending_hook(
+        is_system: bool,
+        is_webhook: bool,
+    ) -> (Arc<Engine>, String, String) {
         use adam_workflow::{
             EngineConfig, HookOptions, MemoryStore, StartOptions, WorkflowRegistry, workflow_id,
         };
