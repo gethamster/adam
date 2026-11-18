@@ -5535,7 +5535,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/subagents/parent-notification.ts#L266",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/subagents/parent-notification.ts#L273",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/subagents/parent-notification.ts#L291"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "394bf0914711abc8e7aba2f6115989446f66d370",
+        "verification": "62 distinct cases passed: seven new settled-callback cases, 18 existing callback cases, 28 parent notification cases, five HTTP controls, four native Reqwest controls, and owning strict Clippy. Real Engine/child-runtime journaled notification keeps the actual child continuation after late or exhausted acknowledgement and sends no duplicate on replay.",
+        "evidence": "docs/upstream/integration/eve-settled-callback-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "static-tool-precedence",
@@ -21857,15 +21866,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "5825888f3560702a9cafe35c652faf6630f9bbbf",
-    "implemented_gap_entries": 39,
-    "open_gap_entries": 609,
-    "evidence": "docs/upstream/integration/eve-authenticated-typed-answers-20261118.json",
+    "source_commit": "394bf0914711abc8e7aba2f6115989446f66d370",
+    "implemented_gap_entries": 40,
+    "open_gap_entries": 608,
+    "evidence": "docs/upstream/integration/eve-settled-callback-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22047,6 +22056,14 @@
           "eve-4150-46"
         ],
         "evidence": "docs/upstream/integration/eve-authenticated-typed-answers-20261118.json"
+      },
+      {
+        "source_commit": "394bf0914711abc8e7aba2f6115989446f66d370",
+        "gap_entries": 1,
+        "gap_keys": [
+          "remote-settled-callback-not-pending"
+        ],
+        "evidence": "docs/upstream/integration/eve-settled-callback-20261118.json"
       }
     ],
     "partial_batches": [

@@ -1,0 +1,85 @@
+{
+  "source_commit": "394bf0914711abc8e7aba2f6115989446f66d370",
+  "gap_keys": [
+    "remote-settled-callback-not-pending"
+  ],
+  "behavior": [
+    "Add exact HTTP-response classifier and crate-private documented constants in callback_step; shared HTTP sender/credential/destination/redirect policy unchanged.",
+    "Add bounded registration-race loop only to post_turn_callback; synchronous cancellation by dropping its future creates no detached retry task.",
+    "Reuse existing test-only callback log capture for new privacy assertions."
+  ],
+  "contract": {
+    "classifier": "HTTP404 with parsed JSON top-level code exactly CALLBACK_NOT_PENDING OR error exactly Session callback not pending. No substring, nested-object or transport-error-text classification.",
+    "retry_delays_ms": [
+      250,
+      500,
+      1000,
+      2000,
+      4000
+    ],
+    "maximum_attempts": 6,
+    "delay_window_ms": 7750,
+    "request_timeout_ms": 30000,
+    "success": "Any successful response ends the notification immediately; exact same settled payload is used for retries.",
+    "recognized_exhaustion": "Warn with kind/call ID/child session ID, no capability or private output; return success so the settled child remains alive.",
+    "other_failure": "Unknown404,503, malformed/near-match bodies, redirect, timeout, destination-policy refusal and transport errors preserve normal error/step retry ownership.",
+    "scope": "Only post_turn_callback, which constructs turn.completed/turn.failed. Strict task interaction and session terminal callback helpers remain strict."
+  },
+  "checks": [
+    {
+      "command": "cargo test -p adam-subagents --lib parent_notification::settled_callback_tests",
+      "passed": 7,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-subagents --lib callback_step::tests",
+      "passed": 18,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-subagents --lib parent_notification::tests",
+      "passed": 28,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-subagents --lib callback_http::tests",
+      "passed": 5,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-subagents --test callback_redirects",
+      "passed": 4,
+      "failed": 0
+    },
+    {
+      "command": "cargo clippy -p adam-subagents --lib -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "rustfmt --check on three changed files; git diff --check",
+      "exit_code": 0
+    }
+  ],
+  "native_cases": [
+    "Exact current code and older exact error field accepted only on404; unknown/nested/near-match bodies and other status codes rejected.",
+    "Two not-pending responses then202: three exact requests at750ms elapsed, one accepted delivery, no further requests, callback/redirect policy retained.",
+    "Current-code and older-message acknowledgements for both successful and failed settled turns: six requests and7750ms elapsed, warning contains correlation IDs but no capability/private output.",
+    "Unknown404/503, exact-code transport error string, unsafe destination and redirect still fail on the first request.",
+    "Task input/interaction and session callback delivery still fail on recognized404, with no silent discard.",
+    "Dropping the notification while its first retry delay waits prevents all later requests.",
+    "Actual Engine plus SubagentChildRuntime notification inside a journaled step: both late acceptance and exhausted acknowledgement leave the child parked on a real continuation hook; the callback carries that actual run ID; resuming the hook completes the child with no HTTP resend on durable step replay."
+  ],
+  "limitations": [
+    "The durable Engine/child-runtime journeys use the existing validated FakeRemoteHttp seam for deterministic remote responses. Actual Reqwest destination/redirect controls are exercised by the separate existing native fixtures. No live remote parent or external provider qualification claimed."
+  ],
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "62 distinct cases passed: seven new settled-callback cases, 18 existing callback cases, 28 parent notification cases, five HTTP controls, four native Reqwest controls, and owning strict Clippy. Real Engine/child-runtime journaled notification keeps the actual child continuation after late or exhausted acknowledgement and sends no duplicate on replay."
+}
