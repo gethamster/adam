@@ -11146,7 +11146,12 @@
         "evidence": "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "revalidation": {
+          "source_commit": "056ddae582d7c5aaf33eb5c3b327d624290d8fc7",
+          "evidence": "docs/upstream/integration/eve-dynamic-native-replay-20261118.json",
+          "verification": "Compiled native framework cold replay, scoped callback configuration and ordinary message adoption pass; generic isolated restoration unchanged."
+        }
       }
     },
     {
@@ -22138,10 +22143,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "f36f421404451fa58e4af43bb104751050a74bf2",
+    "source_commit": "056ddae582d7c5aaf33eb5c3b327d624290d8fc7",
     "implemented_gap_entries": 68,
     "open_gap_entries": 580,
-    "evidence": "docs/upstream/integration/eve-signed-git-consumer-20261118.json",
+    "evidence": "docs/upstream/integration/eve-dynamic-native-replay-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22545,6 +22550,12 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-signed-git-consumer-20261118.json"
+      },
+      {
+        "source_commit": "056ddae582d7c5aaf33eb5c3b327d624290d8fc7",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-dynamic-native-replay-20261118.json"
       }
     ],
     "partial_batches": [

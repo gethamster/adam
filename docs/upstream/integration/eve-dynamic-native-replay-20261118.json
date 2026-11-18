@@ -1,0 +1,29 @@
+{
+  "source_commit": "056ddae582d7c5aaf33eb5c3b327d624290d8fc7",
+  "gap_keys": [],
+  "revalidated_gap_keys": [
+    "dynamic-per-model-memoization"
+  ],
+  "worker_commit": "c4bb90f52db9266a8101b785d76ce1cab2114d16",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dynamic-fixture-restore-c4bb90f5.json",
+  "worker_receipt_sha256": "fb86d3d840cd5be481090711885af6872b511f69e3133b829c936675960e9f4b",
+  "artifact_manifest_sha256": "0fdeafdde6da47ef2081b189805059c0a7a0c83aa3389ef51cb932a4c8aa70e5",
+  "source_patch_sha256": "f4a34f680f74e126ac856265b6f554e852de06e3ff46b66741e2334ec82be3e6",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "verification_limits": [
+    "Generic authored/remote restoration_scope remains unchanged: no live parent registry, sandbox, messages, grants or credential services are copied. Saved native phases select code shape, never consent; invocation retains exact connection/pin/policy/caller checks.",
+    "Fixture migrations use current ordinary model preparation and restore-only hooks, explicitJoin for historical concurrent approvals, actual one provider-step coordinate1, and original prompt/history/pending/authority/effect assertions. No manual history injection or event adapter.",
+    "Signed14 source bytes remain exactly those independently qualified and accepted in3b926f83; their native proof is reused. General Git command coverage and cross-SDK credential serialization stay open.",
+    "No Hamster/System/consumer deployment, GitHub write or real credential acquisition."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "112 distinct focused tests pass: definitions76 including actual reconstructed callback sourceA/sourceB/receiver isolation, current-messages13, full native workflow approval3983 target15, compiled framework2 including cold original-instance approval replay, native descriptor2 and terminal-resume4. Four owning libraries and both affected native targets pass strict Clippy;14 changed Rust files pass formatting and diff checks. Complete-history terminal result detection prevents a second result/inline resumption of completed workflow work. Keyed instructions reach real model prompt and durable history after completed work, while approved-incomplete work keeps its protected tail. Native framework descriptors reconstruct from saved phase provenance after exact owner/source/session/definition validation; stateless private TypeId survives legitimate source wrapping, and immutable source result projections are reapplied to actual callbacks."
+}
