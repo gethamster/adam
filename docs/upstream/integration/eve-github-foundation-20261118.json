@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "status": "partial_prerequisites",
+  "closed_gap_entries": 0,
+  "gap_keys": [
+    "brokered-github-shell",
+    "eve-4869-127",
+    "eve-5172-148",
+    "github-sandbox-credential-serialization"
+  ],
+  "additional_prerequisite": "extension-mount-configuration-isolation",
+  "source_commit": "df3f3a498ae2fb280fc1979de03efdf0e2fb8d47",
+  "implemented": [
+    "Bootstrap logging redacts all policy header values before truncation/serialization; raw backend policy is unchanged, including arbitrary header names and nested match headers."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-sandbox --lib logging_session",
+      "result": "passed",
+      "tests": 7
+    },
+    {
+      "command": "cargo clippy --locked -p adam-sandbox --lib -- -D warnings",
+      "result": "passed"
+    }
+  ],
+  "remaining": [
+    "Conditional request-header transforms with positively verified provider capability.",
+    "Ephemeral owner-checked credential overlays excluded from captured base state.",
+    "Cross-process sandbox credential serialization and ownership-safe revocation.",
+    "Scoped App token mint/cache, mandatory current-caller per-command authorization, mounted replay-safe tools and signed/index-safe commits.",
+    "Critical pre-tool checkout reset that cannot be swallowed by adapter event error handling.",
+    "Source/mount/node-specific extension configuration for independent concurrent mounts."
+  ],
+  "cli_component_publication": {
+    "status": "pending_source_push"
+  },
+  "hamster_deployment": "excluded_by_user"
+}

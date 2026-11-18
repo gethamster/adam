@@ -219,6 +219,14 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-code/extension/lib/project-instructions.ts#L15",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/tools/gh.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/github-shell.ts#L1"
+      ],
+      "implementation_progress": [
+        {
+          "source_commit": "df3f3a498ae2fb280fc1979de03efdf0e2fb8d47",
+          "evidence": "docs/upstream/integration/eve-github-foundation-20261118.json",
+          "status": "partial_prerequisite_verified",
+          "note": "Policy log credential redaction verified; broader mounted Git/authorization/lease acceptance remains in progress."
+        }
       ]
     },
     {
@@ -1363,7 +1371,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/agent-info-schema.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/shared/agent-info-access.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/cli/dev/tui/remote-connection-probe.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "25a0ccb4bce3a6b41fe2f2022623da605a0b01d9",
+        "verification": "passed175 named checks plus integrated info matrix, actual TUI denial-warning-first-message journey, and combined affected-crate Clippy",
+        "evidence": "docs/upstream/integration/eve-operator-inspection-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "runtime-only-sign-in-provenance",
@@ -21714,10 +21731,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "ed152cce7ba1df1116a3a8304ed246a4ee6b5667",
-    "implemented_gap_entries": 24,
-    "open_gap_entries": 624,
-    "evidence": "docs/upstream/integration/eve-connection-deadline-20261118.json",
+    "source_commit": "25a0ccb4bce3a6b41fe2f2022623da605a0b01d9",
+    "implemented_gap_entries": 25,
+    "open_gap_entries": 623,
+    "evidence": "docs/upstream/integration/eve-operator-inspection-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -21784,6 +21801,22 @@
           "eve-4982-168"
         ],
         "evidence": "docs/upstream/integration/eve-connection-deadline-20261118.json"
+      },
+      {
+        "source_commit": "25a0ccb4bce3a6b41fe2f2022623da605a0b01d9",
+        "gap_entries": 1,
+        "gap_keys": [
+          "operator-only-agent-inspection"
+        ],
+        "evidence": "docs/upstream/integration/eve-operator-inspection-20261118.json"
+      }
+    ],
+    "partial_batches": [
+      {
+        "source_commit": "df3f3a498ae2fb280fc1979de03efdf0e2fb8d47",
+        "evidence": "docs/upstream/integration/eve-github-foundation-20261118.json",
+        "status": "partial_prerequisite_verified",
+        "note": "Policy log credential redaction verified; broader mounted Git/authorization/lease acceptance remains in progress."
       }
     ]
   }

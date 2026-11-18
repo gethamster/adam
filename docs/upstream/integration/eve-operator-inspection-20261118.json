@@ -1,0 +1,126 @@
+{
+  "behavior": [
+    "Detailed info is denied independently of conversation auth unless the verified route identity is service, runtime or local-dev, or the winning authenticator explicitly permits it.",
+    "AuthFn.allow_agent_info and with_agent_info_access carry request-local policy outside SessionAuthContext. Ordinary auth never evaluates this separate callback; OAuth resource and challenge decorators preserve the first winning decision.",
+    "Explicit denial is terminal for inspection even for operator roles and local development. Skipped/later authenticators do not override the winning explicit decision.",
+    "Configured local_dev permits fallback inspection only when the existing real development process/request admission succeeds. Production and foreign browser origins remain denied.",
+    "Denied info returns no-store403 with only ok:false, code:info_forbidden and recovery text; detailed responder is never invoked. Health stays public and conversation identity carries no new permission field.",
+    "Client recognizes exact status403/info_forbidden. Healthy TUI targets stay ready without info, display recovery guidance through the existing warning interaction, and accept the first conversation message without login/setup repair. Generic403 and unhealthy targets remain unavailable."
+  ],
+  "native_api_adaptation": "Rust AuthFn decorators supply request-local permission because identity callbacks retain their existing Option<SessionAuthContext> API. No permission was added to wire/session identity.",
+  "upstream": [
+    "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/index.ts#L106",
+    "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/types.ts#L20",
+    "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/cli/dev/tui/remote-connection-probe.ts#L100"
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-channel-auth --lib",
+      "passed": 113
+    },
+    {
+      "command": "cargo test --locked -p adam-channel-eve --test eve_channel info_access",
+      "passed": 4,
+      "note": "Includes21 principal/override combinations and two subprocess development/production runs of the local-dev case, not counted as extra named tests."
+    },
+    {
+      "command": "cargo test --locked -p adam-client --lib client_error",
+      "passed": 10
+    },
+    {
+      "command": "cargo test --locked -p adam-tui --lib remote_connection",
+      "passed": 47
+    },
+    {
+      "command": "cargo test --locked -p adam-tui --lib inspection_denial",
+      "passed": 1,
+      "note": "Actual native TUI runner with info403, health200, visible warning and delivered first message."
+    },
+    {
+      "command": "cargo clippy --locked -p adam-channel-auth -p adam-channel-eve -p adam-client -p adam-tui -p adam-protocol --lib -- -D warnings",
+      "passed": true
+    },
+    {
+      "command": "cargo fmt --all --check; git diff --check",
+      "passed": true
+    }
+  ],
+  "unique_passed_named_tests": 175,
+  "source_commit": "25a0ccb4bce3a6b41fe2f2022623da605a0b01d9",
+  "gap_keys": [
+    "operator-only-agent-inspection"
+  ],
+  "cli_component_publication": {
+    "source_commit": "25a0ccb4bce3a6b41fe2f2022623da605a0b01d9",
+    "source_tree": "9ad0455277d0ac1337ef561f35d2b0a8e160b4de",
+    "build_id": "a6df5bda07cc2527c3e6282be8207645e31cf607669f1b30ee6646be51b137b9",
+    "build_state": "succeeded",
+    "queued_at": 1794996659,
+    "started_at": 1794997042,
+    "finished_at": 1794997222,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifact": {
+      "bytes": 22376570,
+      "sha256": "0d401dc6ec5dc53a8fc934595609fa1b091c8a04c7430b718735e102b784528a",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/25a0ccb4bce3a6b41fe2f2022623da605a0b01d9/0d401dc6ec5dc53a8fc934595609fa1b091c8a04c7430b718735e102b784528a/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "packaging_smoke_completed_at": "2026-11-18T10:22:31.971230+00:00",
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "ff72acdec5cce18e668b3812c3080a5c1c8405ef3fd06a3e828ac408191c8edf",
+      "signature_verified": true,
+      "preview_generation": 5716,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "25a0ccb4bce3a6b41fe2f2022623da605a0b01d9",
+        "version": "25a0ccb4bce3a6b41fe2f2022623da605a0b01d9"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "61d8cc85a8b876fe5067fcd204a0ef496da90e5fef78966ecd4c8dab4cf391c4",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/25a0ccb4bce3a6b41fe2f2022623da605a0b01d9/0d401dc6ec5dc53a8fc934595609fa1b091c8a04c7430b718735e102b784528a.json"
+      }
+    },
+    "publication_receipt": {
+      "digests": [
+        "5f98480addfc39c8e9556ffb9e8353b6bb5cae54f6f6564b72961d51a3a4dd75"
+      ],
+      "generation": 5714,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "limitation": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "batch": "operator-only-agent-inspection",
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22376570,
+        "sha256": "0d401dc6ec5dc53a8fc934595609fa1b091c8a04c7430b718735e102b784528a",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/25a0ccb4bce3a6b41fe2f2022623da605a0b01d9/0d401dc6ec5dc53a8fc934595609fa1b091c8a04c7430b718735e102b784528a/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "25a0ccb4bce3a6b41fe2f2022623da605a0b01d9",
+      "target": "local-linux-x86_64"
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "commit_created_at": 1794996655,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T10:10:55+00:00",
+      "queued_at": "2026-11-18T10:10:59+00:00",
+      "started_at": "2026-11-18T10:17:22+00:00",
+      "finished_at": "2026-11-18T10:20:22+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 696.971
+  },
+  "runtime_sdk_consumer": {
+    "status": "not_requested",
+    "deployed": false
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "passed175 named checks plus integrated info matrix, actual TUI denial-warning-first-message journey, and combined affected-crate Clippy"
+}

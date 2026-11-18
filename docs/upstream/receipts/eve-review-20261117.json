@@ -16706,8 +16706,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native agent-info remains v4 with strict unknown-field rejection/closed enums and its HTTP route applies only ordinary configured auth. Source v5 inspection requires operator service/runtime/local-dev or explicit per-request allowAgentInfo, respects explicit deny and recognizes configured local development; forbidden responses carry no inspection detail. Client tolerates additive fields/open enum values while rejecting wrong version/missing/wrong known fields and preserving duplicate-route checks. TUI health fallback stays ready with an access hint, and eval inspection reports actionable operator credential requirements. The auth-grant/stub type split and identity-only stripping overlap #5569; docs and scenarios qualify this entire boundary. Confirmed remaining behavior: Separate inspection authorization from normal channel user auth using explicit allow/deny and operator principal defaults, with detail-free 403 info_forbidden and documented recovery. Upgrade to the current versioned inspection contract, ignore added object fields and map new open enum strings to unrecognized while preserving required/type/version/invariant checks.",
+        "reason": "Partial implementation update: operator-only-agent-inspection shipped at 25a0ccb4bce3a6b41fe2f2022623da605a0b01d9, with focused behavior verification in docs/upstream/integration/eve-operator-inspection-20261118.json. This source still contributes open gaps: tolerant-versioned-agent-info-client. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-operator-inspection-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-client/src/agent_info.rs:1",
           "crates/adam-client/src/agent_info.rs:481",
