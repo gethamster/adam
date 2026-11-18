@@ -24,6 +24,18 @@ impl Drop for ActorGuard {
     }
 }
 
+struct WaiterGuard {
+    abort: adam_definitions::context::CancelToken,
+    settled: bool,
+}
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.abort.cancel();
+        }
+    }
+}
+
 #[allow(clippy::disallowed_methods)]
 pub(super) async fn checkout_with_native_boundary(
     context: &SharedContext,
@@ -58,7 +70,11 @@ pub(super) async fn retain_actor(
     body: impl std::future::Future<Output = Result<GitHubCheckout, BoxError>> + Send + 'static,
 ) -> Result<GitHubCheckout, BoxError> {
     let actor_guard = ActorGuard(operation.clone());
-    tokio::spawn(adam_context::scoped(context, async move {
+    let mut waiter = WaiterGuard {
+        abort: operation.abort().clone(),
+        settled: false,
+    };
+    let result = tokio::spawn(adam_context::scoped(context, async move {
         let _actor_guard = actor_guard;
         let outcome = std::panic::AssertUnwindSafe(body)
             .catch_unwind()
@@ -69,7 +85,9 @@ pub(super) async fn retain_actor(
         outcome.map_err(|_| checkout_boundary_error())
     }))
     .await
-    .map_err(|_| checkout_boundary_error())?
+    .map_err(|_| checkout_boundary_error());
+    waiter.settled = true;
+    result?
 }
 
 async fn checkout_owned(
@@ -83,6 +101,7 @@ async fn checkout_owned(
     let directory = PrivateCheckout::directory(handle.control_path())?;
     operation.set_directory(directory.clone());
     let staging = Arc::new(PrivateCheckout::prepare(sandbox.as_ref(), directory).await?);
+    operation.ensure_active()?;
     let descriptor = resolve_checkout_descriptor(&input).await?;
     let target = resolve_checkout_ref(input.r#ref.as_deref(), &descriptor)?;
     super::private::validate_remote(&descriptor.owner, &descriptor.repo, &target)?;
@@ -97,6 +116,7 @@ async fn checkout_owned(
         Some(normalize_checkout_depth(input.depth)?)
     };
     let base_ref = descriptor.base_ref.clone();
+    operation.ensure_active()?;
     let token =
         super::resolve_github_installation_token(super::ResolveGitHubInstallationTokenInput {
             api: input.api,
@@ -108,10 +128,12 @@ async fn checkout_owned(
     let fetch_staging = staging.clone();
     let fetch_sandbox = sandbox.clone();
     let fetch_target = target.clone();
+    let fetch_abort = operation.abort().clone();
     credentials::with_checkout_credentials(
         &sandbox,
         handle.control_path(),
         &token,
+        operation.abort(),
         move |commands| async move {
             fetch_staging
                 .fetch(
@@ -123,6 +145,7 @@ async fn checkout_owned(
                         target: &fetch_target,
                         depth,
                         destination: FetchTarget::Head,
+                        abort: &fetch_abort,
                     },
                 )
                 .await?;
@@ -139,6 +162,7 @@ async fn checkout_owned(
                             target: base,
                             depth,
                             destination: FetchTarget::Base,
+                            abort: &fetch_abort,
                         },
                     )
                     .await?;
@@ -148,9 +172,11 @@ async fn checkout_owned(
     )
     .await?;
     drop(token);
+    operation.ensure_active()?;
     // Positive overlay revocation precedes tree preparation and provider quiescence. No
     // credential-bearing command ever consults shared metadata, filters, hooks or helpers.
     let manifest = staging.stage(sandbox.as_ref(), expected.as_deref()).await?;
+    operation.ensure_active()?;
     let sha = manifest.sha.clone();
     apply_owned(operation, handle, staging, manifest).await?;
     Ok(GitHubCheckout {
@@ -167,6 +193,7 @@ async fn apply_owned(
     staging: Arc<PrivateCheckout>,
     manifest: super::private::TreeManifest,
 ) -> Result<(), BoxError> {
+    operation.ensure_active()?;
     let mutation = handle
         .acquire_workspace_mutation_lease()
         .await
@@ -176,10 +203,12 @@ async fn apply_owned(
         staging,
         manifest,
         previous: operation.previous(handle.as_ref()),
-        refused_before_write: AtomicBool::new(false),
+        target_untouched: AtomicBool::new(true),
     });
     operation.set_transaction(Arc::from(mutation), transaction.clone())?;
+    operation.ensure_active()?;
     let request = operation.transaction_request(handle.as_ref(), "apply", &transaction)?;
+    transaction.target_untouched.store(false, Ordering::SeqCst);
     let output = handle
         .session()
         .run(transaction.staging.transaction_options(request)?)
@@ -193,9 +222,7 @@ async fn apply_owned(
     match outcome {
         Applied::Committed { sha } if sha == transaction.manifest.sha => Ok(()),
         Applied::RefusedBeforeWrite => {
-            transaction
-                .refused_before_write
-                .store(true, Ordering::SeqCst);
+            transaction.target_untouched.store(true, Ordering::SeqCst);
             Err(checkout_boundary_error())
         }
         _ => Err(checkout_boundary_error()),

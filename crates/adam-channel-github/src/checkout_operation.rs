@@ -7,6 +7,7 @@ use std::sync::{
 use std::time::Duration;
 
 use adam_definitions::channel::{ChannelCompletionLease, ChannelEventCompletion};
+use adam_definitions::context::CancelToken;
 use adam_definitions::sandbox::{
     SandboxCredentialCommandSession, SandboxRemovePathOptions, SandboxWorkspaceMutationLease,
 };
@@ -80,7 +81,7 @@ pub(super) struct CheckoutTransaction {
     pub staging: Arc<PrivateCheckout>,
     pub manifest: TreeManifest,
     pub previous: Option<Arc<OwnedCheckout>>,
-    pub refused_before_write: AtomicBool,
+    pub target_untouched: AtomicBool,
 }
 
 enum HandleState {
@@ -93,6 +94,7 @@ enum HandleState {
 pub(super) struct CheckoutOperation {
     session: String,
     completion: Arc<dyn ChannelCompletionLease>,
+    abort: CancelToken,
     handle: Mutex<HandleState>,
     mutation: Mutex<Option<Arc<dyn SandboxWorkspaceMutationLease>>>,
     directory: Mutex<Option<String>>,
@@ -156,6 +158,7 @@ impl CheckoutOperation {
         let operation = Arc::new(Self {
             session: reservation.owner.session.clone(),
             completion,
+            abort: CancelToken::new(),
             handle: Mutex::new(HandleState::Unopened),
             mutation: Mutex::new(None),
             directory: Mutex::new(None),
@@ -279,6 +282,18 @@ impl CheckoutOperation {
         self.recovery_needed.store(true, Ordering::SeqCst);
     }
 
+    pub fn abort(&self) -> &CancelToken {
+        &self.abort
+    }
+
+    pub fn ensure_active(&self) -> Result<(), BoxError> {
+        if self.abort.is_cancelled() {
+            Err(checkout_boundary_error())
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn is_acknowledged(&self) -> bool {
         self.acknowledged.load(Ordering::SeqCst)
     }
@@ -314,7 +329,7 @@ impl CheckoutOperation {
             if let Some(transaction) =
                 transaction.filter(|_| !self.transaction_settled.load(Ordering::SeqCst))
             {
-                if transaction.refused_before_write.load(Ordering::SeqCst) {
+                if transaction.target_untouched.load(Ordering::SeqCst) {
                     self.transaction_settled.store(true, Ordering::SeqCst);
                 } else {
                     let request =

@@ -70,6 +70,7 @@ pub(super) async fn with_checkout_credentials<T, F, Fut>(
     sandbox: &Arc<dyn SandboxSession>,
     control_path: &str,
     token: &str,
+    abort: &CancelToken,
     run: F,
 ) -> Result<T, BoxError>
 where
@@ -100,7 +101,7 @@ where
         sandbox.as_ref(),
         control_path,
         &lease,
-        &CancelToken::new(),
+        abort,
         || async {
             sandbox
                 .install_credential_overlay(overlay)

@@ -29,6 +29,27 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+const TOKEN: &str = "ghs_adam_native_checkout_invalid_fixture";
+#[path = "checkout_native_cancel.rs"]
+mod cancel;
+#[path = "checkout_native_lease.rs"]
+mod lease;
+#[path = "checkout_native_rejection.rs"]
+mod rejection;
+#[path = "checkout_native_support.rs"]
+mod support;
+#[derive(Default)]
+struct Counts {
+    mutation_attempts: AtomicUsize,
+    production_fetches: AtomicUsize,
+    http_statuses: Mutex<Vec<u16>>,
+    hold_fetch: AtomicBool,
+    fetch_entered: tokio::sync::Notify,
+    installs: AtomicUsize,
+    removals: AtomicUsize,
+    closes: AtomicUsize,
+}
+
 #[derive(Clone)]
 struct Bundle {
     bytes: Bytes,
@@ -46,8 +67,9 @@ struct Observed {
     journal: Mutex<Option<Arc<dyn InlineCompletionJournal>>>,
     fault: Mutex<Option<Fault>>,
     mints: AtomicUsize,
-    mutation_attempts: AtomicUsize,
+    counts: Arc<Counts>,
     phase: AtomicUsize,
+    cancel_waiter: tokio::sync::Notify,
 }
 struct Fault {
     session: Arc<dyn SandboxSession>,
@@ -179,6 +201,14 @@ async fn runtime(
     bundles: Arc<Vec<Bundle>>,
     image: String,
 ) -> (TestRuntime, MockModel) {
+    runtime_with_policy(state, bundles, image, None).await
+}
+async fn runtime_with_policy(
+    state: Arc<Observed>,
+    bundles: Arc<Vec<Bundle>>,
+    image: String,
+    policy: Option<adam_definitions::sandbox::SandboxNetworkPolicy>,
+) -> (TestRuntime, MockModel) {
     let callback = state.clone();
     let channel = crate::github_channel(crate::GitHubChannelConfig {
         progress: Some(crate::GitHubProgressConfig {
@@ -190,7 +220,19 @@ async fn runtime(
                     let state = callback.clone();
                     let bundles = bundles.clone();
                     async move {
-                        native_callback(&state, &bundles, &channel.ctx, &ctx.session().id).await
+                        let session = ctx.session().id.clone();
+                        let callback = native_callback(&state, &bundles, &channel.ctx, &session);
+                        if state.mode.load(Ordering::SeqCst) == 5 {
+                            // Test only: drop the real callback waiter after the provider has
+                            // installed a credential lease. The session command inbox is not
+                            // polled while TurnStarted itself is awaited.
+                            tokio::select! {
+                                result = callback => result,
+                                _ = state.cancel_waiter.notified() => Err(checkout_boundary_error()),
+                            }
+                        } else {
+                            callback.await
+                        }
                     }
                 },
             )
@@ -216,14 +258,17 @@ async fn runtime(
         .write()
         .sandbox
         .definition
-        .backend = Some(SandboxBackendSource::Value(adam_sandbox_docker::docker(
-        DockerSandboxCreateOptions {
+        .backend = Some(SandboxBackendSource::Value(Arc::new(support::Backend {
+        state: state.counts.clone(),
+        inner: adam_sandbox_docker::docker(DockerSandboxCreateOptions {
             image: Some(image),
+            network_policy: policy,
             workspace_volume: true,
             pull_policy: Some(DockerSandboxPullPolicy::Never),
             ..Default::default()
-        },
-    )));
+        }),
+    })));
+
     (runtime, model)
 }
 
@@ -241,6 +286,34 @@ async fn native_callback(
     let source = noop::clean_source(context, session).await?;
     state.phase.store(2, Ordering::SeqCst);
     *state.source.lock() = Some(source.clone());
+    let mode = state.mode.load(Ordering::SeqCst);
+    if mode == 9 {
+        return Ok(());
+    }
+    if mode == 4 || mode == 5 {
+        let mint = state.clone();
+        return isolated::checkout_with_native_boundary(
+            context,
+            session,
+            GitHubCheckoutInput {
+                owner: Some("gethamster".into()),
+                repo: Some("oss-adam".into()),
+                installation_id: Some(55),
+                default_branch: Some("main".into()),
+                head_sha: Some("0".repeat(40)),
+                credentials: Some(crate::GitHubChannelCredentials {
+                    installation_token: Some(crate::GitHubInstallationToken::lazy(move || {
+                        mint.mints.fetch_add(1, Ordering::SeqCst);
+                        async { Ok(TOKEN.into()) }
+                    })),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .map(|_| ());
+    }
     let cap = channel_event_completion(context).ok_or_else(checkout_boundary_error)?;
     let reservation = CheckoutOperation::reserve(cap.clone(), session)?;
     let operation = CheckoutOperation::register(cap.begin().await?, reservation)?;
@@ -300,7 +373,6 @@ async fn stage_and_apply(
     }
     let manifest = staging.stage(sandbox.as_ref(), Some(&bundle.sha)).await?;
     state.phase.store(7, Ordering::SeqCst);
-    state.mutation_attempts.fetch_add(1, Ordering::SeqCst);
     let mutation = handle
         .acquire_workspace_mutation_lease()
         .await?
@@ -310,7 +382,7 @@ async fn stage_and_apply(
         staging,
         manifest,
         previous: operation.previous(handle.as_ref()),
-        refused_before_write: AtomicBool::new(false),
+        target_untouched: AtomicBool::new(true),
     });
     operation.set_transaction(Arc::from(mutation), transaction.clone())?;
     let request = operation.transaction_request(handle.as_ref(), "apply", &transaction)?;
@@ -319,6 +391,7 @@ async fn stage_and_apply(
     if mode > 0 {
         options.args[2]=options.args[2].replace("                    os.fsync(other)","                    os.fsync(other)\n                    if destination == 'README.md': os._exit(99)");
     }
+    transaction.target_untouched.store(false, Ordering::SeqCst);
     let result = sandbox.run(options).await?;
     if mode == 0 {
         if result.exit_code != 0

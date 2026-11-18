@@ -49,6 +49,7 @@ pub(super) struct FetchInput<'a> {
     pub target: &'a str,
     pub depth: Option<u32>,
     pub destination: FetchTarget,
+    pub abort: &'a adam_definitions::context::CancelToken,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +107,7 @@ impl PrivateCheckout {
             target,
             depth,
             destination,
+            abort,
         } = input;
         validate_remote(owner, repo, target)?;
         if depth == Some(0) {
@@ -131,6 +133,7 @@ impl PrivateCheckout {
             format!("{target}:{destination}"),
         ]);
         self.configure(&mut options);
+        options.abort = Some(abort.clone());
         let output = sandbox.run(options).await.map_err(|_| PRIVATE_FAILURE)?;
         if output.exit_code != 0 {
             return Err(PRIVATE_FAILURE.into());
