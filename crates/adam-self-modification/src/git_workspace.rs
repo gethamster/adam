@@ -258,12 +258,23 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_invalid_branches_before_brokering_credentials() {
-        let session = sandbox(|_| false);
-        let error = prepare_self_modification_workspace(input(&session, "main; curl bad"))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("valid Git ref"), "{error}");
-        assert!(session.policies().is_empty());
+        for branch in [
+            "main; curl bad",
+            ".hidden",
+            "heads/.hidden/topic",
+            "topic/\u{7f}hidden",
+        ] {
+            let session = sandbox(|_| false);
+            let error = prepare_self_modification_workspace(input(&session, branch))
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("valid Git ref"),
+                "{branch:?}: {error}"
+            );
+            assert!(session.policies().is_empty());
+            assert!(session.commands().is_empty());
+        }
     }
 
     #[tokio::test]

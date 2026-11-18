@@ -96,10 +96,10 @@ pub fn is_valid_git_ref(value: &str) -> bool {
         || value.contains('\\')
         || value
             .split('/')
-            .any(|part| part.is_empty() || part.ends_with(".lock"))
-        || value
-            .chars()
-            .any(|c| c <= '\u{20}' || matches!(c, '~' | '^' | ':' | '?' | '*' | '[')))
+            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
+        || value.chars().any(|c| {
+            c <= '\u{20}' || c == '\u{7f}' || matches!(c, '~' | '^' | ':' | '?' | '*' | '[')
+        }))
 }
 
 /// Builds the token-free HTTPS remote used by GitHub fetches (`shared/git.ts`).
@@ -320,6 +320,8 @@ mod tests {
         assert!(!is_full_git_sha("abc123"));
         assert!(is_valid_git_ref("main"));
         assert!(is_valid_git_ref("release/production"));
+        assert!(is_valid_git_ref("release/v1.2.3"));
+        assert!(is_valid_git_ref("feature/café"));
         assert!(!is_valid_git_ref("main.lock"));
         assert!(!is_valid_git_ref("main; curl bad"));
         assert!(!is_valid_git_ref(""));
