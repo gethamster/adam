@@ -1,0 +1,32 @@
+{
+  "source_commit": "bbf2463e10ed30995ea6391d930398ce6e0c086e",
+  "gap_keys": [
+    "dynamic-remote-child-credential-binding",
+    "dynamic-per-model-memoization"
+  ],
+  "worker_commit": "a94d054be84a653b9fb4842a555dcedd916c2025",
+  "evidence_manifest": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dynamic-candidate-final.json",
+  "evidence_manifest_sha256": "d437f092f8112f4bf70507c21754f9352738dbd7fbed3c069a6d9f4bd2ba07cf",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dynamic-complete-source.patch",
+  "source_patch_sha256": "5f61825be8e59521acaa1911015f1ba02770af1e8136ae473947015770938e93",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "verification_limits": [
+    "Actual cold OS proof covers send/continuation, workflow answers and authenticated proxy; cancellation/reset consumers are migrated and compiled, not exercised by that OS test.",
+    "CLI publication is separately pending. No runtime SDK consumer or Hamster deployment.",
+    "Earlier setup failures, cache overshoot and guarded build interruptions are preserved and excluded from successful runtime evidence.",
+    "Final definition-key helper preserves exact key bytes; final remote answer/reset refactoring only groups existing inputs. Existing functional proof is reused; final owning/native Clippy passed on current source.",
+    "No protocol-v27, general Git shell or cross-SDK credential serialization parity is claimed."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "All7 existing mock-backed semantic SDK evals pass, plus67 focused memo/frame/approval-drain controls and5 real-discovery private-start persistence cases. Actual SQLite OS restart reconstructs original A/B opener credentials for6 send/answer/proxy requests after parent rotation;5 drift/truncation branches make zero upstream/credential/memo-producer calls. Unauthorized and wrong parent/call/child proxy attempts produce no credentials. Native current-history/deployment2, definitions75, host/TUI info2, earlier client parsing14 and redirect1 pass. Updated Rust snippets compile;24 owning libraries and affected native fixtures pass strict Clippy;189 changed Rust files pass formatting. Evidence stages retain their tested revisions; final equivalent key/helper factoring is covered by current owning checks. No Hamster or runtime SDK deployment.",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dynamic-function-opening-a94d054b.json",
+  "worker_receipt_sha256": "c38d3d8333abcdb9c32d4b7ed45116ed2ed79b061179b5b2e3a958a1dfa5c21a"
+}

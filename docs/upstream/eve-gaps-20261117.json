@@ -464,7 +464,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote-credentials.ts#L90",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/child-binding.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/remote.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "bbf2463e10ed30995ea6391d930398ce6e0c086e",
+        "verification": "All7 existing mock-backed semantic SDK evals pass, plus67 focused memo/frame/approval-drain controls and5 real-discovery private-start persistence cases. Actual SQLite OS restart reconstructs original A/B opener credentials for6 send/answer/proxy requests after parent rotation;5 drift/truncation branches make zero upstream/credential/memo-producer calls. Unauthorized and wrong parent/call/child proxy attempts produce no credentials. Native current-history/deployment2, definitions75, host/TUI info2, earlier client parsing14 and redirect1 pass. Updated Rust snippets compile;24 owning libraries and affected native fixtures pass strict Clippy;189 changed Rust files pass formatting. Evidence stages retain their tested revisions; final equivalent key/helper factoring is covered by current owning checks. No Hamster or runtime SDK deployment.",
+        "evidence": "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "dynamic-tool-authored-cold-turn-replay",
@@ -11114,7 +11123,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/dynamic/definition.ts#L151",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/shared/instrumentation-channel.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/kernel.ts#L94"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "bbf2463e10ed30995ea6391d930398ce6e0c086e",
+        "verification": "All7 existing mock-backed semantic SDK evals pass, plus67 focused memo/frame/approval-drain controls and5 real-discovery private-start persistence cases. Actual SQLite OS restart reconstructs original A/B opener credentials for6 send/answer/proxy requests after parent rotation;5 drift/truncation branches make zero upstream/credential/memo-producer calls. Unauthorized and wrong parent/call/child proxy attempts produce no credentials. Native current-history/deployment2, definitions75, host/TUI info2, earlier client parsing14 and redirect1 pass. Updated Rust snippets compile;24 owning libraries and affected native fixtures pass strict Clippy;189 changed Rust files pass formatting. Evidence stages retain their tested revisions; final equivalent key/helper factoring is covered by current owning checks. No Hamster or runtime SDK deployment.",
+        "evidence": "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-3622-69",
@@ -22105,15 +22123,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "6ab6ce6c5ca7a55da70cde0b0b79aa8528775109",
-    "implemented_gap_entries": 65,
-    "open_gap_entries": 583,
-    "evidence": "docs/upstream/integration/eve-http-attachment-marker-20261118.json",
+    "source_commit": "bbf2463e10ed30995ea6391d930398ce6e0c086e",
+    "implemented_gap_entries": 67,
+    "open_gap_entries": 581,
+    "evidence": "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22489,6 +22507,15 @@
           "http-internal-attachment-marker-boundary"
         ],
         "evidence": "docs/upstream/integration/eve-http-attachment-marker-20261118.json"
+      },
+      {
+        "source_commit": "bbf2463e10ed30995ea6391d930398ce6e0c086e",
+        "gap_entries": 2,
+        "gap_keys": [
+          "dynamic-remote-child-credential-binding",
+          "dynamic-per-model-memoization"
+        ],
+        "evidence": "docs/upstream/integration/eve-dynamic-child-binding-20261118.json"
       }
     ],
     "partial_batches": [
