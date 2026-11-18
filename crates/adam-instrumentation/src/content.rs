@@ -43,7 +43,8 @@ impl TryFrom<InstrumentationDecision> for RecordDecision {
 ///
 /// Inputs are data entering the agent: delivery/action/tool/model starts and a resolved user's
 /// response. Outputs are data produced by the agent: requests for user input, action/tool/model
-/// terminals, provider metadata, and errors.
+/// terminals, provider metadata, and errors. Raw tool/action failures require both input and
+/// output capture because their messages, causes, or structured values may echo arguments.
 pub fn with_instrumentation_decision(
     event: InstrumentationEvent,
     decision: RecordDecision,
@@ -69,9 +70,7 @@ pub fn with_instrumentation_decision(
             ActionStarted(e)
         }
         ActionCompleted(mut e) => {
-            if !decision.record_outputs {
-                e.output = structural_action_output(&e.output);
-            }
+            e.output = project_action_output(e.output, decision);
             ActionCompleted(e)
         }
         InputRequested(mut e) => {
@@ -96,9 +95,7 @@ pub fn with_instrumentation_decision(
             ToolCallStarted(e)
         }
         ToolCallCompleted(mut e) => {
-            if !decision.record_outputs {
-                e.output = structural_action_output(&e.output);
-            }
+            e.output = project_action_output(e.output, decision);
             ToolCallCompleted(e)
         }
         ModelCallStarted(mut e) => {
@@ -126,9 +123,7 @@ pub fn with_instrumentation_decision(
             StepAttemptMetadata(e)
         }
         ActionFailed(mut e) => {
-            if !decision.record_outputs {
-                e.error = None;
-            }
+            e.error = project_tool_error(e.error, decision);
             ActionFailed(e)
         }
         ModelCallFailed(mut e) => {
@@ -156,9 +151,7 @@ pub fn with_instrumentation_decision(
             StepAttemptFailed(e)
         }
         ToolCallFailed(mut e) => {
-            if !decision.record_outputs {
-                e.error = None;
-            }
+            e.error = project_tool_error(e.error, decision);
             ToolCallFailed(e)
         }
         TurnFailed(mut e) => {
@@ -189,14 +182,34 @@ pub fn with_instrumentation_decision(
     }
 }
 
-fn structural_action_output(output: &InstrumentationActionOutput) -> InstrumentationActionOutput {
+fn project_action_output(
+    output: InstrumentationActionOutput,
+    decision: RecordDecision,
+) -> InstrumentationActionOutput {
     match output {
-        InstrumentationActionOutput::Result { .. } => {
-            InstrumentationActionOutput::Result { output: None }
-        }
-        InstrumentationActionOutput::Error { .. } => {
-            InstrumentationActionOutput::Error { error: None }
-        }
+        InstrumentationActionOutput::Result { output } => InstrumentationActionOutput::Result {
+            output: if decision.record_outputs {
+                output
+            } else {
+                None
+            },
+        },
+        InstrumentationActionOutput::Error { error } => InstrumentationActionOutput::Error {
+            error: project_tool_error(error, decision),
+        },
+    }
+}
+
+fn project_tool_error(
+    error: Option<serde_json::Value>,
+    decision: RecordDecision,
+) -> Option<serde_json::Value> {
+    if !decision.record_outputs {
+        None
+    } else if !decision.record_inputs {
+        error.map(|_| serde_json::json!({ "message": "Tool execution failed." }))
+    } else {
+        error
     }
 }
 
