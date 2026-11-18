@@ -94,6 +94,44 @@ pub fn is_loopback_server_url(url_text: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `address` is loopback or an IP assigned to an interface on this machine.
+/// Hostnames other than `.localhost` are never resolved, so DNS cannot grant local access.
+/// Failure to enumerate interfaces denies nonloopback addresses.
+pub fn is_local_machine_address(address: &str) -> bool {
+    if is_loopback_hostname(address) {
+        return true;
+    }
+    let Some(address) = parse_ip(&normalize_address(address)) else {
+        return false;
+    };
+    #[cfg(any(unix, windows))]
+    {
+        if_addrs::get_if_addrs().is_ok_and(|interfaces| {
+            is_local_interface_address(
+                address,
+                interfaces.into_iter().map(|interface| interface.ip()),
+            )
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = address;
+        false
+    }
+}
+
+#[cfg(any(unix, windows, test))]
+fn is_local_interface_address(
+    address: IpAddr,
+    interfaces: impl IntoIterator<Item = IpAddr>,
+) -> bool {
+    !address.is_unspecified()
+        && !address.is_multicast()
+        && interfaces
+            .into_iter()
+            .any(|interface| interface.to_canonical() == address.to_canonical())
+}
+
 /// Whether `host` is an IP literal in a private, link-local, or otherwise reserved range.
 /// Loopback is intentionally allowed; plain hostnames return `false`.
 pub fn is_reserved_ip_address(host: &str) -> bool {
@@ -155,5 +193,50 @@ mod tests {
         assert!(!is_reserved_ip_address("::ffff:808:808"));
         assert!(!is_loopback_hostname("::ffff:808:808"));
         assert!(is_private_or_reserved_ip_address("::ffff:7f00:1"));
+    }
+
+    #[test]
+    fn trusts_only_exact_machine_interface_addresses() {
+        let local: IpAddr = "192.168.50.7".parse().unwrap();
+        let interfaces = [local, "2001:db8::42".parse().unwrap()];
+        assert!(is_local_interface_address(local, interfaces));
+        assert!(is_local_interface_address(
+            "::ffff:c0a8:3207".parse().unwrap(),
+            interfaces
+        ));
+        assert!(is_local_interface_address(
+            "2001:db8::42".parse().unwrap(),
+            interfaces
+        ));
+        for remote in [
+            "192.168.50.8",
+            "10.0.0.1",
+            "169.254.1.1",
+            "2001:db8::43",
+            "0.0.0.0",
+            "::",
+        ] {
+            assert!(
+                !is_local_interface_address(remote.parse().unwrap(), interfaces),
+                "{remote}"
+            );
+        }
+        assert!(!is_local_interface_address(local, []));
+        assert!(!is_local_machine_address("rebound.attacker.test"));
+        assert!(!is_local_machine_address("0.0.0.0"));
+        assert!(!is_local_machine_address("::"));
+        assert!(is_local_machine_address("agent.LOCALHOST."));
+        assert!(is_local_machine_address("[::ffff:7f00:1]"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn recognizes_current_system_interface_inventory() {
+        for interface in if_addrs::get_if_addrs().expect("enumerate local network interfaces") {
+            let address = interface.ip();
+            if !address.is_unspecified() && !address.is_multicast() {
+                assert!(is_local_machine_address(&address.to_string()), "{address}");
+            }
+        }
     }
 }

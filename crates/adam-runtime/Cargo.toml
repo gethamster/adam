@@ -48,3 +48,6 @@ adam-sandbox-shell.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true
 filetime = "0.2"
+
+[target.'cfg(any(unix, windows))'.dev-dependencies]
+if-addrs = "0.15"

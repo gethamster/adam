@@ -566,6 +566,122 @@ async fn authenticates_when_the_process_is_a_vercel_dev_server() {
 }
 
 #[tokio::test]
+async fn rejects_cross_site_browser_and_rebound_host_requests_in_development() {
+    let _env = stub_env(&[("EVE_DEV", "1"), ("VERCEL", ""), ("VERCEL_ENV", "")]).await;
+    for url in [
+        "http://rebound.attacker.test:3000/eve/v1/info",
+        "http://localhost.attacker.test:3000/eve/v1/info",
+        "http://0.0.0.0:3000/eve/v1/info",
+    ] {
+        assert_eq!(local_dev_for(url).await, None, "{url}");
+    }
+    for origin in [
+        "https://attacker.test",
+        "null",
+        "not a URL",
+        "http://localhost.attacker.test",
+        "file://localhost",
+    ] {
+        let request =
+            request_to("http://localhost:3000/eve/v1/info", None).with_header("origin", origin);
+        assert_eq!(local_dev().call(request).await.unwrap(), None, "{origin}");
+    }
+    // Forwarded headers must not hide the browser's rebound Host.
+    let request = request_to("http://localhost:3000/eve/v1/info", None)
+        .with_header("host", "rebound.attacker.test:3000")
+        .with_header("x-forwarded-host", "localhost:3000");
+    assert_eq!(local_dev().call(request).await.unwrap(), None);
+    let mut duplicate_origin = request_to("http://localhost:3000/eve/v1/info", None)
+        .with_header("origin", "http://localhost:4000");
+    duplicate_origin.headers.append(
+        "origin",
+        http::HeaderValue::from_static("https://attacker.test"),
+    );
+    assert_eq!(local_dev().call(duplicate_origin).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn accepts_loopback_browser_frontends_on_other_hosts_and_ports() {
+    let _env = stub_env(&[("EVE_DEV", "1"), ("VERCEL", ""), ("VERCEL_ENV", "")]).await;
+    for (url, origin, host) in [
+        (
+            "http://localhost:3000/",
+            "http://app.localhost:4000",
+            "localhost:3000",
+        ),
+        (
+            "http://127.5.5.5:3000/",
+            "https://127.0.0.1:4000",
+            "127.5.5.5:3000",
+        ),
+        (
+            "http://[::1]:3000/",
+            "http://[::ffff:7f00:1]:4000",
+            "[::1]:3000",
+        ),
+    ] {
+        let request = request_to(url, None)
+            .with_header("origin", origin)
+            .with_header("host", host);
+        assert!(
+            local_dev().call(request).await.unwrap().is_some(),
+            "{url} {origin}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn denies_verified_remote_peers_and_ignores_forged_address_metadata() {
+    use adam_protocol::dev_client_address::sign_client_address;
+
+    let _env = stub_env(&[
+        ("EVE_DEV", "1"),
+        ("VERCEL", ""),
+        ("VERCEL_ENV", ""),
+        (DEVELOPMENT_WORKFLOW_SECRET_ENV, "transport-secret"),
+    ])
+    .await;
+    let request = |address: &str, signature: &str| {
+        request_to("http://localhost:3000/", None)
+            .with_header(DEVELOPMENT_CLIENT_ADDRESS_HEADER, address)
+            .with_header(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER, signature)
+    };
+    for remote in [
+        "203.0.113.7",
+        "192.0.2.8",
+        "::ffff:c000:208",
+        "rebound.attacker.test",
+    ] {
+        let signature = sign_client_address(remote, "transport-secret");
+        assert_eq!(
+            local_dev().call(request(remote, &signature)).await.unwrap(),
+            None,
+            "{remote}"
+        );
+    }
+    let signature = sign_client_address("127.0.0.1", "transport-secret");
+    assert!(
+        local_dev()
+            .call(request("127.0.0.1", &signature))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    for (address, signature) in [
+        ("203.0.113.7", "forged"),
+        ("203.0.113.7", signature.as_str()),
+    ] {
+        assert!(
+            local_dev()
+                .call(request(address, signature))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[tokio::test]
 async fn rejects_a_host_localhost_request_on_a_production_deployment() {
     let _env = stub_env(&[("EVE_DEV", ""), ("VERCEL", ""), ("VERCEL_ENV", "")]).await;
     for url in [

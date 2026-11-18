@@ -22,6 +22,9 @@ url = { version = "2", features = ["serde"] }
 ipnet = "2"
 futures-core = "0.3"
 
+[target.'cfg(any(unix, windows))'.dependencies]
+if-addrs = "0.15"
+
 [dev-dependencies]
 pretty_assertions.workspace = true
 futures = "0.3"

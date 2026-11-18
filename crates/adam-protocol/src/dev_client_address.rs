@@ -4,7 +4,7 @@
 //!
 //! The dev host and its worker live in different crates (`adam-cli` and the agent's own
 //! binary), so the header names, the environment names and the signature both sides must agree
-//! on live here. Verification, which reads the context, stays in `adam-runtime`.
+//! on live here. Signature verification is shared by request authentication and runtime context.
 
 use base64::Engine;
 use hmac::{Hmac, Mac};
@@ -30,6 +30,27 @@ pub fn sign_client_address(address: &str, secret: &str) -> String {
         Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
     mac.update(address.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+}
+
+/// Verifies the dev host's HMAC stamp without trusting client-supplied address metadata.
+pub fn is_trusted_development_client_address(
+    address: &str,
+    signature: &str,
+    secret: Option<&str>,
+) -> bool {
+    let Some(secret) = secret.filter(|secret| !secret.is_empty()) else {
+        return false;
+    };
+    if address.is_empty() {
+        return false;
+    }
+    let Ok(signature) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(signature) else {
+        return false;
+    };
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
+    mac.update(address.as_bytes());
+    mac.verify_slice(&signature).is_ok()
 }
 
 /// The headers `stampDevelopmentClientAddress` sets for `address`, or `None` when either the
@@ -77,5 +98,26 @@ mod tests {
             sign_client_address("127.0.0.1", "s"),
             sign_client_address("127.0.0.1", "t")
         );
+    }
+
+    #[test]
+    fn verifies_only_the_signed_peer_address() {
+        let signature = sign_client_address("192.168.50.8", "secret");
+        assert!(is_trusted_development_client_address(
+            "192.168.50.8",
+            &signature,
+            Some("secret")
+        ));
+        for (address, stamp, secret) in [
+            ("127.0.0.1", signature.as_str(), Some("secret")),
+            ("192.168.50.8", signature.as_str(), Some("other")),
+            ("192.168.50.8", signature.as_str(), None),
+            ("192.168.50.8", "forged", Some("secret")),
+            ("", signature.as_str(), Some("secret")),
+        ] {
+            assert!(!is_trusted_development_client_address(
+                address, stamp, secret
+            ));
+        }
     }
 }

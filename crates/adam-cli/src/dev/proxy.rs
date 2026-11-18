@@ -507,6 +507,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stamps_remote_socket_peers_instead_of_forged_loopback_headers() {
+        use adam_protocol::dev_client_address::is_trusted_development_client_address;
+
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert(
+            DEVELOPMENT_CLIENT_ADDRESS_HEADER,
+            hyper::header::HeaderValue::from_static("127.0.0.1"),
+        );
+        headers.insert(
+            DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
+            hyper::header::HeaderValue::from_static("forged"),
+        );
+        stamp_client_address(
+            &mut headers,
+            "203.0.113.7:9000".parse().unwrap(),
+            Some("secret"),
+        );
+        let address = headers
+            .get(DEVELOPMENT_CLIENT_ADDRESS_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let signature = headers
+            .get(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(address, "203.0.113.7");
+        assert!(is_trusted_development_client_address(
+            address,
+            signature,
+            Some("secret")
+        ));
+        stamp_client_address(&mut headers, "203.0.113.7:9000".parse().unwrap(), None);
+        assert!(!headers.contains_key(DEVELOPMENT_CLIENT_ADDRESS_HEADER));
+        assert!(!headers.contains_key(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER));
+    }
+
     /// The runtime-artifacts suspend/resume routes are the supervisor's, not the worker's.
     #[tokio::test]
     async fn answers_the_runtime_artifacts_routes_itself() {

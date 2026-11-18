@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 
 use adam_context::keys::{LOCAL_DEV_REQUEST_KEY, LocalDevRequestProvenance};
 use adam_context::{ContextReaderExt, current_context};
-use adam_protocol::network_address::is_loopback_hostname;
+use adam_protocol::network_address::is_local_machine_address;
 use sha2::{Digest, Sha256};
 
 use crate::BoxError;
@@ -19,7 +19,8 @@ use crate::BoxError;
 pub use adam_protocol::dev_client_address::{
     DEVELOPMENT_CLIENT_ADDRESS_HEADER, DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
     DEVELOPMENT_WORKFLOW_SECRET_ENV, LOCAL_DEV_APP_ROOT_ENV, LOCAL_DEV_CONTROL_URL_ENV,
-    LOCAL_DEV_INTERACTIVE_CLIENT_HEADER, sign_client_address,
+    LOCAL_DEV_INTERACTIVE_CLIENT_HEADER, is_trusted_development_client_address,
+    sign_client_address,
 };
 
 /// Constant-time string comparison over fixed-length digests.
@@ -42,20 +43,6 @@ mod subtle_eq {
     }
 }
 
-/// Verifies parent-stamped client provenance carried beyond the original request.
-pub fn is_trusted_development_client_address(
-    address: &str,
-    signature: &str,
-    secret: Option<&str>,
-) -> bool {
-    match secret {
-        Some(secret) if !address.is_empty() && !signature.is_empty() && !secret.is_empty() => {
-            timing_safe_equal_strings(signature, &sign_client_address(address, secret))
-        }
-        _ => false,
-    }
-}
-
 /// Returns the parent-stamped client address when its signature verifies.
 pub fn read_trusted_development_client_address(
     address: Option<&str>,
@@ -73,7 +60,7 @@ pub fn read_trusted_development_client_address(
 }
 
 /// Builds the durable local-dev provenance for a request, or `None` when the parent host did not
-/// sign a loopback peer address (`withLocalDevRequestScope`).
+/// sign this machine's peer address (`withLocalDevRequestScope`).
 pub fn local_dev_request_provenance(
     address: Option<&str>,
     signature: Option<&str>,
@@ -81,7 +68,7 @@ pub fn local_dev_request_provenance(
     secret: Option<&str>,
 ) -> Option<LocalDevRequestProvenance> {
     let address = read_trusted_development_client_address(address, signature, secret)?;
-    if !is_loopback_hostname(&address) {
+    if !is_local_machine_address(&address) {
         return None;
     }
     Some(LocalDevRequestProvenance {
@@ -92,7 +79,7 @@ pub fn local_dev_request_provenance(
 }
 
 /// Runs `callback` in a fresh context that carries the dev-TUI hint only when the dev host
-/// signed a loopback peer address (`withLocalDevRequestScope`). Client-supplied address headers
+/// signed this machine's peer address (`withLocalDevRequestScope`). Client-supplied address headers
 /// cannot create that hint, and an untrusted request clears any hint the caller's scope carried.
 ///
 /// `header` reads one request header by (lower-case) name; `secret` is the dev transport secret
@@ -366,7 +353,7 @@ pub fn get_local_dev_capability(environment: &LocalDevEnvironment) -> Option<Loc
         current_context().and_then(|ctx| ctx.lock().get(&LOCAL_DEV_REQUEST_KEY).cloned());
     let interactive_client = provenance.is_some_and(|provenance| {
         provenance.interactive_client
-            && is_loopback_hostname(&provenance.address)
+            && is_local_machine_address(&provenance.address)
             && is_trusted_development_client_address(
                 &provenance.address,
                 &provenance.signature,
@@ -420,6 +407,77 @@ mod tests {
             local_dev_request_provenance(Some("8.8.8.8"), Some(&public), None, Some("secret"))
                 .is_none()
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn retains_verified_own_machine_interface_provenance_and_terminal_hint() {
+        let environment = LocalDevEnvironment {
+            app_root: Some("/workspace/agent".into()),
+            control_url: Some("http://localhost:3000".into()),
+            secret: Some("secret".into()),
+        };
+        let addresses = std::iter::once(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)).chain(
+            if_addrs::get_if_addrs()
+                .expect("enumerate local network interfaces")
+                .into_iter()
+                .map(|interface| interface.ip()),
+        );
+        for ip in addresses {
+            if ip.is_unspecified() || ip.is_multicast() {
+                continue;
+            }
+            let mut addresses = vec![ip.to_string()];
+            if let std::net::IpAddr::V4(ipv4) = ip {
+                addresses.push(ipv4.to_ipv6_mapped().to_string());
+            }
+            for address in addresses {
+                let signature = sign_client_address(&address, "secret");
+                assert!(
+                    local_dev_request_provenance(
+                        Some(&address),
+                        Some(&signature),
+                        Some("1"),
+                        Some("secret"),
+                    )
+                    .is_some(),
+                    "{address}"
+                );
+                assert!(
+                    local_dev_request_provenance(
+                        Some(&address),
+                        Some("forged"),
+                        Some("1"),
+                        Some("secret"),
+                    )
+                    .is_none(),
+                    "{address}"
+                );
+                with_local_dev_request_scope(
+                    |name| match name {
+                        DEVELOPMENT_CLIENT_ADDRESS_HEADER => Some(address.clone()),
+                        DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER => Some(signature.clone()),
+                        LOCAL_DEV_INTERACTIVE_CLIENT_HEADER => Some("1".into()),
+                        _ => None,
+                    },
+                    Some("secret"),
+                    async {
+                        assert!(
+                            get_local_dev_capability(&environment)
+                                .unwrap()
+                                .interactive_client,
+                            "{address}"
+                        );
+                    },
+                )
+                .await;
+            }
+        }
+        let remote = "192.0.2.42";
+        let signature = sign_client_address(remote, "secret");
+        assert!(local_dev_request_provenance(
+            Some(remote), Some(&signature), Some("1"), Some("secret"),
+        ).is_none());
     }
 }
 

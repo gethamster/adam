@@ -7,7 +7,11 @@ use adam_channel::http::{ChannelRequest, ChannelResponse, Outcome};
 use adam_channel::ip_allow_list::{
     RuntimeIpAllowList, create_runtime_ip_allow_list, is_runtime_ip_allowed,
 };
-use adam_protocol::network_address::is_loopback_hostname;
+use adam_protocol::dev_client_address::{
+    DEVELOPMENT_CLIENT_ADDRESS_HEADER, DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,
+    DEVELOPMENT_WORKFLOW_SECRET_ENV, is_trusted_development_client_address,
+};
+use adam_protocol::network_address::{is_local_machine_address, is_loopback_hostname};
 use adam_protocol::{AuthAttributes, JsonValue, SessionAuthContext};
 use futures::future::BoxFuture;
 use http::StatusCode;
@@ -695,17 +699,72 @@ pub fn none() -> AuthFn {
     AuthFn::new(|_| async { Ok(Some(anonymous_session_auth_context())) })
 }
 
-/// Authenticates a synthetic `local-dev` principal while the process is a local development
-/// server, and skips everywhere else. This is a property of the deployment, never of the
-/// inbound request.
+/// Authenticates a synthetic `local-dev` principal only on a development server, for requests
+/// addressed to this machine with a local browser origin and no verified remote peer.
+/// The deployment flag is never inferred from request headers. A local tunnel or reverse proxy
+/// must authenticate its callers before this fallback because its accepted peer is local.
 pub fn local_dev() -> AuthFn {
-    AuthFn::new(|_| async {
-        Ok(if is_local_development_server() {
-            Some(local_dev_session_auth_context())
-        } else {
-            None
-        })
+    AuthFn::new(|request| async move {
+        Ok(
+            if is_local_development_server()
+                && !is_cross_site_browser_request(&request)
+                && !is_from_remote_development_peer(&request)
+            {
+                Some(local_dev_session_auth_context())
+            } else {
+                None
+            },
+        )
     })
+}
+
+fn is_cross_site_browser_request(request: &ChannelRequest) -> bool {
+    if !matches!(request.url.scheme(), "http" | "https")
+        || !request.url.host_str().is_some_and(is_local_machine_address)
+    {
+        return true;
+    }
+    // The absolute URL can be reconstructed from forwarded headers. Still check the browser's
+    // actual Host, so a DNS-rebound same-origin request cannot supply a local forwarded host.
+    if let Some(host) = request.headers.get("host") {
+        let local = host
+            .to_str()
+            .ok()
+            .and_then(|host| host.parse::<http::uri::Authority>().ok())
+            .is_some_and(|authority| is_local_machine_address(authority.host()));
+        if !local {
+            return true;
+        }
+    }
+    if !request.headers.contains_key("origin") {
+        return false;
+    }
+    let mut origins = request.headers.get_all("origin").iter();
+    let local_origin = origins
+        .next()
+        .and_then(|origin| origin.to_str().ok())
+        .and_then(|origin| url::Url::parse(origin).ok())
+        .is_some_and(|origin| {
+            matches!(origin.scheme(), "http" | "https")
+                && origin.host_str().is_some_and(is_local_machine_address)
+        });
+    !local_origin || origins.next().is_some()
+}
+
+fn is_from_remote_development_peer(request: &ChannelRequest) -> bool {
+    let (Some(address), Some(signature)) = (
+        request.header(DEVELOPMENT_CLIENT_ADDRESS_HEADER),
+        request.header(DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER),
+    ) else {
+        return false;
+    };
+    is_trusted_development_client_address(
+        address,
+        signature,
+        std::env::var(DEVELOPMENT_WORKFLOW_SECRET_ENV)
+            .ok()
+            .as_deref(),
+    ) && !is_local_machine_address(address)
 }
 
 fn is_local_development_server() -> bool {
