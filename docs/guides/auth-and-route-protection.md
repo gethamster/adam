@@ -323,6 +323,14 @@ establishes what credential a tool or connection uses to call an *external* serv
 `CredentialOwner::User`, and [Human-in-the-loop](../tools/human-in-the-loop) for gating a tool
 itself on human approval, which is a third, independent axis from both of these.
 
+A normal pending sign-in retains its original execution requester's full authenticated context
+in private runtime state, keyed to the exact attempt. A callback-only resume restores that
+snapshot before the session and connection providers run. Later deliveries cannot replace it
+with another speaker or refreshed claims. Explicit anonymous snapshots remain anonymous;
+older attempts without a snapshot do not gain an inferred identity. Approval-candidate sign-in
+keeps its separate responder binding. These snapshots are excluded from model input and
+public authorization events.
+
 ## What to read next
 
 - [Connections](../connections/overview): app vs. user connection credentials, interactive OAuth.

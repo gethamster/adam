@@ -10,6 +10,8 @@
 
 #![allow(clippy::result_large_err)]
 
+#[path = "session_turn_step/signin_requester.rs"]
+mod signin_requester;
 mod support;
 
 use std::sync::Arc;

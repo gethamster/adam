@@ -3,12 +3,12 @@
 //! `resume` is journaled across the park so a custom PKCE strategy can carry its verifier from
 //! `start_authorization` to `complete_authorization`; provider-owned flows omit it.
 
-use adam_context::keys::{ACTIVITY_ROOT_TURN_ID_KEY, SESSION_ID_KEY};
-use adam_context::{ContextReaderExt, current_context};
+use adam_context::keys::{ACTIVITY_ROOT_TURN_ID_KEY, AUTH_KEY, SESSION_ID_KEY};
+use adam_context::{ContextContainer, ContextReaderExt, current_context};
 use adam_definitions::connection::{AuthorizationCallback, ConnectionPrincipal};
 use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};
 use adam_protocol::routes::create_eve_connection_callback_route_path;
-use adam_protocol::{JsonObject, JsonValue};
+use adam_protocol::{JsonObject, JsonValue, SessionAuthContext};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -284,6 +284,59 @@ pub fn create_authorization_attempt(name: &str) -> Option<(String, String)> {
 // Session state persistence (internal)
 // ---------------------------------------------------------------------------------------------
 
+adam_context::context_key!(
+    transient
+    static AUTHORIZATION_REQUESTERS_KEY: IndexMap<String, Option<SessionAuthContext>> = "eve.authorizationRequesters"
+);
+
+/// Captures the executor's requester before its typed interrupt leaves a per-call fork.
+pub(crate) fn capture_authorization_requesters(
+    ctx: &mut ContextContainer,
+    challenges: &[AuthorizationChallenge],
+) {
+    let requester = ctx.get(&AUTH_KEY).cloned().flatten();
+    let mut requesters = ctx
+        .get(&AUTHORIZATION_REQUESTERS_KEY)
+        .cloned()
+        .unwrap_or_default();
+    for challenge in challenges
+        .iter()
+        .filter(|challenge| challenge.candidate_id.is_none())
+    {
+        requesters
+            .entry(authorization_attempt_key(challenge))
+            .or_insert_with(|| requester.clone());
+    }
+    ctx.set_virtual_context(&AUTHORIZATION_REQUESTERS_KEY, requesters);
+}
+
+pub(crate) fn authorization_requesters(
+    ctx: &ContextContainer,
+    challenges: &[AuthorizationChallenge],
+) -> IndexMap<String, Option<SessionAuthContext>> {
+    challenges
+        .iter()
+        .filter_map(|challenge| {
+            let key = authorization_attempt_key(challenge);
+            ctx.get(&AUTHORIZATION_REQUESTERS_KEY)?
+                .get(&key)
+                .map(|requester| (key, requester.clone()))
+        })
+        .collect()
+}
+
+pub(crate) fn retain_authorization_requesters(
+    ctx: &mut ContextContainer,
+    requesters: IndexMap<String, Option<SessionAuthContext>>,
+) {
+    let mut retained = ctx
+        .get(&AUTHORIZATION_REQUESTERS_KEY)
+        .cloned()
+        .unwrap_or_default();
+    retained.extend(requesters);
+    ctx.set_virtual_context(&AUTHORIZATION_REQUESTERS_KEY, retained);
+}
+
 pub const PENDING_AUTHORIZATION_KEY: &str = "eve.runtime.pendingAuthorization";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -291,6 +344,10 @@ pub const PENDING_AUTHORIZATION_KEY: &str = "eve.runtime.pendingAuthorization";
 pub struct PendingAuthorizationState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_root_turn_ids: Option<IndexMap<String, String>>,
+    /// Private execution requester by exact attempt, independent of sign-in recipient/candidate.
+    /// A present null is anonymous; a missing entry has no verified snapshot.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub requesters: IndexMap<String, Option<SessionAuthContext>>,
     pub challenges: Vec<AuthorizationChallenge>,
 }
 
@@ -307,6 +364,18 @@ pub fn set_pending_authorization(
     let superseded = get_superseded_authorization_challenges(session_state, &active);
     let root_turn_id =
         current_context().and_then(|ctx| ctx.lock().get(&ACTIVITY_ROOT_TURN_ID_KEY).cloned());
+    let mut requesters = pending
+        .as_ref()
+        .map(|pending| pending.requesters.clone())
+        .unwrap_or_default();
+    for challenge in &superseded {
+        requesters.shift_remove(&authorization_attempt_key(challenge));
+    }
+    if let Some(ctx) = current_context() {
+        let mut ctx = ctx.lock();
+        capture_authorization_requesters(&mut ctx, &active);
+        requesters.extend(authorization_requesters(&ctx, &active));
+    }
     let mut activity_root_turn_ids = pending
         .as_ref()
         .and_then(|pending| pending.activity_root_turn_ids.clone())
@@ -326,6 +395,7 @@ pub fn set_pending_authorization(
         .chain(active)
         .collect();
     let value = PendingAuthorizationState {
+        requesters,
         activity_root_turn_ids: (!activity_root_turn_ids.is_empty())
             .then_some(activity_root_turn_ids),
         challenges,
@@ -442,7 +512,18 @@ fn pending_authorization_value(
             activity_root_turn_ids.insert(key, root_turn_id.clone());
         }
     }
+    let requesters = challenges
+        .iter()
+        .filter_map(|challenge| {
+            let key = authorization_attempt_key(challenge);
+            pending
+                .requesters
+                .get(&key)
+                .map(|requester| (key, requester.clone()))
+        })
+        .collect();
     PendingAuthorizationState {
+        requesters,
         activity_root_turn_ids: (!activity_root_turn_ids.is_empty())
             .then_some(activity_root_turn_ids),
         challenges,
@@ -880,5 +961,34 @@ mod tests {
             ),
             vec![app_challenge("github", "github-1")]
         );
+    }
+    #[test]
+    fn requester_snapshots_follow_exact_attempt_supersession_and_clear() {
+        let mut ctx = ContextContainer::new();
+        ctx.set(&AUTH_KEY, None);
+        with_context(&share(ctx), || {
+            let first = set_pending_authorization(
+                None,
+                &[
+                    app_challenge("linear", "old"),
+                    app_challenge("github", "kept"),
+                ],
+            );
+            let next = set_pending_authorization(Some(&first), &[app_challenge("linear", "new")]);
+            let pending = get_pending_authorization(Some(&next)).unwrap();
+            assert!(!pending.requesters.contains_key("old"));
+            assert_eq!(pending.requesters.get("new"), Some(&None));
+            assert_eq!(pending.requesters.get("kept"), Some(&None));
+            let cleared = clear_pending_authorization(Some(&next), Some(&["new".into()])).unwrap();
+            let pending = get_pending_authorization(Some(&cleared)).unwrap();
+            assert_eq!(
+                pending
+                    .requesters
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["kept"]
+            );
+        });
     }
 }

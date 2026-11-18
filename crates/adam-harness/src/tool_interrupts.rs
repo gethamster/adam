@@ -25,12 +25,26 @@ pub fn stash_tool_interrupt(
     tool_call_id: &str,
     signal: AuthorizationSignal,
 ) {
+    crate::authorization::capture_authorization_requesters(ctx, &signal.challenges);
     let mut existing = ctx
         .get(&PENDING_TOOL_INTERRUPTS_KEY)
         .cloned()
         .unwrap_or_default();
     existing.insert(tool_call_id.to_string(), signal);
     ctx.set_virtual_context(&PENDING_TOOL_INTERRUPTS_KEY, existing);
+}
+
+/// Forwards only one exact call's typed interrupt and private execution requester snapshots.
+pub(crate) fn forward_tool_interrupt(
+    source: &ContextContainer,
+    target: &mut ContextContainer,
+    tool_call_id: &str,
+) {
+    if let Some(signal) = read_tool_interrupt(source, tool_call_id) {
+        let requesters = crate::authorization::authorization_requesters(source, &signal.challenges);
+        stash_tool_interrupt(target, tool_call_id, signal);
+        crate::authorization::retain_authorization_requesters(target, requesters);
+    }
 }
 
 /// Reads the full interrupt signal stashed for `tool_call_id`, if any.
@@ -72,6 +86,39 @@ mod tests {
     use crate::execute_tool::{HarnessToolDefinition, ToolExecuteOptions};
     use crate::model_call::NormalizedToolOutcome;
     use crate::tools::wrap_tool_execute;
+
+    #[tokio::test]
+    async fn forwarded_signin_interrupt_keeps_executor_requester_instead_of_parent_answerer() {
+        use crate::authorization::{get_pending_authorization, set_pending_authorization};
+        use adam_context::keys::AUTH_KEY;
+        let alice: adam_protocol::SessionAuthContext = serde_json::from_value(json!({
+            "authenticator":"verified", "principalId":"alice", "principalType":"user",
+            "issuer":"https://issuer.example", "subject":"private-subject",
+            "attributes":{"private":"requester-claim"}
+        }))
+        .unwrap();
+        for requester in [Some(alice), None] {
+            let mut source = adam_context::ContextContainer::new();
+            source.set(&AUTH_KEY, requester.clone());
+            let signal = signal_with_verifier();
+            stash_tool_interrupt(&mut source, "original-call", signal.clone());
+            let mut parent = adam_context::ContextContainer::new();
+            parent.set(&AUTH_KEY, Some(serde_json::from_value(json!({
+                "authenticator":"verified", "principalId":"bob", "principalType":"user", "attributes":{}
+            })).unwrap()));
+            forward_tool_interrupt(&source, &mut parent, "other-call");
+            assert!(read_tool_interrupt(&parent, "other-call").is_none());
+            forward_tool_interrupt(&source, &mut parent, "original-call");
+            let stored = scoped(share(parent), async {
+                set_pending_authorization(None, &signal.challenges)
+            })
+            .await;
+            let pending = get_pending_authorization(Some(&stored)).unwrap();
+            assert_eq!(pending.requesters.get("attempt-linear"), Some(&requester));
+            let wire = serde_json::to_value(pending).unwrap();
+            assert!(wire["challenges"][0].get("requester").is_none());
+        }
+    }
 
     fn signal_with_verifier() -> AuthorizationSignal {
         request_authorization(vec![AuthorizationChallenge {

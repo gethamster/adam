@@ -286,6 +286,16 @@ async fn run_session_step_with_completion_journal(
         }
     }
 
+    // A callback-only normal sign-in resumes its original execution requester. A remaining
+    // delivery owns its own input; approval candidates keep their separate responder binding.
+    if delivery.is_none()
+        && let Some(requester) = completed_auths
+            .iter()
+            .find_map(|matched| matched.requester.as_ref())
+    {
+        container.set(&AUTH_KEY, requester.clone());
+    }
+
     // A delivery's explicit policy replaces the session's; the inbox reads the persisted value
     // when it selects the next input (`TaskDeliveryPolicyKey`).
     let task_delivery_policy = raw_delivery

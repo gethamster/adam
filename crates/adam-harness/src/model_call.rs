@@ -690,12 +690,15 @@ fn spawn_tool(
             task.context
                 .as_ref()
                 .is_some_and(|context| !Arc::ptr_eq(parent, context))
-        }) && let Some(signal) =
-            crate::tool_interrupts::read_ambient_tool_interrupt(tool_call_id)
+        }) && let Some(source) = &task.context
         {
-            // Only the runtime's typed signal crosses back to the owning step. Public tool
-            // output and the isolated call's auth/context slots are never merged.
-            crate::tool_interrupts::stash_tool_interrupt(&mut parent.lock(), tool_call_id, signal);
+            // Only this call's typed signal and its private requester snapshot cross back.
+            // Public tool output and the isolated call's context/auth slots are never merged.
+            crate::tool_interrupts::forward_tool_interrupt(
+                &source.lock(),
+                &mut parent.lock(),
+                tool_call_id,
+            );
         }
         if let Some(applied) = &task.applied {
             let output = match &finished {

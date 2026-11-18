@@ -14,7 +14,8 @@ use adam_harness::authorization::{
 };
 use adam_harness::types::HarnessEmitFn;
 use adam_protocol::{
-    AuthorizationCompletedData, DeliverHookPayload, DeliverPayload, JsonValue, StreamEventBody,
+    AuthorizationCompletedData, DeliverHookPayload, DeliverPayload, JsonValue, SessionAuthContext,
+    StreamEventBody,
 };
 
 use crate::durable_session_store::DurableSession;
@@ -24,6 +25,8 @@ use crate::error::SessionResult;
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchedAuthorizationCallback {
     pub challenge: AuthorizationChallenge,
+    /// Private full execution identity; never included in completion events.
+    pub requester: Option<Option<SessionAuthContext>>,
     pub attempt_id: String,
     pub name: String,
     /// The strategy-specific callback payload the channel delivered.
@@ -74,6 +77,11 @@ pub fn match_authorization_callbacks(
         };
         matches.push(MatchedAuthorizationCallback {
             challenge: challenge.clone(),
+            requester: challenge
+                .candidate_id
+                .is_none()
+                .then(|| pending.requesters.get(&attempt_id).cloned())
+                .flatten(),
             attempt_id,
             name: challenge.name.clone(),
             callback,
@@ -212,6 +220,7 @@ mod tests {
     ) -> adam_harness::authorization::PendingAuthorizationState {
         adam_harness::authorization::PendingAuthorizationState {
             activity_root_turn_ids: None,
+            requesters: Default::default(),
             challenges,
         }
     }
@@ -335,5 +344,29 @@ mod tests {
                 .is_none(),
             "the answered attempt is cleared"
         );
+    }
+    #[test]
+    fn requester_snapshot_requires_exact_normal_attempt_and_never_uses_candidate_or_stale_callback()
+    {
+        let mut candidate = challenge("github", "candidate");
+        candidate.candidate_id = Some("approval-bob".into());
+        let mut pending = pending(vec![challenge("linear", "normal"), candidate]);
+        pending.requesters.insert("normal".into(), None);
+        pending.requesters.insert("candidate".into(), None);
+        for (name, attempt, expected) in [
+            ("linear", "normal", Some(None)),
+            ("github", "candidate", None),
+        ] {
+            let (matched, _) =
+                match_authorization_callbacks(&pending, &[callback_payload(name, attempt)]);
+            assert_eq!(matched[0].requester, expected);
+        }
+        for (name, attempt) in [("linear", "stale"), ("github", "normal")] {
+            assert!(
+                match_authorization_callbacks(&pending, &[callback_payload(name, attempt)])
+                    .0
+                    .is_empty()
+            );
+        }
     }
 }

@@ -246,3 +246,80 @@ async fn approved_inline_and_real_credentials_use_original_requester_after_cold_
         );
     }
 }
+
+#[tokio::test]
+async fn approved_executor_signin_keeps_alice_snapshot_when_owning_step_is_bob() {
+    let effects = Identities::default();
+    let policies = Identities::default();
+    let credentials = Arc::new(Mutex::new(Vec::new()));
+    let mut config = config(&effects, &policies, &credentials);
+    config.tools.get_mut("first").unwrap().execute = Some(Arc::new(|_, _| {
+        Box::pin(async {
+            let ambient = adam_context::current_context().unwrap();
+            assert_eq!(
+                ambient.lock().get(&AUTH_KEY).cloned().flatten(),
+                Some(actor("alice"))
+            );
+            Ok(ToolOutcome::Authorization(adam_harness::authorization::request_authorization(vec![
+            serde_json::from_value(json!({
+                "attemptId":"approved-signin", "name":"protected-provider", "challenge":{"url":"https://idp.example"},
+                "hookUrl":"https://app.example/callback", "principal":{"type":"app"}
+            })).unwrap()
+        ])))
+        })
+    }));
+    let session = create_session(
+        &CreateSessionInput {
+            session_id: "approved-signin-requester".into(),
+            continuation_token: "approved-signin-requester".into(),
+            ..Default::default()
+        },
+        &turn_agent(),
+    )
+    .unwrap();
+    let parked = run(
+        &config,
+        session,
+        Some(actor("alice")),
+        Some(StepInput {
+            message: Some("prepare".into()),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let parked = checkpoint_and_reopen(parked).await;
+    let responses = get_pending_input_batches(parked.state.as_ref())
+        .into_iter()
+        .flat_map(|batch| batch.requests)
+        .map(|request| AttributedInputResponse {
+            auth: Some(actor("bob")),
+            source_delivery_id: None,
+            response: InputResponse {
+                request_id: request.request_id,
+                option_id: Some("approve".into()),
+                text: None,
+            },
+        })
+        .collect();
+    let interrupted = run(
+        &config,
+        parked,
+        Some(actor("bob")),
+        Some(StepInput {
+            attributed_input_responses: Some(responses),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let cold = checkpoint_and_reopen(interrupted).await;
+    let pending =
+        adam_harness::authorization::get_pending_authorization(cold.state.as_ref()).unwrap();
+    assert_eq!(
+        pending.requesters.get("approved-signin"),
+        Some(&Some(actor("alice")))
+    );
+    assert_eq!(
+        effects.lock().unwrap().as_slice(),
+        &[("second".into(), Some(actor("alice")))]
+    );
+}
