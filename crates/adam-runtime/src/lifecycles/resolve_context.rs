@@ -190,6 +190,29 @@ pub async fn restore_dynamic<R>(
     definition: &DynamicDefinition<R>,
     capture: &DynamicEvaluationCapture,
 ) -> Result<R, BoxError> {
+    validate_dynamic_restoration(ctx, source, scope, definition, capture)?;
+    let run = MemoRun::open(
+        capture.frame().session.id.clone(),
+        owner_key(capture.owner_node_id(), source, scope)?,
+        capture.memos().clone(),
+        MemoMode::Restore,
+        CancelToken::new(),
+    );
+    let context = restoring_resolve_context(capture.frame().clone(), run.memo(), None);
+    let ambient = restoration_scope(ctx, capture.frame());
+    let value = adam_context::scoped(ambient, (definition.evaluate)(context)).await?;
+    run.finish()?;
+    Ok(value)
+}
+
+/// Checks the private retained evaluation before either isolated or native code reconstruction.
+pub(crate) fn validate_dynamic_restoration<R>(
+    ctx: &SharedContext,
+    source: &ModuleSourceRef,
+    scope: &str,
+    definition: &DynamicDefinition<R>,
+    capture: &DynamicEvaluationCapture,
+) -> Result<(), BoxError> {
     {
         let guard = ctx.lock();
         if owner_node_id(&guard) != capture.owner_node_id()
@@ -206,18 +229,7 @@ pub async fn restore_dynamic<R>(
             );
         }
     }
-    let run = MemoRun::open(
-        capture.frame().session.id.clone(),
-        owner_key(capture.owner_node_id(), source, scope)?,
-        capture.memos().clone(),
-        MemoMode::Restore,
-        CancelToken::new(),
-    );
-    let context = restoring_resolve_context(capture.frame().clone(), run.memo(), None);
-    let ambient = restoration_scope(ctx, capture.frame());
-    let value = adam_context::scoped(ambient, (definition.evaluate)(context)).await?;
-    run.finish()?;
-    Ok(value)
+    Ok(())
 }
 
 /// Captured only by the native task-creator bridge, never accepted from HTTP or public facts.

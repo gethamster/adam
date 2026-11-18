@@ -367,8 +367,8 @@ async fn native_session_workflow_reports_only_after_approval_and_resumes_one_tur
                 assert!(turns[0].0<partials[0].0 && partials[0].0<results[0].0 && results[0].0<completed[0].0,
                     "actual SessionRuntime turn→partial→result→completion order");
                 let steps = matching(resumed,"step.started");
-                assert_eq!(steps.len(),2);
-                assert_eq!(steps.iter().map(|(_,event)|event["data"]["stepIndex"].as_u64().unwrap()).collect::<Vec<_>>(),vec![0,1]);
+                assert_eq!(steps.len(),1,"accepted work drains without a provider step");
+                assert_eq!(steps.iter().map(|(_,event)|event["data"]["stepIndex"].as_u64().unwrap()).collect::<Vec<_>>(),vec![1]);
                 for (_,step) in steps { assert_eq!(step["data"]["turnId"],turns[0].1["data"]["turnId"]); }
             } else {
                 assert_eq!(fixture.admissions().await,0);

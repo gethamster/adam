@@ -218,10 +218,36 @@ pub async fn resolve_connection_tools() -> Result<DynamicToolResult, BoxError> {
         ("connection_execute".into(), Arc::new(execute)),
     ])))
 }
+// Private marker for this stateless native factory, preserved through legitimate scope wrapping.
+struct NativeConnectionTools;
+
 pub fn connection_tools() -> DynamicDefinition<DynamicToolResult> {
     let resolver: DynamicResolver<DynamicToolResult> =
         Arc::new(|_| Box::pin(resolve_connection_tools()));
-    DynamicDefinition::new(resolver)
+    DynamicDefinition::new(resolver).with_native_code_identity::<NativeConnectionTools>()
+}
+
+/// Reconstructs the exact native factory's descriptor shape without evaluating a live registry.
+/// The runtime must validate the retained evaluation's source and owner before calling this.
+/// Other authored definitions return `None` and must use isolated dynamic restoration.
+#[doc(hidden)]
+pub fn restore_connection_tools_definition(
+    definition: &DynamicDefinition<DynamicToolResult>,
+    context: &adam_context::ContextContainer,
+    response_required: bool,
+) -> Result<Option<DynamicToolResult>, BoxError> {
+    if !definition.has_native_code_identity::<NativeConnectionTools>() {
+        return Ok(None);
+    }
+    let search = definitions::search_definition();
+    let mut execute = definitions::execute_definition();
+    approval::restore_callbacks(&mut execute, context, response_required)?;
+    Ok(Some(definition.wrap_native_result(DynamicToolResult::Map(
+        BTreeMap::from([
+            ("connection_search".into(), Arc::new(search)),
+            ("connection_execute".into(), Arc::new(execute)),
+        ]),
+    ))))
 }
 #[cfg(test)]
 #[path = "connection_tools_tests.rs"]

@@ -307,13 +307,7 @@ pub(crate) fn find_approval_resumes(messages: &[ModelMessage]) -> Vec<ResumedApp
     if approvals.is_empty() {
         return Vec::new();
     }
-    let answered: HashSet<&str> = content
-        .iter()
-        .filter_map(|part| match part {
-            ToolContentPart::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
-            _ => None,
-        })
-        .collect();
+    let answered = crate::tool_loop::extract_tool_result_call_ids(messages);
     // The approval requests live on the most recent assistant message carrying them.
     let mut approval_to_call: HashMap<&str, &str> = HashMap::new();
     let mut calls: HashMap<&str, (&str, &JsonValue)> = HashMap::new();
@@ -356,7 +350,7 @@ pub(crate) fn find_approval_resumes(messages: &[ModelMessage]) -> Vec<ResumedApp
         .filter(|(_, approved)| *approved)
         .filter_map(|(approval_id, _)| {
             let call_id = approval_to_call.get(approval_id)?;
-            if answered.contains(call_id) {
+            if answered.contains(*call_id) {
                 return None;
             }
             let (tool_name, input) = calls.get(call_id)?;
@@ -2239,6 +2233,39 @@ mod tests {
             .expect("a tool-error part");
         assert_eq!(error.tool_call_id, "call-boom");
         assert!(error.error.contains("Search failed"));
+    }
+
+    #[test]
+    fn approved_resume_excludes_prior_assistant_and_tool_results_but_keeps_incomplete_calls() {
+        for role in ["assistant", "tool"] {
+            let messages: Vec<ModelMessage> = serde_json::from_value(json!([
+                {"role":"assistant","content":[
+                    {"type":"tool-call","toolCallId":"complete","toolName":"work","input":{"id":1}},
+                    {"type":"tool-approval-request","approvalId":"approval-complete","toolCallId":"complete"},
+                    {"type":"tool-call","toolCallId":"incomplete","toolName":"work","input":{"id":2}},
+                    {"type":"tool-approval-request","approvalId":"approval-incomplete","toolCallId":"incomplete"},
+                    {"type":"tool-call","toolCallId":"denied","toolName":"work","input":{"id":3}},
+                    {"type":"tool-approval-request","approvalId":"approval-denied","toolCallId":"denied"}
+                ]},
+                {"role":role,"content":[
+                    {"type":"tool-result","toolCallId":"complete","toolName":"work","output":{"type":"json","value":"done"}}
+                ]},
+                {"role":"tool","content":[
+                    {"type":"tool-approval-response","approvalId":"approval-complete","approved":true},
+                    {"type":"tool-approval-response","approvalId":"approval-incomplete","approved":true},
+                    {"type":"tool-approval-response","approvalId":"approval-denied","approved":false}
+                ]}
+            ])).unwrap();
+            let resumes = find_approval_resumes(&messages);
+            assert_eq!(
+                resumes.len(),
+                1,
+                "prior {role} result must prevent duplicate resume"
+            );
+            assert_eq!(resumes[0].tool_call_id, "incomplete");
+            assert_eq!(resumes[0].tool_name, "work");
+            assert_eq!(resumes[0].input, json!({"id":2}));
+        }
     }
 
     #[tokio::test]

@@ -355,6 +355,8 @@ async fn actual_resume_instructions_and_a_later_pending_batch_do_not_hide_approv
         call("archive", false),
         finish(FinishReason::ToolCalls),
     ]);
+    // This scenario intentionally joins the existing approval wait instead of steering it.
+    f.approval_wait_message_policy = adam_harness::types::ApprovalWaitMessagePolicy::Join;
     f.step(Some(message("Also prepare the archive separately.")))
         .await;
     let batches = get_pending_input_batches(f.session.state.as_ref());
@@ -377,12 +379,61 @@ async fn actual_resume_instructions_and_a_later_pending_batch_do_not_hide_approv
         ..Default::default()
     };
     f.instructions = true;
-    f.step(Some(answer)).await;
+    let calls_before_resume = f.model.prompts.lock().unwrap().len();
+    let steps_before_resume = f
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| matches!(event, StreamEventBody::StepStarted(_)))
+        .count();
+    let resumed = f.step(Some(answer)).await;
+    assert_eq!(
+        resumed.model_calls(),
+        0,
+        "accepted work drains before preparation"
+    );
+    assert!(
+        resumed.next.is_park(),
+        "the later archive approval remains open"
+    );
+    let dispatch = get_pending_coordination_batch(f.session.state.as_ref())
+        .expect("approved deploy must be ready despite the later pending archive");
+    assert_eq!(
+        dispatch
+            .tasks
+            .iter()
+            .map(|task| task.call_id.as_str())
+            .collect::<Vec<_>>(),
+        ["call-deploy"],
+    );
+    assert_eq!(f.model.prompts.lock().unwrap().len(), calls_before_resume);
+    assert_eq!(
+        f.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, StreamEventBody::StepStarted(_)))
+            .count(),
+        steps_before_resume,
+        "draining accepted work must not emit a phantom model step"
+    );
+    assert!(
+        !serde_json::to_string(&f.session.history)
+            .unwrap()
+            .contains("Keep Alice informed."),
+        "ordinary instructions must wait until the post-workflow model preparation"
+    );
     f.dispatch().await;
     assert_eq!(f.world.bodies("deploy"), 1);
     f.zero("archive").await;
     let model_calls_before_completion = f.model.prompts.lock().unwrap().len();
-    f.complete().await;
+    let completed = f.complete().await;
+    assert_eq!(
+        completed.model_calls(),
+        1,
+        "workflow completion prepares one ordinary model call"
+    );
     assert_eq!(results(&f.session, "deploy").len(), 1);
     assert!(
         get_pending_input_batches(f.session.state.as_ref())
@@ -771,6 +822,8 @@ async fn approved_provider_result_continuation_never_admits_an_already_completed
         },
         finish(FinishReason::Stop),
     ]);
+    // This scenario intentionally joins the existing approval wait instead of steering it.
+    f.approval_wait_message_policy = adam_harness::types::ApprovalWaitMessagePolicy::Join;
     f.step(Some(message(
         "Record the provider completion while review remains pending.",
     )))
@@ -798,6 +851,6 @@ async fn approved_provider_result_continuation_never_admits_an_already_completed
     // authoritative approval nor SQLite recovery may turn it into a second run.
     f.zero("deploy").await;
     let outcomes = results(&f.session, "deploy");
-    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes.len(), 1, "terminal outcomes: {outcomes:#?}");
     assert_eq!(outcomes[0]["output"]["value"], receipt);
 }

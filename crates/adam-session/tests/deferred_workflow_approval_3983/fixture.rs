@@ -464,6 +464,7 @@ pub(super) struct Fixture {
     pub(super) session: HarnessSession,
     pub(super) dynamic: Option<adam_harness::types::ResolveStepDynamicToolsFn>,
     pub(super) instructions: bool,
+    pub(super) approval_wait_message_policy: adam_harness::types::ApprovalWaitMessagePolicy,
 }
 
 impl Fixture {
@@ -513,10 +514,11 @@ impl Fixture {
             session,
             dynamic: None,
             instructions: false,
+            approval_wait_message_policy: Default::default(),
         }
     }
 
-    pub(super) fn config(&self, ctx: adam_context::SharedContext) -> ToolLoopHarnessConfig {
+    pub(super) fn config(&self, _ctx: adam_context::SharedContext) -> ToolLoopHarnessConfig {
         let model = self.model.clone();
         let resolve: ResolveModelFn = Arc::new(move |_, _| {
             let model = model.clone() as adam_model::SharedModel;
@@ -525,31 +527,31 @@ impl Fixture {
         let mut config =
             ToolLoopHarnessConfig::new(RunMode::Conversation, self.tools.clone(), resolve);
         config.resolve_step_dynamic_tools = self.dynamic.clone();
+        config.approval_wait_message_policy = self.approval_wait_message_policy;
         config.capabilities = Some(SessionCapabilities {
             request_input: Some(true),
         });
-        let events = self.events.clone();
-        let instructions = self.instructions;
-        config.handle_event = Some(Arc::new(move |event, messages| {
-            events.lock().unwrap().push(event.clone());
-            let ctx = ctx.clone();
-            Box::pin(async move {
-                if instructions {
+        if self.instructions {
+            config.prepare_dynamic_definitions = Some(Arc::new(|input| {
+                Box::pin(async move {
                     use adam_runtime::lifecycles::dynamic_instruction_lifecycle::{
-                        DispatchDynamicInstructionEventInput, dispatch_dynamic_instruction_event,
+                        EvaluateDynamicInstructionsInput, evaluate_dynamic_instructions,
                     };
-                    dispatch_dynamic_instruction_event(DispatchDynamicInstructionEventInput {
-                        ctx: &ctx,
+                    evaluate_dynamic_instructions(EvaluateDynamicInstructionsInput {
+                        ctx: &input.ctx,
                         resolvers: &[instruction_resolver()],
-                        event: &event,
-                        messages: &messages.unwrap_or_default(),
+                        messages: &input.messages,
                         channel_kind: None,
                     })
                     .await
-                    .map_err(adam_harness::error::HarnessError::from_box)?;
-                }
-                Ok(())
-            })
+                    .map_err(adam_harness::error::HarnessError::from_box)
+                })
+            }));
+        }
+        let events = self.events.clone();
+        config.handle_event = Some(Arc::new(move |event, _| {
+            events.lock().unwrap().push(event);
+            Box::pin(async { Ok(()) })
         }));
         config
     }
@@ -723,11 +725,11 @@ pub(super) fn dynamic_notify_with_execution_frames(
 }
 
 pub(super) fn instruction_resolver() -> adam_runtime::types::ResolvedDynamicInstructionsResolver {
-    use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+    use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
     use adam_definitions::instructions::{
         DynamicInstructionsResult, InstructionsDefinition, InstructionsRole,
     };
-    let callback: DynamicResolver<DynamicInstructionsResult> = Arc::new(|_, _| {
+    let callback: DynamicResolver<DynamicInstructionsResult> = Arc::new(|_| {
         Box::pin(async {
             Ok(Some(InstructionsDefinition {
                 content: "Keep Alice informed.".into(),
@@ -737,10 +739,7 @@ pub(super) fn instruction_resolver() -> adam_runtime::types::ResolvedDynamicInst
     });
     adam_runtime::types::ResolvedDynamicInstructionsResolver {
         slug: "release".into(),
-        event_names: vec!["turn.started".into()],
-        definition: Arc::new(DynamicDefinition::new(std::collections::BTreeMap::from([
-            (DynamicEvent::TurnStarted, callback),
-        ]))),
+        definition: Arc::new(DynamicDefinition::new(callback)),
         source: adam_definitions::source_ref::ModuleSourceRef::new(
             "3983-instructions",
             "instructions/release.rs",

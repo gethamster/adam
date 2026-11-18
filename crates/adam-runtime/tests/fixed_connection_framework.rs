@@ -18,14 +18,10 @@ use adam_harness::announcements::get_pending_announcements;
 use adam_harness::current_messages::CurrentMessages;
 use adam_harness::dynamic_tools::build_dynamic_tools;
 use adam_model::ToolSpec;
-use adam_protocol::{JsonValue, ModelMessage, StepStartedData, StreamEventBody};
+use adam_protocol::{JsonValue, ModelMessage, StreamEventBody};
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::bootstrap::{CreateTurnAgentInput, create_resolved_runtime_turn_agent};
 use adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle;
-use adam_runtime::lifecycles::dynamic_connection_lifecycle::bind_dynamic_connections;
-use adam_runtime::lifecycles::dynamic_tool_lifecycle::{
-    DispatchDynamicToolEventInput, dispatch_dynamic_tool_event,
-};
 use adam_runtime::runtime_session::{BundledCompiledArtifacts, with_bundled_compiled_artifacts};
 use adam_runtime::types::ResolvedAgent;
 use adam_tools::connections::{
@@ -202,39 +198,8 @@ fn context(agent: &ResolvedAgent, registry: Option<Arc<Registry>>) -> SharedCont
     share(ctx)
 }
 
-async fn resolve(ctx: &SharedContext, agent: &ResolvedAgent, step: u64) -> Vec<ToolSpec> {
-    let event = StreamEventBody::StepStarted(StepStartedData {
-        model_id: "openai/gpt-5.4".into(),
-        sequence: 1,
-        step_index: step,
-        turn_id: "turn".into(),
-    });
-    bind_dynamic_connections(Vec::new(), None)
-        .dispatch(ctx, &event)
-        .await
-        .unwrap();
-    adam_context::scoped(
-        ctx.clone(),
-        dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
-            ctx,
-            resolvers: &agent.dynamic_tool_resolvers,
-            event: &event,
-            messages: &[],
-            channel_kind: None,
-        }),
-    )
-    .await
-    .unwrap();
-    let definitions = build_dynamic_tools(&*ctx.lock()).unwrap();
-    let tools = adam_harness::tools::build_tool_set_from_definitions(
-        &Default::default(),
-        &Default::default(),
-        None,
-        None,
-        &definitions,
-    )
-    .unwrap();
-    adam_harness::tools::tool_specs(&tools)
+async fn resolve(ctx: &SharedContext, agent: &ResolvedAgent) -> Vec<ToolSpec> {
+    approval::catalog_tools(ctx, agent).await
 }
 
 #[tokio::test]
@@ -255,7 +220,7 @@ async fn compiled_fixed_tools_keep_the_model_prefix_across_catalog_changes_and_s
     );
     let registry = Arc::new(Registry::default());
     let ctx = context(&agent, Some(registry.clone()));
-    let empty = resolve(&ctx, &agent, 0).await;
+    let empty = resolve(&ctx, &agent).await;
     assert_eq!(
         empty.iter().map(ToolSpec::name).collect::<Vec<_>>(),
         vec!["connection_execute", "connection_search"]
@@ -290,7 +255,7 @@ async fn compiled_fixed_tools_keep_the_model_prefix_across_catalog_changes_and_s
         instance_id: Some("first".into()),
         url: None,
     }];
-    let populated = resolve(&ctx, &agent, 1).await;
+    let populated = resolve(&ctx, &agent).await;
     assert_eq!(
         populated, empty,
         "catalog metadata must not change either model tool"
@@ -311,7 +276,7 @@ async fn compiled_fixed_tools_keep_the_model_prefix_across_catalog_changes_and_s
     );
 
     registry.catalog.lock().clear();
-    assert_eq!(resolve(&ctx, &agent, 2).await, empty);
+    assert_eq!(resolve(&ctx, &agent).await, empty);
     let persisted = serde_json::to_vec(&(changed.history(), changed.history_state())).unwrap();
     let (history, state): (Vec<ModelMessage>, adam_context::keys::HistoryState) =
         serde_json::from_slice(&persisted).unwrap();
@@ -324,7 +289,7 @@ async fn compiled_fixed_tools_keep_the_model_prefix_across_catalog_changes_and_s
             .contains("No connections are available")
     );
     assert!(
-        resolve(&context(&agent, None), &agent, 3).await.is_empty(),
+        resolve(&context(&agent, None), &agent).await.is_empty(),
         "no configured registry must advertise neither tool"
     );
 }

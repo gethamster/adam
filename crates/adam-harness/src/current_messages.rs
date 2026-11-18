@@ -52,10 +52,10 @@ impl CurrentMessages {
             .iter()
             .position(|message| current_turn_messages.contains(message))
             .unwrap_or(history.len());
-        // Approval responses are collected only from the tail tool message; appending
-        // user-role context there would skip the approved tool's execution.
+        // Preserve the approval tail while accepted work is incomplete. Once its result is
+        // recorded, ordinary model preparation may append context to both prompt and history.
         let can_append_user_messages = current_turn_insertion_index.is_some()
-            || !has_tail_approval_response(&non_system_messages);
+            || crate::model_call::find_approval_resumes(&non_system_messages).is_empty();
         Self {
             durable_messages,
             history_state,
@@ -525,14 +525,22 @@ mod tests {
             }],
             provider_options: None,
         };
-        let mut view = current(std::slice::from_ref(&tail));
+        let request: ModelMessage = serde_json::from_value(json!({
+            "role":"assistant","content":[
+                {"type":"tool-call","toolCallId":"call-a","toolName":"work","input":{}},
+                {"type":"tool-approval-request","approvalId":"a","toolCallId":"call-a"}
+            ]
+        }))
+        .unwrap();
+        let history = vec![request, tail];
+        let mut view = current(&history);
         let announcements = std::collections::BTreeMap::from([(
             "connections".into(),
             Announcement::new("v1", |_| Some("connections".into())),
         )]);
         view.add_keyed_announcements(&announcements);
         assert!(view.system_messages().is_empty());
-        assert_eq!(view.history(), vec![tail]);
+        assert_eq!(view.history(), history);
         assert!(view.history_state().announcements.is_empty());
         let mut next = current(&[user("next")]);
         next.add_keyed_announcements(&announcements);

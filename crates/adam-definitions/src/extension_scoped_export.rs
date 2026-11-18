@@ -192,6 +192,20 @@ fn dynamic<R: Send + 'static>(
 ) -> Arc<DynamicDefinition<R>> {
     let callback = definition.evaluate.clone();
     let scope = scope.clone();
+    let native_result_wrapper = if definition.native_code_identity.is_some() {
+        let previous = definition.native_result_wrapper.clone();
+        let scope = scope.clone();
+        let wrap: Arc<dyn Fn(R) -> R + Send + Sync> = Arc::new(move |result| {
+            let result = match &previous {
+                Some(wrap) => wrap(result),
+                None => result,
+            };
+            project(result, &scope)
+        });
+        Some(wrap)
+    } else {
+        None
+    };
     let evaluate: crate::dynamic::DynamicResolver<R> = Arc::new(move |context| {
         let future = scope.call_future(|| callback(context));
         let scope = scope.clone();
@@ -201,6 +215,8 @@ fn dynamic<R: Send + 'static>(
         evaluate,
         definition_key: definition.definition_key.clone(),
         rebind_missing_callbacks: definition.rebind_missing_callbacks,
+        native_code_identity: definition.native_code_identity,
+        native_result_wrapper,
     })
 }
 
@@ -435,5 +451,87 @@ pub fn scope_export(export: Export, scope: &ExtensionConfigScope) -> Export {
             Export::Hook(Arc::new(crate::hook::HookDefinition { events }))
         }
         value => value,
+    }
+}
+
+#[cfg(test)]
+mod native_reconstruction_tests {
+    use super::*;
+    use crate::extension::{BoundExtensionConfig, bound_extension_config};
+
+    struct NativeProbe;
+    type LabelCallback = Arc<dyn Fn(JsonObject, &JsonValue) -> String + Send + Sync>;
+
+    fn scope(value: &str) -> ExtensionConfigScope {
+        ExtensionConfigScope::default().with_mount(
+            "probe".into(),
+            "probe-package".into(),
+            BoundExtensionConfig {
+                package_name: "probe-package".into(),
+                config_json: serde_json::json!({"value":value}),
+                config: Arc::new(()),
+            },
+        )
+    }
+    fn current() -> String {
+        bound_extension_config("probe").unwrap().config_json["value"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+    fn reconstructed(scope: &ExtensionConfigScope) -> Arc<ToolDefinition> {
+        let definition = DynamicDefinition::new(Arc::new(|_| {
+            Box::pin(async { panic!("native reconstruction must not execute the evaluator") })
+        }))
+        .with_native_code_identity::<NativeProbe>();
+        let Export::DynamicTools(definition) =
+            scope_export(Export::DynamicTools(Arc::new(definition)), scope)
+        else {
+            panic!("dynamic tool export expected")
+        };
+        let mut tool = ToolDefinition::new(
+            "probe",
+            JsonObject::new(),
+            Arc::new(|_, _| Box::pin(async { panic!("label probe must not execute a tool") })),
+        );
+        let label: LabelCallback = Arc::new(|_, _| current());
+        tool.durable_callbacks.as_mut().unwrap().label = Some(LiveDurableDynamicLabelCallbacks {
+            start: Some(StampedDurableDynamicCallback::new(label, JsonObject::new())),
+            ..Default::default()
+        });
+        let DynamicToolResult::Single(tool) =
+            definition.wrap_native_result(DynamicToolResult::Single(Arc::new(tool)))
+        else {
+            panic!("single native tool expected")
+        };
+        tool
+    }
+
+    #[test]
+    fn reconstructed_native_callbacks_keep_their_source_scope_and_restore_the_receiver() {
+        let a = reconstructed(&scope("a"));
+        let b = reconstructed(&scope("b"));
+        let invoke = |tool: &ToolDefinition| {
+            let stamped = tool
+                .durable_callbacks
+                .as_ref()
+                .unwrap()
+                .label
+                .as_ref()
+                .unwrap()
+                .start
+                .as_ref()
+                .unwrap();
+            let callback = stamped.callback.downcast_ref::<LabelCallback>().unwrap();
+            callback(stamped.closure.clone(), &JsonValue::Null)
+        };
+        scope("receiver").run(|| {
+            assert_eq!(invoke(&a), "a");
+            assert_eq!(current(), "receiver");
+            assert_eq!(invoke(&b), "b");
+            assert_eq!(current(), "receiver");
+            assert_eq!(invoke(&a), "a");
+        });
+        assert!(ExtensionConfigScope::current().is_none());
     }
 }

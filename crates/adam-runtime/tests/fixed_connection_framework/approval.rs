@@ -5,9 +5,17 @@ use adam_harness::tool_loop::ToolLoopHarness;
 use adam_harness::types::{HarnessSession, SessionAgent, ToolLoopHarnessConfig};
 use adam_model::{FinishReason, LanguageModel, ModelRequest, ModelStream, ModelStreamPart};
 use adam_protocol::{InputResponse, RunMode, StepInput, UserContent};
+use adam_runtime::lifecycles::dynamic_connection_lifecycle::bind_dynamic_connections;
+use adam_runtime::lifecycles::dynamic_tool_lifecycle::{
+    EvaluateDynamicToolsInput, RestoreDynamicToolsInput, evaluate_dynamic_tools,
+    restore_dynamic_tools,
+};
 
 #[derive(Default)]
-struct Model(Mutex<Vec<ModelRequest>>);
+struct Model {
+    requests: Mutex<Vec<ModelRequest>>,
+    catalog_only: bool,
+}
 impl LanguageModel for Model {
     fn provider(&self) -> &str {
         "eve-mock"
@@ -20,13 +28,14 @@ impl LanguageModel for Model {
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, adam_model::ModelResult<ModelStream>> {
         let call = {
-            let mut requests = self.0.lock();
+            let mut requests = self.requests.lock();
             requests.push(request);
             requests.len()
         };
+        let call_tools = call == 1 && !self.catalog_only;
         Box::pin(async move {
             let input = json!({"connection":"notes","tool":"save","input":{"note":"hello"}});
-            let mut parts = if call == 1 {
+            let mut parts = if call_tools {
                 vec![ModelStreamPart::ToolCall {
                     tool_call_id: "parent".into(),
                     tool_name: "connection_execute".into(),
@@ -53,7 +62,7 @@ impl LanguageModel for Model {
                 ]
             };
             parts.push(ModelStreamPart::Finish {
-                finish_reason: if call == 1 {
+                finish_reason: if call_tools {
                     FinishReason::ToolCalls
                 } else {
                     FinishReason::Stop
@@ -83,13 +92,41 @@ fn harness_with_agent_approval(
     );
     config.agent_approval = approval;
     let resolvers = agent.dynamic_tool_resolvers.clone();
+    config.prepare_approval_turn = Some(Arc::new(move |ctx, _| {
+        let resolvers = resolvers.clone();
+        Box::pin(async move {
+            restore_dynamic_tools(RestoreDynamicToolsInput {
+                ctx: &ctx,
+                resolvers: &resolvers,
+            })
+            .await
+            .map_err(adam_harness::error::HarnessError::from_box)
+        })
+    }));
+    let resolvers = agent.dynamic_tool_resolvers.clone();
     config.resolve_step_dynamic_tools = Some(Arc::new(move |input| {
         let resolvers = resolvers.clone();
         Box::pin(async move {
-            dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
+            restore_dynamic_tools(RestoreDynamicToolsInput {
                 ctx: &input.ctx,
                 resolvers: &resolvers,
-                event: &StreamEventBody::StepStarted(input.event),
+            })
+            .await
+            .map_err(adam_harness::error::HarnessError::from_box)
+        })
+    }));
+    let resolvers = agent.dynamic_tool_resolvers.clone();
+    config.prepare_dynamic_definitions = Some(Arc::new(move |input| {
+        let resolvers = resolvers.clone();
+        Box::pin(async move {
+            bind_dynamic_connections(Vec::new(), None)
+                .evaluate(&input.ctx, &input.messages, None)
+                .await
+                .map_err(adam_harness::error::HarnessError::from_box)?;
+            evaluate_dynamic_tools(EvaluateDynamicToolsInput {
+                ctx: &input.ctx,
+                resolvers: &resolvers,
+                step: &input.step,
                 messages: &input.messages,
                 channel_kind: None,
             })
@@ -98,29 +135,61 @@ fn harness_with_agent_approval(
         })
     }));
     let events = events.clone();
-    let resolvers = agent.dynamic_tool_resolvers.clone();
     config.handle_event = Some(Arc::new(move |event, _| {
-        let events = events.clone();
-        let resolvers = resolvers.clone();
-        Box::pin(async move {
-            if matches!(event, StreamEventBody::StepStarted(_)) {
-                let ctx = adam_context::current_context().expect("active harness context");
-                dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
-                    ctx: &ctx,
-                    resolvers: &resolvers,
-                    event: &event,
-                    messages: &[],
-                    channel_kind: None,
-                })
-                .await
-                .map_err(adam_harness::error::HarnessError::from_box)?;
-            }
-            events.lock().push(event);
-            Ok(())
-        })
+        events.lock().push(event);
+        Box::pin(async { Ok(()) })
     }));
     config.deployment_host = None;
     ToolLoopHarness::new(config)
+}
+
+/// Observe the compiled tools on an actual provider request, after ordinary preparation.
+pub(super) async fn catalog_tools(ctx: &SharedContext, agent: &ResolvedAgent) -> Vec<ToolSpec> {
+    let model = Arc::new(Model {
+        catalog_only: true,
+        ..Default::default()
+    });
+    let (model_reference, session_id) = {
+        let context = ctx.lock();
+        (
+            context.get(&STATIC_MODEL_REFERENCE_KEY).cloned().flatten(),
+            context.get(&SESSION_ID_KEY).unwrap().clone(),
+        )
+    };
+    let session = HarnessSession {
+        agent: SessionAgent {
+            model_reference,
+            system: "Catalog test".into(),
+            ..Default::default()
+        },
+        compaction: adam_harness::types::CompactionConfig {
+            threshold: 100_000,
+            recent_window_size: 10,
+            ..Default::default()
+        },
+        session_id,
+        continuation_token: "test:fixed-catalog".into(),
+        ..Default::default()
+    };
+    adam_context::scoped(
+        ctx.clone(),
+        harness_with_agent_approval(agent, &model, &Arc::default(), None).run_step(
+            session,
+            Some(StepInput {
+                message: Some(UserContent::Text("List the available tools.".into())),
+                ..Default::default()
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+    let requests = model.requests.lock();
+    assert_eq!(
+        requests.len(),
+        1,
+        "catalog preparation must reach the model"
+    );
+    requests[0].tools.clone()
 }
 
 #[tokio::test]
@@ -267,7 +336,7 @@ async fn cold_approval_rebind_executes_only_the_original_connection_instance() {
         } else {
             resumed.session
         };
-        let requests = model.0.lock();
+        let requests = model.requests.lock();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].tools, requests[1].tools);
         let followup = serde_json::to_string(&requests[1].messages).unwrap();

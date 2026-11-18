@@ -35,6 +35,7 @@ use futures::future::join_all;
 use crate::BoxError;
 use crate::lifecycles::resolve_context::{
     DynamicEvaluationCapture, check_dynamic_evaluation_abort, evaluate_dynamic, restore_dynamic,
+    validate_dynamic_restoration,
 };
 use crate::types::ResolvedDynamicToolResolver;
 
@@ -616,14 +617,31 @@ async fn restore_tool_metadata(
     let resolver =
         resolver.ok_or("Accepted dynamic tool's resolver is unavailable during restoration.")?;
     let memo_scope = format!("tools:{}", resolver.slug);
-    let result = restore_dynamic(
+    validate_dynamic_restoration(
         ctx,
         &resolver.source,
         &memo_scope,
         &resolver.definition,
         capture,
-    )
-    .await?;
+    )?;
+    let native = adam_tools::tools::connection_tools::restore_connection_tools_definition(
+        &resolver.definition,
+        &ctx.lock(),
+        metadata.callbacks.approval_response.is_some(),
+    )?;
+    let result = match native {
+        Some(result) => result,
+        None => {
+            restore_dynamic(
+                ctx,
+                &resolver.source,
+                &memo_scope,
+                &resolver.definition,
+                capture,
+            )
+            .await?
+        }
+    };
     let named = qualify_dynamic_tool_names(resolver, &result);
     let (_, entry_key, entry) = named
         .iter()

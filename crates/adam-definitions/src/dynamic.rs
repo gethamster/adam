@@ -141,6 +141,9 @@ pub struct DynamicDefinition<R> {
     pub evaluate: DynamicResolver<R>,
     pub definition_key: crate::DefinitionKey,
     pub rebind_missing_callbacks: bool,
+    // Stateless native code classification, never part of a durable capture or wire value.
+    pub(crate) native_code_identity: Option<std::any::TypeId>,
+    pub(crate) native_result_wrapper: Option<Arc<dyn Fn(R) -> R + Send + Sync>>,
 }
 impl<R> DynamicDefinition<R> {
     pub fn new(evaluate: DynamicResolver<R>) -> Self {
@@ -148,6 +151,26 @@ impl<R> DynamicDefinition<R> {
             evaluate,
             definition_key: crate::DefinitionKey::dynamic("dynamic"),
             rebind_missing_callbacks: false,
+            native_code_identity: None,
+            native_result_wrapper: None,
+        }
+    }
+    /// Classifies a built-in factory's native code without storing callbacks or caller data.
+    #[doc(hidden)]
+    pub fn with_native_code_identity<T: 'static>(mut self) -> Self {
+        self.native_code_identity = Some(std::any::TypeId::of::<T>());
+        self
+    }
+    #[doc(hidden)]
+    pub fn has_native_code_identity<T: 'static>(&self) -> bool {
+        self.native_code_identity == Some(std::any::TypeId::of::<T>())
+    }
+    /// Applies the immutable source-owned result wrappers to a native reconstruction.
+    #[doc(hidden)]
+    pub fn wrap_native_result(&self, result: R) -> R {
+        match &self.native_result_wrapper {
+            Some(wrap) => wrap(result),
+            None => result,
         }
     }
     pub fn with_callback_rebind(mut self) -> Self {

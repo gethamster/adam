@@ -408,7 +408,7 @@ fn has_unanswered_tool_call(messages: &[ModelMessage]) -> bool {
     call_ids.iter().any(|id| !result_ids.contains(id))
 }
 
-fn extract_tool_result_call_ids(messages: &[ModelMessage]) -> HashSet<String> {
+pub(crate) fn extract_tool_result_call_ids(messages: &[ModelMessage]) -> HashSet<String> {
     let mut ids = HashSet::new();
     for message in messages {
         match message {

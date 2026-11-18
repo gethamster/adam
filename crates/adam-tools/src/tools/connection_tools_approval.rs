@@ -272,7 +272,27 @@ pub(super) fn configure(tool: &mut ToolDefinition, registry: &dyn ConnectionRegi
     if let Some(ctx) = current_context() {
         ctx.lock().set(&PHASES, phases);
     }
+    install_callbacks(tool, has_response);
+}
 
+/// Rebuilds native callback code shape, never a policy decision or a live service binding.
+pub(super) fn restore_callbacks(
+    tool: &mut ToolDefinition,
+    context: &adam_context::ContextContainer,
+    response_required: bool,
+) -> Result<(), BoxError> {
+    let phases = context
+        .get(&PHASES)
+        .filter(|phases| phases.request)
+        .ok_or("Native connection callbacks have no retained phase provenance.")?;
+    if response_required && !phases.response {
+        return Err("Native connection response callback has no retained phase provenance.".into());
+    }
+    install_callbacks(tool, response_required);
+    Ok(())
+}
+
+fn install_callbacks(tool: &mut ToolDefinition, has_response: bool) {
     tool.approval = Some(Approval::Configured {
         request: Arc::new(|ctx| Box::pin(request(ctx))),
         response: has_response.then(|| {
@@ -300,5 +320,118 @@ pub(super) fn configure(tool: &mut ToolDefinition, registry: &dyn ConnectionRegi
             response,
             JsonObject::new(),
         ));
+    }
+}
+
+#[cfg(test)]
+mod restoration_tests {
+    use super::*;
+    use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
+    use adam_definitions::tool::DynamicToolResult;
+
+    #[tokio::test]
+    async fn native_reconstruction_uses_phase_provenance_without_binding_a_registry() {
+        for (recorded_response, response) in [(false, false), (true, true), (true, false)] {
+            let mut context = adam_context::ContextContainer::new();
+            context.set(
+                &PHASES,
+                CallbackPhases {
+                    request: true,
+                    response: recorded_response,
+                },
+            );
+            let persisted = adam_context::serialize_context(&context).unwrap();
+            let context = adam_context::deserialize_context(persisted).await.unwrap();
+            let native = Arc::new(crate::tools::connection_tools::connection_tools());
+            let adam_definitions::Export::DynamicTools(scoped) =
+                adam_definitions::extension_scoped_export::scope_export(
+                    adam_definitions::Export::DynamicTools(native.clone()),
+                    &adam_definitions::extension_scope::ExtensionConfigScope::default(),
+                )
+            else {
+                panic!("scope wrapper must retain the dynamic tool export");
+            };
+            assert!(!Arc::ptr_eq(&native.evaluate, &scoped.evaluate));
+            let restored = crate::tools::connection_tools::restore_connection_tools_definition(
+                &scoped, &context, response,
+            )
+            .unwrap()
+            .unwrap();
+            let DynamicToolResult::Map(tools) = restored else {
+                panic!("native reconstruction must restore both fixed tools");
+            };
+            let callbacks = tools["connection_execute"]
+                .durable_callbacks
+                .as_ref()
+                .unwrap();
+            assert!(callbacks.execute.is_some());
+            assert!(callbacks.approval_request.is_some());
+            assert!(callbacks.approval_key.is_some());
+            assert_eq!(callbacks.approval_response.is_some(), response);
+            assert!(
+                context
+                    .get(&crate::connections::CONNECTION_REGISTRY_KEY)
+                    .is_none()
+            );
+            let ordinary = adam_context::scoped(
+                adam_context::share(context),
+                crate::tools::connection_tools::resolve_connection_tools(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(ordinary, DynamicToolResult::None),
+                "saved code-shape provenance must not advertise ordinary tools without a registry"
+            );
+        }
+    }
+
+    #[test]
+    fn native_reconstruction_requires_retained_provenance_and_exact_code_identity() {
+        let mut context = adam_context::ContextContainer::new();
+        let native = crate::tools::connection_tools::connection_tools();
+        assert!(
+            crate::tools::connection_tools::restore_connection_tools_definition(
+                &native, &context, false
+            )
+            .is_err()
+        );
+        context.set(
+            &PHASES,
+            CallbackPhases {
+                request: false,
+                response: true,
+            },
+        );
+        assert!(
+            crate::tools::connection_tools::restore_connection_tools_definition(
+                &native, &context, false
+            )
+            .is_err()
+        );
+        context.set(
+            &PHASES,
+            CallbackPhases {
+                request: true,
+                response: false,
+            },
+        );
+        assert!(
+            crate::tools::connection_tools::restore_connection_tools_definition(
+                &native, &context, true,
+            )
+            .is_err()
+        );
+        let evaluator: DynamicResolver<DynamicToolResult> =
+            Arc::new(|_| Box::pin(async { panic!("authored resolver must not execute here") }));
+        let authored =
+            DynamicDefinition::new(evaluator).with_key_prefix(native.definition_key.0.as_str());
+        assert!(
+            crate::tools::connection_tools::restore_connection_tools_definition(
+                &authored, &context, false,
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 }
