@@ -8028,15 +8028,16 @@
       "source_merge_commit": "fcbd47937387b2c0f306e793def679fc20663847",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source retains trimmed text accompanying a cancel/deny approval and quotes its human provenance in the model denial result. Native resolve_approval_outcome returns the constant denial message for both options and drops response.text. Confirmed remaining behavior: Preserve and attribute the denial note in the model-visible approval result.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-approval-denial-notes-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-approval-denial-notes-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/input_request_resolution.rs:66",
           "https://github.com/vercel/eve/commit/fcbd47937387b2c0f306e793def679fc20663847.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/approval-outcome.ts#L37"
         ],
-        "adam_commit": null,
+        "adam_commit": "d890706f2d307f2eb0d6d181e8c0efdcd356cda9",
         "release": null
       }
     },
@@ -10417,15 +10418,16 @@
       "source_merge_commit": "c8332e1f11455aa8acf320d15826c8dec4bf0804",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source adds direct and response-authorized denial-note regressions. Native approval outcome resolution still discards cancel/deny text, so the model cannot receive the source-required quoted note on either path. Confirmed remaining behavior: Same denial-note preservation gap as #4478, including response-authorized Cancel.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-approval-denial-notes-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-approval-denial-notes-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/input_request_resolution.rs:66",
           "https://github.com/vercel/eve/commit/c8332e1f11455aa8acf320d15826c8dec4bf0804.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/approval-outcome.ts#L37"
         ],
-        "adam_commit": null,
+        "adam_commit": "d890706f2d307f2eb0d6d181e8c0efdcd356cda9",
         "release": null
       }
     },

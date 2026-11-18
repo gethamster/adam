@@ -615,7 +615,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/approval-outcome.ts#L37"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d890706f2d307f2eb0d6d181e8c0efdcd356cda9",
+        "verification": "12 actual native tests passed, including authorized Cancel/ACP deny, cold replay, frozen responder/turn attribution and foreign/replacement answer refusal; affected Clippy, formatting and diff checks passed.",
+        "evidence": "docs/upstream/integration/eve-approval-denial-notes-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4653-94",
@@ -21749,15 +21758,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
-    "implemented_gap_entries": 27,
-    "open_gap_entries": 621,
-    "evidence": "docs/upstream/integration/eve-mount-configuration-20261118.json",
+    "source_commit": "d890706f2d307f2eb0d6d181e8c0efdcd356cda9",
+    "implemented_gap_entries": 28,
+    "open_gap_entries": 620,
+    "evidence": "docs/upstream/integration/eve-approval-denial-notes-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21843,6 +21852,14 @@
           "extension-mount-configuration-isolation"
         ],
         "evidence": "docs/upstream/integration/eve-mount-configuration-20261118.json"
+      },
+      {
+        "source_commit": "d890706f2d307f2eb0d6d181e8c0efdcd356cda9",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4478-90"
+        ],
+        "evidence": "docs/upstream/integration/eve-approval-denial-notes-20261118.json"
       }
     ],
     "partial_batches": [
@@ -21856,6 +21873,12 @@
         "source_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
         "evidence": "docs/upstream/integration/eve-github-foundation-20261118.json",
         "status": "partial_prerequisites_verified",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "ff1bfee30958a3918e78828ae1d2f9e1d2ac18e3",
+        "evidence": "docs/upstream/integration/eve-github-guarded-tools-20261118.json",
+        "status": "partial_prerequisite_verified",
         "closed_gap_entries": 0
       }
     ]

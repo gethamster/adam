@@ -1,0 +1,50 @@
+{
+  "source_commit": "d890706f2d307f2eb0d6d181e8c0efdcd356cda9",
+  "gap_keys": [
+    "eve-4478-90"
+  ],
+  "behavior": [
+    "Denial responses preserve nonempty trimmed text as a JSON-quoted note explicitly attributed to the person denying the operation. ACP deny and harness cancel share the behavior.",
+    "The existing accepted candidate/settlement note and responder are retained across cold serialization; later answers cannot replace the accepted note. No authorization or caller identity rules change.",
+    "Model-visible execution-denied results and original-turn action results share the attributed reason. Missing/blank notes and approved/invalid/ignored outcomes retain prior behavior."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked --offline -p adam-harness --test approval_denial_notes --test approval_group_a_authority",
+      "passed": 10,
+      "log": "approval-denial-notes-integration.log",
+      "coverage": "New2 integration tests exercise4 direct/response-authorized cancel/deny flows, cold recovery, original-turn result attribution, later-answer replacement and foreign responder refusal;8 existing authority tests also pass."
+    },
+    {
+      "command": "cargo test --locked --offline -p adam-harness --lib input_request_resolution",
+      "passed": 2,
+      "log": "approval-denial-notes-unit.log",
+      "coverage": "Quoted controls/Unicode, trimming, empty notes and unchanged non-denial outcomes."
+    },
+    {
+      "command": "cargo clippy --locked --offline -p adam-harness --lib --test approval_denial_notes -- -D warnings",
+      "passed": true,
+      "log": "approval-denial-notes-clippy.log"
+    },
+    {
+      "command": "cargo fmt --all -- --check; git diff --check",
+      "passed": true,
+      "log": "approval-denial-notes-fmt.log"
+    }
+  ],
+  "verification_notes": [
+    "Initial new integration fixture required explicit empty attributes in verified actor; corrected fixture before final passing check.",
+    "Focused unit check initially reused a shared-target binary with zero matching tests. Refreshed only owned source mtimes and verified actual2 new tests ran; no cache deletion or new target. All compilation used RUSTC_WRAPPER empty."
+  ],
+  "cli_component_publication": {
+    "status": "pending_accepted_source_publication",
+    "qualifies": "CLI packaging only; native approval behavior is qualified by focused source checks"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "12 actual native tests passed, including authorized Cancel/ACP deny, cold replay, frozen responder/turn attribution and foreign/replacement answer refusal; affected Clippy, formatting and diff checks passed."
+}

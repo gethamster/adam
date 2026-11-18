@@ -1,0 +1,85 @@
+{
+  "branch": "codex/p1-github-integration",
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-git --lib",
+      "passed": 30,
+      "log": "git-core-wiring-direct.log"
+    },
+    {
+      "command": "cargo test --locked -p adam-channel-github --lib",
+      "passed": 113,
+      "log": "git-core-channel.log"
+    },
+    {
+      "command": "cargo clippy --locked -p adam-git -p adam-channel-github --all-targets -- -D warnings",
+      "result": "pass",
+      "log": "git-core-clippy.log"
+    }
+  ],
+  "compiler": "RUSTC_WRAPPER empty; shared 16GiB bounded target retained",
+  "auth_execution": "failclosed pending provider-owned isolated command path; strict gh api parser prepared; generalGit disabled",
+  "gaps": "all four broader GitHub P1 gaps remain open",
+  "no_remote_effects": true,
+  "no_hamster_deployment": true,
+  "schema_version": 1,
+  "source_commit": "d743695fd09923fd4c7a8f120663bf5d18fbbb27",
+  "closed_gap_entries": 0,
+  "status": "partial_prerequisite_verified",
+  "gap_keys": [
+    "brokered-github-shell",
+    "eve-4869-127",
+    "eve-5172-148",
+    "github-sandbox-credential-serialization"
+  ],
+  "implemented": [
+    "Mount native typed Git integration through optional facade feature and hidden registry entry.",
+    "Declare mandatory caller-authorized command and auth-only sign_in tools; validate final argv, scoped credentials and mount/session authorization keys.",
+    "Cross-process sandbox filesystem lease locks require provider-owned control storage and safe Unix paths.",
+    "Publish GitHub-signed exact-index snapshots, preserve body and co-author attribution in isolated helper proofs.",
+    "Fence checkout credentials behind supported execution authority; critical default checkout errors propagate before model admission."
+  ],
+  "limitations": [
+    "Authenticated execution deliberately refuses unsupported ordinary sandbox paths before obtaining a credential.",
+    "No positive isolated Docker command smoke or live GitHub operation is claimed.",
+    "General credentialed Git command support and full four-gap acceptance remain open."
+  ],
+  "cli_component_publication": {
+    "status": "pending"
+  },
+  "final_wiring_verification": {
+    "commit": "9f7af995",
+    "mount_prerequisites": [
+      "aa57ae14",
+      "03ed5fc8",
+      "04d31911"
+    ],
+    "checks": [
+      {
+        "command": "RUSTC_WRAPPER= cargo check --locked -p adam -p adam-registry --lib --no-default-features --features adam/git",
+        "result": "pass",
+        "log": "git-facade-registry-check.log"
+      },
+      {
+        "command": "RUSTC_WRAPPER= cargo test --locked -p adam-registry --test embedded_offline",
+        "passed": 5,
+        "log": "git-registry-offline.log"
+      },
+      {
+        "command": "RUSTC_WRAPPER= cargo test --locked -p adam-git --lib",
+        "passed": 30,
+        "log": "git-safe-native-final.log"
+      }
+    ],
+    "earlier_checks": {
+      "channel_unit_tests": 113,
+      "clippy": "both crates all-targets -Dwarnings passed"
+    },
+    "source_freshness": "own adam/registry/git crate roots and registry integration test mtime refreshed; logs confirm compile paths and nonzero named new Git tests",
+    "credentials": "synthetic/local fixtures only",
+    "authenticated_execution": "still unsupported; positivecode separate task stash",
+    "broader_gaps": "all four GitHub P1 records remain Open",
+    "no_hamster_deployment": true
+  },
+  "inactive_configuration": "Unused checkout and general-workflow knobs omitted; signed/attribution helpers retain explicit options actually consumed."
+}
