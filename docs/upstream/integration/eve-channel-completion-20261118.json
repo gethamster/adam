@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "source_commit": "32c5fbccfd919769b2aac13d55543e9087c0a325",
+  "worker_commit": "32c5fbccfd919769b2aac13d55543e9087c0a325",
+  "closed_gap_entries": 0,
+  "status": "verified_native_prerequisite_consumer_inactive",
+  "gap_keys": [
+    "eve-5172-148",
+    "brokered-github-shell",
+    "github-sandbox-credential-serialization"
+  ],
+  "verification": "18 direct named tests plus9 actual fresh-process probes passed, including concurrent begin admission, exact callback/source scope, cold pending zero-channel/model effects and existing tool journal regression. Strict definitions/context/session libraries/tests Clippy and formatting passed.",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/channel-completion-worker.json",
+  "authority": [
+    "Native callback poll scope binds actual retained adapter/source, run/session/node and typed event identity. Begin persists before effects; stale/uncertain admission denies execution.",
+    "Closed channel records share existing private completion fold while tool record wire shape remains unchanged. Pending records block later channel effects and model admission even when owner/channel is lost.",
+    "Native owner capability/lease retains strong exact bundle generation. Opaque owner_id is only registry partition; no serialized recreation or ToolContext lease borrowing."
+  ],
+  "remaining": "Private immutable Git staging/materialization actor and combined credential transport/repair qualification remain unactivated.",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  }
+}

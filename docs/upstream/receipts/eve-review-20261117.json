@@ -17183,9 +17183,10 @@
       "source_merge_commit": "e44b89c7fbb60b301523850e354e1ea3476aed7e",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Adam truncates select option.id when constructing Discord value; the interaction decoder returns that truncated value. Current Eve throws for ids beyond Discord's 100-character cap and preserves accepted ids. Confirmed remaining behavior: Reject overlong Discord select option ids instead of truncating answer identity",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-discord-select-id-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-discord-select-id-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-discord/src/hitl.rs:76",
           "crates/adam-channel-discord/src/hitl.rs:220",
@@ -17193,7 +17194,7 @@
           "https://github.com/vercel/eve/commit/e44b89c7fbb60b301523850e354e1ea3476aed7e",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/discord/hitl.ts#L236"
         ],
-        "adam_commit": null,
+        "adam_commit": "d72c69d23f41748852da2c31fa9c8b61bb312b84",
         "release": null
       }
     },

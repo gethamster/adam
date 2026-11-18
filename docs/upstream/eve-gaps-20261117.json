@@ -6011,7 +6011,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/discord/hitl.ts#L236"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d72c69d23f41748852da2c31fa9c8b61bb312b84",
+        "verification": "All66 owning Discord native tests and strict library Clippy passed, including three new boundary/refusal/healthy signed response cases. Over100 UTF-16-unit option IDs refuse before outbound/state effects; accepted values round-trip unchanged. Formatting passed; responder authentication remains separate.",
+        "evidence": "docs/upstream/integration/eve-discord-select-id-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5995-221",
@@ -21929,15 +21938,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "29340ecaecd8cca09dbdec0e4d937e6d3b608877",
-    "implemented_gap_entries": 47,
-    "open_gap_entries": 601,
-    "evidence": "docs/upstream/integration/eve-root-trace-recovery-20261118.json",
+    "source_commit": "d72c69d23f41748852da2c31fa9c8b61bb312b84",
+    "implemented_gap_entries": 48,
+    "open_gap_entries": 600,
+    "evidence": "docs/upstream/integration/eve-discord-select-id-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22183,6 +22192,14 @@
           "root-trace-and-recovery-content-redaction"
         ],
         "evidence": "docs/upstream/integration/eve-root-trace-recovery-20261118.json"
+      },
+      {
+        "source_commit": "d72c69d23f41748852da2c31fa9c8b61bb312b84",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5533-210"
+        ],
+        "evidence": "docs/upstream/integration/eve-discord-select-id-20261118.json"
       }
     ],
     "partial_batches": [
@@ -22257,6 +22274,12 @@
         "source_commit": "3a2a2fcaeab1d8a9bc51d19b2fbb44eb548e3747",
         "evidence": "docs/upstream/integration/eve-checkout-mutation-20261118.json",
         "status": "verified_prerequisites",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "32c5fbccfd919769b2aac13d55543e9087c0a325",
+        "evidence": "docs/upstream/integration/eve-channel-completion-20261118.json",
+        "status": "verified_native_prerequisite",
         "closed_gap_entries": 0
       }
     ]

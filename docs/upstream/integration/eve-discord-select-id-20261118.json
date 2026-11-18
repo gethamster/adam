@@ -1,0 +1,20 @@
+{
+  "source_commit": "d72c69d23f41748852da2c31fa9c8b61bb312b84",
+  "gap_keys": [
+    "eve-5533-210"
+  ],
+  "worker_commit": "52bf6fc93e759a2048101871bd8159d6ea6a4a42",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/discord-select-id-worker.json",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "All66 owning Discord native tests and strict library Clippy passed, including three new boundary/refusal/healthy signed response cases. Over100 UTF-16-unit option IDs refuse before outbound/state effects; accepted values round-trip unchanged. Formatting passed; responder authentication remains separate."
+}
