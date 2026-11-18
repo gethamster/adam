@@ -11,7 +11,15 @@
   "source_patch_sha256": "5f61825be8e59521acaa1911015f1ba02770af1e8136ae473947015770938e93",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "98e4bd39f4ee90106c70fdaaef808dfa520d4a50",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-dynamic-child-binding/managed-adam-publication-proof.json",
+    "observed_feed_generation": 5946,
+    "publication_receipt_generation": 5946,
+    "artifact_sha256": "c32927d5d5889c52e63417cd7ce934ff86b3e0489ad467d3d56fd7bcae949198",
+    "verified_at": "2026-11-18T21:49:52.940058+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1454.94,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Actual cold OS proof covers send/continuation, workflow answers and authenticated proxy; cancellation/reset consumers are migrated and compiled, not exercised by that OS test.",

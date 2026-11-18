@@ -5909,7 +5909,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/attachment-error.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/definitions/channel.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "2800f5ca15b11415e176c307af7fe866b125fed1",
+        "verification": "110 distinct native tests pass:108 upload-policy/error/real-model staging/history/configured wrapper checks plus2 existing Session authorization-resume tests migrated to the accepted function-form API. Final actual bytes and supported image/PDF signatures are checked before the sole sandbox write; disabled/MIME/oversize refusal, policy-only restoration, configured Eve fetch_file and safe/private cause separation pass. Eight owning libraries and affected clean Channel/Harness/Telegram/Teams native targets plus named Session/TestRuntime targets pass strict Clippy;22 changed Rust files pass formatting and diff checks. Authorization ordering/ownership, memory-before-model, callback privacy and no-model zero-call assertions are preserved.",
+        "evidence": "docs/upstream/integration/eve-final-upload-policy-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "chat-sdk-final-edit-delivery-accounting",
@@ -22123,15 +22132,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "bbf2463e10ed30995ea6391d930398ce6e0c086e",
-    "implemented_gap_entries": 67,
-    "open_gap_entries": 581,
-    "evidence": "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
+    "source_commit": "2800f5ca15b11415e176c307af7fe866b125fed1",
+    "implemented_gap_entries": 68,
+    "open_gap_entries": 580,
+    "evidence": "docs/upstream/integration/eve-final-upload-policy-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22516,6 +22525,14 @@
           "dynamic-per-model-memoization"
         ],
         "evidence": "docs/upstream/integration/eve-dynamic-child-binding-20261118.json"
+      },
+      {
+        "source_commit": "2800f5ca15b11415e176c307af7fe866b125fed1",
+        "gap_entries": 1,
+        "gap_keys": [
+          "channel-final-upload-policy-enforcement"
+        ],
+        "evidence": "docs/upstream/integration/eve-final-upload-policy-20261118.json"
       }
     ],
     "partial_batches": [

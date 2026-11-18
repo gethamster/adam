@@ -8215,8 +8215,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native generic fetch_file and model-safe EveAttachmentError exist and staging degrades other errors to neutral notes. EveChannelInput exposes upload policy but no custom fetch_file resolver; ChannelAdapter also has no final merged upload-policy capability for staging to recheck resolver-returned bytes consistently. Upstream public helper is an ergonomic alias over the safe error type, while retaining cause/operator context matters beyond the public name. Docs/browser conformance and extension compatibility exports describe custom private upload resolution and final policy enforcement. Confirmed remaining behavior: Allow Eve/HTTP channel configuration to provide the same trusted custom fetch_file resolver available to other channels. Carry merged upload policy through every adapter, including policy-only channels, and re-evaluate actual resolver bytes/MIME before staging; preserve safe error reason and private cause.",
+        "reason": "Partial implementation update: channel-final-upload-policy-enforcement shipped at 2800f5ca15b11415e176c307af7fe866b125fed1, with focused behavior verification in docs/upstream/integration/eve-final-upload-policy-20261118.json. This source still contributes open gaps: http-channel-custom-file-resolver. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-final-upload-policy-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-eve/src/types.rs:109",
           "crates/adam-channel/src/adapter.rs:120",
