@@ -311,9 +311,30 @@ pub trait SandboxOperationLease: Send + Sync {
     fn generation(&self) -> u64;
 }
 
+/// Provider-owned isolated command environment sharing only the parent workspace and control volume.
+/// Credentials are runtime-only; this handle is never captured as persistent sandbox state.
+pub trait SandboxCredentialCommandSession: Send + Sync {
+    /// Immutable source sandbox identity used to coordinate credential leases across handles.
+    fn parent_scope_id(&self) -> &str;
+    /// Provider-attested directory shared by isolated command sessions, inaccessible to ordinary commands.
+    fn control_path(&self) -> &str;
+    /// Normal sandbox commands executed in the isolated process and network namespaces.
+    fn session(&self) -> Arc<dyn SandboxSession>;
+    /// Stops only this isolated environment and its credential proxy, using immutable ownership.
+    fn close(&self) -> BoxFuture<'_, Result<(), BoxError>>;
+}
+
 /// Public sandbox session exposed to authored lifecycle hooks and tools. Relative paths resolve
 /// from `/workspace`; absolute paths pass through.
 pub trait SandboxSession: Send + Sync {
+    /// Opens provider-verified command isolation before any credential is resolved or leased.
+    /// `None` means unsupported; ordinary commands must never substitute for this boundary.
+    fn open_credential_command_session(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxCredentialCommandSession>>, BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Host-attested Unix identity used for ordinary sandbox commands; unknown is conservative.
     fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, crate::BoxError>> {
         Box::pin(async { Ok(None) })
@@ -409,6 +430,14 @@ pub trait RuntimeSandboxSession: SandboxSession {
 
 /// What a backend implements; the public surface is built on top of these primitives.
 pub trait InternalSandboxSession: Send + Sync {
+    /// Opens provider-verified command isolation before any credential is resolved or leased.
+    /// `None` means unsupported; ordinary commands must never substitute for this boundary.
+    fn open_credential_command_session(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxCredentialCommandSession>>, BoxError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Host-attested Unix identity used for ordinary sandbox commands; unknown is conservative.
     fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, crate::BoxError>> {
         Box::pin(async { Ok(None) })

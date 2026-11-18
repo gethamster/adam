@@ -113,6 +113,18 @@ impl RuntimeSandboxLifecycle {
 }
 
 impl SandboxSession for RuntimeSandboxLifecycle {
+    fn open_credential_command_session(
+        &self,
+    ) -> BoxFuture<
+        '_,
+        Result<
+            Option<Box<dyn adam_definitions::sandbox::SandboxCredentialCommandSession>>,
+            BoxError,
+        >,
+    > {
+        self.sandbox.open_credential_command_session()
+    }
+
     fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, BoxError>> {
         self.sandbox.command_uid()
     }

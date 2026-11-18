@@ -17,6 +17,7 @@ use std::sync::Arc;
 use adam_definitions::sandbox::SandboxBackend;
 
 pub mod backend;
+mod credential_command;
 pub mod daemon;
 pub mod development;
 pub mod egress;

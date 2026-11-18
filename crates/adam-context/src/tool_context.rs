@@ -142,6 +142,28 @@ impl AbortBoundSandboxSession {
 }
 
 impl SandboxSession for AbortBoundSandboxSession {
+    fn open_credential_command_session(
+        &self,
+    ) -> BoxFuture<
+        '_,
+        Result<
+            Option<Box<dyn adam_definitions::sandbox::SandboxCredentialCommandSession>>,
+            BoxError,
+        >,
+    > {
+        Box::pin(async move {
+            crate::sandbox_filesystem_abort::ensure_active(&self.abort)?;
+            let handle = self.sandbox.open_credential_command_session().await?;
+            if self.abort.is_cancelled() {
+                if let Some(handle) = handle {
+                    handle.close().await?;
+                }
+                return Err("Sandbox operation cancelled".into());
+            }
+            Ok(handle)
+        })
+    }
+
     fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, BoxError>> {
         self.sandbox.command_uid()
     }

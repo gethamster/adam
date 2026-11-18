@@ -70,7 +70,7 @@ const NETWORK_POLICY_METADATA_KEY: &str = "networkPolicy";
 
 /// PID 1 must outlive every exec'd command; the largest portable sleep argument keeps the
 /// container alive without depending on GNU `sleep infinity` being present in the image.
-const DOCKER_KEEPALIVE_ARGS: [&str; 2] = ["-c", "sleep 2147483647"];
+pub(crate) const DOCKER_KEEPALIVE_ARGS: [&str; 2] = ["-c", "sleep 2147483647"];
 
 /// Base setup applied to containers created from the raw base image
 /// (`buildDockerBaseSetupScript`). Deliberately tiny: create `/workspace`, verify Bash, and
@@ -339,6 +339,18 @@ impl DockerBackend {
         {
             labels.insert(format!("{DOCKER_SANDBOX_LABEL}.tag.{key}"), value);
         }
+        let workspace_volume =
+            if self.options.workspace_volume && matches!(role, ContainerRole::Session) {
+                Some(crate::credential_command::create_workspace_volume(&self.docker).await?)
+            } else {
+                None
+            };
+        if let Some(volume) = &workspace_volume {
+            labels.insert(
+                crate::credential_command::WORKSPACE_VOLUME_LABEL.to_string(),
+                volume.clone(),
+            );
+        }
         let env: Vec<String> = self
             .options
             .env
@@ -346,7 +358,8 @@ impl DockerBackend {
             .map(|(key, value)| format!("{key}={value}"))
             .collect();
 
-        self.docker
+        let created = self
+            .docker
             .create_container(
                 Some(CreateContainerOptions {
                     name: Some(name.to_string()),
@@ -362,14 +375,33 @@ impl DockerBackend {
                     labels: Some(labels),
                     host_config: Some(bollard::models::HostConfig {
                         network_mode: Some(initial_network_for(initial_policy).to_string()),
+                        mounts: workspace_volume.as_ref().map(|volume| {
+                            vec![crate::credential_command::volume_mount(
+                                volume,
+                                WORKSPACE_DIR,
+                            )]
+                        }),
                         ..Default::default()
                     }),
                     ..Default::default()
                 },
             )
-            .await?;
-        if let Err(error) = self.docker.start_container(name, None).await {
-            remove_container_quietly(&self.docker, name).await;
+            .await;
+        let created = match created {
+            Ok(created) => created,
+            Err(error) => {
+                if let Some(volume) = &workspace_volume {
+                    crate::credential_command::remove_workspace_volume(&self.docker, volume)
+                        .await?;
+                }
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = self.docker.start_container(&created.id, None).await {
+            remove_container_quietly(&self.docker, &created.id).await;
+            if let Some(volume) = &workspace_volume {
+                crate::credential_command::remove_workspace_volume(&self.docker, volume).await?;
+            }
             return Err(error.into());
         }
         Ok(())
@@ -407,6 +439,10 @@ impl DockerBackend {
             egress: self.egress.clone(),
             container_id,
             id,
+            credential_image: self
+                .options
+                .workspace_volume
+                .then(|| self.options.image.clone()),
         }))
     }
 
@@ -577,6 +613,19 @@ impl SandboxBackend for DockerBackend {
             // handle kept past `delete()` must never reach a later container that reuses the name.
             let container_id = self.container_id(&container_name).await?;
 
+            if let Some(expected) = input
+                .existing_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("workspaceVolume"))
+                .and_then(|value| value.as_str())
+            {
+                let actual =
+                    crate::credential_command::workspace_volume(&docker, &container_id).await?;
+                if actual.as_deref() != Some(expected) {
+                    return Err("Captured sandbox workspace volume identity has changed.".into());
+                }
+            }
+
             match fresh_policy {
                 // Template-less containers start on allow-all for base setup; the configured
                 // policy applies after it.
@@ -609,6 +658,7 @@ impl SandboxBackend for DockerBackend {
                 session,
                 container_id,
                 session_key: input.session_key,
+                workspace_volume: self.options.workspace_volume,
             }) as Box<dyn SandboxBackendHandle>)
         })
     }
@@ -739,6 +789,7 @@ struct DockerSandboxHandle {
     session: Arc<dyn SandboxSession>,
     container_id: String,
     session_key: String,
+    workspace_volume: bool,
 }
 
 impl SandboxBackendHandle for DockerSandboxHandle {
@@ -768,6 +819,16 @@ impl SandboxBackendHandle for DockerSandboxHandle {
         let backend_name = BACKEND_NAME.to_string();
         let session_key = self.session_key.clone();
         Box::pin(async move {
+            if self.workspace_volume
+                && let Some(volume) =
+                    crate::credential_command::workspace_volume(&self.docker, &self.container_id)
+                        .await?
+            {
+                metadata.insert(
+                    "workspaceVolume".to_string(),
+                    serde_json::Value::String(volume),
+                );
+            }
             Ok(SandboxBackendSessionState {
                 backend_name,
                 metadata,
@@ -778,6 +839,12 @@ impl SandboxBackendHandle for DockerSandboxHandle {
 
     fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
+            let volume = if self.workspace_volume {
+                crate::credential_command::workspace_volume(&self.docker, &self.container_id)
+                    .await?
+            } else {
+                None
+            };
             self.egress.forget(&self.container_id).await;
             stop_container_now(&self.docker, &self.container_id)
                 .await
@@ -791,6 +858,11 @@ impl SandboxBackendHandle for DockerSandboxHandle {
                     }),
                 )
                 .await?;
+            if let Some(volume) = volume {
+                crate::credential_command::remove_workspace_volume(&self.docker, &volume).await?;
+                crate::credential_command::remove_control_volume(&self.docker, &self.container_id)
+                    .await?;
+            }
             Ok(())
         })
     }
@@ -810,14 +882,27 @@ impl SandboxBackendHandle for DockerSandboxHandle {
     }
 }
 
-struct DockerInternalSession {
-    docker: Arc<Docker>,
-    egress: Arc<DockerEgress>,
-    container_id: String,
-    id: String,
+pub(crate) struct DockerInternalSession {
+    pub(crate) docker: Arc<Docker>,
+    pub(crate) egress: Arc<DockerEgress>,
+    pub(crate) container_id: String,
+    pub(crate) id: String,
+    pub(crate) credential_image: Option<String>,
 }
 
 impl InternalSandboxSession for DockerInternalSession {
+    fn open_credential_command_session(
+        &self,
+    ) -> BoxFuture<
+        '_,
+        Result<
+            Option<Box<dyn adam_definitions::sandbox::SandboxCredentialCommandSession>>,
+            BoxError,
+        >,
+    > {
+        Box::pin(async move { crate::credential_command::open(self).await })
+    }
+
     fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, BoxError>> {
         Box::pin(async move {
             let user = self
@@ -990,7 +1075,7 @@ impl InternalSandboxSession for DockerInternalSession {
     }
 }
 
-fn numeric_command_uid(user: &str) -> Option<u32> {
+pub(crate) fn numeric_command_uid(user: &str) -> Option<u32> {
     if user.is_empty() {
         return Some(0);
     }
@@ -2016,6 +2101,212 @@ mod tests {
         );
         assert_eq!(argv(false, false), ["rm", "--", "/workspace/skills/tenant"]);
         assert_eq!(argv(true, false)[1], "-f");
+    }
+
+    /// Run explicitly against a task-owned daemon and a trusted numeric nonroot image.
+    #[tokio::test]
+    #[ignore = "requires ADAM_ISOLATION_TEST_IMAGE and a task-owned Docker daemon"]
+    async fn isolated_credential_commands_hide_nonce_and_preserve_shared_workspace_and_siblings() {
+        let image = std::env::var("ADAM_ISOLATION_TEST_IMAGE").expect("trusted nonroot test image");
+        let backend = DockerBackend::with_options(DockerSandboxCreateOptions {
+            image: Some(image.clone()),
+            workspace_volume: true,
+            pull_policy: Some(DockerSandboxPullPolicy::Never),
+            ..Default::default()
+        })
+        .unwrap();
+        let session_key = format!("test-isolation-{}", uuid_like());
+        let source = backend
+            .create(create_input(&session_key, None))
+            .await
+            .unwrap();
+        let source_session = source.session();
+        let captured = source.capture_state().await.unwrap();
+        let parent_id = captured.metadata["containerId"].as_str().unwrap();
+        let workspace = captured.metadata["workspaceVolume"]
+            .as_str()
+            .expect("captured volume identity");
+        let first = source_session
+            .open_credential_command_session()
+            .await
+            .unwrap()
+            .expect("positive isolation");
+        assert_eq!(first.parent_scope_id(), parent_id);
+        assert_eq!(first.session().command_uid().await.unwrap(), Some(1001));
+        // A separately constructed SDK handle opens another independently owned child.
+        let other_backend = DockerBackend::with_options(DockerSandboxCreateOptions {
+            image: Some(image),
+            workspace_volume: true,
+            pull_policy: Some(DockerSandboxPullPolicy::Never),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut reopen = create_input(&session_key, None);
+        reopen.existing_metadata = Some(captured.metadata.clone());
+        let other_source = other_backend.create(reopen).await.unwrap();
+        let second = other_source
+            .session()
+            .open_credential_command_session()
+            .await
+            .unwrap()
+            .expect("second SDK isolation");
+        assert_eq!(second.parent_scope_id(), first.parent_scope_id());
+        assert_ne!(second.session().id(), first.session().id());
+        let (second_network, second_relay) = crate::egress::resource_names(second.session().id());
+        let second_relay_id = backend
+            .docker
+            .inspect_container(&second_relay, None)
+            .await
+            .unwrap()
+            .id;
+        let SandboxNetworkPolicy::Allow { allow: overlay_rules } = serde_json::from_value(serde_json::json!({"allow":{"api.github.com":[{
+            "match":{"headers":[{"key":{"exact":"authorization"},"value":{"exact":"synthetic-isolated-placeholder"}}]},
+            "transform":[{"headers":{"authorization":"synthetic-isolated-real-token"}}]
+        }]}})).unwrap() else { unreachable!() };
+        second
+            .session()
+            .install_credential_overlay(adam_definitions::sandbox::SandboxCredentialOverlay {
+                owner: "native-test".into(),
+                lease_id: "native-generation".into(),
+                rules: overlay_rules,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            workspace_volume_for_test(&backend, first.session().id()).await,
+            workspace
+        );
+        let write = first
+            .session()
+            .run(SandboxRunOptions::shell(
+                "printf shared-ok > /workspace/isolation-proof",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(write.exit_code, 0, "{write:?}");
+        assert_eq!(
+            sh(source.as_ref(), "cat /workspace/isolation-proof").await,
+            "shared-ok"
+        );
+        let control = first
+            .session()
+            .run(SandboxRunOptions::shell(format!(
+                "printf control-ok > {}/shared-proof",
+                first.control_path()
+            )))
+            .await
+            .unwrap();
+        assert_eq!(control.exit_code, 0, "{control:?}");
+        let read = second
+            .session()
+            .run(SandboxRunOptions::shell(format!(
+                "cat {}/shared-proof",
+                second.control_path()
+            )))
+            .await
+            .unwrap();
+        assert_eq!(read.stdout, "control-ok");
+        assert_eq!(
+            sh(
+                source.as_ref(),
+                "test ! -e /run/adam-credential-control && printf private"
+            )
+            .await,
+            "private"
+        );
+        let mut options = SandboxSpawnOptions::shell("sleep 30");
+        options.env.insert(
+            "ADAM_SYNTHETIC_NONCE".into(),
+            "synthetic-isolated-nonce-716984".into(),
+        );
+        let child_session = first.session();
+        let process = child_session.spawn(options).await.unwrap();
+        let scan_options = SandboxRunOptions::shell(
+            r#"python3 -c 'import glob; needle=bytes([115,121,110,116,104,101,116,105,99,45,105,115,111,108,97,116,101,100,45,110,111,110,99,101,45,55,49,54,57,56,52]); found=[]; [(found.append(p) if needle in open(p,"rb").read() else None) for p in glob.glob("/proc/[0-9]*/environ") if __import__("os").access(p,4)]; print(len(found))'"#,
+        );
+        let scan = source_session.run(scan_options.clone()).await.unwrap();
+        assert_eq!(scan.exit_code, 0, "{scan:?}");
+        assert_eq!(
+            scan.stdout.trim(),
+            "0",
+            "ordinary session observed isolated nonce"
+        );
+        let mut shared_options = SandboxSpawnOptions::shell("sleep 30");
+        shared_options.env.insert(
+            "ADAM_SYNTHETIC_NONCE".into(),
+            "synthetic-isolated-nonce-716984".into(),
+        );
+        let ordinary_process = source_session.spawn(shared_options).await.unwrap();
+        let shared_scan = source_session.run(scan_options).await.unwrap();
+        assert_eq!(shared_scan.exit_code, 0, "{shared_scan:?}");
+        assert!(
+            shared_scan.stdout.trim().parse::<usize>().unwrap() > 0,
+            "same-namespace control must observe the nonce"
+        );
+        ordinary_process.kill().await.unwrap();
+        let _ = ordinary_process.wait().await;
+        process.kill().await.unwrap();
+        let _ = process.wait().await;
+        first.close().await.unwrap();
+        assert!(
+            backend
+                .docker
+                .inspect_container(first.session().id(), None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            backend
+                .docker
+                .inspect_container(&second_relay, None)
+                .await
+                .unwrap()
+                .id,
+            second_relay_id
+        );
+        assert!(
+            backend
+                .docker
+                .inspect_network(&second_network, None)
+                .await
+                .is_ok()
+        );
+        let alive = second
+            .session()
+            .run(SandboxRunOptions::shell("printf sibling-alive"))
+            .await
+            .unwrap();
+        assert_eq!(alive.stdout, "sibling-alive");
+        assert_eq!(
+            sh(source.as_ref(), "cat /workspace/isolation-proof").await,
+            "shared-ok"
+        );
+        let late = source.capture_state().await.unwrap();
+        assert!(
+            !serde_json::to_string(&late)
+                .unwrap()
+                .contains("synthetic-isolated")
+        );
+        second.close().await.unwrap();
+        source
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    async fn workspace_volume_for_test(backend: &DockerBackend, id: &str) -> String {
+        backend
+            .docker
+            .inspect_container(id, None)
+            .await
+            .unwrap()
+            .mounts
+            .unwrap()
+            .into_iter()
+            .find(|mount| mount.destination.as_deref() == Some("/workspace"))
+            .unwrap()
+            .name
+            .unwrap()
     }
 
     /// "applies deny-all after base setup for template-less containers"

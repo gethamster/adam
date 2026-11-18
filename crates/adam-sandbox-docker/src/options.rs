@@ -40,6 +40,9 @@ pub struct DockerSandboxCreateOptions {
     /// [`DEFAULT_DOCKER_SANDBOX_IMAGE`]. Framework setup creates `/workspace` and verifies Bash;
     /// install authored runtime tools in sandbox bootstrap or provide them through a custom image.
     pub image: Option<String>,
+    /// Store new session workspaces in an owned named volume, enabling isolated credential commands.
+    /// Existing containers are never migrated. Defaults to false.
+    pub workspace_volume: bool,
     /// Environment variables baked into every container the backend creates (template builds and
     /// sessions).
     pub env: Option<BTreeMap<String, String>>,
@@ -54,6 +57,7 @@ pub struct DockerSandboxCreateOptions {
 pub struct ResolvedDockerSandboxOptions {
     pub env: BTreeMap<String, String>,
     pub image: String,
+    pub workspace_volume: bool,
     pub network_policy: SandboxNetworkPolicy,
     pub pull_policy: DockerSandboxPullPolicy,
 }
@@ -70,6 +74,7 @@ pub fn resolve_docker_sandbox_options(
 ) -> ResolvedDockerSandboxOptions {
     ResolvedDockerSandboxOptions {
         env: options.env.unwrap_or_default(),
+        workspace_volume: options.workspace_volume,
         image: options
             .image
             .unwrap_or_else(|| DEFAULT_DOCKER_SANDBOX_IMAGE.to_string()),
@@ -83,12 +88,15 @@ pub fn resolve_docker_sandbox_options(
 /// A stable 20-hex-character hash of every template-affecting option. Env keys hash in sorted
 /// order (the map is a `BTreeMap`), so declaration order never changes the hash.
 pub fn create_docker_sandbox_options_hash(options: &ResolvedDockerSandboxOptions) -> String {
-    let material = serde_json::json!({
+    let mut material = serde_json::json!({
         "env": options.env,
         "image": options.image,
         "networkPolicy": options.network_policy,
         "pullPolicy": options.pull_policy,
     });
+    if options.workspace_volume {
+        material["workspaceVolume"] = serde_json::Value::Bool(true);
+    }
     let digest = Sha256::digest(material.to_string().as_bytes());
     hex::encode(digest)[..20].to_string()
 }
@@ -115,6 +123,7 @@ mod tests {
             ResolvedDockerSandboxOptions {
                 env: BTreeMap::new(),
                 image: DEFAULT_DOCKER_SANDBOX_IMAGE.to_string(),
+                workspace_volume: false,
                 network_policy: SandboxNetworkPolicy::ALLOW_ALL,
                 pull_policy: DockerSandboxPullPolicy::IfNotPresent,
             }
@@ -128,12 +137,14 @@ mod tests {
             resolve_docker_sandbox_options(DockerSandboxCreateOptions {
                 env: Some(env(&[("FOO", "bar")])),
                 image: Some("ubuntu:26.04".to_string()),
+                workspace_volume: false,
                 network_policy: Some(SandboxNetworkPolicy::DENY_ALL),
                 pull_policy: Some(DockerSandboxPullPolicy::Never),
             }),
             ResolvedDockerSandboxOptions {
                 env: env(&[("FOO", "bar")]),
                 image: "ubuntu:26.04".to_string(),
+                workspace_volume: false,
                 network_policy: SandboxNetworkPolicy::DENY_ALL,
                 pull_policy: DockerSandboxPullPolicy::Never,
             }
@@ -148,6 +159,7 @@ mod tests {
                 DockerSandboxCreateOptions {
                     env: Some(env(pairs)),
                     image: Some("ubuntu:26.04".to_string()),
+                    workspace_volume: false,
                     network_policy: Some(SandboxNetworkPolicy::ALLOW_ALL),
                     pull_policy: None,
                 },

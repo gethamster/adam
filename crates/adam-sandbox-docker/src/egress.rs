@@ -19,7 +19,7 @@
 //! session's policy or the credentials it injects. The relay only ever connects to the proxy,
 //! and binds only its address on the session network.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,6 +139,8 @@ pub struct DockerEgress {
     /// The last domain policy applied per container, kept across stop so a reopened session
     /// re-establishes it.
     remembered: parking_lot::Mutex<HashMap<String, SandboxNetworkPolicy>>,
+    /// Isolated children inherit live base policy from their same-owner source session.
+    credential_children: parking_lot::Mutex<HashMap<String, HashSet<String>>>,
 }
 
 impl DockerEgress {
@@ -151,6 +153,7 @@ impl DockerEgress {
             op_lock: tokio::sync::Mutex::new(()),
             sessions: parking_lot::Mutex::new(HashMap::new()),
             remembered: parking_lot::Mutex::new(HashMap::new()),
+            credential_children: parking_lot::Mutex::new(HashMap::new()),
         }
     }
 
@@ -172,6 +175,67 @@ impl DockerEgress {
         policy: &SandboxNetworkPolicy,
     ) -> Result<(), BoxError> {
         let _guard = self.op_lock.lock().await;
+        if self
+            .credential_children
+            .lock()
+            .values()
+            .any(|children| children.contains(container_id))
+        {
+            return Err(
+                "Isolated credential command base policy is controlled by its source sandbox."
+                    .into(),
+            );
+        }
+        let result = self.apply_locked(container_id, policy).await;
+        // If a host routing transition fails, children become stricter until an explicit retry.
+        self.propagate_child_policy(
+            container_id,
+            if result.is_ok() {
+                policy
+            } else {
+                &SandboxNetworkPolicy::DENY_ALL
+            },
+        );
+        result
+    }
+
+    fn propagate_child_policy(&self, source: &str, policy: &SandboxNetworkPolicy) {
+        let children = self.credential_children.lock();
+        if let Some(children) = children.get(source) {
+            let sessions = self.sessions.lock();
+            let mut remembered = self.remembered.lock();
+            for child in children {
+                if let Some(session) = sessions.get(child) {
+                    session.proxy.set_policy(policy.clone());
+                    remembered.insert(child.clone(), policy.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn register_credential_child(
+        &self,
+        source: &str,
+        child: &str,
+    ) -> Result<(), BoxError> {
+        let _guard = self.op_lock.lock().await;
+        let policy = self.base_policy(source).await?;
+        let session = self.start(child, &policy).await?;
+        self.sessions.lock().insert(child.to_string(), session);
+        self.remembered.lock().insert(child.to_string(), policy);
+        self.credential_children
+            .lock()
+            .entry(source.to_string())
+            .or_default()
+            .insert(child.to_string());
+        Ok(())
+    }
+
+    async fn apply_locked(
+        &self,
+        container_id: &str,
+        policy: &SandboxNetworkPolicy,
+    ) -> Result<(), BoxError> {
         let has_overlays = self
             .sessions
             .lock()
@@ -201,7 +265,10 @@ impl DockerEgress {
         }
     }
 
-    async fn base_policy(&self, container_id: &str) -> Result<SandboxNetworkPolicy, BoxError> {
+    pub(crate) async fn base_policy(
+        &self,
+        container_id: &str,
+    ) -> Result<SandboxNetworkPolicy, BoxError> {
         if let Some(policy) = self.remembered_policy(container_id) {
             return Ok(policy);
         }
@@ -260,6 +327,7 @@ impl DockerEgress {
     /// deny network (fail closed). The remembered policy survives so a reopen can restore it.
     pub async fn suspend(&self, container_id: &str) -> Result<(), BoxError> {
         let _guard = self.op_lock.lock().await;
+        self.propagate_child_policy(container_id, &SandboxNetworkPolicy::DENY_ALL);
         let attached_to_egress = self.teardown_locked(container_id).await?;
         if attached_to_egress {
             apply_network_policy(&self.docker, container_id, &SandboxNetworkPolicy::DENY_ALL)
@@ -271,6 +339,14 @@ impl DockerEgress {
     /// Tears everything down for a container that is about to be deleted.
     pub async fn forget(&self, container_id: &str) {
         let _guard = self.op_lock.lock().await;
+        self.propagate_child_policy(container_id, &SandboxNetworkPolicy::DENY_ALL);
+        {
+            let mut children = self.credential_children.lock();
+            children.remove(container_id);
+            for children in children.values_mut() {
+                children.remove(container_id);
+            }
+        }
         if let Err(error) = self.teardown_locked(container_id).await {
             tracing::warn!(%error, "Sandbox egress resources retained because ownership was not verified");
         }
