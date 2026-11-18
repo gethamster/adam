@@ -102,7 +102,12 @@ async fn native_default_checkout_guarded_reattach_is_token_free_and_preserves_co
             .await
             .unwrap();
         let captured = access.capture_state().await.unwrap();
-        let original_cid = source.id().to_owned();
+        let original_logical_id = source.id().to_owned();
+        let original_cid = captured.metadata["containerId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_host_container(&original_cid);
         access.stop().await.unwrap();
         let restored = fixture_context(bundle.clone(), adapter.clone(), &session_id, 1);
         SandboxProvider
@@ -184,7 +189,12 @@ async fn native_default_checkout_guarded_reattach_is_token_free_and_preserves_co
         assert_eq!(adapter_context.state_snapshot()["headSha"], sha);
         let restored_access = restored.lock().get(&SANDBOX_KEY).unwrap().clone();
         let reopened = restored_access.get().await.unwrap().unwrap();
-        assert_eq!(reopened.id(), original_cid);
+        assert_eq!(reopened.id(), original_logical_id);
+        assert_eq!(
+            restored_access.capture_state().await.unwrap().metadata["containerId"],
+            original_cid
+        );
+        assert_host_container(&original_cid);
         assert_eq!(counted.guarded.load(Ordering::SeqCst), 2);
         assert_eq!(counted.ordinary.load(Ordering::SeqCst), 0);
         for (path, expected) in [
@@ -345,6 +355,22 @@ fn fixture_context(
     context.set(&BUNDLE_KEY, bundle);
     context.set(&CHANNEL_KEY, adapter);
     share(context)
+}
+
+/// Logical SandboxSession.id is a session key; this proof inspects the captured immutable CID.
+#[allow(clippy::disallowed_methods)]
+fn assert_host_container(cid: &str) {
+    assert_eq!(cid.len(), 64);
+    assert!(cid.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let output = std::process::Command::new("docker")
+        .args(["inspect", "-f", "{{.Id}} {{.State.Running}}", cid])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        format!("{cid} true")
+    );
 }
 fn fixture_session(session_id: &str, sequence: u64) -> Session {
     Session {
