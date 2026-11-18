@@ -168,9 +168,16 @@ async fn request(mut context: ApprovalContext) -> Result<ApprovalStatus, BoxErro
     }
     context.tool_name = qualified;
     context.tool_input = Some(JsonValue::Object(target.input.clone()));
+    context.evaluation = adam_definitions::approval::approval_evaluation(&context)
+        .map(|evaluation| evaluation.scoped(target_key(&target)));
     let call = context.call_id.clone();
     let status = (approval.request_policy())(context).await?;
-    if !recheck && status == ApprovalStatus::UserApproval {
+    if !recheck
+        && matches!(
+            status,
+            ApprovalStatus::UserApproval | ApprovalStatus::UserApprovalWithMemory(_)
+        )
+    {
         record(
             &call,
             &target,

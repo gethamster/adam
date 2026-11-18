@@ -310,7 +310,7 @@ async fn native_approval_reconstructs_origin_connections_after_os_process_exit()
                         .filter(|entry| entry["kind"] == "resource")
                         .map(|entry| {
                             assert_eq!(entry["phase"], "resume");
-                            assert_eq!(entry["current"], json!(principal("bob")));
+                            assert_eq!(entry["current"], json!(principal("alice")));
                             assert_eq!(entry["initiator"], json!(principal("alice")));
                             entry["frame"].clone()
                         })
@@ -434,7 +434,7 @@ async fn native_approval_reconstructs_origin_connections_after_os_process_exit()
                 assert_eq!(policy["requester"], json!(principal("alice")));
                 assert_eq!(policy["responder"], json!(principal("bob")));
                 assert_eq!(policy["initiator"], json!(principal("alice")));
-                assert_eq!(policy["resourceCurrent"], json!(principal("bob")));
+                assert_eq!(policy["resourceCurrent"], json!(principal("alice")));
                 assert_eq!(policy["resourceInitiator"], json!(principal("alice")));
             }
         }

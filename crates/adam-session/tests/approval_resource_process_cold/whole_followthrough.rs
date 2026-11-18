@@ -287,7 +287,7 @@ fn assert_success(settings: &Settings, before: &Value, after: &Value, model_delt
     assert_eq!(policy[0]["requester"], json!(principal("alice")));
     assert_eq!(policy[0]["responder"], json!(principal("bob")));
     assert_eq!(policy[0]["initiator"], json!(principal("alice")));
-    assert_eq!(policy[0]["resourceCurrent"], json!(principal("bob")));
+    assert_eq!(policy[0]["resourceCurrent"], json!(principal("alice")));
     assert_eq!(policy[0]["resourceInitiator"], json!(principal("alice")));
     if matches!(settings.scenario, Scenario::SessionScoped) {
         assert_eq!(policy[0]["origin"]["eventType"], "session.started");

@@ -164,6 +164,15 @@ pub async fn run_session_step(
     let capabilities = container.get(&CAPABILITIES_KEY).copied();
     let admission_session = hydrate(&durable_session, &effective_agent)?;
     let previous_auth = container.get(&AUTH_KEY).cloned();
+    // A callback answers its exact runtime-owned challenge, including a responder's sign-in.
+    // Take it before filtering foreign conversational input; it never changes turn ownership.
+    let completed_auths = crate::authorization_callback_match::take_authorization_callbacks(
+        &mut container,
+        &durable_session,
+        &mut delivery,
+    )?;
+    let durable_session = completed_auths.session;
+    let completed_auths = completed_auths.matches;
     let foreign_active_delivery = super::turn_principal::holds_turn_principal(&admission_session)
         && delivery.as_ref().is_some_and(|delivery| {
             !super::turn_principal::delivery_matches_turn_principal(
@@ -197,10 +206,11 @@ pub async fn run_session_step(
             admission_session.state.as_ref(),
         );
         if let Some(incoming) = &mut delivery {
-            incoming.payloads = incoming
+            let selected: Vec<_> = incoming
                 .payloads
                 .iter()
-                .filter_map(|payload| {
+                .enumerate()
+                .filter_map(|(index, payload)| {
                     let responses: Vec<_> = payload
                         .input_responses
                         .iter()
@@ -208,13 +218,20 @@ pub async fn run_session_step(
                         .filter(|response| pending_ids.contains(&response.request_id))
                         .cloned()
                         .collect();
-                    (!responses.is_empty()).then_some(adam_protocol::DeliverPayload {
-                        input_responses: Some(responses),
-                        state: payload.state.clone(),
-                        ..Default::default()
-                    })
+                    (!responses.is_empty()).then_some((
+                        index,
+                        adam_protocol::DeliverPayload {
+                            approval_response_source_id: payload
+                                .approval_response_source_id
+                                .clone(),
+                            input_responses: Some(responses),
+                            state: payload.state.clone(),
+                            ..Default::default()
+                        },
+                    ))
                 })
                 .collect();
+            *incoming = crate::deliver_payloads::select_deliver_payloads(incoming, &selected);
             if incoming.payloads.is_empty() {
                 delivery = None;
             }
@@ -257,16 +274,6 @@ pub async fn run_session_step(
         .or_else(|| container.get(&TASK_DELIVERY_POLICY_KEY).copied())
         .unwrap_or(TaskDeliveryPolicy::Auto);
     container.set(&TASK_DELIVERY_POLICY_KEY, task_delivery_policy);
-
-    // Authorization callbacks are matched out of the delivery before anything else sees it: a
-    // callback is an answer to a challenge, never model input.
-    let completed_auths = crate::authorization_callback_match::take_authorization_callbacks(
-        &mut container,
-        &durable_session,
-        &mut delivery,
-    )?;
-    let durable_session = completed_auths.session;
-    let completed_auths = completed_auths.matches;
 
     // `getBackgroundTaskDelivery(delivery)`: a child task waking this session.
     let background_task_delivery_id = delivery
@@ -433,7 +440,7 @@ pub async fn run_session_step(
     let mut resolved: Option<StepInput> = None;
     if let Some(delivery) = &delivery {
         let mut results: Vec<StepInput> = Vec::new();
-        for payload in &delivery.payloads {
+        for (payload_index, payload) in delivery.payloads.iter().enumerate() {
             // `payload.state` (`ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching
             // an already-running session) is the channel's to consume: eve's turn step hands the
             // payload straight to the adapter's `deliver` hook, and only a *new* session shallow-
@@ -444,6 +451,18 @@ pub async fn run_session_step(
                 .auth
                 .clone()
                 .unwrap_or_else(|| ctx.lock().get(&AUTH_KEY).cloned().flatten());
+            let response_source = delivery
+                .delivery_metadata
+                .iter()
+                .flatten()
+                .find(|entry| entry.payload_index == payload_index as u64)
+                .map(|entry| format!("channel:{}", entry.metadata.delivery_id))
+                .or_else(|| {
+                    payload
+                        .approval_response_source_id
+                        .as_ref()
+                        .map(|source| format!("queue:{source}"))
+                });
             if foreign_active_delivery {
                 ctx.lock().set(&AUTH_KEY, delivered_auth.clone());
             }
@@ -468,6 +487,7 @@ pub async fn run_session_step(
                             .into_iter()
                             .map(|response| adam_protocol::AttributedInputResponse {
                                 auth: delivered_auth.clone(),
+                                source_delivery_id: response_source.clone(),
                                 response,
                             })
                             .collect()

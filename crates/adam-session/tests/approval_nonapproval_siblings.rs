@@ -256,6 +256,7 @@ async fn the_actual_harness_delivers_the_attributed_question_answer_to_the_next_
             Some(StepInput {
                 input_responses: Some(vec![response("settled", "cancel")]),
                 attributed_input_responses: Some(vec![AttributedInputResponse {
+                    source_delivery_id: None,
                     auth: Some(actor()),
                     response: InputResponse {
                         text: Some("Alice chose yes".into()),

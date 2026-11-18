@@ -7,6 +7,34 @@
 use adam_harness::messages::coalesce_turn_inputs;
 use adam_protocol::{DeliverPayload, DeliverTaskEnvelope, StepInput};
 
+/// Keeps each selected payload's original channel delivery coordinates after filtering.
+pub(crate) fn select_deliver_payloads(
+    delivery: &adam_protocol::DeliverHookPayload,
+    selected: &[(usize, DeliverPayload)],
+) -> adam_protocol::DeliverHookPayload {
+    adam_protocol::DeliverHookPayload {
+        payloads: selected
+            .iter()
+            .map(|(_, payload)| payload.clone())
+            .collect(),
+        delivery_metadata: delivery.delivery_metadata.as_ref().map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let next_index = selected
+                        .iter()
+                        .position(|(index, _)| *index as u64 == entry.payload_index)?;
+                    Some(adam_protocol::ChannelDeliveryMetadataEntry {
+                        payload_index: next_index as u64,
+                        ..entry.clone()
+                    })
+                })
+                .collect()
+        }),
+        ..delivery.clone()
+    }
+}
+
 /// Coalesces channel payloads while preserving turn input and adapter-specific fields.
 pub fn coalesce_deliver_payloads(payloads: &[DeliverPayload]) -> DeliverPayload {
     match payloads {
@@ -46,6 +74,7 @@ pub fn coalesce_deliver_payloads(payloads: &[DeliverPayload]) -> DeliverPayload 
         turn_input = coalesce_turn_inputs(&turn_input, &as_input);
     }
     DeliverPayload {
+        approval_response_source_id: None,
         input_responses: turn_input.input_responses,
         message: turn_input.message,
         context: turn_input.context,

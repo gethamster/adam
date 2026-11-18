@@ -145,7 +145,14 @@ impl SessionInputQueue {
     }
 
     /// Admits a delivery unless it repeats or belongs to a cancelled task.
-    pub fn enqueue_delivery(&mut self, delivery: DeliverHookPayload) -> Option<DeliveryAdmission> {
+    pub fn enqueue_delivery(
+        &mut self,
+        mut delivery: DeliverHookPayload,
+    ) -> Option<DeliveryAdmission> {
+        for payload in &mut delivery.payloads {
+            payload.approval_response_source_id = None;
+            payload.extra.remove("approvalResponseSourceId");
+        }
         if let Some(key) = &delivery.idempotency_key
             && !self.remember_key(key)
         {
@@ -393,6 +400,7 @@ impl SessionInputQueue {
             &options.resolved_task_ids,
             options.defer_deliveries,
             options.held_principal.as_ref(),
+            &options.expected_attempt_ids,
             options
                 .task_delivery_policy
                 .unwrap_or(TaskDeliveryPolicy::Cohort),
@@ -421,6 +429,7 @@ impl SessionInputQueue {
         resolved_task_ids: &BTreeSet<String>,
         defer_deliveries: bool,
         held_principal: Option<&Option<SessionAuthContext>>,
+        expected_attempt_ids: &BTreeSet<String>,
         task_delivery_policy: TaskDeliveryPolicy,
     ) -> Option<usize> {
         let mut pending_cohorts: BTreeSet<&str> = BTreeSet::new();
@@ -455,6 +464,8 @@ impl SessionInputQueue {
                             .input_responses
                             .as_ref()
                             .is_some_and(|responses| !responses.is_empty())
+                            || authorization_attempt_id(payload)
+                                .is_some_and(|attempt| expected_attempt_ids.contains(&attempt))
                     })
                 {
                     return false;
@@ -614,39 +625,58 @@ pub fn is_steering_delivery(delivery: &DeliverHookPayload, caller_call_id: Optio
 fn split_foreign_answers(
     delivery: &DeliverHookPayload,
 ) -> (DeliverHookPayload, Option<DeliverHookPayload>) {
-    let mut answer = delivery.clone();
-    answer.payloads = delivery
+    let answer_payloads: Vec<_> = delivery
         .payloads
         .iter()
-        .filter_map(|payload| {
-            payload
+        .enumerate()
+        .filter_map(|(index, payload)| {
+            let has_answers = payload
                 .input_responses
                 .as_ref()
-                .filter(|responses| !responses.is_empty())?;
-            Some(DeliverPayload {
-                input_responses: payload.input_responses.clone(),
-                state: payload.state.clone(),
-                ..Default::default()
-            })
+                .is_some_and(|responses| !responses.is_empty());
+            let callback = payload.extra.get("authorizationCallback");
+            if !has_answers && callback.is_none() {
+                return None;
+            }
+            Some((
+                index,
+                DeliverPayload {
+                    approval_response_source_id: payload.approval_response_source_id.clone(),
+                    input_responses: payload.input_responses.clone(),
+                    state: payload.state.clone(),
+                    extra: callback
+                        .map(|callback| {
+                            adam_protocol::JsonObject::from_iter([(
+                                "authorizationCallback".into(),
+                                callback.clone(),
+                            )])
+                        })
+                        .unwrap_or_default(),
+                    ..Default::default()
+                },
+            ))
         })
         .collect();
-    let mut later = delivery.clone();
-    later.payloads = delivery
+    let answer = crate::deliver_payloads::select_deliver_payloads(delivery, &answer_payloads);
+    let later_payloads: Vec<_> = delivery
         .payloads
         .iter()
-        .filter_map(|payload| {
-            let next = DeliverPayload {
+        .enumerate()
+        .filter_map(|(index, payload)| {
+            let mut next = DeliverPayload {
                 input_responses: None,
                 ..payload.clone()
             };
+            next.extra.remove("authorizationCallback");
             (next.message.is_some()
                 || next.context.is_some()
                 || next.output_schema.is_some()
                 || next.task.is_some()
                 || !next.extra.is_empty())
-            .then_some(next)
+            .then_some((index, next))
         })
         .collect();
+    let later = crate::deliver_payloads::select_deliver_payloads(delivery, &later_payloads);
     (answer, (!later.payloads.is_empty()).then_some(later))
 }
 
@@ -746,10 +776,84 @@ fn terminal_task_id(delivery: &DeliverHookPayload) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caller_supplied_approval_delivery_origins_are_cleared_before_admission() {
+        let mut queue = SessionInputQueue::new();
+        let accepted = queue
+            .enqueue_delivery(DeliverHookPayload {
+                payloads: vec![DeliverPayload {
+                    approval_response_source_id: Some("forged-origin".into()),
+                    extra: serde_json::from_value(
+                        serde_json::json!({"approvalResponseSourceId":"forged-extra"}),
+                    )
+                    .unwrap(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        let queued = queue.delivery(accepted.sequence).unwrap();
+        assert!(queued.payloads[0].approval_response_source_id.is_none());
+        assert!(
+            !queued.payloads[0]
+                .extra
+                .contains_key("approvalResponseSourceId")
+        );
+    }
     use adam_protocol::{
         AuthAttributeValue, ChannelDeliveryMetadata, ChannelDeliveryMetadataEntry,
         SessionAuthContext, TurnCaller, TurnReplyTo, UserContent,
     };
+
+    #[test]
+    fn a_responders_signin_callback_resumes_without_admitting_their_steering_text() {
+        let mut queue = SessionInputQueue::new();
+        let mut payload = authorization_payload("current-attempt");
+        payload.message = Some(UserContent::text("Bob's next turn"));
+        queue.enqueue_delivery(DeliverHookPayload {
+            auth: Some(Some(slack_auth("bob"))),
+            payloads: vec![payload],
+            ..Default::default()
+        });
+        let held = TakeNextOptions {
+            held_principal: Some(Some(slack_auth("alice"))),
+            expected_attempt_ids: BTreeSet::from(["current-attempt".into()]),
+            ..Default::default()
+        };
+        let Some(SessionInputSelection::Turn(answer)) =
+            queue.take_next(&TaskCohorts::new(), &held).unwrap()
+        else {
+            panic!("current responder callback must be actionable")
+        };
+        assert!(answer.delivery.payloads[0].message.is_none());
+        assert_eq!(
+            authorization_attempt_id(&answer.delivery.payloads[0]).as_deref(),
+            Some("current-attempt")
+        );
+        assert_eq!(queue.pending_count(), 1);
+        assert!(
+            queue
+                .take_next(&TaskCohorts::new(), &held)
+                .unwrap()
+                .is_none()
+        );
+        let Some(SessionInputSelection::Turn(next)) = queue
+            .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+            .unwrap()
+        else {
+            panic!("foreign text must remain available for its own turn")
+        };
+        assert_eq!(
+            next.delivery.payloads[0].message,
+            Some(UserContent::text("Bob's next turn"))
+        );
+        assert!(
+            !next.delivery.payloads[0]
+                .extra
+                .contains_key("authorizationCallback")
+        );
+    }
 
     fn message(text: &str) -> DeliverHookPayload {
         DeliverHookPayload {
@@ -1105,7 +1209,7 @@ mod tests {
             SessionInputSelection::Turn(turn) => {
                 assert_eq!(turn.delivery.auth, Some(Some(auth)));
                 assert_eq!(
-                    turn.delivery.payloads,
+                    content_payloads(&turn.delivery.payloads),
                     [first.payloads.clone(), second.payloads.clone()].concat()
                 );
                 let metadata = turn.delivery.delivery_metadata.expect("delivery metadata");
@@ -1654,9 +1758,22 @@ mod tests {
 
     fn turn_payloads(selection: Option<SessionInputSelection>) -> Vec<DeliverPayload> {
         match selection {
-            Some(SessionInputSelection::Turn(turn)) => turn.delivery.payloads,
+            Some(SessionInputSelection::Turn(turn)) => content_payloads(&turn.delivery.payloads),
             other => panic!("expected a turn, got {other:?}"),
         }
+    }
+
+    // Cohort tests compare delivered content. Original-delivery provenance is checked by
+    // the coalescing and admission regressions rather than changing those content fixtures.
+    fn content_payloads(payloads: &[DeliverPayload]) -> Vec<DeliverPayload> {
+        payloads
+            .iter()
+            .cloned()
+            .map(|mut payload| {
+                payload.approval_response_source_id = None;
+                payload
+            })
+            .collect()
     }
 
     /// eve `execution/session/next-input.test.ts`: "auto wakes for a %s outcome while its

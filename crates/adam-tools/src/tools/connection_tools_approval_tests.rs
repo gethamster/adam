@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "connection_approval_memory_tests.rs"]
+mod memory_tests;
+
 fn policy_context(
     input: JsonValue,
     approved_tools: std::collections::HashSet<String>,
@@ -8,6 +11,7 @@ fn policy_context(
         session: call_context(),
         abort: adam_definitions::context::CancelToken::new(),
         approved_tools,
+        evaluation: None,
         call_id: "parent-call".into(),
         tool_input: Some(input),
         tool_name: "connection_execute".into(),
@@ -52,7 +56,7 @@ async fn approvals_use_collision_free_target_keys_and_recheck_the_original_insta
             ))
             .await
             .unwrap(),
-            ApprovalStatus::NotApplicable
+            ApprovalStatus::UserApproval
         );
         *registry.version.lock() = 2;
         adam_context::approval_recheck::with_approval_recheck(policy(policy_context(

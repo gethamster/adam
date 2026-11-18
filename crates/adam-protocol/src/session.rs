@@ -295,6 +295,10 @@ pub struct DeliverTaskEnvelope {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliverPayload {
+    /// Runtime-owned original-delivery grouping preserved while the input queue coalesces.
+    /// Admission clears caller-supplied values before the runtime assigns this provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_response_source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_responses: Option<Vec<InputResponse>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

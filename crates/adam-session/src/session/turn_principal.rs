@@ -68,6 +68,7 @@ pub fn delivery_matches_serialized_turn_principal(
 pub fn holds_turn_principal(session: &adam_harness::types::HarnessSession) -> bool {
     !adam_harness::emission_state::is_harness_between_turns(session)
         || adam_harness::input_requests::has_pending_input_batch(session.state.as_ref())
+        || adam_harness::authorization::get_pending_authorization(session.state.as_ref()).is_some()
         || !adam_harness::proxy_input_requests::get_proxy_input_requests(session.state.as_ref())
             .is_empty()
 }

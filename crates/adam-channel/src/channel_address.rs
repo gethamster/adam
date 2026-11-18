@@ -159,6 +159,7 @@ impl ChannelAddress {
             caller,
             delivery: delivery.clone(),
             payload: DeliverPayload {
+                approval_response_source_id: None,
                 input_responses: payload.input_responses.clone(),
                 message: message.clone(),
                 context: payload.context.clone(),

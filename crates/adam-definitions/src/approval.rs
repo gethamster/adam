@@ -7,9 +7,9 @@ use adam_protocol::{JsonValue, SessionAuthContext, SessionParent, SessionTurn};
 use serde::{Deserialize, Serialize};
 
 pub use crate::approval_evaluation::{
-    ApprovalAsk, ApprovalEvaluation, ApprovalMemory, ApprovalMemoryEntry, RememberRequest,
-    RememberedApproval, RememberedApprovalOutcome, approval_evaluation, evaluate_approval,
-    evaluate_approval_scoped,
+    ApprovalAsk, ApprovalEvaluation, ApprovalMemory, ApprovalMemoryEntry, EvaluatedApproval,
+    RememberRequest, RememberedApproval, RememberedApprovalOutcome, approval_evaluation,
+    evaluate_approval, evaluate_approval_scoped,
 };
 use crate::connection::{ConnectionAuthError, TokenResult, ToolAuthOptions, ToolAuthProvider};
 use crate::context::{CancelToken, SessionContext};

@@ -343,10 +343,26 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
     let mut auth = first.auth.clone();
     let mut task_delivery_policy = first.task_delivery_policy;
     let mut caller = first.caller.clone();
-    let mut payloads = first.payloads.clone();
+    let group_payloads = |item: &DeliverHookPayload, index: usize| {
+        item.payloads
+            .iter()
+            .cloned()
+            .map(move |mut payload| {
+                if items.len() > 1 {
+                    payload.approval_response_source_id =
+                        Some(payload.approval_response_source_id.as_ref().map_or_else(
+                            || index.to_string(),
+                            |source| format!("{index}:{source}"),
+                        ));
+                }
+                payload
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut payloads = group_payloads(first, 0);
     let mut delivery_metadata: Vec<ChannelDeliveryMetadataEntry> =
         first.delivery_metadata.clone().unwrap_or_default();
-    for item in &items[1..] {
+    for (index, item) in items.iter().enumerate().skip(1) {
         let payload_offset = payloads.len() as u64;
         task_delivery_policy = item.task_delivery_policy.or(task_delivery_policy);
         if item.auth.is_some() {
@@ -360,7 +376,7 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
             }
             caller = Some(item_caller.clone());
         }
-        payloads.extend(item.payloads.iter().cloned());
+        payloads.extend(group_payloads(item, index));
         delivery_metadata.extend(item.delivery_metadata.iter().flatten().map(|entry| {
             ChannelDeliveryMetadataEntry {
                 metadata: entry.metadata.clone(),
@@ -387,10 +403,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn original_approval_deliveries_remain_distinct_through_nested_coalescing_and_serialization() {
+        let delivery = |count| DeliverHookPayload {
+            payloads: vec![adam_protocol::DeliverPayload::default(); count],
+            ..Default::default()
+        };
+        let first = delivery(2);
+        assert_eq!(
+            coalesce_deliveries(std::slice::from_ref(&first)).unwrap(),
+            first
+        );
+        let combined = coalesce_deliveries(&[first, delivery(1)]).unwrap();
+        let restored: DeliverHookPayload =
+            serde_json::from_value(serde_json::to_value(combined).unwrap()).unwrap();
+        let nested = coalesce_deliveries(&[restored, delivery(1)]).unwrap();
+        let sources: Vec<_> = nested
+            .payloads
+            .iter()
+            .map(|payload| payload.approval_response_source_id.as_deref())
+            .collect();
+        assert_eq!(
+            sources,
+            vec![Some("0:0"), Some("0:0"), Some("0:1"), Some("1")]
+        );
+    }
+
+    #[test]
     fn coalescing_preserves_each_responder_and_the_message_identity() {
         let input = |id: &str| StepInput {
             attributed_input_responses: Some(vec![adam_protocol::AttributedInputResponse {
                 auth: None,
+                source_delivery_id: None,
                 response: InputResponse {
                     request_id: id.into(),
                     option_id: None,
@@ -544,7 +587,16 @@ mod tests {
                 result,
                 delivery(
                     Some(caller("call-1")),
-                    vec![context_payload, message_payload],
+                    vec![
+                        DeliverPayload {
+                            approval_response_source_id: Some("0".into()),
+                            ..context_payload
+                        },
+                        DeliverPayload {
+                            approval_response_source_id: Some("1".into()),
+                            ..message_payload
+                        },
+                    ],
                     None
                 )
             );

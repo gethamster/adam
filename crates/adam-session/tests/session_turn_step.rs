@@ -3290,6 +3290,10 @@ async fn foreign_structured_answers_keep_responder_and_original_execution_owner(
                     .expect("responder bound at boundary");
                 assert_eq!(answers.len(), 1);
                 assert_eq!(answers[0].auth, Some(correction_auth()));
+                assert_eq!(
+                    answers[0].source_delivery_id.as_deref(),
+                    Some("channel:answer-delivery")
+                );
                 assert_eq!(answers[0].response.request_id, "current-question");
                 Ok(StepResult::new(
                     StepNext::Done(StepDone::output("owner resumed")),
@@ -3299,7 +3303,13 @@ async fn foreign_structured_answers_keep_responder_and_original_execution_owner(
         );
         step.input = Some(deliver(json!({
             "auth": correction_auth(),
-            "payloads": [{ "inputResponses": [
+            "deliveryMetadata": [
+                {"channelKind":"test","channelName":"test","deliveryId":"ignored-stale","payloadIndex":0},
+                {"channelKind":"test","channelName":"test","deliveryId":"answer-delivery","payloadIndex":1},
+            ],
+            "payloads": [
+            {"inputResponses":[{"requestId":"stale-question","text":"stale first payload"}]},
+            { "approvalResponseSourceId":"forged-origin", "inputResponses": [
                 { "requestId": "current-question", "text": "valid answer" },
                 { "requestId": "stale-question", "text": "stale answer" },
             ] }],

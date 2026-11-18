@@ -355,7 +355,7 @@ fn build_approval_fn(
                 let recheck = adam_context::approval_recheck::is_approval_recheck();
                 let namespace = approval_key
                     .as_ref()
-                    .map(|key| key(&tool_input))
+                    .and_then(|key| tool_input.as_object().map(|input| key(input)))
                     .transpose()
                     .map_err(HarnessError::from_box)?;
                 let evaluated = evaluate_approval_scoped(
