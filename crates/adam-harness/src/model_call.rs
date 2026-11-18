@@ -260,6 +260,32 @@ pub(crate) struct ResumedApproval {
     input: JsonValue,
 }
 
+fn failed_approved_resume(
+    resume: &ResumedApproval,
+    message: String,
+    applied: Option<&crate::applied_session::AppliedSession>,
+    parts: &mpsc::UnboundedSender<HarnessStreamPart>,
+) -> Executed {
+    let error = StepToolError {
+        tool_call_id: resume.tool_call_id.clone(),
+        tool_name: resume.tool_name.clone(),
+        input: resume.input.clone(),
+        error: message,
+        provider_executed: false,
+    };
+    if let Some(applied) = applied {
+        applied.started(&error.tool_call_id, &error.tool_name, &error.input);
+        applied.completed(
+            &error.tool_call_id,
+            Ok(ToolResultOutput::ErrorText {
+                value: error.error.clone(),
+            }),
+        );
+    }
+    let _ = parts.send(HarnessStreamPart::ToolError(error.clone()));
+    Executed::Error(error)
+}
+
 /// Finds approved calls in a tail approval response that still lack a result.
 pub(crate) fn find_approval_resumes(messages: &[ModelMessage]) -> Vec<ResumedApproval> {
     let Some(ModelMessage::Tool { content, .. }) = messages.last() else {
@@ -738,26 +764,31 @@ async fn drive(
                 .or_else(|| settings.tools.get(&resume.tool_name))
                 .and_then(|tool| tool.execute.clone().map(|execute| (tool, execute)));
             let Some((tool, execute)) = runnable else {
-                let error = StepToolError {
-                    tool_call_id: resume.tool_call_id.clone(),
-                    tool_name: resume.tool_name.clone(),
-                    input: resume.input.clone(),
-                    error: crate::input_request_resolution::TOOL_UNAVAILABLE_MESSAGE.into(),
-                    provider_executed: false,
-                };
-                if let Some(applied) = &applied {
-                    applied.started(&error.tool_call_id, &error.tool_name, &error.input);
-                    applied.completed(
-                        &error.tool_call_id,
-                        Ok(ToolResultOutput::ErrorText {
-                            value: error.error.clone(),
-                        }),
-                    );
-                }
-                let _ = part_tx.send(HarnessStreamPart::ToolError(error.clone()));
-                resumed_results.push(Executed::Error(error));
+                resumed_results.push(failed_approved_resume(
+                    resume,
+                    crate::input_request_resolution::TOOL_UNAVAILABLE_MESSAGE.into(),
+                    applied.as_ref(),
+                    &part_tx,
+                ));
                 continue;
             };
+            if tool.spec.input_schema().is_some_and(|schema| {
+                crate::execute_tool::validate_tool_input_schema(
+                    &resume.tool_name,
+                    schema,
+                    &resume.input,
+                )
+                .is_some()
+            }) {
+                // Keep stored arguments unchanged. A fresh model call and approval must choose new input.
+                resumed_results.push(failed_approved_resume(
+                    resume,
+                    format!("The approved input is no longer valid for tool \"{}\". Request a new tool call and approval.", resume.tool_name),
+                    applied.as_ref(),
+                    &part_tx,
+                ));
+                continue;
+            }
             if let Some(approval) = tool
                 .approval
                 .as_ref()
@@ -2133,7 +2164,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn approved_call_ids_keep_distinct_captures_without_replacing_current_model_tools() {
+    async fn approved_call_ids_keep_distinct_captures_and_schemas_without_replacing_current_model_tools()
+     {
         let model = MockModel::respond(|request| {
             assert_eq!(
                 request
@@ -2161,16 +2193,30 @@ mod tests {
                 tool_calls: vec![MockModelToolCall {
                     id: Some("new-call".into()),
                     name: "saved".into(),
-                    input: Some(json!({})),
+                    input: Some(json!({"current":true})),
                 }],
             }
         });
-        let mut settings = settings(
-            model,
-            ModelToolSet::from_iter([("saved".into(), inline_tool("saved", json!("current")))]),
+        let mut current = inline_tool("saved", json!("current"));
+        current.spec = ToolSpec::function(
+            "saved",
+            None,
+            object(json!({
+                "type":"object","properties":{"current":{"type":"boolean"}},"required":["current"]
+            })),
         );
+        let mut settings = settings(model, ModelToolSet::from_iter([("saved".into(), current)]));
         for (id, value) in [("old-a", "a"), ("old-b", "b")] {
             let mut tool = inline_tool("saved", json!(value));
+            let properties =
+                JsonObject::from_iter([(value.into(), json!({"type":"string","const":value}))]);
+            tool.spec = ToolSpec::function(
+                "saved",
+                None,
+                object(json!({
+                    "type":"object","properties":properties,"required":[value]
+                })),
+            );
             tool.to_model_output = Some(Arc::new(|value, _| {
                 Box::pin(async move {
                     Ok(ToolResultOutput::Text {
@@ -2182,9 +2228,9 @@ mod tests {
         }
         let messages = serde_json::from_value(json!([
             {"role":"assistant","content":[
-                {"type":"tool-call","toolCallId":"old-a","toolName":"saved","input":{}},
+                {"type":"tool-call","toolCallId":"old-a","toolName":"saved","input":{"a":"a"}},
                 {"type":"tool-approval-request","approvalId":"approve-a","toolCallId":"old-a"},
-                {"type":"tool-call","toolCallId":"old-b","toolName":"saved","input":{}},
+                {"type":"tool-call","toolCallId":"old-b","toolName":"saved","input":{"b":"b"}},
                 {"type":"tool-approval-request","approvalId":"approve-b","toolCallId":"old-b"}
             ]},
             {"role":"tool","content":[

@@ -309,6 +309,12 @@ empty catalog cannot establish that the requester's tool disappeared. Retained t
 the exact definition offered for their original call; native completion failures retain their
 execution boundary and are not converted into ordinary unavailability.
 
+Approved inline calls validate their stored arguments against the selected tool's schema before
+running the request-policy recheck or executor. Invalid arguments settle that call with an error
+and require a new tool call and approval; valid siblings continue. Validation does not coerce
+values or insert defaults. A retained turn tool uses its original per-call schema and closure,
+while calls without a retained binding use their current definition.
+
 ## Approval-gated workflow tools
 
 Approval also gates authored workflow tools. A pending or denied call does not start its
