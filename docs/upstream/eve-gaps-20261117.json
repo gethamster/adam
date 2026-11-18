@@ -542,7 +542,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/inbound.ts#L201"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "cb32227bf61ae6a8fbd143e01941882554c6bc98",
+        "verification": "511 Slack tests and affected Clippy passed; signed request routes cover six posted-message forms and sixteen blocked system/malformed cases, with no model action on blocked events.",
+        "evidence": "docs/upstream/integration/eve-slack-posted-subtypes-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4319-64",
@@ -5167,7 +5176,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/bundler/extension-mount-plugin.ts#L33",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/bundler/extension-scope-plugin.ts#L101",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/definitions/extension.ts#L106"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
+        "verification": "84 native tests and affected Clippy passed, including full concurrent warm/cold graphs, repeated/nested root and child mounts, overrides, inherited children, tools/hooks/connections and streamed durable callbacks.",
+        "evidence": "docs/upstream/integration/eve-mount-configuration-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "forwarded-answer-decision-attribution",
@@ -21731,15 +21749,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "25a0ccb4bce3a6b41fe2f2022623da605a0b01d9",
-    "implemented_gap_entries": 25,
-    "open_gap_entries": 623,
-    "evidence": "docs/upstream/integration/eve-operator-inspection-20261118.json",
+    "source_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
+    "implemented_gap_entries": 27,
+    "open_gap_entries": 621,
+    "evidence": "docs/upstream/integration/eve-mount-configuration-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21809,6 +21827,22 @@
           "operator-only-agent-inspection"
         ],
         "evidence": "docs/upstream/integration/eve-operator-inspection-20261118.json"
+      },
+      {
+        "source_commit": "cb32227bf61ae6a8fbd143e01941882554c6bc98",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4152-43"
+        ],
+        "evidence": "docs/upstream/integration/eve-slack-posted-subtypes-20261118.json"
+      },
+      {
+        "source_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
+        "gap_entries": 1,
+        "gap_keys": [
+          "extension-mount-configuration-isolation"
+        ],
+        "evidence": "docs/upstream/integration/eve-mount-configuration-20261118.json"
       }
     ],
     "partial_batches": [
@@ -21817,6 +21851,12 @@
         "evidence": "docs/upstream/integration/eve-github-foundation-20261118.json",
         "status": "partial_prerequisite_verified",
         "note": "Policy log credential redaction verified; broader mounted Git/authorization/lease acceptance remains in progress."
+      },
+      {
+        "source_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
+        "evidence": "docs/upstream/integration/eve-github-foundation-20261118.json",
+        "status": "partial_prerequisites_verified",
+        "closed_gap_entries": 0
       }
     ]
   }

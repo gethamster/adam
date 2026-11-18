@@ -1,0 +1,108 @@
+{
+  "source_commit": "cb32227bf61ae6a8fbd143e01941882554c6bc98",
+  "gap_keys": [
+    "eve-4152-43"
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-channel-slack --lib",
+      "tests": 511,
+      "result": "passed"
+    },
+    {
+      "command": "cargo clippy --locked -p adam-channel-slack --lib -- -D warnings",
+      "result": "passed"
+    }
+  ],
+  "behavior": [
+    "New-message dispatch accepts ordinary, bot_message, file_share, me_message and thread_broadcast forms; unknown/system/non-string subtypes are refused before model work. Raw on_event behavior remains available."
+  ],
+  "cli_component_publication": {
+    "source_commit": "cb32227bf61ae6a8fbd143e01941882554c6bc98",
+    "source_tree": "9b514142b536c1db7fd3e5ea9441d19c837f08ec",
+    "build_id": "5f0b1afe40c2060c430dcf31c5df705b635ad9897bfdbe52892d91096e9f7392",
+    "build_state": "succeeded",
+    "queued_at": 1794999650,
+    "started_at": 1795000196,
+    "finished_at": 1795000381,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifact": {
+      "bytes": 22386843,
+      "sha256": "0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/cb32227bf61ae6a8fbd143e01941882554c6bc98/0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "packaging_smoke_completed_at": "2026-11-18T11:29:54.721658+00:00",
+    "packaging_evidence_reused": {
+      "source_commit": "8a17bf94227b00625599eb4fb41b303fa91f081c",
+      "build_id": "8347857678276752660abe4588294c5e08cc052370a8a0a4fd347e8a78ed6f7e",
+      "artifact": {
+        "bytes": 22386843,
+        "sha256": "0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/8a17bf94227b00625599eb4fb41b303fa91f081c/0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "archive_inventory": [
+        "adam-v0.1.30-x86_64-unknown-linux-gnu/LICENSE",
+        "adam-v0.1.30-x86_64-unknown-linux-gnu/README.md",
+        "adam-v0.1.30-x86_64-unknown-linux-gnu/adam",
+        "adam-v0.1.30-x86_64-unknown-linux-gnu/licenses/crossterm-LICENSE",
+        "adam-v0.1.30-x86_64-unknown-linux-gnu/licenses/openidconnect-LICENSE"
+      ],
+      "version": "0.1.30",
+      "help_verified": true,
+      "packaging_smoke_completed_at": "2026-11-18T10:36:44.271773+00:00"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "3d38abcec9cc2ee9d069055de10a1363081fef8b2a8989f286d239ef64d10f8a",
+      "signature_verified": true,
+      "preview_generation": 5749,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "cb32227bf61ae6a8fbd143e01941882554c6bc98",
+        "version": "cb32227bf61ae6a8fbd143e01941882554c6bc98"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "b674bd6af1f124bbd7c02754eaf842243ada173328f8c332341fb217de5b7f67",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/cb32227bf61ae6a8fbd143e01941882554c6bc98/0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4.json"
+      }
+    },
+    "publication_receipt": {
+      "digests": [
+        "ebe45f65125dea3e7a3a383ac39a4ea86691018664a088cb26f77fa6ac6f4a04"
+      ],
+      "generation": 5749,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "limitation": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "batch": "slack-posted-subtypes",
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22386843,
+        "sha256": "0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/cb32227bf61ae6a8fbd143e01941882554c6bc98/0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "cb32227bf61ae6a8fbd143e01941882554c6bc98",
+      "target": "local-linux-x86_64"
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "commit_created_at": 1794999644,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T11:00:44+00:00",
+      "queued_at": "2026-11-18T11:00:50+00:00",
+      "started_at": "2026-11-18T11:09:56+00:00",
+      "finished_at": "2026-11-18T11:13:01+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1750.722
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "511 Slack tests and affected Clippy passed; signed request routes cover six posted-message forms and sixteen blocked system/malformed cases, with no model action on blocked events."
+}

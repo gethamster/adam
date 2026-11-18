@@ -2919,9 +2919,10 @@
       "source_merge_commit": "7a33f3703430d46374323e0169ae982dce81c3f5",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The actual change removes global namespace configuration and creates mount-specific module/cache identity, orders mount evaluation before contributions, carries nested mount ancestry and handles source/package boundaries. Current defineExtension captures bound config in each isolated handle and authored-module-loader keys imports by mount id. Native validates configs but later mounts overwrite the process-global namespace registry, including across root/child hydration. JS bundle plugin mechanics are adapted by Rust module maps; the lost mount isolation is a definite behavioral gap. Confirmed remaining behavior: Bind the validated config to each mounted extension's module identity and nested mount ancestry through compile/runtime hydration. Native bind_extension_mount_configs iterates every node into a process-global namespace map and later mounts replace earlier ones. Ambient overrides are optional and do not bind ExtensionPackage.config to its mount.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-mount-configuration-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mount-configuration-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/extension.rs:119",
           "crates/adam-runtime/src/extension_config.rs:33",
@@ -2929,7 +2930,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/definitions/extension.ts#L106",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/authored-module-loader.ts#L139"
         ],
-        "adam_commit": null,
+        "adam_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
         "release": null
       }
     },
@@ -3672,9 +3673,10 @@
       "source_merge_commit": "436187609d0cb4864c66b9b783d397c948b2b3da",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full delta binds ancestor extension mounts outermost-first so nested mounts can read the correct enclosing configuration, including twice-mounted outer extensions. Native binding is process-global by package namespace/name; later mounts overwrite earlier ones and no ancestor mount scope exists. Confirmed remaining behavior: Resolve nested extension configuration from the correct enclosing mount instead of package-global state.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-mount-configuration-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mount-configuration-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/extension.rs:119",
           "crates/adam-definitions/src/extension.rs:150",
@@ -3682,7 +3684,7 @@
           "https://github.com/vercel/eve/commit/436187609d0cb4864c66b9b783d397c948b2b3da",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/authored-module-loader.ts#L139"
         ],
-        "adam_commit": null,
+        "adam_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
         "release": null
       }
     },
@@ -4055,15 +4057,16 @@
       "source_merge_commit": "19a2b4fd413ed5b4f041da5007e857b91b2bbe51",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native parse_message_event still accepts any structurally valid message subtype. Generic onMessage can therefore receive edit/deletion/system events rather than reserving them for the onEvent fallback. Confirmed remaining behavior: Restrict generic new-message dispatch to ordinary/bot_message/file_share/me_message/thread_broadcast subtypes.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-slack-posted-subtypes-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-slack-posted-subtypes-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-slack/src/inbound.rs:203",
           "https://github.com/vercel/eve/commit/19a2b4fd413ed5b4f041da5007e857b91b2bbe51.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/inbound.ts#L201"
         ],
-        "adam_commit": null,
+        "adam_commit": "cb32227bf61ae6a8fbd143e01941882554c6bc98",
         "release": null
       }
     },
@@ -4652,9 +4655,10 @@
       "source_merge_commit": "11e7cad9ac511c83753f407b7349f3888a0ee44d",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The complete delta preserves extension mount identity for shared distribution chunks, with a root/subagent regression using distinct API keys. JavaScript chunk tagging is target-specific, but mount-specific configuration is portable and absent in Adam: it binds each node into one package-namespace registry, later bindings replace earlier ones, and ExtensionPackage.config looks up by package name. Reusing one extension in root and child can therefore read another mount configuration. Confirmed remaining behavior: Isolate extension configuration by mount/node, preserving independent root and subagent values for the same package.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-mount-configuration-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mount-configuration-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-runtime/src/extension_config.rs:33",
           "crates/adam-runtime/src/extension_config.rs:86",
@@ -4665,7 +4669,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/bundler/extension-mount-plugin.ts#L33",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/bundler/extension-scope-plugin.ts#L101"
         ],
-        "adam_commit": null,
+        "adam_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
         "release": null
       }
     },

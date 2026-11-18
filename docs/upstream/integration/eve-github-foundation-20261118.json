@@ -25,12 +25,9 @@
     }
   ],
   "remaining": [
-    "Conditional request-header transforms with positively verified provider capability.",
-    "Ephemeral owner-checked credential overlays excluded from captured base state.",
-    "Cross-process sandbox credential serialization and ownership-safe revocation.",
-    "Scoped App token mint/cache, mandatory current-caller per-command authorization, mounted replay-safe tools and signed/index-safe commits.",
-    "Critical pre-tool checkout reset that cannot be swallowed by adapter event error handling.",
-    "Source/mount/node-specific extension configuration for independent concurrent mounts."
+    "Isolated provider credential command sessions with native Docker proof.",
+    "Complete current-caller authorization, mounted replay-safe Git tools, ownership-safe cross-process serialization and revocation.",
+    "General credentialed Git operations require private metadata and safe workspace reconciliation; guarded until qualified."
   ],
   "cli_component_publication": {
     "source_commit": "8a17bf94227b00625599eb4fb41b303fa91f081c",
@@ -94,5 +91,26 @@
     },
     "commit_to_cli_packaging_smoke_seconds": 317.272
   },
-  "hamster_deployment": "excluded_by_user"
+  "hamster_deployment": "excluded_by_user",
+  "verified_prerequisites": [
+    {
+      "source_commit": "cfb9d5db",
+      "behavior": "Conditional header transforms and live-only owner/generation checked credential overlays, excluded from captured base state. Unknown providers fail closed.",
+      "checks": "57 executed tests plus affected Clippy; Docker-only cases not exercised without daemon."
+    },
+    {
+      "source_commit": "f93a4ace",
+      "behavior": "Repository and permission scoped GitHub App token mint/cache.",
+      "checks": "Four actual mock HTTP mint tests passed."
+    },
+    {
+      "source_commit": "baa2bdb9",
+      "behavior": "Typed critical channel boundary failures stop model admission while preserving event/state persistence and recoverable later turns.",
+      "checks": "260 channel library tests, six Eve event tests and two native session/harness cases; affected Clippy passed."
+    }
+  ],
+  "mount_configuration": {
+    "status": "implemented_verified",
+    "evidence": "docs/upstream/integration/eve-mount-configuration-20261118.json"
+  }
 }

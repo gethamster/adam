@@ -1,0 +1,85 @@
+{
+  "source_commit": "3bf483cc475202f49a613f2c919ad28b2e96066a",
+  "gap_keys": [
+    "extension-mount-configuration-isolation"
+  ],
+  "behavior": [
+    "Bundle-owned immutable mount ancestry replaces process-global package configuration; unscoped reads fail explicitly.",
+    "Exact declaring source binding determines ancestry; legal aliases containing double underscores never imply authority.",
+    "Nested discovery and projection produce full logical mount names, with cycle and 64-level depth diagnostics.",
+    "Application overrides retain configuration identity separately from composition precedence; extension-owned child nodes inherit the declaring mount scope.",
+    "Native linked module loading retains lazy original factories; runtime construction rematerializes independently from compiler and prior runtime evaluation.",
+    "Tools, durable callback phases, hook handlers, connection auth/headers/provided arguments, dynamic resolvers, agent policies/models and schedule run callbacks retain scope; stream polls/drop retain scope after the producer future returns.",
+    "Whole cold graph reconstruction, cold resolver source loading, and live stamped callbacks use the scoped map; durable closures carry no configuration."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-definitions --lib extension",
+      "passed": 14,
+      "log": "mount-stream-units.log"
+    },
+    {
+      "command": "cargo test --locked -p adam-discover --test agent_integration",
+      "passed": 54,
+      "log": "mount-nested-discover.log"
+    },
+    {
+      "command": "cargo test --locked -p adam-compiler --test project_sources",
+      "passed": 3,
+      "log": "mount-nested-project.log"
+    },
+    {
+      "command": "cargo test --locked -p adam --lib link::tests",
+      "passed": 3,
+      "log": "mount-native-loader.log"
+    },
+    {
+      "command": "cargo test --locked -p adam-runtime --lib extension_config",
+      "passed": 8,
+      "log": "mount-config-units.log"
+    },
+    {
+      "command": "cargo test --locked -p adam --test mounted_extension_authored_source_scenario",
+      "passed": 2,
+      "log": "mount-nested-sdk.log",
+      "note": "Three concurrent warm/cold graphs, each five nodes; repeated root/child mounts, actual nested contributions, Application override, inherited extension children, tools/hooks/connections, durable callbacks, alternating streams."
+    },
+    {
+      "command": "cargo clippy --locked -p adam-definitions -p adam-discover -p adam-compiler -p adam-extension -p adam-runtime -p adam --lib -- -D warnings",
+      "passed": true,
+      "log": "mount-nested-clippy.log"
+    },
+    {
+      "command": "cargo fmt --all -- --check; git diff --check",
+      "passed": true
+    }
+  ],
+  "reused_prior_evidence": [
+    {
+      "command": "cargo test --locked -p adam-extension --lib config_access",
+      "passed": 3,
+      "log": "mount-accessor.log"
+    },
+    {
+      "command": "cargo test --locked -p adam-compiler --lib mount_scope_tests",
+      "passed": 1,
+      "log": "mount-namespace.log"
+    }
+  ],
+  "limitations": [
+    "Export constructors can be evaluated during compilation, before runtime configuration exists. Configuration-dependent exports must defer reading configuration to a runtime callback (documented; Git integration uses SessionStarted).",
+    "Mount-scoped durable state identity and migration remain a separate open gap; package-derived durable state namespaces were not changed.",
+    "No real credentials, provider calls, deployment or GitHub writes were used."
+  ],
+  "cli_component_publication": {
+    "status": "pending_accepted_source_publication",
+    "qualifies": "CLI packaging only; native SDK behavior is qualified by focused source checks"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "84 native tests and affected Clippy passed, including full concurrent warm/cold graphs, repeated/nested root and child mounts, overrides, inherited children, tools/hooks/connections and streamed durable callbacks."
+}
