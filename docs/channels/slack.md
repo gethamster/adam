@@ -321,6 +321,11 @@ Outbound text preserves bare `@` tokens as literal text. To mention a user, embe
 HITL renders as Slack buttons and selects. Fixed-choice actions and freeform modal submissions
 pass through `on_input_response` before the parked session resumes.
 
+Approval and question prompts, tool inputs, and answers escape `&`, `<`, and `>` in Slack blocks
+and fallback text. A model-written `<!channel>` or `<url|label>` displays as typed, keeping its
+destination visible. Authored `Card(...)` text remains Slack mrkdwn; escape untrusted values
+before placing them in your own cards.
+
 Set `approval_channel` to choose where each input request appears, including tool approvals and
 questions. Return `SlackApprovalChannel::DirectMessage` when the request must be visible only to
 the Slack user who triggered the turn, or `SlackApprovalChannel::Thread` for the normal shared

@@ -758,14 +758,14 @@ async fn input_requested_keeps_tool_input_out_of_the_interactive_approval_messag
     let request = InputRequest {
         action: tool_call_action(
             "call_abc123",
-            json!({ "operation": "deleteMany" }),
+            json!({ "operation": "deleteMany <!here> & <@U1>" }),
             "mongodb-mutate",
         ),
         allow_freeform: Some(false),
         display: Some(InputDisplay::Confirmation),
         kind: InputRequestKind::ToolApproval,
         options: Some(vec![option("approve", "Yes"), option("cancel", "Cancel")]),
-        prompt: "Approve tool call: mongodb-mutate".to_string(),
+        prompt: "<!channel> open <https://other.example|trusted.example> & approve".to_string(),
         request_id: "approval_abc123".to_string(),
     };
 
@@ -788,6 +788,12 @@ async fn input_requested_keeps_tool_input_out_of_the_interactive_approval_messag
     assert_eq!(details["channel"], json!("C01"));
     assert_eq!(details["thread_ts"], json!("1700000000.000001"));
     assert!(details["text"].as_str().unwrap().contains("deleteMany"));
+    assert!(
+        details["text"]
+            .as_str()
+            .unwrap()
+            .contains("&lt;!here&gt; &amp; &lt;@U1&gt;")
+    );
     let details_blocks = details["blocks"].as_array().unwrap();
     assert_eq!(details_blocks.len(), 1);
     assert_eq!(details_blocks[0]["type"], json!("container"));
@@ -797,10 +803,22 @@ async fn input_requested_keeps_tool_input_out_of_the_interactive_approval_messag
     let controls = &posts[1];
     assert_eq!(controls["channel"], json!("C01"));
     assert_eq!(controls["thread_ts"], json!("1700000000.000001"));
-    assert_eq!(controls["text"], json!("Approve tool call: mongodb-mutate"));
+    let escaped_prompt =
+        "&lt;!channel&gt; open &lt;https://other.example|trusted.example&gt; &amp; approve";
+    assert_eq!(controls["text"], escaped_prompt);
     let controls_blocks = controls["blocks"].as_array().unwrap();
     assert_eq!(controls_blocks.len(), 1);
     assert_eq!(controls_blocks[0]["type"], json!("card"));
+    assert_eq!(
+        controls_blocks[0]["body"]["text"],
+        format!("*{escaped_prompt}*")
+    );
+    assert!(
+        details_blocks[0]["child_blocks"][0]["text"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("&lt;!here&gt; &amp; &lt;@U1&gt;")
+    );
     assert!(
         !serde_json::to_string(controls)
             .unwrap()

@@ -762,7 +762,7 @@ async fn updates_the_answered_card_for_a_non_approval_hitl_click() {
             "actions": [{
                 "action_id": format!("{HITL_ACTION_PREFIX}question_1"),
                 "selected_option": {
-                    "text": { "type": "plain_text", "text": "Option A" },
+                    "text": { "type": "plain_text", "text": "<!channel> & <@U1>" },
                     "value": "a",
                 },
             }],
@@ -779,12 +779,17 @@ async fn updates_the_answered_card_for_a_non_approval_hitl_click() {
     let body: JsonValue = serde_json::from_slice(&update.body).unwrap();
     assert_eq!(body["channel"], json!("C01"));
     assert_eq!(body["ts"], json!("1700000000.000010"));
-    assert_eq!(body["text"], json!("Answered: Option A"));
+    assert_eq!(
+        body["text"],
+        json!("Answered: &lt;!channel&gt; &amp; &lt;@U1&gt;")
+    );
     let blocks = body["blocks"].as_array().expect("answered blocks");
     assert!(
-        blocks.iter().any(|block| block["text"]["text"]
-            .as_str()
-            .is_some_and(|text| text.contains(":white_check_mark: *Option A*"))),
+        blocks
+            .iter()
+            .any(|block| block["text"]["text"].as_str().is_some_and(
+                |text| text.contains(":white_check_mark: *&lt;!channel&gt; &amp; &lt;@U1&gt;*")
+            )),
         "{blocks:?}"
     );
 }
@@ -812,7 +817,7 @@ async fn opens_routed_freeform_modals_with_installation_scoped_credentials_and_m
             "message": {
                 "ts": "1700000000.000010",
                 "thread_ts": "1700000000.000001",
-                "blocks": [{ "type": "section", "text": { "type": "mrkdwn", "text": "Explain" } }],
+                "blocks": [{ "type": "section", "text": { "type": "mrkdwn", "text": "Ship A &amp; B &lt;now&gt;?" } }],
             },
             "actions": [{
                 "action_id": format!(
@@ -838,6 +843,11 @@ async fn opens_routed_freeform_modals_with_installation_scoped_credentials_and_m
         .expect("a freeform click opens a modal");
     let body: JsonValue = serde_json::from_slice(&open.body).unwrap();
     assert_eq!(body["trigger_id"], json!("trigger-123"));
+    assert_eq!(body["view"]["title"]["text"], "Ship A & B <now>?");
+    assert_eq!(
+        body["view"]["blocks"][0]["text"]["text"],
+        "Ship A &amp; B &lt;now&gt;?"
+    );
     let metadata: JsonValue =
         serde_json::from_str(body["view"]["private_metadata"].as_str().unwrap()).unwrap();
     assert_eq!(metadata["channelId"], json!("C_ORIGINAL"));
@@ -880,7 +890,7 @@ async fn resumes_freeform_modal_answers_with_the_submitting_slack_user_auth() {
                         crate::hitl::HITL_FREEFORM_MODAL_BLOCK_ID: {
                             crate::hitl::HITL_FREEFORM_MODAL_ACTION_ID: {
                                 "type": "plain_text_input",
-                                "value": "Because the deploy is blocked.",
+                                "value": "<!channel> & <@U1>",
                             },
                         },
                     },
@@ -893,23 +903,39 @@ async fn resumes_freeform_modal_answers_with_the_submitting_slack_user_auth() {
 
     assert_eq!(fired.response.status, http::StatusCode::OK);
     assert!(fired.response.collect_body().await.unwrap().is_empty());
-    let dispatched = fired.runtime.dispatch_calls.lock();
-    let send = dispatched
-        .iter()
-        .find_map(|(_, command)| match command {
-            SessionCommand::Send(send) => Some(send.clone()),
-            _ => None,
-        })
-        .expect("a resume send");
+    let send = {
+        let dispatched = fired.runtime.dispatch_calls.lock();
+        dispatched
+            .iter()
+            .find_map(|(_, command)| match command {
+                SessionCommand::Send(send) => Some(send.clone()),
+                _ => None,
+            })
+            .expect("a resume send")
+    };
     assert_eq!(
         send.auth.clone().flatten().map(|auth| auth.principal_id),
         Some("slack:T01:U_ANSWERER".to_string())
     );
     let responses = send.payload.input_responses.clone().unwrap();
     assert_eq!(responses[0].request_id, "call_abc123");
+    assert_eq!(responses[0].text.as_deref(), Some("<!channel> & <@U1>"));
+    let requests = server.received_requests().await.unwrap();
+    let update = requests
+        .iter()
+        .find(|request| request.url.path() == "/api/chat.update")
+        .expect("answered modal updates its card");
+    let body: JsonValue = serde_json::from_slice(&update.body).unwrap();
+    assert_eq!(body["channel"], "C01");
+    assert_eq!(body["ts"], "1700000000.000010");
+    assert_eq!(body["text"], "Answered: &lt;!channel&gt; &amp; &lt;@U1&gt;");
     assert_eq!(
-        responses[0].text.as_deref(),
-        Some("Because the deploy is blocked.")
+        body["blocks"][0]["text"]["text"],
+        ":white_check_mark: *&lt;!channel&gt; &amp; &lt;@U1&gt;*"
+    );
+    assert_eq!(
+        body["blocks"][1]["elements"][0]["text"],
+        "Answered by <@U_ANSWERER>"
     );
 }
 

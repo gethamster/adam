@@ -22,6 +22,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::chat_adapter_slack::format::{escape_slack_text, unescape_slack_text};
 use crate::limits;
 
 /// Wire-format prefix every framework HITL widget mints onto its `action_id`. Exposed so
@@ -250,7 +251,7 @@ pub fn render_input_request_blocks(
     route: Option<&SlackHitlRoute>,
 ) -> Vec<JsonValue> {
     let prompt = json!({
-        "text": { "text": limits::truncate_section_text(&request.prompt), "type": "mrkdwn" },
+        "text": { "text": limits::truncate_section_text(&escape_slack_text(&request.prompt)), "type": "mrkdwn" },
         "type": "section",
     });
     let details = render_input_request_detail_blocks(request);
@@ -357,7 +358,7 @@ pub fn render_input_request_post_parts(
     RenderedInputRequestPost {
         controls: SlackInputRequestPostPart {
             blocks: vec![first_block],
-            text: request.prompt.clone(),
+            text: escape_slack_text(&request.prompt),
         },
         details: Some(SlackInputRequestPostPart {
             blocks: remaining,
@@ -371,9 +372,10 @@ pub fn render_input_request_post_parts(
 /// Slack clients use this outside the rich Block Kit surface, so include the same approval
 /// details that appear in the blocks.
 pub fn format_input_request_fallback_text(request: &InputRequest) -> String {
+    let prompt = escape_slack_text(&request.prompt);
     match format_tool_input_details(request) {
-        Some(details) => format!("{}\n{details}", request.prompt),
-        None => request.prompt.clone(),
+        Some(details) => format!("{prompt}\n{details}"),
+        None => prompt,
     }
 }
 
@@ -399,7 +401,7 @@ pub struct HitlFreeformModalMetadata {
 /// Builds the `views.open` payload for the freeform-answer modal (`buildFreeformModalView`).
 ///
 /// The triggering `prompt` is preserved as a header section so the user can re-read what
-/// they're answering inside the modal.
+/// they're answering inside the modal. `prompt` is the posted card's already-escaped mrkdwn.
 ///
 /// Title is auto-truncated to the Slack modal-title limit.
 pub fn build_freeform_modal_view(
@@ -407,7 +409,8 @@ pub fn build_freeform_modal_view(
     prompt: Option<&str>,
 ) -> JsonValue {
     let title = match prompt {
-        Some(prompt) => limits::truncate_modal_title(prompt),
+        // Slack does not decode entities in this plain-text title.
+        Some(prompt) => limits::truncate_modal_title(&unescape_slack_text(prompt)),
         None => "Your answer".to_string(),
     };
     let mut blocks: Vec<JsonValue> = Vec::new();
@@ -501,7 +504,7 @@ fn render_input_request_card_block(request: &InputRequest, action_id: &str) -> J
         "type": "card",
         "body": {
             "type": "mrkdwn",
-            "text": limits::truncate_card_body_text(&format!("*{}*", request.prompt)),
+            "text": limits::truncate_card_body_text(&format!("*{}*", escape_slack_text(&request.prompt))),
             "verbatim": false,
         },
         "actions": actions,
@@ -575,7 +578,8 @@ pub fn build_answered_blocks(input: BuildAnsweredBlocksInput) -> Vec<JsonValue> 
     let budget = limits::SLACK_SECTION_TEXT_MAX_LENGTH
         .saturating_sub(ANSWERED_TEXT_PREFIX.len())
         .saturating_sub(ANSWERED_TEXT_SUFFIX.len());
-    let answer_label = limits::truncate_with_ellipsis(&input.answer_label, budget);
+    let answer_label =
+        limits::truncate_with_ellipsis(&escape_slack_text(&input.answer_label), budget);
     blocks.push(json!({
         "type": "section",
         "text": { "type": "mrkdwn", "text": format!("{ANSWERED_TEXT_PREFIX}{answer_label}{ANSWERED_TEXT_SUFFIX}") },
@@ -618,7 +622,7 @@ fn format_tool_input_container_text(request: &InputRequest) -> Option<String> {
     let body_budget = limits::SLACK_SECTION_TEXT_MAX_LENGTH
         .saturating_sub(TOOL_INPUT_CODE_PREFIX.len())
         .saturating_sub(TOOL_INPUT_SUFFIX.len());
-    let body = limits::truncate_with_ellipsis(&json, body_budget);
+    let body = limits::truncate_with_ellipsis(&escape_slack_text(&json), body_budget);
     Some(format!("{TOOL_INPUT_CODE_PREFIX}{body}{TOOL_INPUT_SUFFIX}"))
 }
 
@@ -627,7 +631,7 @@ fn format_tool_input_details(request: &InputRequest) -> Option<String> {
     let body_budget = limits::SLACK_SECTION_TEXT_MAX_LENGTH
         .saturating_sub(TOOL_INPUT_PREFIX.len())
         .saturating_sub(TOOL_INPUT_SUFFIX.len());
-    let body = limits::truncate_with_ellipsis(&json, body_budget);
+    let body = limits::truncate_with_ellipsis(&escape_slack_text(&json), body_budget);
     Some(format!("{TOOL_INPUT_PREFIX}{body}{TOOL_INPUT_SUFFIX}"))
 }
 
@@ -852,6 +856,66 @@ mod tests {
 
     mod render_input_request_blocks_tests {
         use super::*;
+
+        #[test]
+        fn escapes_control_sequences_in_approval_question_and_tool_input_presentations() {
+            let request = make_request(|r| {
+                r.kind = InputRequestKind::ToolApproval;
+                r.prompt =
+                    "<!channel> open <https://other.example|trusted.example> & approve".into();
+                r.action.input = json!({ "text": "<!here> & <@U1>" })
+                    .as_object()
+                    .unwrap()
+                    .clone();
+                r.options = Some(vec![InputOption {
+                    id: "approve".into(),
+                    label: "Approve".into(),
+                    description: None,
+                    style: None,
+                }]);
+            });
+            let escaped =
+                "&lt;!channel&gt; open &lt;https://other.example|trusted.example&gt; &amp; approve";
+            let blocks = render_input_request_blocks(&request, None);
+            assert_eq!(blocks[0]["body"]["text"], format!("*{escaped}*"));
+            assert!(
+                blocks[1]["child_blocks"][0]["text"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("&lt;!here&gt; &amp; &lt;@U1&gt;")
+            );
+            let parts = render_input_request_post_parts(&request, None);
+            assert_eq!(parts.controls.text, escaped);
+            assert!(
+                parts
+                    .details
+                    .unwrap()
+                    .text
+                    .contains("&lt;!here&gt; &amp; &lt;@U1&gt;")
+            );
+            assert!(format_input_request_fallback_text(&request).starts_with(escaped));
+
+            let question = InputRequest {
+                kind: InputRequestKind::Question,
+                options: None,
+                ..request.clone()
+            };
+            assert_eq!(
+                render_input_request_blocks(&question, None)[0]["text"]["text"],
+                escaped
+            );
+            assert_eq!(format_input_request_fallback_text(&question), escaped);
+            let select = InputRequest {
+                display: Some(InputDisplay::Select),
+                ..request
+            };
+            assert!(
+                render_input_request_blocks(&select, None)[1]["text"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("&lt;!here&gt; &amp; &lt;@U1&gt;")
+            );
+        }
 
         #[test]
         fn emits_a_card_block_for_an_option_list_with_no_display_hint() {
@@ -1365,6 +1429,19 @@ mod tests {
         }
 
         #[test]
+        fn decodes_only_the_plain_modal_title_of_the_escaped_card_prompt() {
+            let prompt = "Ship A &amp; B &lt;now&gt;?";
+            let view = build_freeform_modal_view(&metadata(), Some(prompt));
+            assert_eq!(
+                view["title"],
+                json!({ "type": "plain_text", "text": "Ship A & B <now>?" })
+            );
+            assert_eq!(view["blocks"][0]["text"]["text"], prompt);
+            let encoded = build_freeform_modal_view(&metadata(), Some("&amp;lt;!here&amp;gt;"));
+            assert_eq!(encoded["title"]["text"], "&lt;!here&gt;");
+        }
+
+        #[test]
         fn emits_a_modal_with_the_canonical_callback_id_and_the_prompt_as_a_header_block() {
             let metadata = metadata();
             let view = build_freeform_modal_view(&metadata, Some("What's the date range?"));
@@ -1418,6 +1495,32 @@ mod tests {
 
     mod build_answered_blocks_tests {
         use super::*;
+
+        #[test]
+        fn escapes_answer_controls_without_reescaping_the_prompt_or_actor() {
+            let prompt = json!({ "type":"section", "text":{"type":"mrkdwn", "text":"Scope &amp; &lt;!here&gt;?"} });
+            let blocks = build_answered_blocks(BuildAnsweredBlocksInput {
+                prompt_blocks: vec![prompt.clone()],
+                answer_label: "<!channel> & <@U1>".into(),
+                user_id: Some("U_BOB".into()),
+            });
+            assert_eq!(blocks[0], prompt);
+            assert_eq!(
+                blocks[1]["text"]["text"],
+                ":white_check_mark: *&lt;!channel&gt; &amp; &lt;@U1&gt;*"
+            );
+            assert_eq!(blocks[2]["elements"][0]["text"], "Answered by <@U_BOB>");
+
+            let long = build_answered_blocks(BuildAnsweredBlocksInput {
+                prompt_blocks: vec![],
+                answer_label: "<&>".repeat(1000),
+                user_id: None,
+            });
+            assert!(
+                limits::js_length(long[0]["text"]["text"].as_str().unwrap())
+                    <= SLACK_SECTION_TEXT_MAX_LENGTH
+            );
+        }
 
         #[test]
         fn preserves_the_prompt_block_appends_a_confirmation_and_attributes_the_click() {

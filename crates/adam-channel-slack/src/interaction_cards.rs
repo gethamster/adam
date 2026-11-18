@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::BoxError;
 use crate::api::{SlackBotTokenContext, resolve_slack_bot_token};
+use crate::chat_adapter_slack::format::escape_slack_text;
 use crate::hitl::{BuildAnsweredBlocksInput, build_answered_blocks, is_hitl_action};
 use crate::interactions::{InteractionHandlerDeps, ParsedBlockActionsPayload, post_slack_json};
 use crate::limits::{
@@ -126,7 +127,7 @@ fn format_answered_card_subtext(answer_label: &str, user_id: &str) -> String {
         - ANSWERED_CARD_SUBTEXT_PREFIX.len() as isize
         - ANSWERED_CARD_SUBTEXT_SUFFIX.len() as isize
         - attribution.len() as isize;
-    let label = truncate_with_ellipsis_clamped(answer_label, label_budget);
+    let label = truncate_with_ellipsis_clamped(&escape_slack_text(answer_label), label_budget);
     truncate_card_subtext(&format!(
         "{ANSWERED_CARD_SUBTEXT_PREFIX}{label}{ANSWERED_CARD_SUBTEXT_SUFFIX}{attribution}"
     ))
@@ -248,7 +249,7 @@ async fn update_answered_card(
             "channel": channel_id,
             "ts": message_ts,
             "blocks": blocks,
-            "text": format!("Answered: {answer_label}"),
+            "text": format!("Answered: {}", escape_slack_text(answer_label)),
         }),
     )
     .await?;
@@ -256,4 +257,33 @@ async fn update_answered_card(
         return Err(format!("Slack chat.update returned HTTP {}", status.as_u16()).into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settles_card_labels_literally_while_preserving_body_and_deciding_actor() {
+        let original = json!({
+            "type": "card", "body": { "type": "mrkdwn", "text": "*Scope &amp; &lt;!here&gt;?*" },
+            "actions": [{ "type": "button", "action_id": "eve_input:question:button:0", "value": "a" }],
+        });
+        let settled = build_answered_hitl_message_blocks(
+            "eve_input:question:button:0",
+            "<!channel> & <@U1>",
+            &[original.clone()],
+            "U_BOB",
+        );
+        assert_eq!(settled[0]["body"], original["body"]);
+        assert!(settled[0].get("actions").is_none());
+        assert_eq!(
+            settled[0]["subtext"]["text"],
+            ":white_check_mark: *&lt;!channel&gt; &amp; &lt;@U1&gt;* by <@U_BOB>"
+        );
+        assert!(
+            crate::limits::js_length(&format_answered_card_subtext(&"<&>".repeat(1000), "U_BOB"))
+                <= SLACK_CARD_SUBTEXT_MAX_LENGTH
+        );
+    }
 }
