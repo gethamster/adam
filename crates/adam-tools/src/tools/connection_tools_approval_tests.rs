@@ -130,6 +130,104 @@ fn requester() -> adam_protocol::SessionAuthContext {
     }))
     .unwrap()
 }
+
+#[tokio::test]
+async fn authorization_pause_preserves_the_approved_instance_across_cold_rechecks() {
+    use adam_definitions::approval::{ApprovalResponseDecision, ApprovalStatus};
+
+    for during_listing in [true, false] {
+        for changed_instance in [false, true] {
+            let mut registry = Registry::new(&["issues"], during_listing);
+            let initial = Arc::get_mut(&mut registry).unwrap();
+            initial.approval = Some(Approval::Configured {
+                request: Approval::always().request_policy().clone(),
+                response: Some(Arc::new(|_| {
+                    Box::pin(async { Ok(ApprovalResponseDecision::Allowed) })
+                })),
+            });
+            if !during_listing {
+                initial.failure = Some("auth");
+            }
+            let input = json!({"connection":"issues","tool":"list_issues"});
+            let snapshot = within(registry, async {
+                response_policy_presence_park(input.clone(), "parent-call").await;
+                assert!(matches!(
+                    execute(input.clone()).await.unwrap(),
+                    ToolOutcome::Authorization(_)
+                ));
+                let snapshot = adam_context::serialize_context(
+                    &adam_context::current_context().unwrap().lock(),
+                )
+                .unwrap();
+                assert_eq!(
+                    snapshot["eve.connectionApprovalPins"]["parent-call"]["responsePolicyRequired"],
+                    true
+                );
+                snapshot
+            })
+            .await;
+
+            let current = response_policy_presence_registry("issues", true);
+            if changed_instance {
+                *current.version.lock() = 2;
+            }
+            let mut restored = adam_context::deserialize_context(snapshot).await.unwrap();
+            restored.set_virtual_context(
+                &CONNECTION_REGISTRY_KEY,
+                current.clone() as Arc<dyn ConnectionRegistryAccess>,
+            );
+            scoped(share(restored), async {
+                let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap()
+                else {
+                    panic!("tools expected")
+                };
+                let approval = tools["connection_execute"].approval.as_ref().unwrap();
+                assert_eq!(
+                    adam_context::approval_recheck::with_approval_recheck((approval
+                        .request_policy())(
+                        policy_context(input.clone(), Default::default())
+                    ),)
+                    .await
+                    .unwrap(),
+                    ApprovalStatus::UserApproval
+                );
+                let decision =
+                    (approval.response_policy().unwrap())(response_context(input.clone()))
+                        .await
+                        .unwrap();
+                if changed_instance {
+                    assert!(matches!(
+                        decision,
+                        ApprovalResponseDecision::Rejected { .. }
+                    ));
+                    let Err(error) = execute(input).await else {
+                        panic!("a changed connection must not execute")
+                    };
+                    assert!(error.to_string().contains("changed"));
+                    assert!(current.executed.lock().is_empty());
+                } else {
+                    assert_eq!(decision, ApprovalResponseDecision::Allowed);
+                    assert!(matches!(
+                        execute(input).await.unwrap(),
+                        ToolOutcome::Value(_)
+                    ));
+                    assert_eq!(current.executed.lock().len(), 1);
+                    let snapshot = adam_context::serialize_context(
+                        &adam_context::current_context().unwrap().lock(),
+                    )
+                    .unwrap();
+                    assert!(
+                        snapshot["eve.connectionApprovalPins"]
+                            .get("parent-call")
+                            .is_none()
+                    );
+                }
+            })
+            .await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn response_policy_rejects_missing_or_changed_pins_and_receives_exact_target_and_responder() {
     use adam_definitions::approval::*;

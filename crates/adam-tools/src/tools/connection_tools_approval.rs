@@ -22,7 +22,7 @@ const CHANGED: &str = "The connection for this tool call changed or is unavailab
 const MAX_PINS: usize = 50;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Pin {
+pub(super) struct Pin {
     connection: String,
     tool: String,
     instance_id: Option<String>,
@@ -95,15 +95,15 @@ pub(super) fn release(
     call: &str,
     target: &ExecuteTarget,
     connection: &ConnectionSummary,
-) -> Result<(), adam_definitions::tool::ToolError> {
+) -> Result<Option<Pin>, adam_definitions::tool::ToolError> {
     let Some(ctx) = current_context() else {
-        return Ok(());
+        return Ok(None);
     };
     let mut ctx = ctx.lock();
     let mut pins = ctx.get(&PINS).cloned().unwrap_or_default();
     let pinned = pins.shift_remove(call);
     ctx.set(&PINS, pins);
-    if pinned.is_some_and(|p| {
+    if pinned.as_ref().is_some_and(|p| {
         p.changed
             || p.connection != target.connection
             || p.tool != target.tool
@@ -111,7 +111,24 @@ pub(super) fn release(
     }) {
         return Err(adam_definitions::tool::ToolError::message(CHANGED));
     }
-    Ok(())
+    Ok(pinned)
+}
+
+/// A runtime sign-in pause retains the exact instance approved before execution began.
+pub(super) fn restore(call: &str, pin: Option<Pin>) {
+    let (Some(ctx), Some(pin)) = (current_context(), pin) else {
+        return;
+    };
+    let mut ctx = ctx.lock();
+    let mut pins = ctx.get(&PINS).cloned().unwrap_or_default();
+    if pins.contains_key(call) {
+        return;
+    }
+    if pins.len() >= MAX_PINS {
+        pins.shift_remove_index(0);
+    }
+    pins.insert(call.into(), pin);
+    ctx.set(&PINS, pins);
 }
 async fn request(mut context: ApprovalContext) -> Result<ApprovalStatus, BoxError> {
     let Some(target) = context.tool_input.as_ref().and_then(read_target) else {

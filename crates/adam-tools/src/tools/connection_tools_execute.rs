@@ -74,21 +74,27 @@ pub(super) async fn execute_connection_tool(
     })?;
     let registry = registry()?;
     let connection = require_connection(registry.as_ref(), &target.connection)?;
-    super::approval::release(ctx.call_id(), &target, &connection)?;
+    let pin = super::approval::release(ctx.call_id(), &target, &connection)?;
+    let outcome = run_connection_tool(&target, registry.as_ref(), ctx.as_ref()).await;
+    if matches!(outcome, Ok(ToolOutcome::Authorization(_))) {
+        super::approval::restore(ctx.call_id(), pin);
+    }
+    outcome
+}
+
+async fn run_connection_tool(
+    target: &ExecuteTarget,
+    registry: &dyn ConnectionRegistryAccess,
+    ctx: &dyn ToolContext,
+) -> Result<ToolOutcome, ToolError> {
     let completed = registry
-        .complete_pending_authorization(&connection.connection_name)
+        .complete_pending_authorization(&target.connection)
         .await
         .map_err(ToolError::Authorization)?;
-    let tools = match registry.tool_metadata(&connection.connection_name).await {
+    let tools = match registry.tool_metadata(&target.connection).await {
         Ok(tools) => tools,
         Err(error) => {
-            return auth_error(
-                registry.as_ref(),
-                &connection.connection_name,
-                error,
-                completed,
-            )
-            .await;
+            return auth_error(registry, &target.connection, error, completed).await;
         }
     };
     let tool = tools
@@ -140,10 +146,10 @@ pub(super) async fn execute_connection_tool(
                 error,
                 ConnectionToolError::Authorization(ConnectionAuthError::Required(_))
             ) {
-                return auth_error(registry.as_ref(), &target.connection, error, completed).await;
+                return auth_error(registry, &target.connection, error, completed).await;
             }
             report(JsonValue::String(error.to_string()), true);
-            return auth_error(registry.as_ref(), &target.connection, error, completed).await;
+            return auth_error(registry, &target.connection, error, completed).await;
         }
     };
     let protocol = if registry.projects_model_output(&target.connection) {
