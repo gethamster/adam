@@ -226,6 +226,12 @@
           "evidence": "docs/upstream/integration/eve-github-foundation-20261118.json",
           "status": "partial_prerequisite_verified",
           "note": "Policy log credential redaction verified; broader mounted Git/authorization/lease acceptance remains in progress."
+        },
+        {
+          "source_commit": "f36f421404451fa58e4af43bb104751050a74bf2",
+          "evidence": "docs/upstream/integration/eve-signed-git-consumer-20261118.json",
+          "status": "partial_prerequisite_verified",
+          "note": "Mounted existing-branch signed commits use private verified snapshots, exact caller/token authorization, per-call mutation marker, revocation, quiescence/CAS and recoverable private WAL.40 unit plus mounted negative and seven lower Docker cases pass; successful authenticated fixed-GitHub publication is not claimed. General gh/git commands and cross-SDK credential handoff remain incomplete."
         }
       ]
     },
@@ -22132,10 +22138,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "2800f5ca15b11415e176c307af7fe866b125fed1",
+    "source_commit": "f36f421404451fa58e4af43bb104751050a74bf2",
     "implemented_gap_entries": 68,
     "open_gap_entries": 580,
-    "evidence": "docs/upstream/integration/eve-final-upload-policy-20261118.json",
+    "evidence": "docs/upstream/integration/eve-signed-git-consumer-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22533,6 +22539,12 @@
           "channel-final-upload-policy-enforcement"
         ],
         "evidence": "docs/upstream/integration/eve-final-upload-policy-20261118.json"
+      },
+      {
+        "source_commit": "f36f421404451fa58e4af43bb104751050a74bf2",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-signed-git-consumer-20261118.json"
       }
     ],
     "partial_batches": [

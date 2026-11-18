@@ -1,0 +1,29 @@
+{
+  "source_commit": "f36f421404451fa58e4af43bb104751050a74bf2",
+  "gap_keys": [],
+  "advances_gap_keys": [
+    "brokered-github-shell"
+  ],
+  "worker_commit": "faeaa53a04636840ac1cdf6ee7ea65db3498ea20",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/signed-consumer/signed-consumer-verified-worker.json",
+  "worker_receipt_sha256": "110270d638fe7223882637cfcfbbae7de26d16f88bfb5e267311e33ad9e10e16",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/signed-consumer/qualified-source-only.patch",
+  "source_patch_sha256": "9246539b1baaefd2f4b4bf2b86a7b7a986c3b29112eac3bc85f74db1190ebec1",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "verification_limits": [
+    "No gap entry closes: general gh/git commands remain unavailable, foreign SDK credential owners remain refused, and signed mutation requires an existing branch.",
+    "No successful authenticated fixed-GitHub publication, approval-responder credential delegation, real credential acquisition, GitHub push or Hamster/runtime SDK deployment is claimed.",
+    "Mounted production target proof reaches caller denial and fixed GitHub authentication refusal. Positive publication/CAS/WAL/source-integrity proof uses the lower real Docker/private actor with local fake API/Git; production targets stay fixed.",
+    "Unqualified disjoint runtime/framework/harness regression repairs are tracked and validated in the separate retained candidate. Historical failed iterations and bounded cache stops remain in the receipt."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "40 owning unit tests, actual mounted current-caller denial/fixed GitHub authentication refusal native1, and lower private-actor native1 containing7 real Docker cases pass. The7 cover success, source/index drift, lost committed apply response reconciliation, corrupt-WAL pause/recovery, hidden dirty bytes via assume-unchanged and skip-worktree, and wrong-hash compressed Git objects. Each mutation case verifies one fake GraphQL mutation, exact object/tree binding, same-call reentry refusal, own cleanup and journal acknowledgement. Strict Git lib/tests Clippy, changed-source formatting, Python AST and diff checks pass. Fixed User-Agent corrects observed GitHub403. Only14 qualified Git source/doc files are delivered; production dependencies otherwise match accepted06cf and testedfae."
+}
