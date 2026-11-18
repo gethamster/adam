@@ -361,7 +361,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/client.ts#L43"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "40ed338005281b7de95d3899e18b2135cd1f2f93",
+        "verification": "passed 362 client tests including real HTTP redirects and terminal streams, WASM compilation, 510 Slack cases across valid checks, integrated harness984, and affected-crate Clippy",
+        "evidence": "docs/upstream/integration/eve-client-slack-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "delegated-text-never-answers-human-prompts",
@@ -661,7 +670,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/shared/git.ts#L21"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "eaf4a033a4b573b8d12ae83bc95682afff72864a",
+        "verification": "passed 200 self-modification tests, 7 URL opener tests and affected-crate Clippy; invalid refs fail before any credential or sandbox effect",
+        "evidence": "docs/upstream/integration/eve-git-url-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4869-127",
@@ -750,7 +768,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/slackChannel.ts#L2169"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "40ed338005281b7de95d3899e18b2135cd1f2f93",
+        "verification": "passed 362 client tests including real HTTP redirects and terminal streams, WASM compilation, 510 Slack cases across valid checks, integrated harness984, and affected-crate Clippy",
+        "evidence": "docs/upstream/integration/eve-client-slack-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5172-148",
@@ -1125,7 +1152,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/setup/primitives/open-url.ts#L10"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "eaf4a033a4b573b8d12ae83bc95682afff72864a",
+        "verification": "passed 200 self-modification tests, 7 URL opener tests and affected-crate Clippy; invalid refs fail before any credential or sandbox effect",
+        "evidence": "docs/upstream/integration/eve-git-url-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5530-208",
@@ -21669,15 +21705,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "cc9225d5a62debfd5cde2485d556f10bb62c201e",
-    "implemented_gap_entries": 19,
-    "open_gap_entries": 629,
-    "evidence": "docs/upstream/integration/eve-connection-callback-20261118.json",
+    "source_commit": "eaf4a033a4b573b8d12ae83bc95682afff72864a",
+    "implemented_gap_entries": 23,
+    "open_gap_entries": 625,
+    "evidence": "docs/upstream/integration/eve-git-url-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21713,6 +21749,24 @@
           "callback-dns-destination-and-response-bounds"
         ],
         "evidence": "docs/upstream/integration/eve-connection-callback-20261118.json"
+      },
+      {
+        "source_commit": "40ed338005281b7de95d3899e18b2135cd1f2f93",
+        "gap_entries": 2,
+        "gap_keys": [
+          "client-default-redirect-rejection",
+          "eve-5077-166"
+        ],
+        "evidence": "docs/upstream/integration/eve-client-slack-20261118.json"
+      },
+      {
+        "source_commit": "eaf4a033a4b573b8d12ae83bc95682afff72864a",
+        "gap_entries": 2,
+        "gap_keys": [
+          "eve-4786-116",
+          "eve-5522-206"
+        ],
+        "evidence": "docs/upstream/integration/eve-git-url-20261118.json"
       }
     ]
   }

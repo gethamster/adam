@@ -1,0 +1,133 @@
+{
+  "source_commit": "40ed338005281b7de95d3899e18b2135cd1f2f93",
+  "gap_keys": [
+    "client-default-redirect-rejection",
+    "eve-5077-166"
+  ],
+  "behavior": [
+    "Client, rawGET/POST, sessions and streams default to Error.",
+    "ExplicitManual andFollow policies preserved.",
+    "Native and browser transports never follow Error/Manual redirects.",
+    "Browser Error uses manual fetch then rejects opaque redirect as terminal; genuine networkdisconnects remain reconnectable.",
+    "Native no-redirect client construction failure failsclosed without following fallback.",
+    "Defaultstream redirect refusal and explicitFollow redirectlimit failures are terminal.",
+    "Slack on_input_response or approval_channel configurations suppress inferred typed answers. Ordinary messages retain conversational steering; authenticated structured controls retain authorizer checks.",
+    "Restricted answer policy persists through serialization, message coalescing and queued-input compaction; delegated text authority is unchanged."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-client",
+      "result": "passed",
+      "tests": 362,
+      "real_http_redirect_tests": 5
+    },
+    {
+      "command": "cargo clippy --locked -p adam-client --lib -- -D warnings",
+      "result": "passed"
+    },
+    {
+      "command": "cargo check --locked -p adam-client --features wasm --target wasm32-unknown-unknown",
+      "result": "passed"
+    },
+    {
+      "command": "cargo fmt --all",
+      "result": "passed"
+    },
+    {
+      "command": "git diff --check",
+      "result": "passed"
+    },
+    {
+      "command": "cargo test --locked -p adam-channel-slack --lib",
+      "result": "passed across initial509 unchanged plus finalnewfixture case",
+      "tests": 510
+    },
+    {
+      "command": "cargo test --locked -p adam-harness --lib",
+      "result": "passed",
+      "tests": 984,
+      "integrated": true
+    },
+    {
+      "command": "cargo clippy --locked -p adam-harness -p adam-channel-slack -p adam-client --lib -- -D warnings",
+      "result": "passed",
+      "integrated": true
+    }
+  ],
+  "limitations": [
+    "WASM transport compiles; no browser runtime smoke was performed."
+  ],
+  "cli_component_publication": {
+    "source_commit": "40ed338005281b7de95d3899e18b2135cd1f2f93",
+    "source_tree": "884cc4f5a1edd625edb9340d02b33d99f0a3a56a",
+    "build_id": "dc4ac35c1d472d3f22a75cb3bc29dfaa36219c1046ff4492ae34e0162888949e",
+    "build_state": "succeeded",
+    "queued_at": 1794995877,
+    "started_at": 1794995883,
+    "finished_at": 1794996064,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifact": {
+      "bytes": 22379158,
+      "sha256": "7b2415dbcb71d6a70d19724d2b93881f73318b99353660b1296fcbc66d22b620",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/40ed338005281b7de95d3899e18b2135cd1f2f93/7b2415dbcb71d6a70d19724d2b93881f73318b99353660b1296fcbc66d22b620/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "packaging_smoke_completed_at": "2026-11-18T10:02:12.469681+00:00",
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "232935c47433ad4a75281f29d1ff76950869aea167975f7ee1732ed9063dff01",
+      "signature_verified": true,
+      "preview_generation": 5697,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "40ed338005281b7de95d3899e18b2135cd1f2f93",
+        "version": "40ed338005281b7de95d3899e18b2135cd1f2f93"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "2d4b065e6f45c65df87e4e01b7ae0ac50339c4a9a4c2269984858ea9275c6019",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/40ed338005281b7de95d3899e18b2135cd1f2f93/7b2415dbcb71d6a70d19724d2b93881f73318b99353660b1296fcbc66d22b620.json"
+      }
+    },
+    "publication_receipt": {
+      "digests": [
+        "fbf6c83588e3e96ea652cbdd8dc94a6ece37b0a200fa45986eab183ac071469e"
+      ],
+      "generation": 5697,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "limitation": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "batch": "client-redirects-slack-controls",
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22379158,
+        "sha256": "7b2415dbcb71d6a70d19724d2b93881f73318b99353660b1296fcbc66d22b620",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/40ed338005281b7de95d3899e18b2135cd1f2f93/7b2415dbcb71d6a70d19724d2b93881f73318b99353660b1296fcbc66d22b620/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "40ed338005281b7de95d3899e18b2135cd1f2f93",
+      "target": "local-linux-x86_64"
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "commit_created_at": 1794995872,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T09:57:52+00:00",
+      "queued_at": "2026-11-18T09:57:57+00:00",
+      "started_at": "2026-11-18T09:58:03+00:00",
+      "finished_at": "2026-11-18T10:01:04+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 260.47
+  },
+  "runtime_sdk_consumer": {
+    "status": "not_requested",
+    "deployed": false
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "passed 362 client tests including real HTTP redirects and terminal streams, WASM compilation, 510 Slack cases across valid checks, integrated harness984, and affected-crate Clippy"
+}

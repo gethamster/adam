@@ -9428,16 +9428,17 @@
       "source_merge_commit": "7921fb0438acfd3723153928b8416879a42bb6da",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Upstream rejects dot-prefixed Git ref components and DEL. Native is_valid_git_ref still only rejects empty/.lock components and characters <=0x20, so .hidden, feature/.hidden and DEL survive its boundary. Confirmed remaining behavior: Self-modification Git ref validation lacks leading-dot-component and DEL rejection.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-git-url-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-git-url-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-self-modification/src/git.rs:88",
           "crates/adam-self-modification/src/identifiers.rs:32",
           "https://github.com/vercel/eve/commit/7921fb0438acfd3723153928b8416879a42bb6da.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/shared/git.ts#L21"
         ],
-        "adam_commit": null,
+        "adam_commit": "eaf4a033a4b573b8d12ae83bc95682afff72864a",
         "release": null
       }
     },
@@ -13152,16 +13153,17 @@
       "source_merge_commit": "653a2571e3773209284da39935bc04da683b7e15",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full original read including refusing-hook integration test. Native Slack lacks the independent typed-answer carrier/empty override: it sends the attributed envelope as ordinary text, and harness pending-input matching operates on that text before any Slack onInputResponse hook. A freeform question can therefore consume typed text despite a custom hook that would refuse its controls. Confirmed remaining behavior: Prevent typed messages from answering pending Slack questions when onInputResponse or approvalChannel restricts answers to controls.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-client-slack-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-client-slack-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-slack/src/slack_channel.rs:2371",
           "crates/adam-harness/src/input_requests.rs:343",
           "https://github.com/vercel/eve/commit/653a2571e3773209284da39935bc04da683b7e15.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/slackChannel.ts#L2169"
         ],
-        "adam_commit": null,
+        "adam_commit": "40ed338005281b7de95d3899e18b2135cd1f2f93",
         "release": null
       }
     },
@@ -15201,16 +15203,17 @@
       "source_merge_commit": "24c6b9f6fa62e1d7ffa63c4e52ba507090bbdfdd",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "All six paths change client default, option docs, stream terminal refusal handling and tests/changeset. Native explicit non-following policies work through reqwest, but default remains Follow and Gloo drops the policy. The remaining contract applies independently of API version/event names. Confirmed remaining behavior: Client options and TransportRequest default to Follow; the WASM transport ignores an explicit redirect policy.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-client-slack-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-client-slack-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-client/src/transport.rs:37",
           "crates/adam-client/src/client.rs:116",
           "crates/adam-client/src/transport.rs:349",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/client.ts#L43"
         ],
-        "adam_commit": null,
+        "adam_commit": "40ed338005281b7de95d3899e18b2135cd1f2f93",
         "release": null
       }
     },
@@ -17073,16 +17076,17 @@
       "source_merge_commit": "7cfb9b7acbac51112f70351590ecbb77e9f2599a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native Windows browser opener still executes cmd /c start with the URL. It validates the URL scheme but does not remove shell metacharacters. The source now passes the normalized URL directly to rundll32, preserving query strings as a single non-shell argument. Confirmed remaining behavior: Use a direct Windows URL opener so valid URL query characters are never interpreted as shell syntax.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-git-url-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-git-url-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-setup/src/primitives/open_url.rs:12",
           "crates/adam-setup/src/primitives/open_url.rs:40",
           "https://github.com/vercel/eve/commit/7cfb9b7acbac51112f70351590ecbb77e9f2599a",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/setup/primitives/open-url.ts#L10"
         ],
-        "adam_commit": null,
+        "adam_commit": "eaf4a033a4b573b8d12ae83bc95682afff72864a",
         "release": null
       }
     },

@@ -1,0 +1,49 @@
+{
+  "source_commit": "eaf4a033a4b573b8d12ae83bc95682afff72864a",
+  "gap_keys": [
+    "eve-4786-116",
+    "eve-5522-206"
+  ],
+  "behavior": [
+    "Git refs reject every leading-dot path component and DEL; valid dotted release names and Unicode remain accepted. Native checkout regression proves refusal before credential policy installation or command execution.",
+    "Windows URL launch uses direct rundll32 with FileProtocolHandler and one normalized HTTP(S) URL argument. Valid query metacharacters never pass through cmd/start."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-self-modification --lib",
+      "result": "passed",
+      "tests": 200
+    },
+    {
+      "command": "cargo test --locked -p adam-setup --lib primitives::open_url",
+      "result": "passed",
+      "tests": 7
+    },
+    {
+      "command": "cargo clippy --locked -p adam-setup -p adam-self-modification --lib -- -D warnings",
+      "result": "passed"
+    }
+  ],
+  "limitations": [
+    "Windows command/argument selection was verified across platform cases on macOS; no Windows desktop runtime smoke was performed."
+  ],
+  "source_commit_created_at": "2026-11-18T10:00:18Z",
+  "source_push_success_observed_at": "2026-11-18T10:01:44Z",
+  "cli_component_publication": {
+    "status": "running",
+    "build_id": "f52dba1316a09ffe495ed200e51c222368dd11fe8a7b45f8ae9a7e653c4114e4",
+    "queued_at": "2026-11-18T10:00:38Z",
+    "started_at": "2026-11-18T10:01:09Z"
+  },
+  "runtime_sdk_consumer": {
+    "status": "not_requested",
+    "deployed": false
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "passed 200 self-modification tests, 7 URL opener tests and affected-crate Clippy; invalid refs fail before any credential or sandbox effect"
+}
