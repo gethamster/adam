@@ -126,6 +126,13 @@ pub async fn route_proxied_deliver(
         ..Default::default()
     };
     let owned_state = durable.state.clone();
+    let same_turn_principal =
+        adam_session::session::turn_principal::delivery_matches_serialized_turn_principal(
+            serialized_context,
+            &delivery,
+        )?;
+    let pending_request_ids =
+        adam_harness::input_requests::get_pending_input_request_ids(owned_state.as_ref());
     // Every payload routes against the same state, so an answer-hook request resolved by an
     // earlier payload is hidden from later ones; its hook accepts one answer, and later messages
     // must reach the parent instead.
@@ -146,7 +153,8 @@ pub async fn route_proxied_deliver(
     // Only a person's own message may answer or skip a pending question: a delegated child (its
     // own `eve.channel` or `eve.sessionCallback` context), a caller-relayed delivery, or a
     // task-completion delivery are never proxying a human's own steering text.
-    let resolve_message = !has_delegated_session_context(serialized_context)
+    let resolve_message = same_turn_principal
+        && !has_delegated_session_context(serialized_context)
         && delivery.caller.is_none()
         && delivery.task_delivery_id.is_none();
 
@@ -292,6 +300,29 @@ pub async fn route_proxied_deliver(
         retired = true;
     }
 
+    if !same_turn_principal {
+        parent_payloads.retain(|_, payload| {
+            // A foreign stale control, including an unreachable child's answer, is never
+            // converted into steering text under the parent's execution principal.
+            payload.input_responses = payload
+                .input_responses
+                .take()
+                .map(|responses| {
+                    responses
+                        .into_iter()
+                        .filter(|response| pending_request_ids.contains(&response.request_id))
+                        .collect()
+                })
+                .filter(|responses: &Vec<_>| !responses.is_empty());
+            payload.message.is_some()
+                || payload.input_responses.is_some()
+                || payload.context.is_some()
+                || payload.output_schema.is_some()
+                || payload.task.is_some()
+                || payload.extra.values().any(|value| !value.is_null())
+        });
+    }
+
     // A fully consumed answer still belongs to the public parent's accepted delivery.
     // Keep that ownership on the durable cursor even when no parent turn step sees it.
     let mut next_delivery_ids = parent_delivery_ids.clone();
@@ -304,11 +335,25 @@ pub async fn route_proxied_deliver(
             next_delivery_ids.push(metadata.metadata.delivery_id.clone());
         }
     }
-    let next_context = (next_delivery_ids != parent_delivery_ids).then(|| {
-        let mut next = serialized_context.clone();
-        next.insert(delivery_key.into(), serde_json::json!(next_delivery_ids));
-        next
-    });
+    let mut next_context = serialized_context.clone();
+    if next_delivery_ids != parent_delivery_ids {
+        next_context.insert(delivery_key.into(), serde_json::json!(next_delivery_ids));
+    }
+    if same_turn_principal && let Some(incoming) = delivery.auth.clone() {
+        let auth_key = adam_context::keys::AUTH_KEY.name();
+        let previous = serialized_context
+            .get(auth_key)
+            .cloned()
+            .map(serde_json::from_value::<Option<adam_protocol::SessionAuthContext>>)
+            .transpose()?
+            .flatten();
+        let refreshed = adam_session::session::turn_principal::refreshed_turn_auth(
+            previous.as_ref(),
+            incoming,
+        )?;
+        next_context.insert(auth_key.into(), serde_json::to_value(refreshed)?);
+    }
+    let next_context = (next_context != *serialized_context).then_some(next_context);
     let transition = SessionStateTransition {
         serialized_context: next_context,
         session_state: (retired && session.state != durable.state).then(|| {
@@ -1293,5 +1338,79 @@ mod tests {
         assert!(error.to_string().contains("Invalid parent delivery IDs"));
         assert!(recorder.calls().is_empty());
         assert_eq!(context["eve.turnDeliveryIds"], "invalid");
+    }
+    fn auth(id: &str) -> JsonValue {
+        json!({ "attributes": {}, "authenticator": "test", "principalId": id, "principalType": "user" })
+    }
+
+    #[tokio::test]
+    async fn foreign_text_neither_answers_nor_dismisses_a_child_question() {
+        let request = serde_json::from_value(json!({
+            "childContinuationToken": "child", "kind": "question",
+            "question": { "allowFreeform": true, "dismissible": true },
+        }))
+        .unwrap();
+        let session = adam_harness::proxy_input_requests::upsert_proxy_input_requests(
+            &HarnessSession::default(),
+            &[("question".into(), request)],
+            "child",
+        );
+        let state = adam_session::durable_session_store::create_durable_session_state(&session);
+        let context = json!({ "eve.auth": auth("alice") })
+            .as_object()
+            .unwrap()
+            .clone();
+        let recorder = Recorder::default();
+        let delivery: DeliverHookPayload = serde_json::from_value(json!({ "kind": "deliver", "auth": auth("bob"), "payloads": [{ "message": "Bob later" }, { "inputResponses": [{ "requestId": "stale", "text": "stale" }] }] })).unwrap();
+        let result = route_proxied_deliver(&recorder, &context, &state, delivery)
+            .await
+            .unwrap();
+        assert!(recorder.calls().is_empty());
+        let RoutedDelivery::Remainder {
+            remainder: Some(remainder),
+            ..
+        } = result
+        else {
+            panic!("foreign text retained")
+        };
+        assert_eq!(remainder.payloads.len(), 1);
+        assert_eq!(
+            remainder.payloads[0].message,
+            Some(adam_protocol::UserContent::text("Bob later"))
+        );
+    }
+    #[tokio::test]
+    async fn a_consumed_same_owner_answer_refreshes_claims_without_changing_other_context() {
+        let request = serde_json::from_value(json!({
+            "childContinuationToken": "child", "kind": "question", "question": { "allowFreeform": true },
+        })).unwrap();
+        let session = adam_harness::proxy_input_requests::upsert_proxy_input_requests(
+            &HarnessSession::default(),
+            &[("question".into(), request)],
+            "child",
+        );
+        let state = adam_session::durable_session_store::create_durable_session_state(&session);
+        let context = json!({ "eve.auth": auth("alice"), "reply": "alice-destination" })
+            .as_object()
+            .unwrap()
+            .clone();
+        let mut refreshed = auth("alice");
+        refreshed["attributes"] = json!({ "scope": "new" });
+        let recorder = Recorder::default();
+        let delivery: DeliverHookPayload = serde_json::from_value(
+            json!({ "kind": "deliver", "auth": refreshed, "payloads": [{ "message": "answer" }] }),
+        )
+        .unwrap();
+        let result = route_proxied_deliver(&recorder, &context, &state, delivery)
+            .await
+            .unwrap();
+        let next = result
+            .transition()
+            .serialized_context
+            .as_ref()
+            .expect("claims refreshed even after consumed answer");
+        assert_eq!(next["eve.auth"], refreshed);
+        assert_eq!(next["reply"], "alice-destination");
+        assert_eq!(recorder.calls().len(), 1);
     }
 }

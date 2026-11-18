@@ -127,6 +127,37 @@ impl AdapterBehavior for IgnoreCorrection {
     }
 }
 
+/// A channel may observe the responder while execution keeps its original owner.
+struct ResponderAnswer;
+
+impl AdapterBehavior for ResponderAnswer {
+    fn has_deliver(&self) -> bool {
+        true
+    }
+    fn deliver<'a>(
+        &'a self,
+        payload: &'a DeliverPayload,
+        ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<Option<StepInput>, BoxError>> {
+        Box::pin(async move {
+            assert_eq!(
+                ctx.ctx.lock().get(&AUTH_KEY).cloned().flatten(),
+                Some(correction_auth())
+            );
+            ctx.state
+                .lock()
+                .insert("reply".into(), json!({ "recipient": "bob" }));
+            Ok(Some(StepInput {
+                input_responses: payload.input_responses.clone(),
+                message: Some(adam_protocol::UserContent::text(
+                    "adapter text must not steer",
+                )),
+                ..Default::default()
+            }))
+        })
+    }
+}
+
 /// eve's `input-hook-parity` adapter: its `input.requested` handler records that the channel ran,
 /// for "dispatches the parent input hook once after %s channel delivery".
 struct InputHookParity {
@@ -270,6 +301,11 @@ async fn bundle() -> CompiledBundle {
             adam_runtime::compiled_agent_cache::register_framework_adapter(
                 thread_context_adapter(),
             );
+            adam_runtime::compiled_agent_cache::register_framework_adapter(adapter(
+                "responder-answer",
+                Arc::new(ResponderAnswer),
+                None,
+            ));
             adam_runtime::compiled_agent_cache::register_framework_adapter(adapter(
                 "ignore-correction",
                 IGNORE_CORRECTION.clone(),
@@ -3206,4 +3242,109 @@ async fn task_notifications_preserve_inherited_answer_ownership_without_own_deli
             assert_eq!(events[0]["meta"]["deliveryIds"], expected);
         }
     }
+}
+
+#[tokio::test]
+async fn foreign_structured_answers_keep_responder_and_original_execution_owner() {
+    for parked in [false, true] {
+        let session = set_harness_emission_state(
+            &with_pending_batch(
+                &stub_session(),
+                pending_question("call", "current-question", "question"),
+            ),
+            &emission(1, true, 1, if parked { "" } else { "owner-turn" }),
+        );
+        let reply: JsonObject =
+            serde_json::from_value(json!({ "reply": { "recipient": "alice" } })).unwrap();
+        let mut context = serialized_context_with_channel(adapter(
+            "responder-answer",
+            Arc::new(ResponderAnswer),
+            Some(reply.clone()),
+        ))
+        .await;
+        context.insert(
+            "eve.auth".into(),
+            serde_json::to_value(original_auth()).unwrap(),
+        );
+        let expected_reply = reply.clone();
+        let mut step = Step::new(
+            context,
+            durable_state(&session),
+            script(move |current, input| {
+                live(|ctx| {
+                    assert_eq!(ctx.get(&AUTH_KEY).cloned().flatten(), Some(original_auth()));
+                    assert_eq!(
+                        ctx.get(&CHANNEL_KEY)
+                            .and_then(|channel| channel.state.clone()),
+                        Some(expected_reply.clone())
+                    );
+                });
+                let input = input.expect("structured answer reaches harness");
+                assert!(
+                    input.message.is_none(),
+                    "foreign responder text must not steer"
+                );
+                assert!(input.input_responses.is_none());
+                let answers = input
+                    .attributed_input_responses
+                    .expect("responder bound at boundary");
+                assert_eq!(answers.len(), 1);
+                assert_eq!(answers[0].auth, Some(correction_auth()));
+                assert_eq!(answers[0].response.request_id, "current-question");
+                Ok(StepResult::new(
+                    StepNext::Done(StepDone::output("owner resumed")),
+                    current,
+                ))
+            }),
+        );
+        step.input = Some(deliver(json!({
+            "auth": correction_auth(),
+            "payloads": [{ "inputResponses": [
+                { "requestId": "current-question", "text": "valid answer" },
+                { "requestId": "stale-question", "text": "stale answer" },
+            ] }],
+        })));
+        let result = turn_step(step).await.expect("responder answer accepted");
+        assert_eq!(
+            result.fields.serialized_context["eve.auth"],
+            serde_json::to_value(original_auth()).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn same_owner_refreshes_claims_during_an_open_turn() {
+    let session = set_harness_emission_state(&stub_session(), &emission(1, true, 1, "owner-turn"));
+    let mut context = serialized_context(RunMode::Conversation).await;
+    context.insert(
+        "eve.auth".into(),
+        serde_json::to_value(original_auth()).unwrap(),
+    );
+    let mut refreshed = original_auth();
+    refreshed.attributes.insert(
+        "scope".into(),
+        adam_protocol::AuthAttributeValue::One("refreshed".into()),
+    );
+    let expected = refreshed.clone();
+    let mut step = Step::new(
+        context,
+        durable_state(&session),
+        script(move |current, input| {
+            live(|ctx| {
+                assert_eq!(
+                    ctx.get(&AUTH_KEY).cloned().flatten(),
+                    Some(expected.clone())
+                )
+            });
+            assert_eq!(input.unwrap().message_auth, Some(Some(expected.clone())));
+            Ok(StepResult::new(
+                StepNext::Done(StepDone::output("refreshed")),
+                current,
+            ))
+        }),
+    );
+    step.input = Some(deliver(
+        json!({ "auth": refreshed, "payloads": [{ "message": "same person" }] }),
+    ));
+    turn_step(step).await.expect("same owner refresh");
 }

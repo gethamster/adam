@@ -1140,3 +1140,55 @@ async fn a_keyed_retry_does_not_interrupt_generation_but_a_distinct_key_does() {
     assert!(run.failures.is_empty(), "{:?}", run.failures);
     assert_eq!(run.calls, 1);
 }
+
+#[tokio::test]
+async fn another_person_cannot_interrupt_or_join_the_owners_turn() {
+    let identity = |name: &str| json!({ "attributes": {}, "authenticator": "test", "principalId": name, "principalType": "user" });
+    let alice = identity("alice");
+    let bob = identity("bob");
+    let owner = alice.clone();
+    let script: Script = Arc::new(move |call| {
+        let (alice, bob) = (alice.clone(), bob.clone());
+        async move {
+            if call.index == 0 {
+                let mut foreign = delivery("Bob later");
+                foreign["auth"] = bob;
+                call.session.accept(foreign).await;
+                let inbox = call.session.inbox.clone();
+                eventually(|| inbox.has_pending().unwrap_or(true)).await;
+                assert!(
+                    !steering_of(&call.input).is_cancelled(),
+                    "foreign text interrupted the owner"
+                );
+                let mut own = delivery("Alice correction");
+                own["auth"] = alice;
+                call.session.accept(own).await;
+                eventually(|| steering_of(&call.input).is_cancelled()).await;
+                step_result(&call.input, json!({ "action": "steered" }))
+            } else {
+                assert_eq!(delivered_messages(&call.input), json!(["Alice correction"]));
+                step_result(
+                    &call.input,
+                    json!({ "action": "done", "output": "Alice done" }),
+                )
+            }
+        }
+        .boxed()
+    });
+    let mut context = JsonObject::new();
+    context.insert("eve.auth".into(), owner.clone());
+    let mut initial = delivery("Alice initial");
+    initial["auth"] = owner;
+    let run = run_turn_full(
+        script,
+        Some(deliver_payload(initial)),
+        None,
+        context,
+        &[],
+        None,
+    )
+    .await;
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    assert_eq!(run.calls, 2);
+    assert_eq!(run.next["delivery"]["payloads"][0]["message"], "Bob later");
+}

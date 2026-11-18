@@ -97,6 +97,34 @@ pub async fn next_turn_delivery(
             &cohorts,
             &TakeNextOptions {
                 defer_deliveries: options.defer_deliveries,
+                held_principal: {
+                    let durable =
+                        crate::durable_session_store::read_durable_session(cursor.session_state())?;
+                    let session = adam_harness::types::HarnessSession {
+                        state: durable.state,
+                        ..Default::default()
+                    };
+                    if !cursor.session_state().emission_state.turn_id.is_empty()
+                        || cursor.session_state().has_proxy_input_requests
+                        || super::turn_principal::holds_turn_principal(&session)
+                    {
+                        Some(
+                            cursor
+                                .serialized_context()
+                                .get(adam_context::keys::AUTH_KEY.name())
+                                .cloned()
+                                .map(
+                                    serde_json::from_value::<
+                                        Option<adam_protocol::SessionAuthContext>,
+                                    >,
+                                )
+                                .transpose()?
+                                .flatten(),
+                        )
+                    } else {
+                        None
+                    }
+                },
                 resolved_task_ids,
                 // The policy the turn step resolved and persisted (`TaskDeliveryPolicyKey`).
                 task_delivery_policy: Some(

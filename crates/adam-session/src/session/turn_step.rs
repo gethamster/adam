@@ -164,9 +164,49 @@ pub async fn run_session_step(
     let capabilities = container.get(&CAPABILITIES_KEY).copied();
     let admission_session = hydrate(&durable_session, &effective_agent)?;
     let previous_auth = container.get(&AUTH_KEY).cloned();
-    // Apply deliver-time auth ferried through the resume hook; the initial turn's auth was
-    // seeded by `build_run_context`.
-    if let Some(auth) = delivery.as_ref().and_then(|delivery| delivery.auth.clone()) {
+    let foreign_active_delivery = super::turn_principal::holds_turn_principal(&admission_session)
+        && delivery.as_ref().is_some_and(|delivery| {
+            !super::turn_principal::delivery_matches_turn_principal(
+                previous_auth.as_ref().and_then(Option::as_ref),
+                delivery,
+            )
+        });
+    if foreign_active_delivery {
+        // Foreign text belongs in the owner's input queue, never this turn. Only current,
+        // structured answers can cross the boundary, under their responder's identity.
+        let pending_ids = adam_harness::input_requests::get_pending_input_request_ids(
+            admission_session.state.as_ref(),
+        );
+        if let Some(incoming) = &mut delivery {
+            incoming.payloads = incoming
+                .payloads
+                .iter()
+                .filter_map(|payload| {
+                    let responses: Vec<_> = payload
+                        .input_responses
+                        .iter()
+                        .flatten()
+                        .filter(|response| pending_ids.contains(&response.request_id))
+                        .cloned()
+                        .collect();
+                    (!responses.is_empty()).then_some(adam_protocol::DeliverPayload {
+                        input_responses: Some(responses),
+                        state: payload.state.clone(),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            if incoming.payloads.is_empty() {
+                delivery = None;
+            }
+        }
+        raw_delivery = delivery.clone();
+    }
+    // Refresh claims only for the fixed turn owner. A separately authenticated responder
+    // cannot replace the execution principal, including on an anonymous response.
+    if !foreign_active_delivery
+        && let Some(auth) = delivery.as_ref().and_then(|delivery| delivery.auth.clone())
+    {
         let auth = super::external_turn_auth::delivery_auth(
             previous_auth.as_ref().and_then(Option::as_ref),
             auth,
@@ -390,6 +430,7 @@ pub async fn run_session_step(
     // inputs; runtime results ride the same input.
     let previous_adapter_state = match (&delivery, is_harness_between_turns(&initial_session)) {
         (Some(_), false) => Some(sink.adapter_ctx.state_snapshot()),
+        (Some(_), true) if foreign_active_delivery => Some(sink.adapter_ctx.state_snapshot()),
         _ => None,
     };
     let mut resolved: Option<StepInput> = None;
@@ -402,6 +443,13 @@ pub async fn run_session_step(
             // merges the patch onto the adapter (`ChannelAddress::deliver`). The hook must see the
             // live state untouched — Teams merges `pendingApprovalCards` with the existing entries
             // winning — so no generic merge runs here; an adapter without a hook drops the patch.
+            let delivered_auth = delivery
+                .auth
+                .clone()
+                .unwrap_or_else(|| ctx.lock().get(&AUTH_KEY).cloned().flatten());
+            if foreign_active_delivery {
+                ctx.lock().set(&AUTH_KEY, delivered_auth.clone());
+            }
             let outcome = if adapter.behavior.has_deliver() {
                 scoped(
                     ctx.clone(),
@@ -412,7 +460,30 @@ pub async fn run_session_step(
             } else {
                 default_deliver_result(payload)
             };
-            if let Some(result) = outcome {
+            if foreign_active_delivery {
+                ctx.lock().set(&AUTH_KEY, previous_auth.clone().flatten());
+            }
+            if let Some(mut result) = outcome {
+                // Adapter output cannot choose the authenticated responder attribution.
+                result.attributed_input_responses =
+                    result.input_responses.take().map(|responses| {
+                        responses
+                            .into_iter()
+                            .map(|response| adam_protocol::AttributedInputResponse {
+                                auth: delivered_auth.clone(),
+                                response,
+                            })
+                            .collect()
+                    });
+                result.message_auth = result.message.as_ref().map(|_| delivered_auth.clone());
+                if foreign_active_delivery {
+                    // A responder's button answer cannot steer through adapter-added text.
+                    result.message = None;
+                    result.message_auth = None;
+                    result.context = None;
+                    result.client_context = None;
+                    result.output_schema = None;
+                }
                 // `getBackgroundTaskDelivery(delivery)`: a task-owned delivery stamps its
                 // messages with the `execution.background_task` framework kind.
                 results.push(
@@ -434,10 +505,10 @@ pub async fn run_session_step(
         delivery.is_some() && resolved.is_none() && !is_harness_between_turns(&initial_session);
     {
         let mut guard = ctx.lock();
-        if ignored_active_delivery {
-            // The adapter sees the incoming caller, but an ignored correction must not change
-            // the identity or reply destination of the interrupted work.
-            match previous_auth {
+        if ignored_active_delivery || foreign_active_delivery {
+            // The adapter sees the responder, while execution and the reply destination
+            // remain bound to the person who owns the turn.
+            match previous_auth.clone() {
                 None => {
                     guard.delete(&AUTH_KEY);
                 }
@@ -448,7 +519,8 @@ pub async fn run_session_step(
             if let Some(state) = previous_adapter_state {
                 *sink.adapter_ctx.state.lock() = state;
             }
-        } else if let Some(raw_delivery) = &raw_delivery {
+        }
+        if !ignored_active_delivery && let Some(raw_delivery) = &raw_delivery {
             guard.set(&TURN_TASK_DELIVERY_KEY, TaskDeliveryPhase::None);
             let has_turn_input = raw_delivery.payloads.iter().any(|payload| {
                 payload.message.is_some()
@@ -532,7 +604,7 @@ pub async fn run_session_step(
         crate::activity_cohort::update_activity_root_for_delivery(
             &mut guard,
             &active_turn_id(&initial_emission_state),
-            if ignored_active_delivery {
+            if ignored_active_delivery || foreign_active_delivery {
                 None
             } else {
                 raw_delivery.as_ref()

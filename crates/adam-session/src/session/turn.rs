@@ -11,10 +11,10 @@ use std::sync::Arc;
 use adam_context::key_names::{CHANNEL_CONTEXT_KEY_NAME, SESSION_CALLBACK_CONTEXT_KEY_NAME};
 use adam_definitions::context::CancelToken;
 use adam_harness::active_turn_id::active_turn_id;
-use adam_harness::messages::coalesce_deliveries;
 use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};
 use adam_protocol::{
-    DeliverHookPayload, JsonValue, RuntimeActionResult, SessionCapabilities, WorkflowToolRunOwner,
+    DeliverHookPayload, JsonValue, RuntimeActionResult, SessionAuthContext, SessionCapabilities,
+    WorkflowToolRunOwner,
 };
 use adam_tasks::workflow_tool_runs::is_inbox_tool_result_from_recorded_workflow_tool_run;
 use adam_workflow::WorkflowCtx;
@@ -86,7 +86,35 @@ impl SessionExecution {
             .and_then(|delivery| delivery.caller.as_ref())
             .map(|caller| caller.call_id.clone());
         begin_allowance_invocation(cursor, caller_call_id.as_deref()).await?;
-        let turn = ActiveTurn::new(&self.inbox, cursor, caller_call_id, queue.admitted_keys());
+        let contextual_owner = cursor
+            .serialized_context()
+            .get(adam_context::keys::AUTH_KEY.name())
+            .cloned()
+            .map(serde_json::from_value::<Option<SessionAuthContext>>)
+            .transpose()?;
+        let durable = read_durable_session(cursor.session_state())?;
+        let holds_principal = !cursor.session_state().emission_state.turn_id.is_empty()
+            || super::turn_principal::holds_turn_principal(&adam_harness::types::HarnessSession {
+                state: durable.state,
+                ..Default::default()
+            });
+        let owner = if holds_principal {
+            contextual_owner
+        } else {
+            payload
+                .as_ref()
+                .and_then(|payload| payload.delivery.as_ref())
+                .and_then(|delivery| delivery.auth.clone())
+                .or(contextual_owner)
+        }
+        .flatten();
+        let turn = ActiveTurn::new(
+            &self.inbox,
+            cursor,
+            caller_call_id,
+            owner,
+            queue.admitted_keys(),
+        );
         self.run_turn_steps(&turn, cursor, queue, payload).await
     }
 
@@ -658,10 +686,13 @@ impl SessionExecution {
         cursor: &mut SessionStateCursor,
         queue: &mut SessionInputQueue,
     ) -> SessionResult<Option<DeliverHookPayload>> {
-        let mut steering: Vec<DeliverHookPayload> = Vec::new();
         loop {
             let admitted = turn.admitted.lock().clone();
-            let Some(selection) = queue.take_steering(&admitted, turn.caller_call_id.as_deref())?
+            let Some(selection) = queue.take_steering(
+                &admitted,
+                turn.caller_call_id.as_deref(),
+                turn.owner.as_ref(),
+            )?
             else {
                 break;
             };
@@ -677,14 +708,10 @@ impl SessionExecution {
                     break;
                 }
                 RoutedTurnSelection::Consumed => continue,
-                RoutedTurnSelection::Turn(selection) => steering.push(selection.delivery),
+                RoutedTurnSelection::Turn(selection) => return Ok(Some(selection.delivery)),
             }
         }
-        Ok(match steering.len() {
-            0 => None,
-            1 => Some(steering.remove(0)),
-            _ => Some(coalesce_deliveries(&steering)?),
-        })
+        Ok(None)
     }
 
     /// During a runtime wait, descendant-bound answers cannot wait for the boundary.
@@ -826,6 +853,7 @@ struct ActiveTurn {
     runtime_events: Mutex<Vec<RuntimeEvent>>,
     expected_turn_id: String,
     caller_call_id: Option<String>,
+    owner: Option<SessionAuthContext>,
     has_proxy_input_requests: bool,
     admitted_keys: Arc<Mutex<indexmap::IndexSet<String>>>,
     _interrupts: InboxSubscription,
@@ -837,6 +865,7 @@ impl ActiveTurn {
         inbox: &SessionInbox,
         cursor: &SessionStateCursor,
         caller_call_id: Option<String>,
+        owner: Option<SessionAuthContext>,
         admitted_keys: Arc<Mutex<indexmap::IndexSet<String>>>,
     ) -> Self {
         let abort = CancelToken::new();
@@ -857,6 +886,7 @@ impl ActiveTurn {
             runtime_events: Mutex::new(Vec::new()),
             expected_turn_id,
             caller_call_id: caller_call_id.clone(),
+            owner,
             has_proxy_input_requests: cursor.session_state().has_proxy_input_requests,
             admitted_keys,
             _interrupts: interrupts,
@@ -873,6 +903,7 @@ impl ActiveTurn {
         steering: CancelToken,
     ) -> InboxSubscription {
         let caller_call_id = self.caller_call_id.clone();
+        let owner = self.owner.clone();
         let has_proxy_input_requests = self.has_proxy_input_requests;
         let admitted_keys = self.admitted_keys.clone();
         inbox.on_delivery(Arc::new(move |payload| {
@@ -893,6 +924,7 @@ impl ActiveTurn {
                 return;
             }
             if is_steering_delivery(&delivery, caller_call_id.as_deref())
+                && super::turn_principal::delivery_matches_turn_principal(owner.as_ref(), &delivery)
                 && delivery.payloads.iter().any(|payload| {
                     payload.message.is_some()
                         && payload.input_responses.is_none()

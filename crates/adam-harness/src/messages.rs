@@ -76,10 +76,20 @@ pub fn coalesce_turn_inputs(a: &StepInput, b: &StepInput) -> StepInput {
     let output_schema = b.output_schema.clone().or_else(|| a.output_schema.clone());
 
     StepInput {
-        attributed_input_responses: None,
+        attributed_input_responses: match (
+            &a.attributed_input_responses,
+            &b.attributed_input_responses,
+        ) {
+            (None, None) => None,
+            (left, right) => Some(left.iter().chain(right.iter()).flatten().cloned().collect()),
+        },
         input_responses,
         message,
-        message_auth: None,
+        message_auth: if b.message.is_some() {
+            b.message_auth.clone()
+        } else {
+            a.message_auth.clone()
+        },
         context,
         output_schema,
         runtime_action_results: None,
@@ -375,6 +385,34 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coalescing_preserves_each_responder_and_the_message_identity() {
+        let input = |id: &str| StepInput {
+            attributed_input_responses: Some(vec![adam_protocol::AttributedInputResponse {
+                auth: None,
+                response: InputResponse {
+                    request_id: id.into(),
+                    option_id: None,
+                    text: Some(id.into()),
+                },
+            }]),
+            message: Some(UserContent::text(id)),
+            message_auth: Some(None),
+            ..Default::default()
+        };
+        let combined = coalesce_turn_inputs(&input("a"), &input("b"));
+        assert_eq!(
+            combined
+                .attributed_input_responses
+                .unwrap()
+                .iter()
+                .map(|entry| entry.response.request_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert_eq!(combined.message_auth, Some(None));
+    }
 
     /// eve `harness/messages.test.ts`: "keeps the last explicit task policy when batching
     /// authored sends".

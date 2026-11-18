@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use adam_harness::messages::coalesce_deliveries;
 use adam_protocol::{
-    DeliverHookPayload, DeliverPayload, JsonValue, TaskDeliveryPolicy, TurnPolicy,
+    DeliverHookPayload, DeliverPayload, JsonValue, SessionAuthContext, TaskDeliveryPolicy,
+    TurnPolicy,
 };
 
 use crate::error::SessionResult;
@@ -89,6 +90,9 @@ pub enum SessionInputSelection {
 /// Options for [`SessionInputQueue::take_next`].
 #[derive(Clone, Debug, Default)]
 pub struct TakeNextOptions {
+    /// An active or human-input-held turn's owner. Outer absence means no turn is held;
+    /// `Some(None)` binds an anonymous turn without borrowing authenticated authority.
+    pub held_principal: Option<Option<SessionAuthContext>>,
     pub defer_deliveries: bool,
     /// The session's task-delivery policy; absent means `cohort`. Under `auto` a task result
     /// starts a turn without waiting for the rest of its cohort.
@@ -281,32 +285,67 @@ impl SessionInputQueue {
         });
     }
 
-    /// Takes every admitted steering delivery, coalesced into one turn.
+    /// Takes owner steering or a separately attributed structured answer. Foreign text stays
+    /// queued for its own turn, including text accompanying a structured answer.
     pub fn take_steering(
         &mut self,
         admitted: &BTreeSet<u64>,
         caller_call_id: Option<&str>,
+        owner: Option<&SessionAuthContext>,
     ) -> SessionResult<Option<TurnSelection>> {
-        let steering: Vec<(DeliverHookPayload, u64)> = self
-            .entries
-            .iter()
-            .filter_map(|entry| {
-                let (delivery, sequence) = entry.as_delivery()?;
-                (admitted.contains(&sequence) && is_steering_delivery(delivery, caller_call_id))
-                    .then(|| (delivery.clone(), sequence))
-            })
-            .collect();
-        if steering.is_empty() {
+        let mut selected = Vec::new();
+        let mut selected_foreign = false;
+        let mut keep = Vec::new();
+        for entry in &self.entries {
+            let Some((delivery, sequence)) = entry.as_delivery() else {
+                keep.push(entry.clone());
+                continue;
+            };
+            let same_principal =
+                super::turn_principal::delivery_matches_turn_principal(owner, delivery);
+            let has_answers = delivery.payloads.iter().any(|payload| {
+                payload
+                    .input_responses
+                    .as_ref()
+                    .is_some_and(|responses| !responses.is_empty())
+            });
+            if !admitted.contains(&sequence)
+                || !is_steering_delivery(delivery, caller_call_id)
+                || (!same_principal && !has_answers)
+                || (!selected.is_empty() && (selected_foreign || !same_principal))
+            {
+                keep.push(entry.clone());
+                continue;
+            }
+            if same_principal {
+                selected.push((delivery.clone(), sequence));
+                continue;
+            }
+            selected_foreign = true;
+            let (answer, later) = split_foreign_answers(delivery);
+            if let Some(later) = later {
+                keep.push(QueuedSessionInput::Delivery {
+                    delivery: later,
+                    sequence,
+                });
+            }
+            selected.push((answer, sequence));
+        }
+        if selected.is_empty() {
             return Ok(None);
         }
-        let sequences: Vec<u64> = steering.iter().map(|(_, sequence)| *sequence).collect();
-        self.entries
-            .retain(|entry| !sequences.contains(&entry.sequence()));
-        Ok(Some(TurnSelection {
-            delivery: combine(&steering.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>())?,
+        let selection = TurnSelection {
+            delivery: combine(
+                &selected
+                    .iter()
+                    .map(|(delivery, _)| delivery.clone())
+                    .collect::<Vec<_>>(),
+            )?,
             handoff_eligible: false,
-            sequences,
-        }))
+            sequences: selected.iter().map(|(_, sequence)| *sequence).collect(),
+        };
+        self.entries = keep;
+        Ok(Some(selection))
     }
 
     /// Selects the next actionable input, honoring cohort batching and the open authorization
@@ -353,12 +392,26 @@ impl SessionInputQueue {
             cohorts,
             &options.resolved_task_ids,
             options.defer_deliveries,
+            options.held_principal.as_ref(),
             options
                 .task_delivery_policy
                 .unwrap_or(TaskDeliveryPolicy::Cohort),
         ) else {
             return Ok(None);
         };
+        if let Some(owner) = &options.held_principal
+            && let Some((delivery, sequence)) = self.entries[index].as_delivery()
+            && !super::turn_principal::delivery_matches_turn_principal(owner.as_ref(), delivery)
+        {
+            let sequence = sequence;
+            let (answer, later) = split_foreign_answers(delivery);
+            self.replace_delivery(sequence, later);
+            return Ok(Some(SessionInputSelection::Turn(TurnSelection {
+                delivery: answer,
+                handoff_eligible: false,
+                sequences: vec![sequence],
+            })));
+        }
         self.take_selection_at(index, cohorts, options.fresh_sequence)
             .map(Some)
     }
@@ -368,6 +421,7 @@ impl SessionInputQueue {
         cohorts: &TaskCohorts,
         resolved_task_ids: &BTreeSet<String>,
         defer_deliveries: bool,
+        held_principal: Option<&Option<SessionAuthContext>>,
         task_delivery_policy: TaskDeliveryPolicy,
     ) -> Option<usize> {
         let mut pending_cohorts: BTreeSet<&str> = BTreeSet::new();
@@ -390,6 +444,20 @@ impl SessionInputQueue {
             QueuedSessionInput::Authorization { .. } => false,
             QueuedSessionInput::Delivery { delivery, .. } => {
                 if defer_deliveries {
+                    return false;
+                }
+                if let Some(owner) = held_principal
+                    && !super::turn_principal::delivery_matches_turn_principal(
+                        owner.as_ref(),
+                        delivery,
+                    )
+                    && !delivery.payloads.iter().any(|payload| {
+                        payload
+                            .input_responses
+                            .as_ref()
+                            .is_some_and(|responses| !responses.is_empty())
+                    })
+                {
                     return false;
                 }
                 task_delivery_policy == TaskDeliveryPolicy::Auto
@@ -494,7 +562,10 @@ impl SessionInputQueue {
                         || first.task_delivery_id.is_some()
                         || next.task_delivery_id.is_some()
                         || !authenticated
-                        || first.auth != next.auth
+                        || !super::turn_principal::same_turn_principal(
+                            first.auth.as_ref().and_then(Option::as_ref),
+                            next.auth.as_ref().and_then(Option::as_ref),
+                        )
                         || (caller.is_some() && next.caller.is_some())
                     {
                         break;
@@ -542,6 +613,45 @@ pub fn is_steering_delivery(delivery: &DeliverHookPayload, caller_call_id: Optio
             None => true,
             Some(caller) => Some(caller.call_id.as_str()) == caller_call_id,
         }
+}
+
+fn split_foreign_answers(
+    delivery: &DeliverHookPayload,
+) -> (DeliverHookPayload, Option<DeliverHookPayload>) {
+    let mut answer = delivery.clone();
+    answer.payloads = delivery
+        .payloads
+        .iter()
+        .filter_map(|payload| {
+            payload
+                .input_responses
+                .as_ref()
+                .filter(|responses| !responses.is_empty())?;
+            Some(DeliverPayload {
+                input_responses: payload.input_responses.clone(),
+                state: payload.state.clone(),
+                ..Default::default()
+            })
+        })
+        .collect();
+    let mut later = delivery.clone();
+    later.payloads = delivery
+        .payloads
+        .iter()
+        .filter_map(|payload| {
+            let next = DeliverPayload {
+                input_responses: None,
+                ..payload.clone()
+            };
+            (next.message.is_some()
+                || next.context.is_some()
+                || next.output_schema.is_some()
+                || next.task.is_some()
+                || !next.extra.is_empty())
+            .then_some(next)
+        })
+        .collect();
+    (answer, (!later.payloads.is_empty()).then_some(later))
 }
 
 fn combine(entries: &[DeliverHookPayload]) -> SessionResult<DeliverHookPayload> {
@@ -1234,9 +1344,129 @@ mod tests {
             .unwrap()
             .sequence;
         let admitted: BTreeSet<u64> = [a, b].into();
-        let selection = queue.take_steering(&admitted, None).unwrap().unwrap();
+        let selection = queue.take_steering(&admitted, None, None).unwrap().unwrap();
         assert_eq!(selection.sequences, vec![a]);
         assert_eq!(queue.pending_count(), 1);
+    }
+
+    #[test]
+    fn foreign_text_waits_while_owner_claims_refresh_and_steer() {
+        let owner = auth("alice").unwrap().unwrap();
+        let mut queue = SessionInputQueue::new();
+        let foreign = queue
+            .enqueue_delivery(DeliverHookPayload {
+                auth: auth("bob"),
+                ..message("Bob later")
+            })
+            .unwrap()
+            .sequence;
+        let mut refreshed = owner.clone();
+        refreshed
+            .attributes
+            .insert("role".into(), AuthAttributeValue::One("new".into()));
+        let mine = queue
+            .enqueue_delivery(DeliverHookPayload {
+                auth: Some(Some(refreshed.clone())),
+                ..message("Alice now")
+            })
+            .unwrap()
+            .sequence;
+        let selected = queue
+            .take_steering(&[foreign, mine].into(), None, Some(&owner))
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.sequences, vec![mine]);
+        assert_eq!(selected.delivery.auth, Some(Some(refreshed)));
+        assert_eq!(
+            queue.delivery(foreign).unwrap().payloads[0].message,
+            Some(adam_protocol::UserContent::text("Bob later"))
+        );
+    }
+
+    #[test]
+    fn foreign_structured_answers_are_split_from_their_queued_message() {
+        let owner = auth("alice").unwrap().unwrap();
+        let mut queue = SessionInputQueue::new();
+        let incoming = DeliverHookPayload {
+            auth: auth("bob"),
+            payloads: vec![DeliverPayload {
+                message: Some(adam_protocol::UserContent::text("Bob later")),
+                input_responses: Some(vec![adam_protocol::InputResponse {
+                    request_id: "current".into(),
+                    option_id: Some("approve".into()),
+                    text: None,
+                }]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let sequence = queue.enqueue_delivery(incoming).unwrap().sequence;
+        let selected = queue
+            .take_steering(&[sequence].into(), None, Some(&owner))
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.delivery.auth, auth("bob"));
+        assert!(selected.delivery.payloads[0].message.is_none());
+        assert_eq!(
+            selected.delivery.payloads[0]
+                .input_responses
+                .as_ref()
+                .unwrap()[0]
+                .request_id,
+            "current"
+        );
+        let later = queue.delivery(sequence).expect("foreign message retained");
+        assert_eq!(
+            later.payloads[0].message,
+            Some(adam_protocol::UserContent::text("Bob later"))
+        );
+        assert!(later.payloads[0].input_responses.is_none());
+    }
+
+    #[test]
+    fn a_parked_human_wait_keeps_foreign_text_queued_and_admits_responder_answers() {
+        let owner = auth("alice").unwrap().unwrap();
+        let mut queue = SessionInputQueue::new();
+        let sequence = queue
+            .enqueue_delivery(DeliverHookPayload {
+                auth: auth("bob"),
+                ..message("Bob later")
+            })
+            .unwrap()
+            .sequence;
+        let held = TakeNextOptions {
+            held_principal: Some(Some(owner)),
+            ..Default::default()
+        };
+        assert!(
+            queue
+                .take_next(&TaskCohorts::new(), &held)
+                .unwrap()
+                .is_none()
+        );
+        queue.enqueue_delivery(DeliverHookPayload {
+            auth: auth("bob"),
+            payloads: vec![DeliverPayload {
+                input_responses: Some(vec![adam_protocol::InputResponse {
+                    request_id: "current".into(),
+                    option_id: None,
+                    text: Some("answer".into()),
+                }]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let Some(SessionInputSelection::Turn(selected)) =
+            queue.take_next(&TaskCohorts::new(), &held).unwrap()
+        else {
+            panic!("response must be admitted")
+        };
+        assert_eq!(selected.delivery.auth, auth("bob"));
+        assert!(queue.delivery(sequence).is_some());
+        assert_eq!(
+            take_turn(&mut queue).payloads[0].message,
+            Some(adam_protocol::UserContent::text("Bob later"))
+        );
     }
 
     #[test]
