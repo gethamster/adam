@@ -36,6 +36,13 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 adam-channel = { workspace = true, features = ["testing"] }
+adam-compiler.workspace = true
+adam-harness.workspace = true
+adam-model.workspace = true
+adam-runtime.workspace = true
+adam-sandbox-docker.workspace = true
+adam-session.workspace = true
+adam-test-runtime.workspace = true
 pretty_assertions.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }
 wiremock = "0.6"

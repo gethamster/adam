@@ -19,6 +19,19 @@ pub use credentials::GITHUB_CREDENTIAL_OVERLAY_OWNER;
 #[path = "checkout_noop.rs"]
 mod noop;
 pub(crate) use noop::checkout_current_if_clean;
+// The credentialed path stays unactivated until its combined native journey is qualified.
+#[allow(dead_code)]
+#[path = "checkout_isolated.rs"]
+mod isolated;
+#[cfg(test)]
+#[path = "checkout_native_tests.rs"]
+mod native_tests;
+#[allow(dead_code)]
+#[path = "checkout_operation.rs"]
+mod operation;
+#[allow(dead_code)]
+#[path = "checkout_private.rs"]
+mod private;
 
 use crate::BoxError;
 use crate::api::{
