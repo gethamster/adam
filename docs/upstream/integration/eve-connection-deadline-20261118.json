@@ -1,0 +1,57 @@
+{
+  "source_commit": "ed152cce7ba1df1116a3a8304ed246a4ee6b5667",
+  "gap_keys": [
+    "eve-4982-168"
+  ],
+  "behavior": [
+    "Five-minute deadline applies only around registry.execute_tool; sign-in, catalog loading and argument validation retain their existing order outside the execution deadline.",
+    "A fresh CancelToken linked to the turn reaches the remote executor. Deadline expiry cancels only that call signal, leaving the turn usable.",
+    "A deadline warning explicitly states that remote work may still have run and should be checked before retry. There is no internal automatic retry.",
+    "Turn cancellation produces ToolError::Cancelled, including when the deadline is also ready; already-cancelled turns never invoke the remote effect.",
+    "Existing authorization interruptions, approval-instance fencing, application-owned argument normalization, ordinary results and ordinary errors remain intact."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-tools --lib",
+      "result": "passed",
+      "tests": 103,
+      "new_deadline_cases": 5,
+      "note": "Native fixed-tool executor with scripted connection registry and paused Tokio time; not a live network/provider smoke."
+    },
+    {
+      "command": "cargo clippy --locked -p adam-tools --lib -- -D warnings",
+      "result": "passed"
+    },
+    {
+      "command": "cargo fmt --all --check",
+      "result": "passed"
+    },
+    {
+      "command": "git diff --check",
+      "result": "passed"
+    },
+    {
+      "command": "cargo test --locked -p adam-tools --lib",
+      "result": "passed",
+      "tests": 103,
+      "integrated": true
+    }
+  ],
+  "cli_component_publication": {
+    "status": "running",
+    "build_id": "4e03318f52e93ed61a98a15bc84ccb5e6fb462979904224e0c45636f6e9fb0cf",
+    "queued_at": "2026-11-18T10:04:45Z",
+    "started_at": "2026-11-18T10:04:57Z"
+  },
+  "runtime_sdk_consumer": {
+    "status": "not_requested",
+    "deployed": false
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "passed 103 native tool tests including five deadline/cancellation/unknown-outcome cases, repeated successfully in integrated main, and affected-crate Clippy"
+}

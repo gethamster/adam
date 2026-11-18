@@ -739,7 +739,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L176"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "ed152cce7ba1df1116a3a8304ed246a4ee6b5667",
+        "verification": "passed 103 native tool tests including five deadline/cancellation/unknown-outcome cases, repeated successfully in integrated main, and affected-crate Clippy",
+        "evidence": "docs/upstream/integration/eve-connection-deadline-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5077-166",
@@ -21705,15 +21714,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "eaf4a033a4b573b8d12ae83bc95682afff72864a",
-    "implemented_gap_entries": 23,
-    "open_gap_entries": 625,
-    "evidence": "docs/upstream/integration/eve-git-url-20261118.json",
+    "source_commit": "ed152cce7ba1df1116a3a8304ed246a4ee6b5667",
+    "implemented_gap_entries": 24,
+    "open_gap_entries": 624,
+    "evidence": "docs/upstream/integration/eve-connection-deadline-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 2,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21767,6 +21776,14 @@
           "eve-5522-206"
         ],
         "evidence": "docs/upstream/integration/eve-git-url-20261118.json"
+      },
+      {
+        "source_commit": "ed152cce7ba1df1116a3a8304ed246a4ee6b5667",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4982-168"
+        ],
+        "evidence": "docs/upstream/integration/eve-connection-deadline-20261118.json"
       }
     ]
   }

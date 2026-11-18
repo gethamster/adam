@@ -13191,9 +13191,10 @@
       "source_merge_commit": "4853062e672fafc7f026d92999b75b68d05b7705",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve applies a five-minute execution deadline to connection calls, aborts the request and reports uncertain remote effects on expiry. Native connection execution has no shared deadline: OpenAPI awaits a timeout-free HTTP client request/body; MCP awaits a request with default no-timeout options. Neither the tool wrapper nor registry imposes the five-minute cap. Confirmed remaining behavior: Bound connection tool execution and report that timed-out remote work may still have run.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-connection-deadline-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-connection-deadline-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-connections/src/openapi_client.rs:82",
           "crates/adam-connections/src/openapi_client.rs:410",
@@ -13201,7 +13202,7 @@
           "crates/adam-tools/src/tools/connection_search.rs:403",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L176"
         ],
-        "adam_commit": null,
+        "adam_commit": "ed152cce7ba1df1116a3a8304ed246a4ee6b5667",
         "release": null
       }
     },
