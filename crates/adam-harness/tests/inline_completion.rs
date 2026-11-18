@@ -397,3 +397,68 @@ async fn captured_journal_begins_and_acknowledges_selected_tool_after_context_re
     assert_eq!(state.acknowledgements.load(Ordering::SeqCst), 1);
     assert!(state.pending.lock().is_empty());
 }
+
+#[test]
+fn malformed_or_missing_dynamic_inline_policy_is_rejected_before_callbacks_replay() {
+    use adam_context::durable_callbacks::DynamicToolCallbackScope;
+    use adam_context::dynamic_tool_metadata::CurrentDynamicToolMetadata;
+    use adam_harness::dynamic_tools::replay_dynamic_tools;
+    let base = json!({"name":"protected","description":"protected tool","inputSchema":{},"resolverSlug":"mount.git","entryKey":"gh","callbacks":{"execute":{"closure":{}}}});
+    for (execution, handling) in [
+        (json!("inline"), json!(null)),
+        (
+            json!(null),
+            json!({"kind":"inline","completionOnAbortMs":20}),
+        ),
+        (
+            json!("inline"),
+            json!({"kind":"request-input","request":"question"}),
+        ),
+        (
+            json!("inline"),
+            json!({"kind":"inline","completionOnAbortMs":0}),
+        ),
+        (
+            json!("inline"),
+            json!({"kind":"inline","completionOnAbortMs":60001}),
+        ),
+    ] {
+        let mut value = base.clone();
+        value["execution"] = execution;
+        if !handling.is_null() {
+            value["behavior"] = json!({"availability":[],"handling":handling});
+        }
+        let entry: CurrentDynamicToolMetadata = serde_json::from_value(value).unwrap();
+        let error = replay_dynamic_tools(&[entry], "session", DynamicToolCallbackScope::Session)
+            .unwrap_err();
+        assert!(
+            matches!(error, HarnessError::Type(_)),
+            "malformed policy must fail validation before missing-callback admission: {error}"
+        );
+    }
+    let mut valid = base;
+    valid["execution"] = json!("inline");
+    valid["behavior"] =
+        json!({"availability":[],"handling":{"kind":"inline","completionOnAbortMs":20}});
+    for shape in [
+        json!({"lifetime":"task","suspend":"none"}),
+        json!({"lifetime":"step","suspend":"workflow"}),
+    ] {
+        let mut invalid = valid.clone();
+        invalid["behavior"]["shape"] = shape;
+        let entry: CurrentDynamicToolMetadata = serde_json::from_value(invalid).unwrap();
+        let error = replay_dynamic_tools(&[entry], "session", DynamicToolCallbackScope::Session)
+            .unwrap_err();
+        assert!(
+            matches!(error, HarnessError::Type(_)),
+            "malformed policy must fail validation before missing-callback admission: {error}"
+        );
+    }
+    let entry: CurrentDynamicToolMetadata = serde_json::from_value(valid).unwrap();
+    let error =
+        replay_dynamic_tools(&[entry], "session", DynamicToolCallbackScope::Session).unwrap_err();
+    assert!(
+        error.is_boundary_hook(),
+        "cold replay needs its exact native execute binding before model admission"
+    );
+}

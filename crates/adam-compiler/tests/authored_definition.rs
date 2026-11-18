@@ -65,8 +65,8 @@ use adam_definitions::connection::{
 };
 use adam_definitions::dynamic::DynamicEvent;
 use adam_definitions::tool::{
-    CompiledToolHandling, DynamicToolResult, ToolDefinition, ToolExecution, ToolLabel,
-    ToolModelOutput, WebSearchProvider,
+    CompiledToolBehavior, CompiledToolHandling, DynamicToolResult, ToolDefinition, ToolExecution,
+    ToolLabel, ToolModelOutput, WebSearchProvider,
 };
 use adam_source_parity::*;
 use common::*;
@@ -834,4 +834,33 @@ fn preserves_an_authored_module_initialization_failure_as_the_evaluation_cause()
         !message.contains("Failed to load an installed package:"),
         "{message}"
     );
+}
+
+#[test]
+fn preserves_selected_inline_completion_and_rejects_invalid_deadlines_or_workflows() {
+    let selected = |deadline| {
+        let mut tool = ToolDefinition::new("Selected inline", object_schema(), noop_execute());
+        tool.behavior = Some(CompiledToolBehavior {
+            handling: Some(CompiledToolHandling::Inline {
+                completion_on_abort_ms: deadline,
+            }),
+            ..Default::default()
+        });
+        tool
+    };
+    for deadline in [1, 60_000] {
+        let manifest = compile_tool(Export::Tool(Arc::new(selected(deadline)))).unwrap();
+        assert!(manifest.tools.iter().any(|tool| matches!(tool.behavior.as_ref().and_then(|behavior|behavior.handling.as_ref()), Some(CompiledToolHandling::Inline {completion_on_abort_ms}) if *completion_on_abort_ms == deadline)));
+    }
+    for deadline in [0, 60_001] {
+        assert!(compile_tool(Export::Tool(Arc::new(selected(deadline)))).is_err());
+    }
+    let mut workflow = selected(1000);
+    workflow.execution = ToolExecution::Workflow {
+        workflow_id: "workflow//selected".into(),
+        execute: Arc::new(|_, _| {
+            Box::pin(async { Ok(adam_definitions::tool::ToolOutcome::Value(json!(null))) })
+        }),
+    };
+    assert!(compile_tool(Export::Tool(Arc::new(workflow))).is_err());
 }

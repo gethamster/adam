@@ -244,3 +244,33 @@ fn rejects_authored_tool_names_that_collide_with_reserved_runtime_tools() {
             .contains("Tool \"load_skill\" collides with another runtime-visible tool name.")
     );
 }
+
+#[test]
+fn preserves_closed_inline_completion_policy_and_rejects_invalid_loaded_deadlines() {
+    let selected = |deadline| {
+        tool(
+            "protected",
+            "tools/protected.rs",
+            behavior(
+                vec![],
+                Some(CompiledToolHandling::Inline {
+                    completion_on_abort_ms: deadline,
+                }),
+            ),
+            None,
+            None,
+        )
+    };
+    let prepared = prepared_json(&[selected(60_000)], None);
+    assert_eq!(
+        prepared[0]["behavior"]["handling"],
+        json!({"kind":"inline","completionOnAbortMs":60000})
+    );
+    assert!(
+        prepared[0].get("execution").is_none(),
+        "private completion policy does not change public inline execution"
+    );
+    for deadline in [0, 60_001] {
+        assert!(create_runtime_tool_registry(&[selected(deadline)], None, &[]).is_err());
+    }
+}

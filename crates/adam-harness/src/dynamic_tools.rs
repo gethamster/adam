@@ -179,9 +179,18 @@ pub fn replay_dynamic_tools(
                     };
                     if !(1..=adam_definitions::tool::MAX_TOOL_COMPLETION_ON_ABORT_MS)
                         .contains(completion_on_abort_ms)
+
                     {
                         return Err(HarnessError::type_error(
                             "Inline completionOnAbortMs must be 1..=60000.",
+                        ));
+                    }
+                    if behavior.shape.as_ref().is_some_and(|shape| {
+                        shape.lifetime != adam_definitions::tool::ToolLifetime::Step
+                            || shape.suspend != adam_definitions::tool::ToolSuspend::None
+                    }) {
+                        return Err(HarnessError::type_error(
+                            "Dynamic inline completion requires step lifetime without workflow suspension.",
                         ));
                     }
                     Some(PreparedToolBehavior {

@@ -865,6 +865,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn inline_completion_uses_a_required_closed_handling_contract() {
+        let handling = CompiledToolHandling::Inline {
+            completion_on_abort_ms: 60000,
+        };
+        let value = json!({"kind":"inline","completionOnAbortMs":60000});
+        assert_eq!(serde_json::to_value(&handling).unwrap(), value);
+        assert_eq!(
+            serde_json::from_value::<CompiledToolHandling>(value).unwrap(),
+            handling
+        );
+        for invalid in [
+            json!({"kind":"inline"}),
+            json!({"kind":"inline","completionOnAbortMs":100,"extra":true}),
+            json!({"kind":"future-inline","completionOnAbortMs":100}),
+        ] {
+            assert!(serde_json::from_value::<CompiledToolHandling>(invalid).is_err());
+        }
+    }
+
+    #[test]
     fn reference_file_builder_retains_file_wire_and_inline_source_compatibility() {
         let part = ToolModelOutputPart::reference_file(
             json!({"anthropic":"file-123"}),
