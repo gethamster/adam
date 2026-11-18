@@ -73,6 +73,9 @@ static MENTION_COUNTER: AtomicUsize = AtomicUsize::new(0);
 #[path = "slack_mention_upstream_route_tests.rs"]
 mod slack_mention_upstream_route_tests;
 
+#[path = "slack_message_subtypes_tests.rs"]
+mod slack_message_subtypes_tests;
+
 #[derive(Default)]
 struct MentionOverrides {
     channel: Option<&'static str>,

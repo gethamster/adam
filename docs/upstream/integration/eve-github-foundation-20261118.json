@@ -33,7 +33,66 @@
     "Source/mount/node-specific extension configuration for independent concurrent mounts."
   ],
   "cli_component_publication": {
-    "status": "pending_source_push"
+    "source_commit": "8a17bf94227b00625599eb4fb41b303fa91f081c",
+    "source_tree": "31d2fd3c3fba62c08e64624938a17f3552c3bc46",
+    "build_id": "8347857678276752660abe4588294c5e08cc052370a8a0a4fd347e8a78ed6f7e",
+    "build_state": "succeeded",
+    "queued_at": 1794997893,
+    "started_at": 1794997962,
+    "finished_at": 1794998141,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifact": {
+      "bytes": 22386843,
+      "sha256": "0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/8a17bf94227b00625599eb4fb41b303fa91f081c/0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "packaging_smoke_completed_at": "2026-11-18T10:36:44.271773+00:00",
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "bc2ce5c07c44eea0cfb4b5c8fec11975c4e7282f268db2df12154822c884b143",
+      "signature_verified": true,
+      "preview_generation": 5733,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "8a17bf94227b00625599eb4fb41b303fa91f081c",
+        "version": "8a17bf94227b00625599eb4fb41b303fa91f081c"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "8ad894652afad1110c6d998d7bc0ab182f4caa8bff6472c020a377055aef55dd",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/8a17bf94227b00625599eb4fb41b303fa91f081c/0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4.json"
+      }
+    },
+    "publication_receipt": {
+      "digests": [
+        "b525a6588625b3c89975f418995365a5bccbd9d38ec0e66bae6c9ed773d67e87"
+      ],
+      "generation": 5733,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "limitation": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "batch": "policy-logging-redaction-prerequisite",
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22386843,
+        "sha256": "0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/8a17bf94227b00625599eb4fb41b303fa91f081c/0c0bbb036b0117abc2a5b1ad382eedabc98ceb177c1a2c3f517fe69c2dcf46e4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "8a17bf94227b00625599eb4fb41b303fa91f081c",
+      "target": "local-linux-x86_64"
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "commit_created_at": 1794997887,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T10:31:27+00:00",
+      "queued_at": "2026-11-18T10:31:33+00:00",
+      "started_at": "2026-11-18T10:32:42+00:00",
+      "finished_at": "2026-11-18T10:35:41+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 317.272
   },
   "hamster_deployment": "excluded_by_user"
 }

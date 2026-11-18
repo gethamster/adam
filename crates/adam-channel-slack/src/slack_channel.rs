@@ -2030,8 +2030,8 @@ async fn handle_event_post(input: HandleEventPostInput) -> adam_channel::http::C
         }
     }
 
-    // Specialized handlers retain their bot/subtype filters. `on_message` receives structurally
-    // valid messages except this app's own; `on_event` is the raw fallback.
+    // Specialized handlers retain their bot/subtype filters. `on_message` receives newly posted
+    // messages except this app's own; `on_event` is the raw fallback for system events.
     if dispatch.is_none()
         && let Some(on_event) = config.on_event.clone()
     {

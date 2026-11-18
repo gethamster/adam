@@ -199,13 +199,21 @@ pub fn parse_app_mention_event(envelope: &SlackEventEnvelope) -> Option<SlackMes
     build_slack_message(event, envelope.team_id())
 }
 
-/// Parses a Slack `message` event without applying bot or subtype policy (`parseMessageEvent`).
+/// Parses newly posted Slack messages, including other bots (`parseMessageEvent`).
 pub fn parse_message_event(envelope: &SlackEventEnvelope) -> Option<SlackMessage> {
     if !envelope.envelope_type_is_event_callback() {
         return None;
     }
     let event = envelope.event();
     if event.get("type").and_then(JsonValue::as_str) != Some("message") {
+        return None;
+    }
+    if event.get("subtype").is_some_and(|value| {
+        !matches!(
+            value.as_str(),
+            Some("" | "bot_message" | "file_share" | "me_message" | "thread_broadcast")
+        )
+    }) {
         return None;
     }
     build_slack_message(event, envelope.team_id())
@@ -332,6 +340,13 @@ fn build_message_from_payload(
     is_direct_message: bool,
 ) -> Option<SlackMessage> {
     if is_direct_message {
+        if payload
+            .raw
+            .get("subtype")
+            .is_some_and(|value| !value.is_string())
+        {
+            return None;
+        }
         if let Some(subtype) = payload.subtype.as_deref()
             && !subtype.is_empty()
             && subtype != "file_share"
@@ -784,39 +799,53 @@ mod tests {
         use pretty_assertions::assert_eq;
 
         #[test]
-        fn preserves_bot_and_subtype_message_events_for_on_message() {
-            let bot = envelope(json!({
-                "type": "event_callback",
-                "event": {
-                    "type": "message",
-                    "bot_id": "B01",
-                    "user": "U_BOT",
-                    "text": "automated",
-                    "channel": "C01",
-                    "ts": "2.0",
-                },
-            }));
-            let subtype = envelope(json!({
-                "type": "event_callback",
-                "event": {
-                    "type": "message",
-                    "subtype": "message_changed",
-                    "text": "edited",
-                    "channel": "C01",
-                    "ts": "3.0",
-                },
-            }));
-
-            let bot_message = parse_message_event(&bot).unwrap();
-            let subtype_message = parse_message_event(&subtype).unwrap();
-            assert!(bot_message.author.unwrap().is_bot);
-            assert_eq!(
-                subtype_message
-                    .raw
-                    .get("subtype")
-                    .and_then(JsonValue::as_str),
-                Some("message_changed")
-            );
+        fn accepts_only_posted_message_subtypes_for_on_message() {
+            for subtype in [
+                None,
+                Some(""),
+                Some("bot_message"),
+                Some("file_share"),
+                Some("me_message"),
+                Some("thread_broadcast"),
+            ] {
+                let mut raw = json!({
+                    "type":"event_callback", "event": {
+                        "type":"message", "channel":"C01", "ts":"2.0",
+                        "bot_id":"B_OTHER", "user":"U_BOT", "text":"posted",
+                    },
+                });
+                if let Some(subtype) = subtype {
+                    raw["event"]["subtype"] = json!(subtype);
+                }
+                let message = parse_message_event(&envelope(raw)).expect("posted message");
+                assert!(message.author.unwrap().is_bot);
+                assert_eq!(message.text, "posted");
+            }
+            for subtype in [
+                "message_changed",
+                "message_deleted",
+                "channel_join",
+                "channel_leave",
+                "channel_topic",
+                "channel_name",
+                "pinned_item",
+                "reply_broadcast",
+                "future_system_event",
+            ] {
+                let raw = json!({
+                    "type":"event_callback", "event": {
+                        "type":"message", "subtype":subtype, "channel":"C01",
+                        "ts":"2.0", "user":"U01", "text":"not a new post",
+                    },
+                });
+                assert!(parse_message_event(&envelope(raw)).is_none(), "{subtype}");
+            }
+            for subtype in [json!(null), json!(42), json!(false), json!([]), json!({})] {
+                let raw = json!({"type":"event_callback","event":{
+                    "type":"message","subtype":subtype,"channel":"C01","ts":"2.0","text":"invalid",
+                }});
+                assert!(parse_message_event(&envelope(raw)).is_none());
+            }
         }
     }
 
