@@ -2,6 +2,7 @@
 //! parsing, upload policy, auth walk, controls, stream cursor, and forwarded principals. Each
 //! test's doc comment quotes the eve title it ports.
 
+mod attachment_markers;
 mod controls;
 mod create;
 mod events;

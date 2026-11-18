@@ -1,8 +1,8 @@
 //! Attachment reference codecs (`internal/attachments/{url-refs,sandbox-refs,refs}.ts`).
 //!
 //! These custom-scheme URLs carry file identity across step boundaries without inlining bytes.
-//! A caller-supplied ref is an arbitrary-read vector, so channels reject internal schemes at the
-//! boundary (see [`has_internal_ref_scheme`]).
+//! These markers belong to trusted native attachment routing, so public channels reject them at
+//! their input boundary (see [`has_internal_ref_scheme`]).
 
 use base64::Engine;
 use url::Url;
@@ -13,6 +13,8 @@ pub const EVE_URL_SCHEME: &str = "eve-url:";
 pub const SANDBOX_URL_SCHEME: &str = "eve-sandbox:";
 pub const ATTACHMENT_REF_SCHEME: &str = "eve-attachment:";
 pub const ATTACHMENT_REF_WIRE_VERSION: &str = "1";
+/// Native Telegram attachment protocol, reserved from public file data.
+pub const TELEGRAM_FILE_URL_PROTOCOL: &str = "telegram-file";
 
 const INTERNAL_REF_SCHEMES: [&str; 3] = [EVE_URL_SCHEME, SANDBOX_URL_SCHEME, ATTACHMENT_REF_SCHEME];
 
@@ -35,11 +37,19 @@ pub fn deserialize_url_file_part(data: &str) -> Result<Url, url::ParseError> {
     Url::parse(&data[EVE_URL_SCHEME.len()..])
 }
 
-/// Whether a `FilePart.data` string carries a framework-internal ref scheme.
+/// Whether public file data names a private native attachment protocol.
+///
+/// Classification ignores leading whitespace (including the URL-facing BOM) and ASCII scheme
+/// casing. It does not normalize the datum passed to trusted codecs or ordinary file routing.
 pub fn has_internal_ref_scheme(data: &str) -> bool {
+    let data = data.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let Some((protocol, _)) = data.split_once(':') else {
+        return false;
+    };
     INTERNAL_REF_SCHEMES
         .iter()
-        .any(|scheme| data.starts_with(scheme))
+        .any(|scheme| protocol.eq_ignore_ascii_case(scheme.trim_end_matches(':')))
+        || protocol.eq_ignore_ascii_case(TELEGRAM_FILE_URL_PROTOCOL)
 }
 
 // --- eve-sandbox: -----------------------------------------------------------------------------
@@ -247,6 +257,47 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn private_marker_classification_normalizes_only_the_protocol_boundary() {
+        for protocol in [
+            "eve-url",
+            "eve-sandbox",
+            "eve-attachment",
+            TELEGRAM_FILE_URL_PROTOCOL,
+        ] {
+            for prefix in [
+                "",
+                " ",
+                "\t\r\n",
+                "\u{a0}",
+                "\u{2003}",
+                "\u{feff}",
+                "\u{2028}\u{2029}",
+            ] {
+                for scheme in [protocol.to_string(), protocol.to_uppercase()] {
+                    assert!(has_internal_ref_scheme(&format!("{prefix}{scheme}:opaque")));
+                }
+            }
+        }
+        // The trusted codec still consumes its canonical minted representation only.
+        assert!(!is_serialized_url_file_part(
+            " EVE-URL:https://files.example/document"
+        ));
+        for data in [
+            "",
+            "aGk=",
+            "https://files.example/eve-url:value",
+            "data:text/plain;base64,aGk=",
+            "eve-url-other:opaque",
+            "eve-url :opaque",
+            "literal eve-url:opaque",
+            "chat-sdk-file:opaque",
+            "linq-file:opaque",
+            "💾eve-url:opaque",
+        ] {
+            assert!(!has_internal_ref_scheme(data), "ordinary data: {data:?}");
+        }
+    }
     #[test]
     fn sandbox_refs_round_trip() {
         let reference = SandboxRef {

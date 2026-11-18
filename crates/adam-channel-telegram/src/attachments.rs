@@ -17,7 +17,7 @@ use crate::api::{
 use crate::inbound::{TelegramAttachment, TelegramAttachmentKind};
 
 /// URL scheme used by the channel to defer Telegram file downloads to `fetch_file`.
-pub const TELEGRAM_FILE_URL_PROTOCOL: &str = "telegram-file";
+pub const TELEGRAM_FILE_URL_PROTOCOL: &str = adam_protocol::attachments::TELEGRAM_FILE_URL_PROTOCOL;
 
 /// Emits one [`UserContentPart::File`] per supported Telegram attachment.
 pub fn collect_telegram_file_parts(
