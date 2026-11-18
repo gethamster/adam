@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "source_commit": "e6384aa579a56868c07195bc8d1e9603459ab9de",
+  "worker_commit": "8432682f1a6cc4b1ce7cf1b7f28da23475c9dab0",
+  "closed_gap_entries": 0,
+  "status": "verified_prerequisite",
+  "verification": "12 distinct native tests including39 terminal/failure/rollback/cancellation branches, retained defaults and invocation tombstone; strict Workflow library/tests Clippy and formatting passed.",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/explicit-zero-retention-worker.json",
+  "scope_limits": "Explicit zero native terminal deletion is atomic in Memory/SQLite; generic engine fallback remains. Automatic trace policy/metadata/HTTP retention remains inactive.",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  }
+}

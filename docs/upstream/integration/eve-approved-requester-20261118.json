@@ -1,0 +1,20 @@
+{
+  "source_commit": "52fb7c9bc9bb0323d336299939256b1999f075f6",
+  "gap_keys": [
+    "approved-call-requester-identity"
+  ],
+  "worker_commit": "d45f74e387c8ec03bd235699be66093ba924d37e",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/approved-requester-worker.json",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "35 focused native checks passed across actual token/full-claims inline execution, SQLite workflow admission, real child-agent dispatch, retained origins/concurrency, typed sign-in interrupts and corrected historical Join fixtures. Strict four owning libraries and selected native target Clippy, formatting and diff checks passed."
+}

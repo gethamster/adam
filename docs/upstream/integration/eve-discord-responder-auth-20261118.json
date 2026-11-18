@@ -1,0 +1,20 @@
+{
+  "source_commit": "37b8e36559a97fe90a47c102376be91b89064e5c",
+  "gap_keys": [
+    "discord-hitl-responder-authentication"
+  ],
+  "worker_commit": "232b576c1737b993a079be1f73d5b93e2d22e1fa",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/discord-responder-auth-worker.json",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "All70 owning Discord native tests and strict library Clippy passed, including32 signed guild/DM/admission scenarios. Exact public docs builder1 passed after one authorized baseline DomainRule initializer correction; initial failure preserved. Existing native requester-only coordinator proof reused without new policy mocks."
+}

@@ -6038,8 +6038,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: approved-call-current-schema-and-availability shipped at dbf6a9b82136741b8713578a494e8d345941e501, with focused behavior verification in docs/upstream/integration/eve-approved-schema-20261118.json. This source still contributes open gaps: clear-cancels-turn-tasks-and-unread-results, withdraw-ended-run-interactions, approved-call-requester-identity, v27-delivery-line-facts, authoritative-call-lifecycle-projection. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: approved-call-requester-identity shipped at 52fb7c9bc9bb0323d336299939256b1999f075f6, with focused behavior verification in docs/upstream/integration/eve-approved-requester-20261118.json. This source still contributes open gaps: clear-cancels-turn-tasks-and-unread-results, withdraw-ended-run-interactions, v27-delivery-line-facts, authoritative-call-lifecycle-projection. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-approved-requester-20261118.json",
           "docs/upstream/integration/eve-approved-schema-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/emission_state.rs:1",
@@ -6378,9 +6379,10 @@
       "source_merge_commit": "7c60065ebd1120adb96fdc14217fcb57f5046656",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native Discord acknowledges component/modal submissions but forwards input responses with auth None and no onInputResponse admission hook. Upstream derives the actual guild/DM presser principal, allows explicit custom mapping, drops null/throwing admission, and defaults to dropping when a custom command identity mapper has no corresponding response mapper. Public type exports/docs and conformance changes follow this identity boundary. Confirmed remaining behavior: Pass verified presser auth for buttons/selects/modals and expose an admission mapper; custom command-auth configurations must reject unconfigured input-response identities.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-discord-responder-auth-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-discord-responder-auth-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-discord/src/channel.rs:714",
           "crates/adam-channel-discord/src/channel.rs:804",
@@ -6388,7 +6390,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/discord/discordChannel.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/discord/defaults.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "37b8e36559a97fe90a47c102376be91b89064e5c",
         "release": null
       }
     },
@@ -8775,9 +8777,10 @@
       "source_merge_commit": "9559de83b65e89c24172c2b9c1a80382033556aa",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native direct approvals reject mismatched requesters, but authored response policies can accept another human and delivery auth is installed on the entire resumed step. Requester restoration only handles ignored input. Approved workflow dispatch also bypasses a final request-policy recheck. External actor/project guards narrow the affected identity case and are preserved. Confirmed remaining behavior: Attribute approval answers to their responder while retaining the requesting principal for every approved call and resumed sibling; recheck workflow/agent request policy before dispatch.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-approved-requester-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-approved-requester-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/turn_step.rs:168",
           "crates/adam-session/src/session/turn_step.rs:434",
@@ -8786,7 +8789,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/intake.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tools/definition.ts#L240"
         ],
-        "adam_commit": null,
+        "adam_commit": "52fb7c9bc9bb0323d336299939256b1999f075f6",
         "release": null
       }
     },

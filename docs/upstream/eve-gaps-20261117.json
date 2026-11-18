@@ -4943,7 +4943,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/call-executor.ts#L70",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/intake.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tools/definition.ts#L240"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "52fb7c9bc9bb0323d336299939256b1999f075f6",
+        "verification": "35 focused native checks passed across actual token/full-claims inline execution, SQLite workflow admission, real child-agent dispatch, retained origins/concurrency, typed sign-in interrupts and corrected historical Join fixtures. Strict four owning libraries and selected native target Clippy, formatting and diff checks passed.",
+        "evidence": "docs/upstream/integration/eve-approved-requester-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "budget-answer-before-deferred-message-coalescing",
@@ -5875,7 +5884,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/discord/discordChannel.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/discord/defaults.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "37b8e36559a97fe90a47c102376be91b89064e5c",
+        "verification": "All70 owning Discord native tests and strict library Clippy passed, including32 signed guild/DM/admission scenarios. Exact public docs builder1 passed after one authorized baseline DomainRule initializer correction; initial failure preserved. Existing native requester-only coordinator proof reused without new policy mocks.",
+        "evidence": "docs/upstream/integration/eve-discord-responder-auth-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4838-131",
@@ -21938,15 +21956,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "d72c69d23f41748852da2c31fa9c8b61bb312b84",
-    "implemented_gap_entries": 48,
-    "open_gap_entries": 600,
-    "evidence": "docs/upstream/integration/eve-discord-select-id-20261118.json",
+    "source_commit": "37b8e36559a97fe90a47c102376be91b89064e5c",
+    "implemented_gap_entries": 50,
+    "open_gap_entries": 598,
+    "evidence": "docs/upstream/integration/eve-discord-responder-auth-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22200,6 +22218,22 @@
           "eve-5533-210"
         ],
         "evidence": "docs/upstream/integration/eve-discord-select-id-20261118.json"
+      },
+      {
+        "source_commit": "52fb7c9bc9bb0323d336299939256b1999f075f6",
+        "gap_entries": 1,
+        "gap_keys": [
+          "approved-call-requester-identity"
+        ],
+        "evidence": "docs/upstream/integration/eve-approved-requester-20261118.json"
+      },
+      {
+        "source_commit": "37b8e36559a97fe90a47c102376be91b89064e5c",
+        "gap_entries": 1,
+        "gap_keys": [
+          "discord-hitl-responder-authentication"
+        ],
+        "evidence": "docs/upstream/integration/eve-discord-responder-auth-20261118.json"
       }
     ],
     "partial_batches": [
@@ -22280,6 +22314,18 @@
         "source_commit": "32c5fbccfd919769b2aac13d55543e9087c0a325",
         "evidence": "docs/upstream/integration/eve-channel-completion-20261118.json",
         "status": "verified_native_prerequisite",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "e6384aa579a56868c07195bc8d1e9603459ab9de",
+        "evidence": "docs/upstream/integration/eve-explicit-zero-retention-20261118.json",
+        "status": "verified_prerequisite",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "9754a6830f3f00cbf4eee1949437000694aad70d",
+        "evidence": "docs/upstream/integration/eve-git-proxy-fixture-20261118.json",
+        "status": "verified_prerequisite",
         "closed_gap_entries": 0
       }
     ]

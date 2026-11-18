@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "source_commit": "9754a6830f3f00cbf4eee1949437000694aad70d",
+  "worker_commit": "9754a6830f3f00cbf4eee1949437000694aad70d",
+  "closed_gap_entries": 0,
+  "status": "verified_prerequisite",
+  "verification": "Actual smart-HTTP Git pack fetch1 plus existing TLS/port controls2 passed, owning egress library/tests Clippy and formatting passed.",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-proxy-fixture-worker.json",
+  "scope_limits": "Local TLS Git proxy, Docker relay and private workspace CAS remain separate proofs. No production transport knobs or successful fixed-GitHub authenticated fetch claim.",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  }
+}
