@@ -273,7 +273,7 @@ async fn terminal_case(
     );
     let runtime = DurableRuntime::new(engine.clone(), SessionRuntimeConfig::default());
     let snapshot = runtime
-        .get_event_snapshot(run_id)
+        .get_event_snapshot(run_id, Default::default())
         .await
         .unwrap()
         .try_collect::<Vec<_>>()

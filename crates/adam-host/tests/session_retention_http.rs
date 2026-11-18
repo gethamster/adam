@@ -358,8 +358,12 @@ impl Runtime for ObservedRuntime {
         }
         self.inner.get_stream_tail_index(id).await
     }
-    async fn get_event_snapshot(&self, id: &str) -> Result<EventStream, BoxError> {
-        self.inner.get_event_snapshot(id).await
+    async fn get_event_snapshot(
+        &self,
+        id: &str,
+        options: GetEventStreamOptions,
+    ) -> Result<EventStream, BoxError> {
+        self.inner.get_event_snapshot(id, options).await
     }
 }
 

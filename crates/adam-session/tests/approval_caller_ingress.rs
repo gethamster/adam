@@ -372,7 +372,7 @@ impl Fixture {
             .ok()
             .and_then(Result::ok);
             let event_diagnostics = tokio::time::timeout(Duration::from_secs(2), async {
-                let events = self.runtime.get_event_snapshot(session_id).await?;
+                let events = self.runtime.get_event_snapshot(session_id, Default::default()).await?;
                 Ok::<_, adam_channel::BoxError>(
                     events
                         .take(32)

@@ -2,9 +2,9 @@
 use crate::api::{TeamsAttachment, TeamsMessageBody};
 use crate::hitl::{TEAMS_ADAPTIVE_CARD_CONTENT_TYPE, teams_invoke_response};
 use crate::inbound::TeamsInvokeActivity;
+use adam_channel::pending_authorization::find_pending_authorization;
 use adam_channel::session::Session;
-use adam_protocol::{AuthorizationRequiredData, SessionAuthContext, StreamEventBody};
-use futures::StreamExt;
+use adam_protocol::{AuthorizationRequiredData, SessionAuthContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -106,30 +106,12 @@ pub(crate) async fn answer_reveal(
     let Some(session) = session else {
         return teams_invoke_response(Some("This sign-in is no longer active."), None);
     };
-    let lookup = async {
-        let mut stream = session.get_event_snapshot().await?;
-        let mut pending = None;
-        while let Some(event) = stream.next().await {
-            match event?.body {
-                StreamEventBody::AuthorizationRequired(event)
-                    if event.name == reveal.name && event.attempt_id == reveal.attempt_id =>
-                {
-                    pending = Some(event)
-                }
-                StreamEventBody::AuthorizationCompleted(event)
-                    if event.name == reveal.name && event.attempt_id == reveal.attempt_id =>
-                {
-                    pending = None
-                }
-                _ => {}
-            }
-        }
-        Ok::<_, crate::BoxError>(pending)
-    };
-    let pending = match tokio::time::timeout(std::time::Duration::from_secs(5), lookup).await {
-        Ok(Ok(pending)) => pending,
-        _ => None,
-    };
+    let pending = find_pending_authorization(&session, |event| {
+        event.name == reveal.name && event.attempt_id == reveal.attempt_id
+    })
+    .await
+    .ok()
+    .flatten();
     let Some(event) = pending else {
         return teams_invoke_response(Some("This sign-in is no longer active."), None);
     };
@@ -147,6 +129,7 @@ pub(crate) async fn answer_reveal(
 mod tests {
     use super::*;
     use adam_protocol::GetEventStreamOptions;
+    use futures::StreamExt;
     struct LiveRuntime(adam_protocol::StreamEvent);
     #[async_trait::async_trait]
     impl adam_channel::runtime::Runtime for LiveRuntime {
@@ -192,6 +175,7 @@ mod tests {
         async fn get_event_snapshot(
             &self,
             _: &str,
+            _: GetEventStreamOptions,
         ) -> Result<adam_channel::runtime::EventStream, crate::BoxError> {
             Ok(futures::stream::iter([Ok(self.0.clone())]).boxed())
         }

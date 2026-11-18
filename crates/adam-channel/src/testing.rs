@@ -163,9 +163,19 @@ impl Runtime for RecordingRuntime {
             .map_or(-1, |events| events.len() as i64 - 1))
     }
 
-    async fn get_event_snapshot(&self, _session_id: &str) -> Result<EventStream, BoxError> {
+    async fn get_event_snapshot(
+        &self,
+        _session_id: &str,
+        options: GetEventStreamOptions,
+    ) -> Result<EventStream, BoxError> {
         let events = self.session_events.clone().unwrap_or_default();
-        Ok(futures::stream::iter(events.into_iter().map(Ok::<_, BoxError>)).boxed())
+        let start = options.start_index.unwrap_or(0);
+        let start = if start < 0 {
+            events.len().saturating_sub(start.unsigned_abs() as usize)
+        } else {
+            start as usize
+        };
+        Ok(futures::stream::iter(events.into_iter().skip(start).map(Ok::<_, BoxError>)).boxed())
     }
 }
 

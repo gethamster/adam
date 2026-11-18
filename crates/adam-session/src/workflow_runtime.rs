@@ -772,9 +772,13 @@ impl Runtime for SessionRuntime {
         )))
     }
 
-    async fn get_event_snapshot(&self, session_id: &str) -> Result<EventStream, BoxError> {
+    async fn get_event_snapshot(
+        &self,
+        session_id: &str,
+        options: GetEventStreamOptions,
+    ) -> Result<EventStream, BoxError> {
         self.assert_history_readable(session_id).await?;
-        snapshot_ndjson_events(self.engine.store().clone(), session_id).await
+        snapshot_ndjson_events(self.engine.store().clone(), session_id, options).await
     }
 
     async fn get_stream_tail_index(&self, session_id: &str) -> Result<i64, BoxError> {

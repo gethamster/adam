@@ -295,7 +295,7 @@ impl Fixture {
             .as_ref()
             .unwrap()
             .runtime
-            .get_event_snapshot(session)
+            .get_event_snapshot(session, Default::default())
             .await
             .unwrap();
         let events = bounded(stream.take(2049).collect::<Vec<_>>()).await;

@@ -41,6 +41,7 @@ pub mod input_text;
 pub mod instrumentation;
 pub mod invocation;
 pub mod ip_allow_list;
+pub mod pending_authorization;
 pub mod registry;
 pub mod resolve_text;
 pub mod resolved;

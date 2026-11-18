@@ -49,6 +49,7 @@ pub struct ObservedStore {
     /// Fails every `get_hook_by_token` read with a storage error carrying this message.
     read_fault: parking_lot::Mutex<Option<String>>,
     stream_write_fault: parking_lot::Mutex<Option<String>>,
+    stream_reads: parking_lot::Mutex<Option<Vec<(u64, usize)>>>,
 }
 
 impl ObservedStore {
@@ -60,7 +61,17 @@ impl ObservedStore {
             rewrite: parking_lot::Mutex::new(None),
             read_fault: parking_lot::Mutex::new(None),
             stream_write_fault: parking_lot::Mutex::new(None),
+            stream_reads: parking_lot::Mutex::new(None),
         })
+    }
+
+    /// Enables an isolated record of raw chunk reads without changing the event-append log.
+    pub fn observe_stream_reads(&self) {
+        *self.stream_reads.lock() = Some(Vec::new());
+    }
+
+    pub fn stream_reads(&self) -> Vec<(u64, usize)> {
+        self.stream_reads.lock().clone().unwrap_or_default()
     }
 
     /// Fails (before commit, with a storage error carrying `message`) every append matching
@@ -287,6 +298,9 @@ impl WorldStore for ObservedStore {
         start_index: u64,
         limit: usize,
     ) -> BoxFuture<'a, StoreResult<StreamChunks>> {
+        if let Some(reads) = self.stream_reads.lock().as_mut() {
+            reads.push((start_index, limit));
+        }
         self.inner.stream_chunks(run_id, name, start_index, limit)
     }
     fn list_streams<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<Vec<String>>> {

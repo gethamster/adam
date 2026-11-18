@@ -282,9 +282,16 @@ pub fn default_events() -> TeamsChannelEvents {
         })
         .authorization_required(|event, channel, _ctx| async move {
             let state = channel.channel.state();
-            let requester = state
-                .triggering_user
+            let responder = event
+                .principal_id
                 .as_ref()
+                .and_then(|id| state.approval_responder_accounts.get(id));
+            let requester = responder
+                .or(if event.candidate_id.is_none() {
+                    state.triggering_user.as_ref()
+                } else {
+                    None
+                })
                 .map(|user| user.name.as_deref().unwrap_or(&user.id));
             let posted = channel
                 .channel

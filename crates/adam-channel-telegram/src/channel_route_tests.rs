@@ -105,6 +105,20 @@ impl Runtime for RecordingRuntime {
             .as_ref()
             .map_or(-1, |events| events.len() as i64 - 1))
     }
+    async fn get_event_snapshot(
+        &self,
+        _: &str,
+        options: GetEventStreamOptions,
+    ) -> Result<EventStream, BoxError> {
+        let events = self.session_events.clone().unwrap_or_default();
+        let start = options.start_index.unwrap_or(0);
+        let start = if start < 0 {
+            events.len().saturating_sub(start.unsigned_abs() as usize)
+        } else {
+            start as usize
+        };
+        Ok(futures::stream::iter(events.into_iter().skip(start).map(Ok::<_, BoxError>)).boxed())
+    }
 }
 
 #[derive(Clone, Default)]
@@ -1166,3 +1180,6 @@ async fn requires_chatid_and_rejects_conversationid_plus_initialmessage() {
     .unwrap_err();
     assert!(both.to_string().contains("mutually exclusive"), "{both}");
 }
+
+#[path = "pending_authorization_route_tests.rs"]
+mod pending_authorization_route_tests;

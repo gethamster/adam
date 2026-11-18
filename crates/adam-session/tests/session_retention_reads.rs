@@ -45,7 +45,7 @@ async fn assert_expired(runtime: &Arc<SessionRuntime>, id: &str) {
     assert!(
         matches!(stream,Err(ref error) if matches!(error.downcast_ref::<WorldError>(),Some(WorldError::RunExpired(_))))
     );
-    let snapshot = runtime.get_event_snapshot(id).await;
+    let snapshot = runtime.get_event_snapshot(id, Default::default()).await;
     assert!(
         matches!(snapshot,Err(ref error) if matches!(error.downcast_ref::<WorldError>(),Some(WorldError::RunExpired(_))))
     );
@@ -95,7 +95,7 @@ async fn active_zero_and_terminal_default_history_remain_readable_but_expired_an
             );
             assert_eq!(
                 runtime
-                    .get_event_snapshot(run.run_id())
+                    .get_event_snapshot(run.run_id(), Default::default())
                     .await
                     .unwrap()
                     .try_collect::<Vec<_>>()
@@ -116,7 +116,7 @@ async fn active_zero_and_terminal_default_history_remain_readable_but_expired_an
                 );
                 assert_eq!(
                     runtime
-                        .get_event_snapshot(run.run_id())
+                        .get_event_snapshot(run.run_id(), Default::default())
                         .await
                         .unwrap()
                         .try_collect::<Vec<_>>()
@@ -130,7 +130,12 @@ async fn active_zero_and_terminal_default_history_remain_readable_but_expired_an
         assert!(
             matches!(runtime.get_event_stream("missing",GetEventStreamOptions::default()).await,Err(ref error) if matches!(error.downcast_ref::<WorldError>(),Some(WorldError::RunNotFound(_))))
         );
-        assert!(runtime.get_event_snapshot("missing").await.is_err());
+        assert!(
+            runtime
+                .get_event_snapshot("missing", Default::default())
+                .await
+                .is_err()
+        );
         assert!(runtime.get_stream_tail_index("missing").await.is_err());
     }
 }

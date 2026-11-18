@@ -3,9 +3,7 @@
 
 use adam_channel::adapter_context::SharedAdapterState;
 use adam_channel::channel_operations::ChannelResolveSession;
-use adam_channel::session::Session;
-use adam_protocol::{AuthorizationRequiredData, GetEventStreamOptions, StreamEventBody};
-use futures::StreamExt;
+use adam_channel::pending_authorization::find_pending_authorization;
 
 use crate::BoxError;
 use crate::api::TelegramMessageBody;
@@ -68,7 +66,9 @@ async fn handle_authorized_requester(
     let Some(session) = (input.resolve_session)(&input.continuation_token).await? else {
         return inactive_authorization(&input.telegram.telegram, &input.query.id).await;
     };
-    let Some(authorization) = find_pending_authorization(&session).await? else {
+    let Some(authorization) =
+        find_pending_authorization(&session, |event| event.candidate_id.is_none()).await?
+    else {
         return inactive_authorization(&input.telegram.telegram, &input.query.id).await;
     };
 
@@ -110,35 +110,4 @@ async fn inactive_authorization(
         )
         .await?;
     Ok(())
-}
-
-/// Scans the session's durable stream up to its current tail for the most recent
-/// `authorization.required` event that is not scoped to an approval candidate.
-async fn find_pending_authorization(
-    session: &Session,
-) -> Result<Option<AuthorizationRequiredData>, BoxError> {
-    let tail_index = session.get_stream_tail_index().await?;
-    if tail_index < 0 {
-        return Ok(None);
-    }
-    let mut stream = session
-        .get_event_stream(GetEventStreamOptions {
-            start_index: Some(0),
-        })
-        .await?;
-    let mut authorization = None;
-    let mut index: i64 = 0;
-    while index <= tail_index {
-        let Some(next) = stream.next().await else {
-            break;
-        };
-        let event = next?;
-        if let StreamEventBody::AuthorizationRequired(data) = &event.body
-            && data.candidate_id.is_none()
-        {
-            authorization = Some(data.clone());
-        }
-        index += 1;
-    }
-    Ok(authorization)
 }

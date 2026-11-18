@@ -268,8 +268,11 @@ impl Session {
         self.runtime.get_stream_tail_index(&self.id).await
     }
 
-    pub async fn get_event_snapshot(&self) -> Result<EventStream, BoxError> {
-        self.runtime.get_event_snapshot(&self.id).await
+    pub async fn get_event_snapshot(
+        &self,
+        options: GetEventStreamOptions,
+    ) -> Result<EventStream, BoxError> {
+        self.runtime.get_event_snapshot(&self.id, options).await
     }
 }
 

@@ -1198,3 +1198,6 @@ async fn updates_a_posted_approval_card_after_a_durable_cancel_settlement() {
         assert!(body.get(absent).is_none(), "{absent} in {body}");
     }
 }
+
+#[path = "teams_pending_authorization_tests.rs"]
+mod teams_pending_authorization_tests;

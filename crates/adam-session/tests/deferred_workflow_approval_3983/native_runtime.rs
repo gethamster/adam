@@ -152,7 +152,11 @@ impl NativeFixture {
         reason = "native test host bounds an external event snapshot outside durable workflow bodies"
     )]
     async fn events(&self, session: &str) -> Vec<JsonValue> {
-        let stream = self.runtime.get_event_snapshot(session).await.unwrap();
+        let stream = self
+            .runtime
+            .get_event_snapshot(session, Default::default())
+            .await
+            .unwrap();
         let events = tokio::time::timeout(
             Duration::from_secs(2),
             stream.take(1025).collect::<Vec<_>>(),

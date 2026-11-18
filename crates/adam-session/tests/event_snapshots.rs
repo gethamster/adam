@@ -1,4 +1,8 @@
 //! Bounded authoritative event history is a byte-chunk snapshot, not an event-count limit.
+#[path = "event_snapshots/pending_authorization.rs"]
+mod pending_authorization;
+#[path = "support/mod.rs"]
+mod support;
 use adam_channel::runtime::Runtime;
 use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
 use adam_workflow::{
@@ -87,7 +91,10 @@ async fn a_snapshot_includes_all_coalesced_events_and_excludes_later_chunks() {
             .await
             .unwrap();
         let runtime = runtime(store.clone());
-        let snapshot = runtime.get_event_snapshot("session").await.unwrap();
+        let snapshot = runtime
+            .get_event_snapshot("session", Default::default())
+            .await
+            .unwrap();
         store
             .stream_write("session", &stream_name, vec![Bytes::from(line(999))])
             .await
@@ -120,7 +127,10 @@ async fn a_snapshot_decodes_split_events_and_empty_open_streams_without_waiting(
         seed_run(&store, "split").await;
         let name = adam_workflow::stream_name(None);
         let runtime = runtime(store.clone());
-        let empty = runtime.get_event_snapshot("empty").await.unwrap();
+        let empty = runtime
+            .get_event_snapshot("empty", Default::default())
+            .await
+            .unwrap();
         store
             .stream_write("empty", &name, vec![Bytes::from(line(1))])
             .await
@@ -139,7 +149,13 @@ async fn a_snapshot_decodes_split_events_and_empty_open_streams_without_waiting(
             )
             .await
             .unwrap();
-        let events = read(runtime.get_event_snapshot("split").await.unwrap()).await;
+        let events = read(
+            runtime
+                .get_event_snapshot("split", Default::default())
+                .await
+                .unwrap(),
+        )
+        .await;
         assert_eq!(events.len(), 1);
         assert_eq!(
             serde_json::to_value(&events[0]).unwrap()["data"]["messageDelta"],
@@ -169,7 +185,10 @@ async fn a_snapshot_rejects_an_incomplete_tail_without_reading_later_completion(
             )
             .await
             .unwrap();
-        let snapshot = runtime.get_event_snapshot("partial").await.unwrap();
+        let snapshot = runtime
+            .get_event_snapshot("partial", Default::default())
+            .await
+            .unwrap();
         store
             .stream_write(
                 "partial",
@@ -189,9 +208,14 @@ async fn a_snapshot_rejects_an_incomplete_tail_without_reading_later_completion(
             "incomplete JSON at captured boundary must fail closed"
         );
         assert_eq!(
-            read(runtime.get_event_snapshot("partial").await.unwrap())
-                .await
-                .len(),
+            read(
+                runtime
+                    .get_event_snapshot("partial", Default::default())
+                    .await
+                    .unwrap()
+            )
+            .await
+            .len(),
             1
         );
         let mut without_newline = line(9);
@@ -201,9 +225,14 @@ async fn a_snapshot_rejects_an_incomplete_tail_without_reading_later_completion(
             .await
             .unwrap();
         assert_eq!(
-            read(runtime.get_event_snapshot("legacy").await.unwrap())
-                .await
-                .len(),
+            read(
+                runtime
+                    .get_event_snapshot("legacy", Default::default())
+                    .await
+                    .unwrap()
+            )
+            .await
+            .len(),
             1
         );
     }

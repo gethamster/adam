@@ -208,7 +208,13 @@ pub trait Runtime: Send + Sync {
     /// Returns decoded events from a bounded snapshot of durable history. Implementations
     /// capture the raw byte/chunk boundary before decoding; a live stream's chunk index cannot
     /// be used as an event count because NDJSON can span chunks or contain several events.
-    async fn get_event_snapshot(&self, _session_id: &str) -> Result<EventStream, BoxError> {
+    /// `start_index` is a raw chunk offset; negative values select recent chunks relative to
+    /// that captured boundary. Recent reads may reject malformed framing or excessive content.
+    async fn get_event_snapshot(
+        &self,
+        _session_id: &str,
+        _options: GetEventStreamOptions,
+    ) -> Result<EventStream, BoxError> {
         Err("This runtime does not support bounded event snapshots.".into())
     }
 }
