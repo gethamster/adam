@@ -190,8 +190,42 @@ fn format_command(options: &SandboxRunOptions) -> String {
 }
 
 fn format_network_policy(policy: &SandboxNetworkPolicy) -> String {
-    let json = serde_json::to_string(policy).unwrap_or_else(|_| "<unserializable>".to_string());
+    let json = serde_json::to_value(policy)
+        .map(|value| redact_policy_headers(&value))
+        .and_then(|value| serde_json::to_string(&value))
+        .unwrap_or_else(|_| "<unserializable>".to_string());
     truncate_one_line(&json)
+}
+
+fn redact_policy_headers(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+
+    // Credentials can use arbitrary header names, and matching headers can contain lease tokens.
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    let redacted = if key == "headers" {
+                        match value {
+                            Value::Object(headers) => Value::Object(
+                                headers
+                                    .keys()
+                                    .map(|name| (name.clone(), Value::String("[redacted]".into())))
+                                    .collect(),
+                            ),
+                            _ => Value::String("[redacted]".into()),
+                        }
+                    } else {
+                        redact_policy_headers(value)
+                    };
+                    (key.clone(), redacted)
+                })
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.iter().map(redact_policy_headers).collect()),
+        value => value.clone(),
+    }
 }
 
 pub(crate) fn truncate_one_line(value: &str) -> String {
@@ -210,12 +244,14 @@ pub(crate) fn truncate_one_line(value: &str) -> String {
 /// logger is provided", "fails preparation when a run command exits with code 1", and
 /// "truncates preparation failure stdout and stderr" (scaled to [`MAX_DIAGNOSTIC_LINES`] rather
 /// than eve's `MAX_OUTPUT_LINES` since adam-sandbox cannot depend on adam-tools's truncation
-/// budget). eve's "redacts brokered credential values from network policy logs" has no adam
-/// counterpart: eve dropped its `setNetworkPolicy` wrapper upstream, but adam still has one
-/// (functionality ahead of, not behind, eve).
+/// budget). Network policy diagnostics preserve header names but withhold their values.
 #[cfg(test)]
 mod tests {
-    use adam_definitions::sandbox::{InternalSandboxSession, SandboxProcess};
+    use std::collections::BTreeMap;
+
+    use adam_definitions::sandbox::{
+        DomainRule, HeaderTransform, InternalSandboxSession, NetworkPolicyPreset, SandboxProcess,
+    };
     use futures::StreamExt;
 
     use super::*;
@@ -225,6 +261,7 @@ mod tests {
         exit_code: i32,
         stdout: String,
         stderr: String,
+        policies: Arc<parking_lot::Mutex<Vec<SandboxNetworkPolicy>>>,
     }
 
     impl FakePrimitives {
@@ -233,6 +270,7 @@ mod tests {
                 exit_code: 0,
                 stdout: String::new(),
                 stderr: String::new(),
+                policies: Default::default(),
             }
         }
 
@@ -241,6 +279,7 @@ mod tests {
                 exit_code,
                 stdout: stdout.into(),
                 stderr: stderr.into(),
+                policies: Default::default(),
             }
         }
     }
@@ -285,8 +324,9 @@ mod tests {
         }
         fn set_network_policy(
             &self,
-            _policy: SandboxNetworkPolicy,
+            policy: SandboxNetworkPolicy,
         ) -> BoxFuture<'_, Result<(), BoxError>> {
+            self.policies.lock().push(policy);
             Box::pin(async { Ok(()) })
         }
     }
@@ -360,6 +400,99 @@ mod tests {
             ]
         );
         assert!(!messages.lock().join("\n").contains("do-not-log"));
+    }
+
+    #[tokio::test]
+    async fn redacts_policy_header_values_without_changing_the_applied_policy() {
+        let primitives = FakePrimitives::success();
+        let applied = primitives.policies.clone();
+        let session = build_sandbox_session(Arc::new(primitives));
+        let messages = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let captured = messages.clone();
+        let logging = create_logging_sandbox_session(
+            session,
+            Some(Arc::new(move |message| {
+                captured.lock().push(message.to_string())
+            })),
+        );
+        let secrets = [
+            "Basic fixture-authorization-secret".to_string(),
+            "fixture-cookie-secret".to_string(),
+            format!("large-secret-marker-{}", "x".repeat(8192)),
+        ];
+        let policy = SandboxNetworkPolicy::Allow {
+            allow: BTreeMap::from([(
+                "api.example.test".into(),
+                vec![DomainRule {
+                    transform: Some(vec![HeaderTransform {
+                        headers: BTreeMap::from([
+                            ("Authorization".into(), secrets[0].clone()),
+                            ("Cookie".into(), secrets[1].clone()),
+                            ("X-Arbitrary".into(), secrets[2].clone()),
+                        ]),
+                    }]),
+                }],
+            )]),
+        };
+        logging.set_network_policy(policy.clone()).await.unwrap();
+        let preset = SandboxNetworkPolicy::Preset(NetworkPolicyPreset::AllowAll);
+        logging.set_network_policy(preset.clone()).await.unwrap();
+
+        assert_eq!(*applied.lock(), vec![policy, preset]);
+        let messages = messages.lock();
+        let log = messages.join("\n");
+        for secret in &secrets {
+            assert!(!log.contains(secret));
+        }
+        assert!(!log.contains("large-secret-marker"));
+        assert!(log.contains("api.example.test"));
+        let logged: serde_json::Value = serde_json::from_str(
+            messages[0]
+                .strip_prefix("bootstrap set network policy: ")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            logged["allow"]["api.example.test"][0]["transform"][0]["headers"],
+            serde_json::json!({
+                "Authorization":"[redacted]", "Cookie":"[redacted]", "X-Arbitrary":"[redacted]"
+            })
+        );
+        assert_eq!(messages[1], "bootstrap set network policy: \"allow-all\"");
+    }
+
+    #[test]
+    fn redacts_nested_match_headers_and_keeps_logs_bounded() {
+        let policy = serde_json::json!({"allow":{"api.example.test":[{
+            "match":{"headers":{"Authorization":{"equals":"placeholder-secret"}}},
+            "transform":[{"headers":{"Authorization":"Bearer broker-secret"}}]
+        }]}});
+        let logged = redact_policy_headers(&policy);
+        assert_eq!(
+            logged["allow"]["api.example.test"][0]["match"]["headers"]["Authorization"],
+            "[redacted]"
+        );
+        assert!(!logged.to_string().contains("secret"));
+        assert_eq!(
+            policy["allow"]["api.example.test"][0]["match"]["headers"]["Authorization"]["equals"],
+            "placeholder-secret"
+        );
+        let long = SandboxNetworkPolicy::Allow {
+            allow: BTreeMap::from([(
+                "api.example.test".into(),
+                (0..100)
+                    .map(|_| DomainRule {
+                        transform: Some(vec![HeaderTransform {
+                            headers: BTreeMap::from([("X-Key".into(), "not-for-logs".into())]),
+                        }]),
+                    })
+                    .collect(),
+            )]),
+        };
+        let diagnostic = format_network_policy(&long);
+        assert_eq!(diagnostic.chars().count(), MAX_LOG_VALUE_LENGTH);
+        assert!(diagnostic.ends_with('…'));
+        assert!(!diagnostic.contains("not-for-logs"));
     }
 
     #[tokio::test]
