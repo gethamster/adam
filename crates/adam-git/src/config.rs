@@ -109,32 +109,15 @@ impl std::fmt::Debug for GitHubConfig {
 /// A mounted Git extension. Credentials and functions exist only in its linked typed value.
 #[derive(Clone, Default)]
 pub struct Config {
-    pub attribution: Option<GitHubAttribution>,
     pub github: Option<GitHubConfig>,
-    /// Exact path-derived GitHub channel kind whose checkout the boundary hook owns.
-    pub checkout_channel: Option<String>,
-    /// An absolute, trusted Git installation outside the model-writable workspace.
-    pub git_binary: Option<String>,
     /// A trusted `gh` installation outside the model-writable workspace.
     pub gh_binary: Option<String>,
 }
 
-pub type GitHubAttribution = Arc<
-    dyn Fn(
-            Arc<dyn adam_definitions::tool::ToolContext>,
-        )
-            -> BoxFuture<'static, Result<Option<crate::attribution::GitHubCoAuthor>, BoxError>>
-        + Send
-        + Sync,
->;
-
 impl Config {
     pub fn new(github: GitHubConfig) -> Self {
         Self {
-            attribution: None,
             github: Some(github),
-            checkout_channel: Some("channel:github".into()),
-            git_binary: Some("/usr/bin/git".into()),
             gh_binary: Some("/usr/bin/gh".into()),
         }
     }
@@ -143,16 +126,6 @@ impl Config {
     }
 
     pub(crate) fn validate(&self) -> Result<(), BoxError> {
-        if self
-            .checkout_channel
-            .as_ref()
-            .is_some_and(|kind| !kind.starts_with("channel:") || kind.len() <= "channel:".len())
-        {
-            return Err(
-                "Git checkout_channel must be an exact path-derived channel:<name> identifier."
-                    .into(),
-            );
-        }
         if let Some(GitHubConfig::User(config)) = &self.github {
             let url = url::Url::parse(&config.connection_url)
                 .map_err(|_| "GitHub connection URL is invalid.")?;
@@ -207,14 +180,13 @@ impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GitConfig")
             .field("github", &self.github)
-            .field("checkout_channel", &self.checkout_channel)
             .finish_non_exhaustive()
     }
 }
 
 impl Serialize for Config {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serde_json::json!({"authenticated":self.github.is_some(),"checkoutChannel":self.checkout_channel}).serialize(serializer)
+        serde_json::json!({"authenticated":self.github.is_some()}).serialize(serializer)
     }
 }
 impl<'de> Deserialize<'de> for Config {
@@ -224,7 +196,6 @@ impl<'de> Deserialize<'de> for Config {
         struct Metadata {
             #[serde(default)]
             authenticated: bool,
-            checkout_channel: Option<String>,
         }
         let metadata = Metadata::deserialize(deserializer)?;
         if metadata.authenticated {
@@ -232,10 +203,7 @@ impl<'de> Deserialize<'de> for Config {
                 "Authenticated Git configuration requires its linked typed configuration.",
             ));
         }
-        Ok(Self {
-            checkout_channel: metadata.checkout_channel,
-            ..Default::default()
-        })
+        Ok(Self::default())
     }
 }
 
