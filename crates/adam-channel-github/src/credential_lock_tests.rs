@@ -478,3 +478,41 @@ async fn cancelling_an_owned_operation_still_revokes_and_releases() {
     assert!(!Path::new(&settings.path).exists());
     assert!(!guard_path(&settings).exists());
 }
+
+#[tokio::test]
+async fn public_lock_requires_the_provider_control_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let session = ProcessSession::new(root.path());
+    for invalid in ["", "/", "relative", "/run/private/../workspace"] {
+        assert!(
+            with_sandbox_lease_lock(
+                &session,
+                invalid,
+                "owner",
+                &CancelToken::new(),
+                || async { Ok(()) },
+                || async { Ok(()) }
+            )
+            .await
+            .is_err()
+        );
+    }
+    assert_eq!(session.calls.load(Ordering::SeqCst), 0);
+    with_sandbox_lease_lock(
+        &session,
+        root.path().to_str().unwrap(),
+        "owner",
+        &CancelToken::new(),
+        || async {
+            assert_eq!(
+                std::fs::read_to_string(root.path().join(LEASE_LOCK_FILE).join("owner")).unwrap(),
+                "owner"
+            );
+            Ok(())
+        },
+        || async { Ok(()) },
+    )
+    .await
+    .unwrap();
+    assert!(!root.path().join(LEASE_LOCK_FILE).exists());
+}

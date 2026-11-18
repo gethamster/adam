@@ -73,7 +73,7 @@ async fn isolated_fast_path_needs_no_token_or_overlay_after_a_clean_boundary_att
     let typed: Arc<dyn SandboxSession> = sandbox.clone();
     // The private helper represents a future host-attested clean boundary. The public entry
     // remains unavailable until that capability actually exists.
-    let result = checkout_after_credential_boundary(&typed, input(calls.clone()))
+    let result = checkout_attested_fixture(&typed, input(calls.clone()))
         .await
         .unwrap();
     assert_eq!(result.sha, "a".repeat(40));
@@ -104,11 +104,7 @@ async fn missing_overlay_support_or_nonroot_attestation_precedes_metadata_and_mi
         });
         input.head_sha = None;
         input.pull_request_number = Some(7);
-        assert!(
-            checkout_after_credential_boundary(&typed, input)
-                .await
-                .is_err()
-        );
+        assert!(checkout_attested_fixture(&typed, input).await.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(sandbox.overlays.lock().is_empty());
         assert!(sandbox.options_log.lock().is_empty());
@@ -122,7 +118,7 @@ async fn uncertain_overlay_install_still_cleans_without_executing_checkout() {
     let sandbox = mock_sandbox(command_result);
     sandbox.install_error.store(true, Ordering::SeqCst);
     let typed: Arc<dyn SandboxSession> = sandbox.clone();
-    let error = checkout_after_credential_boundary(&typed, input(calls.clone()))
+    let error = checkout_attested_fixture(&typed, input(calls.clone()))
         .await
         .unwrap_err();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -163,7 +159,7 @@ async fn command_failure_is_redacted_and_releases_the_exact_checkout_overlay() {
         }
     });
     let typed: Arc<dyn SandboxSession> = sandbox.clone();
-    let error = checkout_after_credential_boundary(&typed, input(Arc::new(AtomicUsize::new(0))))
+    let error = checkout_attested_fixture(&typed, input(Arc::new(AtomicUsize::new(0))))
         .await
         .unwrap_err();
     let text = error.to_string();
@@ -185,7 +181,7 @@ async fn revocation_failure_is_a_safe_critical_boundary_error() {
     let sandbox = mock_sandbox(command_result);
     sandbox.removal_error.store(true, Ordering::SeqCst);
     let typed: Arc<dyn SandboxSession> = sandbox.clone();
-    let error = checkout_after_credential_boundary(&typed, input(Arc::new(AtomicUsize::new(0))))
+    let error = checkout_attested_fixture(&typed, input(Arc::new(AtomicUsize::new(0))))
         .await
         .unwrap_err();
     assert!(
@@ -229,7 +225,7 @@ async fn cleanup_keeps_an_independent_rule_and_a_known_successor_lease() {
     });
     Arc::get_mut(&mut sandbox).unwrap().active_overlays = active.clone();
     let typed: Arc<dyn SandboxSession> = sandbox.clone();
-    checkout_after_credential_boundary(&typed, input(Arc::new(AtomicUsize::new(0))))
+    checkout_attested_fixture(&typed, input(Arc::new(AtomicUsize::new(0))))
         .await
         .unwrap();
     assert_eq!(

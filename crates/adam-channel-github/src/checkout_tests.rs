@@ -17,6 +17,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+async fn checkout_attested_fixture(
+    sandbox: &Arc<dyn SandboxSession>,
+    input: GitHubCheckoutInput,
+) -> Result<GitHubCheckout, BoxError> {
+    checkout_after_credential_boundary(sandbox, input, "/test-owned-private-control").await
+}
+
 fn command_text(options: &SandboxRunOptions) -> &str {
     if options.cmd == "/bin/bash"
         && options.args.len() == 4
@@ -231,7 +238,7 @@ async fn fetches_and_checks_out_a_shallow_commit_brokering_the_token_at_the_fire
     });
     let sandbox_dyn: Arc<dyn SandboxSession> = sandbox.clone();
 
-    let checkout = checkout_after_credential_boundary(
+    let checkout = checkout_attested_fixture(
         &sandbox_dyn,
         GitHubCheckoutInput {
             base_ref: Some("main".to_string()),
@@ -360,7 +367,7 @@ async fn skips_fetch_when_the_workspace_is_already_at_the_target_commit() {
     });
     let sandbox_dyn: Arc<dyn SandboxSession> = sandbox.clone();
 
-    let checkout = checkout_after_credential_boundary(
+    let checkout = checkout_attested_fixture(
         &sandbox_dyn,
         GitHubCheckoutInput {
             base_ref: Some("main".to_string()),
@@ -438,7 +445,7 @@ async fn falls_back_to_refs_pull_when_pr_metadata_lacks_a_head_sha() {
     });
     let sandbox_dyn: Arc<dyn SandboxSession> = sandbox.clone();
 
-    let checkout = checkout_after_credential_boundary(
+    let checkout = checkout_attested_fixture(
         &sandbox_dyn,
         GitHubCheckoutInput {
             api: Some(crate::api::GitHubApiOptions {
@@ -485,7 +492,7 @@ async fn surfaces_fetch_failures_with_an_installation_access_hint() {
     });
     let sandbox_dyn: Arc<dyn SandboxSession> = sandbox;
 
-    let error = checkout_after_credential_boundary(
+    let error = checkout_attested_fixture(
         &sandbox_dyn,
         GitHubCheckoutInput {
             credentials: Some(test_credentials()),

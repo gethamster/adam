@@ -100,6 +100,7 @@ pub async fn checkout_github_repository(
 async fn checkout_after_credential_boundary(
     sandbox: &Arc<dyn SandboxSession>,
     input: GitHubCheckoutInput,
+    control_path: &str,
 ) -> Result<GitHubCheckout, BoxError> {
     checkout_identity(&input)?;
     let checkout_path =
@@ -153,7 +154,7 @@ async fn checkout_after_credential_boundary(
         fetch_depth,
         include_base: input.include_base,
     };
-    credentials::with_checkout_credentials(sandbox, &token, |commands| async move {
+    credentials::with_checkout_credentials(sandbox, control_path, &token, |commands| async move {
         run_checkout_work(sandbox, commands, work).await
     })
     .await

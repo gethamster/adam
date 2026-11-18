@@ -68,6 +68,7 @@ impl CheckoutCommands {
 
 pub(super) async fn with_checkout_credentials<T, F, Fut>(
     sandbox: &Arc<dyn SandboxSession>,
+    control_path: &str,
     token: &str,
     run: F,
 ) -> Result<T, BoxError>
@@ -97,6 +98,7 @@ where
     };
     with_sandbox_lease_lock(
         sandbox.as_ref(),
+        control_path,
         &lease,
         &CancelToken::new(),
         || async {

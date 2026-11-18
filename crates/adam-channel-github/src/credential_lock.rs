@@ -10,7 +10,7 @@ use adam_definitions::BoxError;
 use adam_definitions::context::CancelToken;
 use adam_definitions::sandbox::{SandboxCommandResult, SandboxRunOptions, SandboxSession};
 
-pub const LEASE_LOCK_PATH: &str = "/tmp/adam-github-lease.lock";
+pub const LEASE_LOCK_FILE: &str = "github-lease.lock";
 pub const LEASE_WAIT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);
 const BUSY_EXIT_CODE: i32 = 75;
@@ -25,18 +25,31 @@ struct LockSettings {
     poll: Duration,
 }
 
-impl Default for LockSettings {
-    fn default() -> Self {
-        Self {
-            path: LEASE_LOCK_PATH.into(),
+impl LockSettings {
+    fn for_control_path(control_path: &str) -> Result<Self, BoxError> {
+        let path = std::path::Path::new(control_path);
+        if !path.is_absolute()
+            || path.parent().is_none()
+            || path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err(
+                "GitHub credentials require a provider-attested private control directory.".into(),
+            );
+        }
+        Ok(Self {
+            path: format!("{}/{}", control_path.trim_end_matches('/'), LEASE_LOCK_FILE),
             wait: LEASE_WAIT,
             poll: POLL,
-        }
+        })
     }
 }
 
 /// Runs one credential operation while holding the sandbox-wide Git lock.
 ///
+/// `control_path` must come from the provider's isolated credential-command handle. Ordinary
+/// sandbox `/tmp` or workspace paths do not establish protected cross-process authority.
 /// `owner` is an independent opaque lock identity, never the credential or its placeholder.
 /// `cleanup` must remove only this owner's credential overlay: after an unknown ownership
 /// lookup it is invoked conservatively, while a positively identified successor is preserved.
@@ -44,6 +57,7 @@ impl Default for LockSettings {
 /// command. The caller must await this function to completion even after turn cancellation.
 pub async fn with_sandbox_lease_lock<T, F, Fut, C, Cleanup>(
     sandbox: &dyn SandboxSession,
+    control_path: &str,
     owner: &str,
     abort: &CancelToken,
     run: F,
@@ -55,15 +69,8 @@ where
     C: FnOnce() -> Cleanup,
     Cleanup: Future<Output = Result<(), BoxError>>,
 {
-    with_lock_at(
-        sandbox,
-        owner,
-        abort,
-        run,
-        cleanup,
-        &LockSettings::default(),
-    )
-    .await
+    let settings = LockSettings::for_control_path(control_path)?;
+    with_lock_at(sandbox, owner, abort, run, cleanup, &settings).await
 }
 
 async fn with_lock_at<T, F, Fut, C, Cleanup>(
