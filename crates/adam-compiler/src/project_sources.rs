@@ -7,7 +7,7 @@ use adam_definitions::source_ref::{MarkdownSourceRef, ModuleSourceRef};
 use adam_discover::filesystem::strip_logical_path_extension;
 use adam_discover::manifest::{
     AgentSourceManifest, InstructionsSourceRef, LocalSubagentSourceRef, MarkdownOrModuleSourceRef,
-    ResolvedExtensionMount, ScheduleSourceRef, SkillPackageSourceEntry, SkillSourceRef,
+    ScheduleSourceRef, SkillPackageSourceEntry, SkillSourceRef,
 };
 use adam_discover::path;
 
@@ -138,41 +138,67 @@ pub fn project_agent_sources(
         out: &mut projected,
     })?;
 
-    let mut mounts: Vec<&ResolvedExtensionMount> =
-        input.manifest.resolved_extensions.iter().collect();
+    project_mounts(
+        input.manifest,
+        None,
+        input.external_dependencies,
+        input.node_id,
+        &mut projected,
+    )?;
+    Ok(projected)
+}
+
+/// Projects every mount using its full logical ancestry, independently of package identity.
+fn project_mounts(
+    manifest: &AgentSourceManifest,
+    parent_namespace: Option<&str>,
+    dependencies: &[String],
+    node_id: &str,
+    out: &mut ProjectedAgentSources,
+) -> CompileResult<()> {
+    let mut mounts: Vec<_> = manifest.resolved_extensions.iter().collect();
     mounts.sort_by(|left, right| {
         adam_discover::collate::locale_compare(&left.namespace, &right.namespace)
     });
     for mount in mounts {
-        let projection = Projection::extension(mount);
-        let extension_owner = AgentSourceOwner::extension(&mount.namespace, &mount.package_name);
+        let namespace = match parent_namespace {
+            Some(parent) => format!("{parent}__{}", mount.namespace),
+            None => mount.namespace.clone(),
+        };
+        let projection = Projection::extension(&namespace, &mount.source_root);
+        let dependencies = merge_dependencies(&[dependencies, &mount.external_dependencies]);
         project_manifest(ProjectManifestInput {
-            external_dependencies: merge_dependencies(&[
-                input.external_dependencies,
-                &mount.external_dependencies,
-            ]),
+            external_dependencies: dependencies.clone(),
             projection: projection.clone(),
             layer: AgentSourceLayer::ExtensionPackage,
             manifest: &mount.manifest,
-            node_id: input.node_id,
-            owner: extension_owner,
-            source_id_prefix: &format!("ext:{}:", mount.namespace),
-            out: &mut projected,
+            node_id,
+            owner: AgentSourceOwner::extension(&namespace, &mount.package_name),
+            source_id_prefix: &format!("ext:{namespace}:"),
+            out,
         })?;
+        project_mounts(
+            &mount.manifest,
+            Some(&namespace),
+            &dependencies,
+            node_id,
+            out,
+        )?;
         if let Some(overrides) = &mount.overrides {
             project_manifest(ProjectManifestInput {
-                external_dependencies: input.external_dependencies.to_vec(),
-                projection: projection.clone(),
+                external_dependencies: dependencies.clone(),
+                projection,
                 layer: AgentSourceLayer::ExtensionOverride,
                 manifest: overrides,
-                node_id: input.node_id,
+                node_id,
                 owner: AgentSourceOwner::Application,
-                source_id_prefix: &format!("ext-override:{}:", mount.namespace),
-                out: &mut projected,
+                source_id_prefix: &format!("ext-override:{namespace}:"),
+                out,
             })?;
+            project_mounts(overrides, Some(&namespace), &dependencies, node_id, out)?;
         }
     }
-    Ok(projected)
+    Ok(())
 }
 
 /// Pairs selected candidates with their projected sources.
@@ -214,11 +240,7 @@ pub fn create_filesystem_module_candidate(
     AgentSourceCandidate {
         backing: AgentSourceBacking::Filesystem {
             external_dependencies: input.external_dependencies.to_vec(),
-            extension_scope: if matches!(input.owner, AgentSourceOwner::Extension { .. }) {
-                input.extension_scope.cloned()
-            } else {
-                None
-            },
+            extension_scope: input.extension_scope.cloned(),
             source_path: path::join2(input.source_root, &input.source.logical_path),
         },
         export_name: input.source.export_name.clone(),
@@ -247,13 +269,13 @@ impl Projection {
             namespace: None,
         }
     }
-    fn extension(mount: &ResolvedExtensionMount) -> Self {
+    fn extension(namespace: &str, source_root: &str) -> Self {
         Self {
             extension_scope: Some(ExtensionScope {
-                namespace: mount.namespace.clone(),
-                source_root: mount.source_root.clone(),
+                namespace: namespace.to_string(),
+                source_root: source_root.to_string(),
             }),
-            namespace: Some(mount.namespace.clone()),
+            namespace: Some(namespace.to_string()),
         }
     }
     fn logical_path(&self, logical_path: &str) -> CompileResult<String> {
@@ -544,6 +566,7 @@ fn project_module_candidate(
 const EXTENSION_CONTRIBUTION_ROOTS: &[&str] = &[
     "channels",
     "connections",
+    "extensions",
     "hooks",
     "instructions",
     "schedules",

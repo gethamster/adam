@@ -25,7 +25,9 @@ pub const DISCOVER_EXTENSION_MOUNT_AMBIGUOUS: &str = "discover/extension-mount-a
 /// Emitted when a directory mount is missing its required `extension.<ext>` declaration.
 pub const DISCOVER_EXTENSION_MOUNT_MISSING_DECLARATION: &str =
     "discover/extension-mount-missing-declaration";
-/// Emitted when an extension declares its own `extensions/` mount slot.
+/// Emitted when nested mount ancestry is cyclic or exceeds the supported depth.
+pub const DISCOVER_EXTENSION_MOUNT_CYCLE: &str = "discover/extension-mount-cycle";
+/// Legacy diagnostic identifier retained for source compatibility; nested mounts are supported.
 pub const DISCOVER_EXTENSION_NESTED_MOUNT_UNSUPPORTED: &str =
     "discover/extension-nested-mount-unsupported";
 /// Emitted when a resolved package is not a valid extension.

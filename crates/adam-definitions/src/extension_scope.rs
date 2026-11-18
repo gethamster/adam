@@ -6,8 +6,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use crate::BoxFuture;
 use crate::extension::BoundExtensionConfig;
+use crate::{BoxFuture, BoxStream};
+use futures_core::Stream;
 
 #[derive(Clone)]
 struct MountConfig {
@@ -96,6 +97,14 @@ impl ExtensionConfigScope {
         })
     }
 
+    /// Scopes every stream poll and cancellation, after the producing callback has returned.
+    pub fn stream<'a, T: 'a>(&self, stream: BoxStream<'a, T>) -> BoxStream<'a, T> {
+        Box::pin(ScopedStream {
+            stream: Some(stream),
+            scope: self.clone(),
+        })
+    }
+
     /// Returns the currently executing mounted callback's immutable ancestry.
     pub fn current() -> Option<Self> {
         CURRENT.with(|current| current.borrow().clone())
@@ -122,6 +131,29 @@ impl<T> Future for ScopedFuture<'_, T> {
 impl<T> Drop for ScopedFuture<'_, T> {
     fn drop(&mut self) {
         self.scope.run(|| drop(self.future.take()));
+    }
+}
+
+struct ScopedStream<'a, T> {
+    stream: Option<BoxStream<'a, T>>,
+    scope: ExtensionConfigScope,
+}
+impl<T> Stream for ScopedStream<'_, T> {
+    type Item = T;
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<T>> {
+        let this = self.get_mut();
+        this.scope.run(|| {
+            this.stream
+                .as_mut()
+                .expect("stream exists until drop")
+                .as_mut()
+                .poll_next(context)
+        })
+    }
+}
+impl<T> Drop for ScopedStream<'_, T> {
+    fn drop(&mut self) {
+        self.scope.run(|| drop(self.stream.take()));
     }
 }
 
@@ -161,6 +193,35 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(current(), "outer");
         });
+        assert!(ExtensionConfigScope::current().is_none());
+    }
+
+    #[test]
+    fn alternating_stream_polls_and_cancellation_restore_their_mounts() {
+        use futures::StreamExt;
+        struct OnDrop(&'static str);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                assert_eq!(current(), self.0);
+            }
+        }
+        fn stream(value: &'static str) -> BoxStream<'static, String> {
+            let probe = OnDrop(value);
+            scope(value).stream(Box::pin(futures::stream::poll_fn(move |_| {
+                let _probe = &probe;
+                Poll::Ready(Some(current()))
+            })))
+        }
+        let mut east = stream("east");
+        let mut west = stream("west");
+        for _ in 0..2 {
+            assert_eq!(futures::executor::block_on(east.next()).unwrap(), "east");
+            assert!(ExtensionConfigScope::current().is_none());
+            assert_eq!(futures::executor::block_on(west.next()).unwrap(), "west");
+            assert!(ExtensionConfigScope::current().is_none());
+        }
+        drop(east);
+        drop(west);
         assert!(ExtensionConfigScope::current().is_none());
     }
 

@@ -105,7 +105,9 @@ impl AuthoredModuleLoader for LinkedLoader {
                 "The authored module \"{source_path}\" is not linked into this binary. Rebuild the agent so build.rs links every slot under agent/."
             )
         })?;
-        Ok(ModuleNamespace::default_export(constructor()))
+        Ok(ModuleNamespace::default_factory(std::sync::Arc::new(
+            move || Ok(constructor()),
+        )))
     }
 }
 
@@ -147,6 +149,60 @@ mod tests {
             packages: &[],
             nodes,
         }
+    }
+
+    #[test]
+    fn linked_constructors_rematerialize_in_the_runtime_mount_scope() {
+        use adam_definitions::extension::BoundExtensionConfig;
+        use adam_definitions::extension_scope::ExtensionConfigScope;
+        use adam_definitions::instructions::InstructionsDefinition;
+        use std::sync::Arc;
+        fn constructor() -> Export {
+            let value = ExtensionConfigScope::current()
+                .and_then(|scope| scope.for_package("fixture"))
+                .map(|config| config.config_json["value"].as_str().unwrap().to_string())
+                .unwrap_or_else(|| "compiler".into());
+            Export::Instructions(Arc::new(InstructionsDefinition::system(value)))
+        }
+        fn content(namespace: &ModuleNamespace) -> String {
+            let Export::Instructions(definition) =
+                namespace.get("default").unwrap().materialize().unwrap()
+            else {
+                panic!("instructions")
+            };
+            definition.content.clone()
+        }
+        let loader = LinkedLoader {
+            modules: BTreeMap::from([(
+                "/fixture/instructions.rs".into(),
+                constructor as fn() -> Export,
+            )]),
+        };
+        let namespace = loader
+            .load(
+                "/fixture/instructions.rs",
+                AuthoredModuleLoadOptions {
+                    external_dependencies: &[],
+                    extension_scope_namespace: None,
+                },
+            )
+            .unwrap();
+        assert!(!namespace.get("default").unwrap().is_materialized());
+        assert_eq!(content(&namespace), "compiler");
+        for value in ["east", "west"] {
+            let scope = ExtensionConfigScope::default().with_mount(
+                value.into(),
+                "fixture".into(),
+                BoundExtensionConfig {
+                    package_name: "fixture".into(),
+                    config_json: serde_json::json!({"value":value}),
+                    config: Arc::new(()),
+                },
+            );
+            assert_eq!(content(&namespace.scoped(scope)), value);
+        }
+        assert_eq!(content(&namespace), "compiler");
+        assert!(ExtensionConfigScope::current().is_none());
     }
 
     /// A symlinked project root and its real path, like macOS's `/var/folders` temp dirs.

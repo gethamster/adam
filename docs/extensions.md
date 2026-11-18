@@ -55,8 +55,11 @@ Each listed slot accepts the same authored forms as its agent counterpart. Stati
 Names come from paths, so call the tool `search`, not `crm_search`; the consumer's mount adds the `crm__` prefix. The same prefix applies to channel, schedule, and parent-visible subagent IDs, while channel route paths and schedule cron expressions stay unchanged. Keep shared code in ordinary Rust modules under `extension/`.
 
 The extension root cannot declare agent configuration, instrumentation,
-[memory](./memory.md), a sandbox, or nested extensions. Those agent-level concerns
-belong to the consuming application. A subagent contributed under
+[memory](./memory.md), or a sandbox. Those agent-level concerns belong to the consuming
+application. An extension can mount another extension under its own `extensions/`
+directory. Names include the full mount ancestry: an inner `search` tool mounted as
+`crm` then `inner` becomes `crm__inner__search`. Discovery rejects cyclic mount
+ancestry and ancestry deeper than 64 levels. A subagent contributed under
 `extension/subagents/` owns its own agent configuration, memory, and sandbox
 like any other [declared subagent](./subagents.md).
 
@@ -86,7 +89,7 @@ pub fn crm_config_schema() -> schemars::Schema {
 }
 ```
 
-When the runtime loads the consuming agent, it validates each mount's configuration against `adam-extension.schema.json`, fills in schema `default`s (nested ones too), and binds the result under the extension's package namespace. This happens for the root agent and for every subagent that mounts the extension. An invalid config fails boot with eve's message, listing every issue: `Invalid extension config: <path>: <message>; ...`. A schema that does not compile is also rejected. JSON Schema validation is always synchronous, so eve's rule that config schemas must validate synchronously holds automatically.
+When the runtime loads the consuming agent, it validates each mount's configuration against `adam-extension.schema.json`, fills in schema `default`s (nested ones too), and binds the result to that logical mount in the resolved agent bundle. Each mount in the root agent or a subagent has independent configuration, even when the same package is mounted more than once. An extension-owned subagent inherits the configuration of the mount that contributed it. An invalid config fails boot with eve's message, listing every issue: `Invalid extension config: <path>: <message>; ...`. A schema that does not compile is also rejected. JSON Schema validation is always synchronous, so eve's rule that config schemas must validate synchronously holds automatically.
 
 Contributions, including schedule handlers, read the validated configuration through the crate's generated `PACKAGE` static — adam's form of eve's `import extension from "../extension"; extension.config`. Defaults have already been applied:
 
@@ -120,7 +123,11 @@ pub async fn search(input: Input, _ctx: &dyn ToolContext) -> Result<Output, anyh
 }
 ```
 
-`PACKAGE.config::<C>()` returns the mount's typed value, deserializes the bound JSON when `C` is a different compatible type, and — when no mount has bound a config — falls back to `C`'s serde defaults, returning an `Invalid extension config: ...` error if a field is required (eve's `validateConfig(schema, {})`). `PACKAGE` and `mount!` only exist in a crate whose `build.rs` runs `adam_build::extension()`, so these two blocks are compile-checked by the `e2e/fixtures/toolkit-extension` crate (`extension/extension.rs`, `extension/tools/toolkit_lookup.rs`) rather than `docs/snippets`. Code that only has a tool context can use `adam_extension::ExtensionConfigAccess::extension_config::<C>(namespace)`, which reads the same binding.
+`PACKAGE.config::<C>()` returns the executing source's nearest enclosing mount of that package. It preserves the original typed value, including live callbacks; a different compatible `C` is deserialized from validated JSON. Nested contributions can read their own package configuration and their enclosing packages' configuration. Directory overrides retain the configuration of the mount they override.
+
+Read configuration inside a runtime callback, such as tool execution, a hook, a connection resolver, or a dynamic definition's `SessionStarted` resolver. Export constructors can run during compilation, before runtime binding. Access outside an executing mounted source returns an error; it never selects another mount or falls back to an ambient package value. Scopes remain attached across asynchronous polls, streamed tool output, and cold callback reconstruction. Typed values and credentials stay live; callback descriptors retain source identities.
+
+`PACKAGE` and `mount!` exist in a crate whose `build.rs` runs `adam_build::extension()`. These two blocks are compile-checked by the `e2e/fixtures/toolkit-extension` crate (`extension/extension.rs`, `extension/tools/toolkit_lookup.rs`) rather than `docs/snippets`. Code that only has a tool context can use `adam_extension::ExtensionConfigAccess::extension_config::<C>(namespace)`, which reads the same scoped binding. Explicit per-call context overrides remain available through that accessor.
 
 If no configuration is needed, omit `adam-extension.schema.json` and let `mount!(crm_extension)` take no config argument.
 

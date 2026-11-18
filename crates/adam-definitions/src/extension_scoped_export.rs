@@ -20,6 +20,23 @@ macro_rules! async_callback {
         wrapped
     }};
 }
+macro_rules! execute_callback {
+    ($scope:expr, $callback:expr, $ty:ty, $($arg:ident),+) => {{
+        let scope = $scope.clone();
+        let callback = $callback.clone();
+        let wrapped: $ty = Arc::new(move |$($arg),+| {
+            let future = scope.call_future(|| callback($($arg),+));
+            let scope = scope.clone();
+            Box::pin(async move {
+                future.await.map(|outcome| match outcome {
+                    ToolOutcome::Stream(stream) => ToolOutcome::Stream(scope.stream(stream)),
+                    outcome => outcome,
+                })
+            })
+        });
+        wrapped
+    }};
+}
 macro_rules! sync_callback {
     ($scope:expr, $callback:expr, $ty:ty, $($arg:ident),+) => {{
         let scope = $scope.clone();
@@ -40,33 +57,30 @@ fn approval(approval: &Approval, scope: &ExtensionConfigScope) -> Approval {
 
 fn tool(tool: &ToolDefinition, scope: &ExtensionConfigScope) -> Arc<ToolDefinition> {
     let mut result = tool.clone();
-    result.execution = match &tool.execution {
-        ToolExecution::Inline(f) => {
-            ToolExecution::Inline(async_callback!(scope, f, ToolExecuteFn, input, context))
-        }
-        ToolExecution::BackgroundInline(f) => ToolExecution::BackgroundInline(async_callback!(
-            scope,
-            f,
-            ToolExecuteFn,
-            input,
-            context
-        )),
-        ToolExecution::Workflow {
-            workflow_id,
-            execute,
-        } => ToolExecution::Workflow {
-            workflow_id: workflow_id.clone(),
-            execute: async_callback!(scope, execute, WorkflowToolExecuteFn, input, context),
-        },
-        ToolExecution::Background {
-            workflow_id,
-            execute,
-        } => ToolExecution::Background {
-            workflow_id: workflow_id.clone(),
-            execute: async_callback!(scope, execute, WorkflowToolExecuteFn, input, context),
-        },
-        ToolExecution::Native => ToolExecution::Native,
-    };
+    result.execution =
+        match &tool.execution {
+            ToolExecution::Inline(f) => {
+                ToolExecution::Inline(execute_callback!(scope, f, ToolExecuteFn, input, context))
+            }
+            ToolExecution::BackgroundInline(f) => ToolExecution::BackgroundInline(
+                execute_callback!(scope, f, ToolExecuteFn, input, context),
+            ),
+            ToolExecution::Workflow {
+                workflow_id,
+                execute,
+            } => ToolExecution::Workflow {
+                workflow_id: workflow_id.clone(),
+                execute: execute_callback!(scope, execute, WorkflowToolExecuteFn, input, context),
+            },
+            ToolExecution::Background {
+                workflow_id,
+                execute,
+            } => ToolExecution::Background {
+                workflow_id: workflow_id.clone(),
+                execute: execute_callback!(scope, execute, WorkflowToolExecuteFn, input, context),
+            },
+            ToolExecution::Native => ToolExecution::Native,
+        };
     result.approval = tool.approval.as_ref().map(|a| approval(a, scope));
     result.approval_key = tool
         .approval_key
@@ -142,13 +156,19 @@ fn scope_durable_callbacks(
             }
         };
     }
-    wrap_async!(
-        callbacks.execute,
-        DurableToolExecuteFn,
-        closure,
-        input,
-        context
-    );
+    if let Some(stamped) = callbacks.execute.as_mut()
+        && let Some(callback) = stamped.callback.downcast_ref::<DurableToolExecuteFn>()
+    {
+        let wrapped = execute_callback!(
+            scope,
+            callback,
+            DurableToolExecuteFn,
+            closure,
+            input,
+            context
+        );
+        stamped.callback = Arc::new(wrapped);
+    }
     wrap_async!(callbacks.approval_request, DurableRequest, closure, context);
     wrap_async!(
         callbacks.approval_response,
@@ -234,13 +254,13 @@ struct ScopedAuthorization {
 }
 impl Authorization for ScopedAuthorization {
     fn credential_owner(&self) -> CredentialOwner {
-        self.inner.credential_owner()
+        self.scope.run(|| self.inner.credential_owner())
     }
     fn display_name(&self) -> Option<&str> {
-        self.inner.display_name()
+        self.scope.run(|| self.inner.display_name())
     }
     fn connector(&self) -> Option<&str> {
-        self.inner.connector()
+        self.scope.run(|| self.inner.connector())
     }
     fn get_token(
         &self,
@@ -364,9 +384,38 @@ fn dynamic_connections(
     }
 }
 
+fn agent(
+    value: &crate::agent::AgentDefinition,
+    scope: &ExtensionConfigScope,
+) -> crate::agent::AgentDefinition {
+    let mut result = value.clone();
+    result.approval = value
+        .approval
+        .as_ref()
+        .map(|callback| async_callback!(scope, callback, ApprovalPolicy, context));
+    if let crate::agent::AgentModel::Dynamic(definition) = &value.model {
+        result.model =
+            crate::agent::AgentModel::Dynamic(dynamic(definition, scope, |value, _| value));
+    }
+    result
+}
+
 /// Attaches a source's mount ancestry to its live callback implementations.
 pub fn scope_export(export: Export, scope: &ExtensionConfigScope) -> Export {
     match export {
+        Export::Agent(value) => Export::Agent(Arc::new(agent(&value, scope))),
+        Export::Schedule(value) => {
+            let mut result = value.as_ref().clone();
+            if let crate::schedule::ScheduleBody::Run(callback) = &value.body {
+                result.body = crate::schedule::ScheduleBody::Run(async_callback!(
+                    scope,
+                    callback,
+                    crate::schedule::ScheduleRunFn,
+                    args
+                ));
+            }
+            Export::Schedule(Arc::new(result))
+        }
         Export::Tool(value) => Export::Tool(tool(&value, scope)),
         Export::DynamicTools(value) => Export::DynamicTools(dynamic(&value, scope, dynamic_tools)),
         Export::DynamicConnections(value) => {

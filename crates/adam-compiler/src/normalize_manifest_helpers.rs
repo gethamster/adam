@@ -209,27 +209,71 @@ pub fn compile_extension_mounts(
     grammar: &ModuleGrammar,
 ) -> Vec<CompiledExtensionMount> {
     let selected = composed.selected_source_ids();
-    manifest
-        .resolved_extensions
-        .iter()
-        .filter_map(|mount| {
-            let mount_ref = manifest.extensions.iter().find(|entry| {
-                mount_ref_namespace(grammar, &entry.logical_path) == mount.namespace
-            })?;
-            if !selected.contains(&mount_ref.source_id) {
-                return None;
-            }
-            Some(CompiledExtensionMount {
-                external_dependencies: mount.external_dependencies.clone(),
-                mount_logical_path: mount_ref.logical_path.clone(),
-                mount_source_id: mount_ref.source_id.clone(),
-                namespace: mount.namespace.clone(),
-                package_name: mount.package_name.clone(),
-                package_namespace: package_state_namespace(&mount.package_name),
-                source_root: mount.source_root.clone(),
-            })
-        })
-        .collect()
+    let mut mounts = Vec::new();
+    collect_extension_mounts(manifest, None, "", &selected, grammar, &mut mounts);
+    mounts
+}
+
+fn collect_extension_mounts(
+    manifest: &AgentSourceManifest,
+    parent_namespace: Option<&str>,
+    source_prefix: &str,
+    selected: &std::collections::HashSet<String>,
+    grammar: &ModuleGrammar,
+    out: &mut Vec<CompiledExtensionMount>,
+) {
+    for mount in &manifest.resolved_extensions {
+        let Some(mount_ref) = manifest
+            .extensions
+            .iter()
+            .find(|entry| mount_ref_namespace(grammar, &entry.logical_path) == mount.namespace)
+        else {
+            continue;
+        };
+        let source_id = format!("{source_prefix}{}", mount_ref.source_id);
+        if !selected.contains(&source_id) {
+            continue;
+        }
+        let namespace = match parent_namespace {
+            Some(parent) => format!("{parent}__{}", mount.namespace),
+            None => mount.namespace.clone(),
+        };
+        let logical_path = match parent_namespace {
+            Some(parent) => crate::project_sources::qualify_extension_contribution_logical_path(
+                &mount_ref.logical_path,
+                parent,
+            )
+            .expect("discovered extension mount has a supported contribution path"),
+            None => mount_ref.logical_path.clone(),
+        };
+        out.push(CompiledExtensionMount {
+            external_dependencies: mount.external_dependencies.clone(),
+            mount_logical_path: logical_path,
+            mount_source_id: source_id,
+            namespace: namespace.clone(),
+            package_name: mount.package_name.clone(),
+            package_namespace: package_state_namespace(&mount.package_name),
+            source_root: mount.source_root.clone(),
+        });
+        collect_extension_mounts(
+            &mount.manifest,
+            Some(&namespace),
+            &format!("ext:{namespace}:"),
+            selected,
+            grammar,
+            out,
+        );
+        if let Some(overrides) = &mount.overrides {
+            collect_extension_mounts(
+                overrides,
+                Some(&namespace),
+                &format!("ext-override:{namespace}:"),
+                selected,
+                grammar,
+                out,
+            );
+        }
+    }
 }
 
 /// De-duplicating union of dependency lists, first occurrence wins.

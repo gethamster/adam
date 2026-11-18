@@ -1,4 +1,5 @@
 use super::*;
+use futures::StreamExt;
 use std::collections::BTreeMap;
 
 use adam_definitions::connection::{
@@ -11,6 +12,53 @@ use adam_definitions::dynamic::{
 };
 use adam_definitions::hook::{HookContext, HookDefinition, HookEventKey};
 use adam_definitions::tool::{DurableToolExecuteFn, DynamicToolResult};
+
+static INNER_PACKAGE: ExtensionPackage = ExtensionPackage {
+    package_name: "@acme/inner",
+    discovery_json: "{}",
+    format_version: 1,
+    requires: ExtensionCapabilityRequirements {
+        extension: 1,
+        tool: 1,
+    },
+    nodes: &[],
+    config_schema: Some(CRM_CONFIG_SCHEMA),
+};
+
+fn nested_config_value() -> String {
+    format!(
+        "{}:{}",
+        config_value(),
+        INNER_PACKAGE.config::<CrmConfig>().unwrap().api_key
+    )
+}
+
+fn scope_echo_tool(read: fn() -> String) -> Arc<ToolDefinition> {
+    let mut object = adam_protocol::JsonObject::new();
+    object.insert("type".into(), "object".into());
+    ToolDefinition::new(
+        "Read this source's configuration.",
+        object,
+        Arc::new(move |input, _| {
+            Box::pin(async move {
+                if input.get("stream").and_then(serde_json::Value::as_bool) == Some(true) {
+                    let mut remaining = 2;
+                    let stream = futures::stream::poll_fn(move |_| {
+                        if remaining == 0 {
+                            return std::task::Poll::Ready(None);
+                        }
+                        remaining -= 1;
+                        std::task::Poll::Ready(Some(Ok(json!({"apiKey":read()}))))
+                    });
+                    Ok(ToolOutcome::Stream(Box::pin(stream)))
+                } else {
+                    Ok(ToolOutcome::Value(json!({"apiKey": read()})))
+                }
+            })
+        }),
+    )
+    .into()
+}
 
 fn mount(value: &str) -> Export {
     Export::Extension(Arc::new(adam::__private::mount_with_config(
@@ -40,9 +88,10 @@ fn app(values: [&str; 3]) -> App {
             "import crm from '@acme/crm'; export default crm({apiKey:'east'});",
         ),
         (
-            "extensions/west.mjs",
+            "extensions/west/extension.mjs",
             "import crm from '@acme/crm'; export default crm({apiKey:'west'});",
         ),
+        ("extensions/west/tools/crm_echo.mjs", ""),
         ("subagents/child/agent.mjs", ""),
         ("subagents/child/instructions.md", "Child.\n"),
         (
@@ -58,39 +107,76 @@ fn app(values: [&str; 3]) -> App {
         ("node_modules/@acme/crm/extension/tools/dynamic.mjs", ""),
         ("node_modules/@acme/crm/extension/hooks/config.mjs", ""),
         ("node_modules/@acme/crm/extension/connections/service.mjs", ""),
+        ("node_modules/@acme/crm/extension/subagents/helper/agent.mjs", ""),
+        ("node_modules/@acme/crm/extension/subagents/helper/instructions.md", "Inherited.\n"),
+        ("node_modules/@acme/crm/extension/subagents/helper/tools/inherited.mjs", ""),
+        ("node_modules/@acme/crm/extension/extensions/inner.mjs", "import inner from '@acme/inner'; export default inner({apiKey:'inner'});"),
+        ("node_modules/@acme/inner/package.json", r#"{"name":"@acme/inner","type":"module","eve":{"extension":{"source":"source","dist":"extension"}},"exports":{".":"./extension/extension.mjs"}}"#),
+        ("node_modules/@acme/inner/extension/_manifest.json", r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1,"config":1}}"#),
+        ("node_modules/@acme/inner/extension/extension.mjs", ""),
+        ("node_modules/@acme/inner/extension/tools/crm_echo.mjs", ""),
+        ("node_modules/@acme/inner/extension/tools/dynamic.mjs", ""),
+        ("node_modules/@acme/inner/extension/hooks/config.mjs", ""),
+        ("node_modules/@acme/inner/extension/connections/service.mjs", ""),
     ]).export("agent.mjs", Export::Agent(Arc::new(agent_config())))
       .export("subagents/child/agent.mjs", Export::Agent(Arc::new(agent_config())))
+      .export("extensions/west/tools/crm_echo.mjs", Export::Tool(scope_echo_tool(config_value)))
       .export("extensions/east.mjs", mount(values[0]))
-      .export("extensions/west.mjs", mount(values[1]))
+      .export("extensions/west/extension.mjs", mount(values[1]))
       .export("subagents/child/extensions/east.mjs", mount(values[2]))
-      .app_export("node_modules/@acme/crm/extension/tools/crm_echo.mjs", Export::Tool(crm_echo_tool()));
+      .app_export("node_modules/@acme/crm/extension/tools/crm_echo.mjs", Export::Tool(scope_echo_tool(config_value)))
+      .app_export("node_modules/@acme/crm/extension/subagents/helper/agent.mjs", Export::Agent(Arc::new(agent_config())))
+      .app_export("node_modules/@acme/crm/extension/subagents/helper/tools/inherited.mjs", Export::Tool(scope_echo_tool(config_value)));
+    app = app
+        .app_export(
+            "node_modules/@acme/crm/extension/extensions/inner.mjs",
+            Export::Extension(Arc::new(adam::__private::mount_with_config(
+                &INNER_PACKAGE,
+                CrmConfig {
+                    api_key: "inner".into(),
+                },
+            ))),
+        )
+        .app_export(
+            "node_modules/@acme/inner/extension/tools/crm_echo.mjs",
+            Export::Tool(scope_echo_tool(nested_config_value)),
+        );
+    let app = add_callbacks(app, "node_modules/@acme/crm/extension", config_value);
+    add_callbacks(
+        app,
+        "node_modules/@acme/inner/extension",
+        nested_config_value,
+    )
+}
+
+fn add_callbacks(mut app: App, prefix: &str, read: fn() -> String) -> App {
     let dynamic = DynamicDefinition::new(BTreeMap::from([(
         DynamicEvent::SessionStarted,
         Arc::new(
-            |_, _| -> BoxFuture<'static, Result<DynamicToolResult, BoxError>> {
-                let before = config_value();
+            move |_, _| -> BoxFuture<'static, Result<DynamicToolResult, BoxError>> {
+                let before = read();
                 Box::pin(async move {
                     tokio::task::yield_now().await;
-                    assert_eq!(config_value(), before);
-                    Ok(DynamicToolResult::Single(crm_echo_tool()))
+                    assert_eq!(read(), before);
+                    Ok(DynamicToolResult::Single(scope_echo_tool(read)))
                 })
             },
         ) as adam_definitions::dynamic::DynamicResolver<DynamicToolResult>,
     )]));
     app = app.app_export(
-        "node_modules/@acme/crm/extension/tools/dynamic.mjs",
+        &format!("{prefix}/tools/dynamic.mjs"),
         Export::DynamicTools(Arc::new(dynamic)),
     );
     let hook = HookDefinition {
         events: BTreeMap::from([(
             HookEventKey::Wildcard,
             Arc::new(
-                |_, context: HookContext| -> BoxFuture<'static, Result<(), BoxError>> {
-                    let value = config_value();
+                move |_, context: HookContext| -> BoxFuture<'static, Result<(), BoxError>> {
+                    let value = read();
                     assert_eq!(value, context.agent.name);
                     Box::pin(async move {
                         tokio::task::yield_now().await;
-                        assert_eq!(config_value(), value);
+                        assert_eq!(read(), value);
                         Ok(())
                     })
                 },
@@ -98,7 +184,7 @@ fn app(values: [&str; 3]) -> App {
         )]),
     };
     app = app.app_export(
-        "node_modules/@acme/crm/extension/hooks/config.mjs",
+        &format!("{prefix}/hooks/config.mjs"),
         Export::Hook(Arc::new(hook)),
     );
     let connection = ConnectionDefinition::Mcp(McpClientConnectionDefinition {
@@ -111,11 +197,11 @@ fn app(values: [&str; 3]) -> App {
         tool_call: None,
         headers: Some(HeadersDefinition::Map(BTreeMap::from([(
             "x-config".into(),
-            HeaderValue::Resolver(Arc::new(|_| {
-                let value = config_value();
+            HeaderValue::Resolver(Arc::new(move |_| {
+                let value = read();
                 Box::pin(async move {
                     tokio::task::yield_now().await;
-                    assert_eq!(config_value(), value);
+                    assert_eq!(read(), value);
                     Ok(value)
                 })
             })),
@@ -126,11 +212,11 @@ fn app(values: [&str; 3]) -> App {
                 display_name: None,
                 connector: None,
                 evict: None,
-                get_token: Arc::new(|_| {
-                    Box::pin(async {
+                get_token: Arc::new(move |_| {
+                    Box::pin(async move {
                         tokio::task::yield_now().await;
                         Ok(TokenResult {
-                            token: config_value(),
+                            token: read(),
                             expires_at: None,
                             provider_subject: None,
                         })
@@ -140,7 +226,7 @@ fn app(values: [&str; 3]) -> App {
         ))),
     });
     app.app_export(
-        "node_modules/@acme/crm/extension/connections/service.mjs",
+        &format!("{prefix}/connections/service.mjs"),
         Export::Connection(Arc::new(connection)),
     )
 }
@@ -167,12 +253,34 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
     );
     assert_eq!(
         graph.nodes_by_node_id.len(),
-        2,
-        "root and declared child must both execute"
+        5,
+        "root, declared child, and three extension-owned children must execute"
     );
     for node in graph.nodes_by_node_id.values() {
+        if node.node_id.contains("helper") {
+            let expected = if node.node_id.contains("::") {
+                values[2]
+            } else if node.node_id.starts_with("ext:east:") {
+                values[0]
+            } else {
+                values[1]
+            };
+            let tool = node
+                .agent
+                .tools
+                .iter()
+                .find(|tool| tool.name == "inherited")
+                .unwrap();
+            assert_eq!(
+                call(tool, json!({})).await["apiKey"],
+                expected,
+                "{}",
+                node.node_id
+            );
+            continue;
+        }
         let is_root = node.node_id == adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID;
-        let expected_mounts = if is_root { 2 } else { 1 };
+        let expected_mounts = if is_root { 4 } else { 2 };
         assert_eq!(
             node.agent
                 .tools
@@ -205,6 +313,7 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
                 .count(),
             expected_mounts
         );
+        let mut streams = Vec::new();
         for tool in node
             .agent
             .tools
@@ -218,6 +327,11 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
             } else {
                 values[1]
             };
+            let expected = if tool.name.contains("__inner__") {
+                format!("{expected}:inner")
+            } else {
+                expected.to_string()
+            };
             assert_eq!(
                 call(tool, json!({})).await["apiKey"],
                 expected,
@@ -225,6 +339,23 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
                 node.node_id,
                 tool.name
             );
+            let ToolExecution::Inline(execute) = &tool.definition.as_ref().unwrap().execution
+            else {
+                panic!("inline")
+            };
+            let ToolOutcome::Stream(stream) =
+                execute(json!({"stream":true}), context()).await.unwrap()
+            else {
+                panic!("stream")
+            };
+            streams.push((stream, expected));
+        }
+        // Producing futures have completed; alternate stream polls between different mounts.
+        for _ in 0..2 {
+            for (stream, expected) in &mut streams {
+                assert_eq!(stream.next().await.unwrap().unwrap()["apiKey"], *expected);
+                assert!(CRM_PACKAGE.config::<CrmConfig>().is_err());
+            }
         }
         for resolver in node
             .agent
@@ -238,6 +369,11 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
                 values[0]
             } else {
                 values[1]
+            };
+            let expected = if resolver.slug.contains("__inner__") {
+                format!("{expected}:inner")
+            } else {
+                expected.to_string()
             };
             let export = adam_runtime::resolve_helpers::load_resolved_module_export(
                 &graph.module_map,
@@ -281,6 +417,10 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
                 .execute
                 .as_ref()
                 .unwrap();
+            assert!(
+                callback.closure.is_empty(),
+                "source rebinding does not serialize configuration"
+            );
             let execute = callback
                 .callback
                 .downcast_ref::<DurableToolExecuteFn>()
@@ -293,6 +433,23 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
                 panic!("value")
             };
             assert_eq!(result["apiKey"], expected, "durable source binding");
+            let ToolExecution::Inline(inline) = &tool.execution else {
+                panic!("inline")
+            };
+            let ToolOutcome::Stream(mut stream) =
+                inline(json!({"stream":true}), context()).await.unwrap()
+            else {
+                panic!("dynamic stream")
+            };
+            assert_eq!(stream.next().await.unwrap().unwrap()["apiKey"], expected);
+            let ToolOutcome::Stream(mut stream) =
+                execute(callback.closure.clone(), json!({"stream":true}), context())
+                    .await
+                    .unwrap()
+            else {
+                panic!("durable stream")
+            };
+            assert_eq!(stream.next().await.unwrap().unwrap()["apiKey"], expected);
         }
         for hook in node
             .agent
@@ -307,13 +464,18 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
             } else {
                 values[1]
             };
+            let expected = if hook.slug.contains("__inner__") {
+                format!("{expected}:inner")
+            } else {
+                expected.to_string()
+            };
             for handler in hook.definition.events.values() {
                 handler(
                     adam_protocol::StreamEventBody::SessionCompleted.stamp(None),
                     HookContext {
                         session: context(),
                         agent: adam_definitions::hook::HookAgentInfo {
-                            name: expected.into(),
+                            name: expected.clone(),
                             node_id: Some(node.node_id.clone()),
                         },
                         channel: Default::default(),
@@ -335,6 +497,11 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
                 values[0]
             } else {
                 values[1]
+            };
+            let expected = if connection.connection_name.contains("__inner__") {
+                format!("{expected}:inner")
+            } else {
+                expected.to_string()
             };
             let ConnectionDefinition::Mcp(definition) = connection.definition.as_ref() else {
                 panic!("MCP fixture")
@@ -370,9 +537,12 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
 
 #[tokio::test]
 async fn isolates_repeated_root_and_child_mounts_across_concurrent_warm_and_cold_bundles() {
-    let first = Arc::new(app(["first-east", "first-west", "first-child"]).compile_and_resolve());
+    let first_app = app(["first-east", "first-west", "first-child"]);
+    let first = Arc::new(first_app.compile_and_resolve());
     let second =
         Arc::new(app(["second-east", "second-west", "second-child"]).compile_and_resolve());
+    // Rebuild the entire graph from the same authored sources after another bundle was bound.
+    let cold = Arc::new(first_app.compile_and_resolve());
     let warm = first.clone();
     let a =
         tokio::spawn(
@@ -381,7 +551,12 @@ async fn isolates_repeated_root_and_child_mounts_across_concurrent_warm_and_cold
     let b = tokio::spawn(async move {
         verify(&second, ["second-east", "second-west", "second-child"]).await
     });
+    let c =
+        tokio::spawn(
+            async move { verify(&cold, ["first-east", "first-west", "first-child"]).await },
+        );
     a.await.unwrap();
     b.await.unwrap();
+    c.await.unwrap();
     verify(&first, ["first-east", "first-west", "first-child"]).await;
 }

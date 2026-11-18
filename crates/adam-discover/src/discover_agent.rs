@@ -8,7 +8,7 @@ use crate::error::DiscoverResult;
 use crate::extensions::{
     DISCOVER_EXTENSION_AGENT_CONFIG_UNSUPPORTED, DISCOVER_EXTENSION_INSTRUMENTATION_UNSUPPORTED,
     DISCOVER_EXTENSION_MEMORY_UNSUPPORTED, DISCOVER_EXTENSION_MOUNT_AMBIGUOUS,
-    DISCOVER_EXTENSION_MOUNT_MISSING_DECLARATION, DISCOVER_EXTENSION_NESTED_MOUNT_UNSUPPORTED,
+    DISCOVER_EXTENSION_MOUNT_CYCLE, DISCOVER_EXTENSION_MOUNT_MISSING_DECLARATION,
     DISCOVER_EXTENSION_SANDBOX_UNSUPPORTED, locate_extension_mount, mount_namespace,
 };
 use crate::filesystem::{
@@ -42,8 +42,8 @@ use crate::schedules::discover_schedule_sources;
 use crate::skills::{DiscoverSkillsInput, discover_skills};
 
 /// Discovery role. `Agent` resolves mounted extensions and accepts agent-level config. `Extension`
-/// discovers an extension's own source tree: it rejects `agent.<ext>`/`sandbox` and does not
-/// resolve further extensions.
+/// discovers an extension's own source tree: it rejects `agent.<ext>`/`sandbox`, while nested
+/// extension mounts retain cycle-checked ancestry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DiscoverRole {
     #[default]
@@ -114,6 +114,18 @@ pub fn discover_agent_with(
     app_root: &str,
     role: DiscoverRole,
 ) -> DiscoverResult<DiscoverAgentResult> {
+    discover_agent_with_ancestry(cx, agent_root, app_root, role, &[])
+}
+
+fn discover_agent_with_ancestry(
+    cx: DiscoverContext<'_>,
+    agent_root: &str,
+    app_root: &str,
+    role: DiscoverRole,
+    ancestors: &[String],
+) -> DiscoverResult<DiscoverAgentResult> {
+    let mut ancestry = ancestors.to_vec();
+    ancestry.push(path::resolve(agent_root));
     let app_root = path::resolve(app_root);
     let agent_root = path::resolve(agent_root);
     let mut diagnostics: Vec<DiscoverDiagnostic> = Vec::new();
@@ -303,26 +315,15 @@ pub fn discover_agent_with(
         collect_extension_mounts(cx, &agent_root, &extensions_result.sources, &root_entries)?;
     diagnostics.extend(mount_collection.diagnostics);
 
-    let mut resolved_extensions: Vec<ResolvedExtensionMount> = vec![];
-    if role != DiscoverRole::Agent {
-        // Extensions cannot mount other extensions yet. Fail loudly instead of silently dropping
-        // the nested mount.
-        for descriptor in &mount_collection.mounts {
-            diagnostics.push(create_discover_error_diagnostic(
-                DISCOVER_EXTENSION_NESTED_MOUNT_UNSUPPORTED,
-                format!(
-                    "\"{}\" mounts an extension from inside an extension, which is not supported yet. Extensions cannot mount other extensions; remove the \"extensions/\" slot.",
-                    descriptor.mount_ref.logical_path
-                ),
-                path::join2(&agent_root, &descriptor.mount_ref.logical_path),
-            ));
-        }
-    } else {
-        let result =
-            resolve_extension_mounts(cx, &agent_root, &app_root, &mount_collection.mounts)?;
-        diagnostics.extend(result.diagnostics);
-        resolved_extensions = result.mounts;
-    }
+    let result = resolve_extension_mounts_with_ancestry(
+        cx,
+        &agent_root,
+        &app_root,
+        &mount_collection.mounts,
+        &ancestry,
+    )?;
+    diagnostics.extend(result.diagnostics);
+    let resolved_extensions = result.mounts;
 
     let is_extension = role == DiscoverRole::Extension;
     let manifest = create_agent_source_manifest(CreateAgentSourceManifestInput {
@@ -337,15 +338,11 @@ pub fn discover_agent_with(
             config_module_result.module
         },
         diagnostics: diagnostics.clone(),
-        extensions: if is_extension {
-            vec![]
-        } else {
-            mount_collection
-                .mounts
-                .iter()
-                .map(|descriptor| descriptor.mount_ref.clone())
-                .collect()
-        },
+        extensions: mount_collection
+            .mounts
+            .iter()
+            .map(|descriptor| descriptor.mount_ref.clone())
+            .collect(),
         resolved_extensions,
         hooks: modules_of(hooks_result.sources),
         instrumentation: if is_extension {
@@ -417,6 +414,22 @@ pub fn resolve_extension_mounts(
     app_root: &str,
     mounts: &[ExtensionMountDescriptor],
 ) -> DiscoverResult<ResolveExtensionMountsResult> {
+    resolve_extension_mounts_with_ancestry(
+        cx,
+        agent_root,
+        app_root,
+        mounts,
+        &[path::resolve(agent_root)],
+    )
+}
+
+fn resolve_extension_mounts_with_ancestry(
+    cx: DiscoverContext<'_>,
+    agent_root: &str,
+    app_root: &str,
+    mounts: &[ExtensionMountDescriptor],
+    ancestors: &[String],
+) -> DiscoverResult<ResolveExtensionMountsResult> {
     let mut diagnostics = Vec::new();
     let mut resolved = Vec::new();
 
@@ -433,18 +446,32 @@ pub fn resolve_extension_mounts(
             continue;
         };
 
-        let extension_result = discover_agent_with(
+        if ancestors.len() > 64 || ancestors.contains(&path::resolve(&location.source_root)) {
+            diagnostics.push(create_discover_error_diagnostic(
+                DISCOVER_EXTENSION_MOUNT_CYCLE,
+                "Extension mounts must have acyclic ancestry of at most 64 levels.".to_string(),
+                path::join2(agent_root, &descriptor.mount_ref.logical_path),
+            ));
+            continue;
+        }
+        let extension_result = discover_agent_with_ancestry(
             cx,
             &location.source_root,
             &location.package_root,
             DiscoverRole::Extension,
+            ancestors,
         )?;
         diagnostics.extend(extension_result.diagnostics);
 
         let mut overrides = None;
         if let Some(overrides_root) = &descriptor.overrides_root {
-            let overrides_result =
-                discover_agent_with(cx, overrides_root, app_root, DiscoverRole::Extension)?;
+            let overrides_result = discover_agent_with_ancestry(
+                cx,
+                overrides_root,
+                app_root,
+                DiscoverRole::Extension,
+                ancestors,
+            )?;
             diagnostics.extend(overrides_result.diagnostics);
             overrides = Some(overrides_result.manifest);
         }

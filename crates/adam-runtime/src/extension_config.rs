@@ -50,7 +50,7 @@ pub fn bind_extension_mount_configs(
                     .bindings
                     .get(&child.source_id)
                     .and_then(binding_namespace)
-                    .or_else(|| match &child.owner {
+                    .or(match &child.owner {
                         AgentSourceOwner::Extension { namespace, .. } => Some(namespace.as_str()),
                         _ => None,
                     });

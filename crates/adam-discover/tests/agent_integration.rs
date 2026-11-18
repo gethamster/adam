@@ -1263,42 +1263,121 @@ fn discovers_schedules_declared_by_an_extension() {
 }
 
 #[test]
-fn rejects_an_extension_that_mounts_another_extension() {
-    let mut app_files = crm_package_files();
-    app_files.push((
-        "node_modules/@acme/crm/extension/extension.ts",
-        "export default {};\n".into(),
-    ));
-    app_files.push((
-        "node_modules/@acme/crm/extension/tools/search.ts",
-        "export default {};\n".into(),
-    ));
-    app_files.push((
-        "node_modules/@acme/crm/extension/extensions/inner.ts",
-        "export { default } from \"@acme/inner\";\n".into(),
-    ));
+fn discovers_nested_extension_mounts() {
+    let mut files = crm_package_files();
+    files.extend([
+        (
+            "node_modules/@acme/crm/extension/extensions/inner.ts",
+            "export { default } from '@acme/inner';".into(),
+        ),
+        (
+            "node_modules/@acme/inner/package.json",
+            r#"{"name":"@acme/inner","eve":{"extension":{"source":"source","dist":"extension"}}}"#
+                .into(),
+        ),
+        (
+            "node_modules/@acme/inner/extension/_manifest.json",
+            EXTENSION_COMPATIBILITY_MANIFEST.into(),
+        ),
+        (
+            "node_modules/@acme/inner/extension/tools/check.ts",
+            "export default {};".into(),
+        ),
+    ]);
     let project = project(
         MemoryAgentProjectInput::default()
-            .app_files(app_files)
+            .app_files(files)
             .agent_files([
-                (
-                    "extensions/crm.ts",
-                    "export { default } from \"@acme/crm\";\n",
-                ),
-                ("instructions.md", "You are a precise assistant."),
+                ("extensions/crm.ts", "export { default } from '@acme/crm';"),
+                ("instructions.md", "Test."),
             ]),
     );
     let result = discover(&project);
-    let nested = result
-        .diagnostics
-        .iter()
-        .find(|d| d.code == DISCOVER_EXTENSION_NESTED_MOUNT_UNSUPPORTED)
-        .expect("nested diagnostic");
-    assert!(nested.message.contains("extensions/inner"));
+    assert_eq!(result.diagnostics, vec![]);
+    let inner = &result.manifest.resolved_extensions[0]
+        .manifest
+        .resolved_extensions[0];
+    assert_eq!(inner.namespace, "inner");
+    assert_eq!(inner.manifest.tools[0].logical_path, "tools/check.ts");
+}
+
+#[test]
+fn bounds_nested_extension_depth_without_limiting_sibling_mounts() {
+    let mut files = Vec::new();
+    for index in 0..65 {
+        let root = format!("node_modules/@acme/level{index}");
+        files.push((format!("{root}/package.json"), format!(r#"{{"name":"@acme/level{index}","eve":{{"extension":{{"source":"source","dist":"extension"}}}}}}"#)));
+        files.push((
+            format!("{root}/extension/_manifest.json"),
+            EXTENSION_COMPATIBILITY_MANIFEST.to_string(),
+        ));
+        if index < 64 {
+            files.push((
+                format!("{root}/extension/extensions/next.ts"),
+                format!("export {{ default }} from '@acme/level{}';", index + 1),
+            ));
+        }
+    }
+    let project = project(
+        MemoryAgentProjectInput::default()
+            .app_files(files)
+            .agent_files([
+                (
+                    "extensions/first.ts",
+                    "export { default } from '@acme/level0';",
+                ),
+                (
+                    "extensions/second.ts",
+                    "export { default } from '@acme/level64';",
+                ),
+                ("instructions.md", "Test."),
+            ]),
+    );
+    let result = discover(&project);
+    assert_eq!(result.manifest.resolved_extensions.len(), 2);
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == DISCOVER_EXTENSION_MOUNT_CYCLE)
+            .count(),
+        1
+    );
+    let mut current = &result.manifest.resolved_extensions[0].manifest;
+    let mut depth = 1;
+    while let Some(child) = current.resolved_extensions.first() {
+        depth += 1;
+        current = &child.manifest;
+    }
+    assert_eq!(depth, 64);
+}
+
+#[test]
+fn rejects_cyclic_extension_mount_ancestry() {
+    let mut files = crm_package_files();
+    files.push((
+        "node_modules/@acme/crm/extension/extensions/self.ts",
+        "export { default } from '@acme/crm';".into(),
+    ));
+    let project = project(
+        MemoryAgentProjectInput::default()
+            .app_files(files)
+            .agent_files([
+                ("extensions/crm.ts", "export { default } from '@acme/crm';"),
+                ("instructions.md", "Test."),
+            ]),
+    );
+    let result = discover(&project);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DISCOVER_EXTENSION_MOUNT_CYCLE)
+    );
     assert!(
         result.manifest.resolved_extensions[0]
             .manifest
-            .extensions
+            .resolved_extensions
             .is_empty()
     );
 }
