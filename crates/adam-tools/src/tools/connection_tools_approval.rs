@@ -95,6 +95,7 @@ pub(super) fn release(
     call: &str,
     target: &ExecuteTarget,
     connection: &ConnectionSummary,
+    approval: Option<&Approval>,
 ) -> Result<Option<Pin>, adam_definitions::tool::ToolError> {
     let Some(ctx) = current_context() else {
         return Ok(None);
@@ -111,7 +112,17 @@ pub(super) fn release(
     }) {
         return Err(adam_definitions::tool::ToolError::message(CHANGED));
     }
-    Ok(pinned)
+    // Automatic approvals and ungated calls also need a stable instance across sign-in.
+    // This captures invocation identity, never a consent decision.
+    Ok(Some(pinned.unwrap_or_else(|| Pin {
+        connection: target.connection.clone(),
+        tool: target.tool.clone(),
+        instance_id: connection.instance_id.clone(),
+        changed: false,
+        response_policy_required: Some(
+            approval.is_some_and(|approval| approval.response_policy().is_some()),
+        ),
+    })))
 }
 
 /// A runtime sign-in pause retains the exact instance approved before execution began.

@@ -229,6 +229,148 @@ async fn authorization_pause_preserves_the_approved_instance_across_cold_recheck
 }
 
 #[tokio::test]
+async fn automatic_approval_retains_its_instance_when_sign_in_interrupts() {
+    use adam_definitions::approval::ApprovalStatus;
+
+    for status in [
+        ApprovalStatus::NotApplicable,
+        ApprovalStatus::Approved { reason: None },
+    ] {
+        for changed_instance in [false, true] {
+            let mut registry = Registry::new(&["issues"], false);
+            let remembered_status = status.clone();
+            let approval = Approval::Policy(Arc::new(move |_| {
+                let status = remembered_status.clone();
+                Box::pin(async move { Ok(status) })
+            }));
+            let initial = Arc::get_mut(&mut registry).unwrap();
+            initial.approval = Some(approval.clone());
+            initial.failure = Some("auth");
+            let input = json!({"connection":"issues","tool":"list_issues"});
+            let snapshot = within(registry, async {
+                let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap()
+                else {
+                    panic!("tools expected")
+                };
+                let request = tools["connection_execute"]
+                    .approval
+                    .as_ref()
+                    .unwrap()
+                    .request_policy();
+                assert_eq!(
+                    request(policy_context(input.clone(), Default::default()))
+                        .await
+                        .unwrap(),
+                    status
+                );
+                assert!(matches!(
+                    execute(input.clone()).await.unwrap(),
+                    ToolOutcome::Authorization(_)
+                ));
+                adam_context::serialize_context(&adam_context::current_context().unwrap().lock())
+                    .unwrap()
+            })
+            .await;
+            let mut current = Registry::new(&["issues"], false);
+            Arc::get_mut(&mut current).unwrap().approval = Some(approval);
+            if changed_instance {
+                *current.version.lock() = 2;
+            }
+            let mut restored = adam_context::deserialize_context(snapshot).await.unwrap();
+            restored.set_virtual_context(
+                &CONNECTION_REGISTRY_KEY,
+                current.clone() as Arc<dyn ConnectionRegistryAccess>,
+            );
+            scoped(share(restored), async {
+                let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap()
+                else {
+                    panic!("tools expected")
+                };
+                let request = tools["connection_execute"]
+                    .approval
+                    .as_ref()
+                    .unwrap()
+                    .request_policy();
+                assert_eq!(
+                    adam_context::approval_recheck::with_approval_recheck(request(policy_context(
+                        input.clone(),
+                        Default::default()
+                    )),)
+                    .await
+                    .unwrap(),
+                    status
+                );
+                if changed_instance {
+                    let Err(error) = execute(input).await else {
+                        panic!("changed instance executed")
+                    };
+                    assert!(error.to_string().contains("changed"));
+                    assert!(current.executed.lock().is_empty());
+                } else {
+                    assert!(matches!(
+                        execute(input).await.unwrap(),
+                        ToolOutcome::Value(_)
+                    ));
+                    assert_eq!(current.executed.lock().len(), 1);
+                }
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_ungated_connection_resumes_sign_in_without_an_approval_decision() {
+    use adam_definitions::approval::ApprovalStatus;
+
+    let mut registry = Registry::new(&["issues"], true);
+    Arc::get_mut(&mut registry).unwrap().approval = Some(Approval::always());
+    let input = json!({"connection":"issues","tool":"list_issues"});
+    let snapshot = within(registry.clone(), async {
+        // A shared connection_execute callback can outlive another entry's policy.
+        resolve_connection_tools().await.unwrap();
+        *registry.policy_enabled.lock() = false;
+        assert!(matches!(
+            execute(input.clone()).await.unwrap(),
+            ToolOutcome::Authorization(_)
+        ));
+        adam_context::serialize_context(&adam_context::current_context().unwrap().lock()).unwrap()
+    })
+    .await;
+    let current = Registry::new(&["issues"], false);
+    let mut restored = adam_context::deserialize_context(snapshot).await.unwrap();
+    restored.set_virtual_context(
+        &CONNECTION_REGISTRY_KEY,
+        current.clone() as Arc<dyn ConnectionRegistryAccess>,
+    );
+    scoped(share(restored), async {
+        let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap() else {
+            panic!("tools expected")
+        };
+        let request = tools["connection_execute"]
+            .approval
+            .as_ref()
+            .unwrap()
+            .request_policy();
+        assert_eq!(
+            adam_context::approval_recheck::with_approval_recheck(request(policy_context(
+                input.clone(),
+                Default::default()
+            )),)
+            .await
+            .unwrap(),
+            ApprovalStatus::NotApplicable
+        );
+        assert!(matches!(
+            execute(input).await.unwrap(),
+            ToolOutcome::Value(_)
+        ));
+        assert_eq!(current.executed.lock().len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn response_policy_rejects_missing_or_changed_pins_and_receives_exact_target_and_responder() {
     use adam_definitions::approval::*;
     let observed = Arc::new(Mutex::new(vec![]));

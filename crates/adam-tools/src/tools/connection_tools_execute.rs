@@ -74,7 +74,8 @@ pub(super) async fn execute_connection_tool(
     })?;
     let registry = registry()?;
     let connection = require_connection(registry.as_ref(), &target.connection)?;
-    let pin = super::approval::release(ctx.call_id(), &target, &connection)?;
+    let approval = registry.connection_approval(&target.connection);
+    let pin = super::approval::release(ctx.call_id(), &target, &connection, approval.as_ref())?;
     let outcome = run_connection_tool(&target, registry.as_ref(), ctx.as_ref()).await;
     if matches!(outcome, Ok(ToolOutcome::Authorization(_))) {
         super::approval::restore(ctx.call_id(), pin);
