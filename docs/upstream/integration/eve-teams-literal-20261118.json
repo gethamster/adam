@@ -1,0 +1,20 @@
+{
+  "source_commit": "f59a246ff894ea8b19e3aa39bfd45953cc4d9008",
+  "gap_keys": [
+    "eve-5529-207"
+  ],
+  "worker_commit": "21868e7d94b9d4a69a2e6271946d3bb0ea354fe9",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/teams-literal-worker.json",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "All113 owning Teams native tests passed, including four new literal-card/fallback/limit/real-TLS Connector POST+PUT cases; strict owning library Clippy and formatting passed. No live Teams-client visual check."
+}

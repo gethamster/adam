@@ -17121,9 +17121,10 @@
       "source_merge_commit": "d3e32d50db110d83c48ea2f85b69146ca91167e4",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native Teams HITL still uses markdown-rendered TextBlock for prompt, tool input and answered labels, and omits plain textFormat on message fallback. Current Eve renders RichTextBlock/TextRun and plain text. Full five-file delta read including test/conformance changes. Confirmed remaining behavior: Render Teams approval/question/input/answer text literally, including fallback message text.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-teams-literal-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-teams-literal-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-teams/src/hitl.rs:44",
           "crates/adam-channel-teams/src/hitl.rs:74",
@@ -17131,7 +17132,7 @@
           "https://github.com/vercel/eve/commit/d3e32d50db110d83c48ea2f85b69146ca91167e4.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/hitl.ts#L31"
         ],
-        "adam_commit": null,
+        "adam_commit": "f59a246ff894ea8b19e3aa39bfd45953cc4d9008",
         "release": null
       }
     },
@@ -21286,9 +21287,10 @@
       "source_merge_commit": "4a5340dfbd42843206e6c828cf9ce2e6ac0c1ee7",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native instrumentation dispatch already projects content separately per provider before delivery, covering the source privacy goal without an AI SDK integration bus. Its input/output projection clears inputs and suppresses output only when output recording is off; when inputs are off but outputs on, raw error content is retained, unlike the source which substitutes a generic error because errors may echo arguments. Confirmed remaining behavior: Per-provider projection drops input fields but keeps raw failure content when outputs are allowed.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-input-error-redaction-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-input-error-redaction-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-instrumentation/src/dispatch.rs:246",
           "crates/adam-instrumentation/src/content.rs:92",
@@ -21296,7 +21298,7 @@
           "coverage/diagnostics/6238-paths.json",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/call-executor.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "ca2157175af632eb0613bf3243293ffa34e2816d",
         "release": null
       }
     },

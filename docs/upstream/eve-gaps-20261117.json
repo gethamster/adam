@@ -5955,7 +5955,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/hitl.ts#L31"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "f59a246ff894ea8b19e3aa39bfd45953cc4d9008",
+        "verification": "All113 owning Teams native tests passed, including four new literal-card/fallback/limit/real-TLS Connector POST+PUT cases; strict owning library Clippy and formatting passed. No live Teams-client visual check.",
+        "evidence": "docs/upstream/integration/eve-teams-literal-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5533-210",
@@ -6311,7 +6320,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/call-executor.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "ca2157175af632eb0613bf3243293ffa34e2816d",
+        "verification": "68 distinct focused dispatcher/content/lifecycle tests passed, including four-provider capture-policy matrices over actual handler/projected events and aggregate redaction idempotence; owning instrumentation library/tests Clippy and formatting passed.",
+        "evidence": "docs/upstream/integration/eve-input-error-redaction-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "root-trace-and-recovery-content-redaction",
@@ -21884,15 +21902,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "f6d4e60212b7d31a45fc5e786b6f8654d51ce116",
-    "implemented_gap_entries": 42,
-    "open_gap_entries": 606,
-    "evidence": "docs/upstream/integration/eve-unavailable-approval-20261118.json",
+    "source_commit": "f59a246ff894ea8b19e3aa39bfd45953cc4d9008",
+    "implemented_gap_entries": 44,
+    "open_gap_entries": 604,
+    "evidence": "docs/upstream/integration/eve-teams-literal-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22098,6 +22116,22 @@
           "unavailable-approved-call-settlement"
         ],
         "evidence": "docs/upstream/integration/eve-unavailable-approval-20261118.json"
+      },
+      {
+        "source_commit": "ca2157175af632eb0613bf3243293ffa34e2816d",
+        "gap_entries": 1,
+        "gap_keys": [
+          "input-redaction-scrubs-error-content"
+        ],
+        "evidence": "docs/upstream/integration/eve-input-error-redaction-20261118.json"
+      },
+      {
+        "source_commit": "f59a246ff894ea8b19e3aa39bfd45953cc4d9008",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5529-207"
+        ],
+        "evidence": "docs/upstream/integration/eve-teams-literal-20261118.json"
       }
     ],
     "partial_batches": [
