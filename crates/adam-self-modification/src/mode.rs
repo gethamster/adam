@@ -1,5 +1,6 @@
 //! The mutually exclusive local / deployed editing mode (`self-modification/mode.ts`).
 
+use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use adam_sandbox::env::SandboxEnv;
 
 use crate::config::ResolvedSelfModificationConfig;
@@ -18,6 +19,30 @@ pub enum SelfModificationMode {
 /// is injected rather than read directly so mode resolution stays deterministic in tests.
 pub fn is_self_modification_dev(env: &dyn SandboxEnv) -> bool {
     env.var(SELF_MODIFICATION_DEV_ENV).as_deref() == Some("1")
+}
+
+/// Local source access requires an authenticated developer, independently of host dev mode.
+pub(crate) fn is_local_developer(principal: Option<&SessionAuthContext>) -> bool {
+    let Some(principal) = principal else {
+        return false;
+    };
+    if principal.authenticator == "local-dev" {
+        return true;
+    }
+    let development_environment = matches!(
+        principal.attributes.get("environment"),
+        Some(AuthAttributeValue::One(environment)) if environment == "development"
+    );
+    let developer_subject = matches!(
+        (principal.subject.as_deref(), principal.attributes.get("user_id")),
+        (Some(subject), Some(AuthAttributeValue::One(user_id))) if subject == user_id
+    );
+    principal.authenticator == "oidc"
+        && principal.issuer.as_deref().is_some_and(|issuer| {
+            issuer == "https://oidc.vercel.com" || issuer.starts_with("https://oidc.vercel.com/")
+        })
+        && development_environment
+        && developer_subject
 }
 
 /// Resolves the mutually exclusive local or deployed editing mode.

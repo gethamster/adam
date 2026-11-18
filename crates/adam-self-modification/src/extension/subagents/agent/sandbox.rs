@@ -28,7 +28,10 @@ use crate::git_workspace::{
     PrepareSelfModificationWorkspaceInput, REPOSITORY_PATH, application_root,
     prepare_self_modification_workspace,
 };
-use crate::mode::{SelfModificationMode, is_self_modification_dev, resolve_self_modification_mode};
+use crate::mode::{
+    SelfModificationMode, is_local_developer, is_self_modification_dev,
+    resolve_self_modification_mode,
+};
 use crate::network_policy::SELF_MODIFICATION_BASELINE_NETWORK_POLICY;
 
 /// Backends that can apply a runtime credential transform at the network boundary.
@@ -139,6 +142,9 @@ pub fn local_on_session(app_root: std::path::PathBuf) -> SandboxOnSessionFn {
     Arc::new(move |context| {
         let app_root = app_root.clone();
         Box::pin(async move {
+            if !is_local_developer(context.session.auth.current.as_ref()) {
+                return Err("Local self-modification requires a developer principal.".into());
+            }
             let layout = crate::filesystem::create_self_modification_filesystem(&app_root).await?;
             let session = (context.use_session)(None).await?;
             let result = adam_definitions::sandbox::SandboxSession::run(
@@ -310,6 +316,36 @@ mod tests {
         };
         assert!(own.backend.is_none());
         assert!(own.on_session.is_some());
+    }
+
+    #[tokio::test]
+    async fn refuses_local_source_mount_before_accessing_the_filesystem_or_sandbox() {
+        use adam_definitions::context::{SessionAuth, SessionInfo};
+        use adam_definitions::sandbox::SandboxSessionContext;
+
+        let directory = tempfile::tempdir().unwrap();
+        let app_root = directory.path().join("unauthorized-source");
+        let hook = local_on_session(app_root.clone());
+        let result = hook(SandboxSessionContext {
+            session: SessionInfo {
+                id: "session".into(),
+                auth: SessionAuth::default(),
+                turn: adam_protocol::SessionTurn {
+                    id: "turn".into(),
+                    sequence: 1,
+                },
+                parent: None,
+            },
+            use_session: Arc::new(|_| panic!("unauthorized caller must not open a sandbox")),
+        })
+        .await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("developer principal")
+        );
+        assert!(!app_root.exists());
     }
 
     #[test]

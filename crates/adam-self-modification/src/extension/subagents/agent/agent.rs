@@ -14,7 +14,10 @@ use crate::config::{
     AuthorizationChannel, ResolvedSelfModificationConfig, SelfModificationAuthorizationContext,
 };
 use crate::credentials::has_github_credential;
-use crate::mode::{SelfModificationMode, is_self_modification_dev, resolve_self_modification_mode};
+use crate::mode::{
+    SelfModificationMode, is_local_developer, is_self_modification_dev,
+    resolve_self_modification_mode,
+};
 
 /// Fallback model when neither the self-modification agent nor its parent configures one.
 pub const FALLBACK_SELF_MODIFICATION_MODEL: &str = DEFAULT_AGENT_MODEL_ID;
@@ -104,7 +107,13 @@ pub async fn resolve_self_modification_agent(
     };
 
     match mode {
-        SelfModificationMode::Local => build(mode),
+        SelfModificationMode::Local => {
+            if is_local_developer(context.session.auth.current.as_ref()) {
+                build(mode)
+            } else {
+                DynamicSubagentResult::None
+            }
+        }
         SelfModificationMode::Disabled => DynamicSubagentResult::None,
         SelfModificationMode::Deployed => {
             let Some(deployed) = config.deployed.as_ref() else {
@@ -176,7 +185,17 @@ mod tests {
             model: None,
             session: ResolveSessionInfo {
                 id: "session".into(),
-                auth: SessionAuth::default(),
+                auth: SessionAuth {
+                    current: Some(adam_protocol::SessionAuthContext {
+                        attributes: Default::default(),
+                        authenticator: "local-dev".into(),
+                        issuer: None,
+                        principal_id: "local-dev".into(),
+                        principal_type: "local-dev".into(),
+                        subject: None,
+                    }),
+                    initiator: None,
+                },
             },
             channel: ResolveChannelInfo::default(),
             conversation: None,
@@ -224,6 +243,112 @@ mod tests {
                 .unwrap()
                 .contains(LOCAL_EFFECTIVE_EDITS)
         );
+    }
+
+    #[tokio::test]
+    async fn local_host_mode_does_not_authorize_other_callers() {
+        let config = resolve_self_modification_config(&SelfModificationConfig::default()).unwrap();
+        let developer = context().session.auth.current.unwrap();
+        for principal in [
+            None,
+            Some(adam_protocol::SessionAuthContext {
+                authenticator: "http-basic".into(),
+                principal_type: "user".into(),
+                ..developer.clone()
+            }),
+            Some(adam_protocol::SessionAuthContext {
+                authenticator: "oidc".into(),
+                principal_type: "runtime".into(),
+                ..developer.clone()
+            }),
+        ] {
+            let mut caller = context();
+            caller.session.auth.current = principal;
+            // An original developer does not authorize a different current caller.
+            caller.session.auth.initiator = Some(developer.clone());
+            assert!(matches!(
+                resolve_self_modification_agent(
+                    &config,
+                    &SelfModificationAgentOptions::default(),
+                    &caller,
+                    &dev_env(),
+                )
+                .await,
+                DynamicSubagentResult::None
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_only_the_verified_development_user_identity() {
+        use adam_protocol::{AuthAttributeValue, SessionAuthContext};
+
+        let config = resolve_self_modification_config(&SelfModificationConfig::default()).unwrap();
+        let developer = SessionAuthContext {
+            attributes: BTreeMap::from([
+                (
+                    "environment".into(),
+                    AuthAttributeValue::One("development".into()),
+                ),
+                ("user_id".into(), AuthAttributeValue::One("user-1".into())),
+            ]),
+            authenticator: "oidc".into(),
+            issuer: Some("https://oidc.vercel.com/team-1".into()),
+            principal_id: "user-1".into(),
+            principal_type: "user".into(),
+            subject: Some("user-1".into()),
+        };
+        let mut mismatched_subject = developer.clone();
+        mismatched_subject.subject = Some("someone-else".into());
+        let mut production = developer.clone();
+        production.attributes.insert(
+            "environment".into(),
+            AuthAttributeValue::One("production".into()),
+        );
+        for (principal, allowed) in [
+            (developer.clone(), true),
+            (
+                SessionAuthContext {
+                    issuer: Some("https://oidc.vercel.com.attacker.test".into()),
+                    ..developer.clone()
+                },
+                false,
+            ),
+            (
+                SessionAuthContext {
+                    issuer: None,
+                    ..developer.clone()
+                },
+                false,
+            ),
+            (
+                SessionAuthContext {
+                    subject: None,
+                    ..developer.clone()
+                },
+                false,
+            ),
+            (
+                SessionAuthContext {
+                    authenticator: "http-basic".into(),
+                    ..developer
+                },
+                false,
+            ),
+            (mismatched_subject, false),
+            (production, false),
+        ] {
+            let mut caller = context();
+            caller.session.auth.current = Some(principal);
+            let result = resolve_self_modification_agent(
+                &config,
+                &SelfModificationAgentOptions::default(),
+                &caller,
+                &dev_env(),
+            )
+            .await;
+            assert_eq!(matches!(result, DynamicSubagentResult::Local(_)), allowed);
+        }
     }
 
     #[tokio::test]

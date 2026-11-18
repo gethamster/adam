@@ -18,13 +18,16 @@ pub fn authenticate_http_basic_strategy(
     let Some((username, password)) = parse_basic_authorization_header(authorization) else {
         return RouteStrategyAuthenticationResult::NotAuthenticated;
     };
-    if normalize_credential(&username) != normalize_credential(&strategy.username) {
-        return RouteStrategyAuthenticationResult::NotAuthenticated;
-    }
-    if !timing_safe_string_equals(
+    let username_matches = timing_safe_string_equals(
+        &normalize_credential(&username),
+        &normalize_credential(&strategy.username),
+    );
+    let password_matches = timing_safe_string_equals(
         &normalize_credential(&password),
         &normalize_credential(&strategy.password),
-    ) {
+    );
+    // Evaluate both fixed-size comparisons before deciding whether either credential failed.
+    if !(username_matches & password_matches) {
         return RouteStrategyAuthenticationResult::NotAuthenticated;
     }
     RouteStrategyAuthenticationResult::Authenticated(AuthenticatedCallerPrincipal {
@@ -140,12 +143,25 @@ mod tests {
         let composed = "caf\u{e9}";
         let decomposed = "cafe\u{301}";
         let strategy = ResolvedHttpBasicAuthStrategy {
-            username: "u".into(),
+            username: composed.into(),
             password: composed.into(),
         };
         assert!(matches!(
-            authenticate_http_basic_strategy(&header(&format!("u:{decomposed}")), &strategy),
+            authenticate_http_basic_strategy(
+                &header(&format!("{decomposed}:{decomposed}")),
+                &strategy,
+            ),
             RouteStrategyAuthenticationResult::Authenticated(_)
         ));
+        for credentials in [
+            format!("{decomposed}:wrong"),
+            format!("wrong:{decomposed}"),
+            "wrong:wrong".into(),
+        ] {
+            assert_eq!(
+                authenticate_http_basic_strategy(&header(&credentials), &strategy),
+                RouteStrategyAuthenticationResult::NotAuthenticated,
+            );
+        }
     }
 }
