@@ -242,6 +242,7 @@ async fn execute_tool(
         wrapped(
             json!({}),
             ToolExecuteOptions {
+                completion_lease: None,
                 tool_call_id: "call_test".into(),
                 abort: CancelToken::default(),
                 messages: Vec::new(),

@@ -100,6 +100,7 @@ mod tests {
 
     fn options(tool_call_id: &str) -> ToolExecuteOptions {
         ToolExecuteOptions {
+            completion_lease: None,
             tool_call_id: tool_call_id.to_string(),
             abort: CancelToken::default(),
             messages: Vec::new(),

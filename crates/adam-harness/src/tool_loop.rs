@@ -2895,6 +2895,13 @@ impl<'a> ModelCallState<'a> {
             return Err(final_error);
         };
         let is_boundary_failure = final_error.is_boundary_hook();
+        if is_boundary_failure
+            && let Some(ctx) = current_context()
+            && let Some((applied, _)) = crate::applied_session::read(&ctx)
+        {
+            self.session = applied;
+        }
+
         let is_admission_refusal = model_admission_refusal(&final_error).is_some();
         if !is_admission_refusal
             && let Some(stream_write_details) =

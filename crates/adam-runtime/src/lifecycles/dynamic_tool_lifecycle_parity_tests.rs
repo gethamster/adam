@@ -216,6 +216,7 @@ async fn run(
             as Arc<dyn adam_harness::tool_auth::ToolAuthorizationFactory>,
     );
     let options = ToolExecuteOptions {
+        completion_lease: None,
         tool_call_id: "call_1".into(),
         abort: Default::default(),
         messages: Vec::new(),

@@ -360,6 +360,7 @@ async fn upstream_task_mode_pending_new_dispatch_keeps_legacy_empty_owner_pendin
                 batch,
                 definition,
                 ToolExecuteOptions {
+                    completion_lease: None,
                     tool_call_id: "new-call".into(),
                     abort: CancelToken::new(),
                     messages: Vec::new(),

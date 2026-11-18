@@ -9,7 +9,14 @@ use serde::{Deserialize, Serialize};
 use crate::durable_callbacks::DurableDynamicToolCallbacksRef;
 use crate::error::{ContextError, ContextResult};
 
-adam_protocol::literal_marker!(BackgroundExecutionMarker = "background");
+/// Closed private execution marker retained by every dynamic metadata schema.
+/// Older readers accept only `background`, so `inline` cannot lose its completion policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DynamicToolExecution {
+    Background,
+    Inline,
+}
 
 /// Fields shared by every persisted schema.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,7 +29,9 @@ pub struct DynamicToolMetadataBase {
     pub name: String,
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution: Option<BackgroundExecutionMarker>,
+    pub execution: Option<DynamicToolExecution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<adam_definitions::tool::CompiledToolBehavior>,
     pub input_schema: JsonObject,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<JsonObject>,

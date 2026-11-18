@@ -83,6 +83,26 @@ fn create_prepared_runtime_tool(
     node_id: Option<&str>,
 ) -> Result<PreparedRuntimeTool, RuntimeRegistryError> {
     let behavior = definition.compiled.behavior.as_ref();
+    if matches!(
+        behavior.and_then(|behavior| behavior.handling.as_ref()),
+        Some(CompiledToolHandling::Inline { .. })
+    ) && (!definition.compiled.has_execute
+        || definition.compiled.execution.is_some()
+        || behavior
+            .and_then(|behavior| behavior.shape.as_ref())
+            .is_some_and(|shape| {
+                shape.lifetime != adam_definitions::tool::ToolLifetime::Step
+                    || shape.suspend != adam_definitions::tool::ToolSuspend::None
+            }))
+    {
+        return Err(RuntimeRegistryError::new(
+            "tool",
+            "Inline completion policy requires an inline executor.",
+            &RuntimeRegistryEntryLocation::default(),
+            Some(&definition.name),
+        ));
+    }
+
     let is_self_agent = matches!(
         behavior.and_then(|b| b.handling.as_ref()),
         Some(CompiledToolHandling::Dispatch {
@@ -143,6 +163,23 @@ pub fn prepare_tool_behavior(
         })
     } else {
         match &behavior.handling {
+            Some(CompiledToolHandling::Inline {
+                completion_on_abort_ms,
+            }) => {
+                if !(1..=adam_definitions::tool::MAX_TOOL_COMPLETION_ON_ABORT_MS)
+                    .contains(completion_on_abort_ms)
+                {
+                    return Err(RuntimeRegistryError::new(
+                        "tool",
+                        "Inline completionOnAbortMs must be 1..=60000.",
+                        &RuntimeRegistryEntryLocation::default(),
+                        None,
+                    ));
+                }
+                Some(PreparedToolHandling::Inline {
+                    completion_on_abort_ms: *completion_on_abort_ms,
+                })
+            }
             Some(CompiledToolHandling::Dispatch { action }) => {
                 let target = match action {
                     DispatchAction::SelfAgent => {

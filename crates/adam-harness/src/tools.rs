@@ -88,6 +88,22 @@ pub fn build_tool_set(input: BuildToolSetInput<'_>) -> HarnessResult<ModelToolSe
         )
         .with_output_schema(definition.output_schema.clone());
         tool.execute = wrap_tool_execute(definition, input.background_batch);
+        if let Some(PreparedToolHandling::Inline {
+            completion_on_abort_ms,
+        }) = definition.handling()
+        {
+            if !(1..=adam_definitions::tool::MAX_TOOL_COMPLETION_ON_ABORT_MS)
+                .contains(completion_on_abort_ms)
+                || definition.execute.is_none()
+                || definition.is_background()
+            {
+                return Err(HarnessError::type_error(
+                    "Inline completionOnAbortMs must be 1..=60000 and requires an inline executor.",
+                ));
+            }
+            tool.completion_on_abort_ms = Some(*completion_on_abort_ms);
+        }
+
         if definition.is_background() {
             let batch = input.background_batch.clone();
             let name = definition.name.clone();
@@ -490,6 +506,7 @@ mod tests {
 
     fn execute_options(tool_call_id: &str, abort: CancelToken) -> ToolExecuteOptions {
         ToolExecuteOptions {
+            completion_lease: None,
             tool_call_id: tool_call_id.to_string(),
             abort,
             messages: Vec::new(),

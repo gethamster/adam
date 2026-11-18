@@ -7,7 +7,7 @@ use adam_context::durable_callbacks::{
     lookup_durable_dynamic_callback,
 };
 use adam_context::dynamic_tool_metadata::{
-    CurrentDynamicToolMetadata, PersistedDynamicToolMetadata,
+    CurrentDynamicToolMetadata, DynamicToolExecution, PersistedDynamicToolMetadata,
 };
 use adam_context::keys::{
     SESSION_DYNAMIC_TOOL_METADATA_KEY, SESSION_ID_KEY, STEP_DYNAMIC_TOOL_METADATA_KEY,
@@ -23,7 +23,7 @@ use adam_definitions::{BoxError, BoxFuture};
 use adam_protocol::{JsonObject, JsonValue};
 
 use crate::error::{HarnessError, HarnessResult};
-use crate::execute_tool::{HarnessToolDefinition, ToolExecutionMode};
+use crate::execute_tool::{HarnessToolDefinition, PreparedToolBehavior, PreparedToolHandling};
 use crate::tool_auth::create_tool_execute_with_auth;
 use crate::types::HarnessToolMap;
 
@@ -154,7 +154,10 @@ pub fn replay_dynamic_tools(
             "Dynamic tool replay requires a session id.",
         ));
     }
-    if let Some(background) = metadata.iter().find(|entry| entry.base.execution.is_some()) {
+    if let Some(background) = metadata
+        .iter()
+        .find(|entry| entry.base.execution == Some(DynamicToolExecution::Background))
+    {
         return Err(HarnessError::message(format!(
             "Dynamic tool \"{}\" used removed background execution. Move durable background work to a static defineWorkflowTool().",
             background.base.name
@@ -163,6 +166,38 @@ pub fn replay_dynamic_tools(
     metadata
         .iter()
         .map(|entry| {
+            let inline_behavior = match (entry.base.execution, entry.base.behavior.as_ref()) {
+                (None, None) => None,
+                (Some(DynamicToolExecution::Inline), Some(behavior)) => {
+                    let Some(adam_definitions::tool::CompiledToolHandling::Inline {
+                        completion_on_abort_ms,
+                    }) = behavior.handling.as_ref()
+                    else {
+                        return Err(HarnessError::type_error(
+                            "Dynamic inline execution requires its paired completion policy.",
+                        ));
+                    };
+                    if !(1..=adam_definitions::tool::MAX_TOOL_COMPLETION_ON_ABORT_MS)
+                        .contains(completion_on_abort_ms)
+                    {
+                        return Err(HarnessError::type_error(
+                            "Inline completionOnAbortMs must be 1..=60000.",
+                        ));
+                    }
+                    Some(PreparedToolBehavior {
+                        availability: behavior.availability.clone(),
+                        handling: Some(PreparedToolHandling::Inline {
+                            completion_on_abort_ms: *completion_on_abort_ms,
+                        }),
+                        presentation: behavior.presentation,
+                    })
+                }
+                _ => {
+                    return Err(HarnessError::type_error(
+                        "Dynamic inline execution requires its paired completion policy.",
+                    ));
+                }
+            };
             let owner = DynamicToolCallbackOwner {
                 session_id: session_id.to_string(),
                 scope,
@@ -180,6 +215,11 @@ pub fn replay_dynamic_tools(
                     + Send
                     + Sync,
             >(&owner, DurableDynamicCallbackPhase::Execute);
+            if inline_behavior.is_some() && execute_callback.is_none() {
+                return Err(HarnessError::boundary_hook(HarnessError::message(
+                    "Credential-sensitive tool bindings could not be restored.",
+                )));
+            }
             let missing_execute =
                 missing_callback_error(entry, DurableDynamicCallbackPhase::Execute).error_message();
             let execute: adam_definitions::tool::ToolExecuteFn =
@@ -201,7 +241,7 @@ pub fn replay_dynamic_tools(
             definition.output_schema = entry.base.output_schema.clone();
             definition.available_in_subagents = entry.base.available_in_subagents;
             definition.execute = Some(create_tool_execute_with_auth(&entry.base.name, execute));
-            definition.execution = entry.base.execution.map(|_| ToolExecutionMode::Background);
+            definition.behavior = inline_behavior;
             definition.approval = build_replayed_approval(entry, &owner);
             definition.approval_target = entry.base.approval_target;
             if let Some(reference) = &entry.callbacks.approval_key {

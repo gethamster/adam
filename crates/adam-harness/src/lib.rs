@@ -50,6 +50,7 @@ pub mod generation_steering;
 pub mod handles;
 pub mod history_view;
 pub mod hitl;
+pub mod inline_completion;
 pub mod inline_tool_authorization;
 pub mod input_extraction;
 pub mod input_request_class;

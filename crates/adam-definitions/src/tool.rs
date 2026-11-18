@@ -215,6 +215,15 @@ pub struct TaskReceipt {
     pub task_id: String,
 }
 
+/// A native capability acknowledging one exact, durably journaled inline operation.
+/// This runtime-only capability is never reconstructed from tool input or output JSON.
+pub trait ToolCompletionLease: std::fmt::Debug + Send + Sync {
+    /// The private operation identity issued by the owning session journal.
+    fn id(&self) -> &str;
+    /// Acknowledges completion only after the operation's private effects have settled.
+    fn acknowledge(&self) -> BoxFuture<'_, Result<(), BoxError>>;
+}
+
 /// Errors an authored tool can surface.
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
@@ -261,6 +270,11 @@ pub trait ToolContext: SessionContext {
     fn call_id(&self) -> &str;
     /// Final runtime name of the current tool, including any namespace qualification.
     fn tool_name(&self) -> &str;
+    /// Native completion capability for selected inline tools; absent for ordinary execution.
+    fn completion_lease(&self) -> Option<Arc<dyn ToolCompletionLease>> {
+        None
+    }
+
     /// Resolves the bearer token for an inline provider.
     fn get_token(
         &self,
@@ -489,6 +503,9 @@ pub enum ToolAvailabilityCondition {
     RootSession,
 }
 
+/// Maximum time a selected inline tool may hold cancellation for completion.
+pub const MAX_TOOL_COMPLETION_ON_ABORT_MS: u32 = 60_000;
+
 /// Native behavior declared by a selected compiled tool.
 ///
 /// Serialization is manual because eve writes the dispatch variant as `{action, kind}` while
@@ -496,6 +513,11 @@ pub enum ToolAvailabilityCondition {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum CompiledToolHandling {
+    /// An inline executor whose completion must be observed after cancellation.
+    Inline {
+        #[serde(rename = "completionOnAbortMs")]
+        completion_on_abort_ms: u32,
+    },
     Dispatch {
         action: DispatchAction,
     },
@@ -516,6 +538,12 @@ impl Serialize for CompiledToolHandling {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(2))?;
         match self {
+            Self::Inline {
+                completion_on_abort_ms,
+            } => {
+                map.serialize_entry("kind", "inline")?;
+                map.serialize_entry("completionOnAbortMs", completion_on_abort_ms)?;
+            }
             Self::Dispatch { action } => {
                 map.serialize_entry("action", action)?;
                 map.serialize_entry("kind", "dispatch")?;

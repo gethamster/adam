@@ -331,7 +331,9 @@ async fn completed_sibling_and_started_effect_survive_abort_and_late_completion_
             if name == "slow" {
                 late.notify_one();
             }
-            Box::pin(async move { Ok(json!(format!("safe-{name}-result"))) })
+            Box::pin(
+                async move { Ok(json!({"type":"text","value":format!("safe-{name}-result")})) },
+            )
         }));
         tools.insert(name.into(), tool);
     }

@@ -58,9 +58,19 @@ pub enum PreparedDispatchTarget {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum PreparedToolHandling {
-    Dispatch { target: PreparedDispatchTarget },
-    ProviderTool { provider: WebSearchProvider },
-    RequestInput { request: RequestInputKind },
+    Inline {
+        #[serde(rename = "completionOnAbortMs")]
+        completion_on_abort_ms: u32,
+    },
+    Dispatch {
+        target: PreparedDispatchTarget,
+    },
+    ProviderTool {
+        provider: WebSearchProvider,
+    },
+    RequestInput {
+        request: RequestInputKind,
+    },
 }
 
 /// Runtime-prepared behavior carried by one harness-visible tool.
@@ -108,6 +118,8 @@ pub enum ToolExecutionMode {
 pub struct ToolExecuteOptions {
     pub tool_call_id: String,
     pub abort: CancelToken,
+    /// Private native completion acknowledgement, supplied only after durable admission.
+    pub completion_lease: Option<Arc<dyn adam_definitions::tool::ToolCompletionLease>>,
     /// Model-visible messages of the current step, up to the tool call.
     pub messages: Vec<ModelMessage>,
 }

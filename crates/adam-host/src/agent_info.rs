@@ -244,6 +244,8 @@ fn kernel_effects(tools: &[CompiledToolDefinition]) -> Vec<Value> {
             continue;
         };
         let effect = match handling {
+            // Inline completion is executor policy, not a separate kernel effect.
+            CompiledToolHandling::Inline { .. } => continue,
             CompiledToolHandling::Dispatch { action } => {
                 let action_wire = if matches!(action, DispatchAction::SelfAgent) {
                     "subagent-call".to_string()

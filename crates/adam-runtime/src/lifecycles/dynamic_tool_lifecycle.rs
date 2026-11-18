@@ -380,13 +380,40 @@ fn create_metadata(input: CreateMetadataInput<'_>) -> Result<CurrentDynamicToolM
         entry_key: input.entry_key.to_string(),
         name: input.name.to_string(),
     };
+    let inline_behavior = input
+        .entry
+        .behavior
+        .as_ref()
+        .filter(|behavior| {
+            matches!(
+                behavior.handling,
+                Some(adam_definitions::tool::CompiledToolHandling::Inline { .. })
+            )
+        })
+        .cloned();
+    if let Some(adam_definitions::tool::CompiledToolHandling::Inline {
+        completion_on_abort_ms,
+    }) = inline_behavior
+        .as_ref()
+        .and_then(|behavior| behavior.handling.as_ref())
+        && (!(1..=adam_definitions::tool::MAX_TOOL_COMPLETION_ON_ABORT_MS)
+            .contains(completion_on_abort_ms)
+            || !matches!(input.entry.execution, ToolExecution::Inline(_)))
+    {
+        return Err(
+            "Inline completionOnAbortMs must be 1..=60000 and requires an inline executor.".into(),
+        );
+    }
     Ok(CurrentDynamicToolMetadata {
         base: DynamicToolMetadataBase {
             approval_target: input.entry.approval_target,
             available_in_subagents: input.entry.available_in_subagents,
             name: input.name.to_string(),
             description: input.entry.description.clone(),
-            execution: None,
+            execution: inline_behavior
+                .as_ref()
+                .map(|_| adam_context::dynamic_tool_metadata::DynamicToolExecution::Inline),
+            behavior: inline_behavior,
             input_schema: input.entry.input_schema.clone(),
             output_schema: input.entry.output_schema.clone(),
             resolver_slug: input.resolver.slug.clone(),

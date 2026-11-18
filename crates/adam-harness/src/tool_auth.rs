@@ -120,6 +120,7 @@ pub fn create_authorization_context(
 pub struct HarnessToolContext {
     base: BaseToolContext,
     auth: Arc<dyn ToolAuthorization>,
+    completion_lease: Option<Arc<dyn adam_definitions::tool::ToolCompletionLease>>,
 }
 
 impl SessionContext for HarnessToolContext {
@@ -135,6 +136,9 @@ impl SessionContext for HarnessToolContext {
 }
 
 impl ToolContext for HarnessToolContext {
+    fn completion_lease(&self) -> Option<Arc<dyn adam_definitions::tool::ToolCompletionLease>> {
+        self.completion_lease.clone()
+    }
     fn abort(&self) -> &CancelToken {
         &self.base.abort
     }
@@ -178,6 +182,7 @@ pub fn create_tool_execute_with_auth(scope: &str, execute: ToolExecuteFn) -> Har
             let ctx: Arc<dyn ToolContext> = Arc::new(HarnessToolContext {
                 base,
                 auth: auth.clone(),
+                completion_lease: options.completion_lease,
             });
             auth.run(execute(input, ctx)).await
         })

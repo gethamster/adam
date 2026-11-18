@@ -66,6 +66,8 @@ pub type ToolApprovalFn = Arc<
 pub struct ModelTool {
     pub spec: ToolSpec,
     pub execute: Option<WrappedExecuteFn>,
+    /// Trusted inline completion deadline after abort; absent for ordinary tools.
+    pub completion_on_abort_ms: Option<u32>,
     pub on_input_available: Option<OnInputAvailableFn>,
     pub to_model_output: Option<ToModelOutputFn>,
     pub approval: Option<ToolApprovalFn>,
@@ -81,6 +83,7 @@ impl ModelTool {
         ModelTool {
             spec: ToolSpec::function(name, description, input_schema),
             execute: None,
+            completion_on_abort_ms: None,
             on_input_available: None,
             to_model_output: None,
             approval: None,
@@ -91,6 +94,7 @@ impl ModelTool {
         ModelTool {
             spec,
             execute: None,
+            completion_on_abort_ms: None,
             on_input_available: None,
             to_model_output: None,
             approval: None,
@@ -341,7 +345,10 @@ pub fn run_model_step(settings: ModelCallSettings, messages: Vec<ModelMessage>) 
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     let (part_tx, part_rx) = mpsc::unbounded_channel::<HarnessStreamPart>();
     let ambient = current_context();
+    let finished = CancelToken::new();
+    let driver_finished = finished.clone();
     let driver = async move {
+        let _finish = FinishStream(driver_finished);
         let outcome = drive(settings, messages, part_tx).await;
         let _ = result_tx.send(outcome);
     };
@@ -353,14 +360,88 @@ pub fn run_model_step(settings: ModelCallSettings, messages: Vec<ModelMessage>) 
             tokio::spawn(driver);
         }
     }
-    let stream = futures::stream::unfold(part_rx, |mut rx| async move {
-        rx.recv().await.map(|part| (part, rx))
+    let stream = futures::stream::unfold((part_rx, finished), |(mut rx, finished)| async move {
+        if finished.is_cancelled() {
+            rx.close();
+        }
+        let part = tokio::select! {
+            biased;
+            part = rx.recv() => part,
+            () = finished.cancelled() => { rx.close(); rx.recv().await },
+        };
+        part.map(|part| (part, (rx, finished)))
     })
     .boxed();
     ModelStepRun {
         stream,
         result: result_rx,
     }
+}
+
+struct FinishStream(CancelToken);
+impl Drop for FinishStream {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+fn completion_boundary(message: &'static str) -> HarnessError {
+    HarnessError::boundary_hook(HarnessError::message(message))
+}
+
+fn executed_call_id(executed: &Executed) -> &str {
+    match executed {
+        Executed::Result(result) => &result.tool_call_id,
+        Executed::Error(result) | Executed::Boundary { result, .. } => &result.tool_call_id,
+    }
+}
+
+// Cancellation only waits for tools that explicitly require completion. The independent
+// stream-finished signal lets ordinary detached senders remain uncooperative without blocking it.
+async fn abort_tools(
+    selected: &HashMap<String, u32>,
+    done: &mut mpsc::UnboundedReceiver<Executed>,
+    completed: &mut Vec<Executed>,
+    parts: &mpsc::UnboundedSender<HarnessStreamPart>,
+) -> HarnessError {
+    let now = tokio::time::Instant::now();
+    let mut pending: HashMap<String, tokio::time::Instant> = selected
+        .iter()
+        .map(|(id, ms)| {
+            (
+                id.clone(),
+                now + std::time::Duration::from_millis(u64::from(*ms)),
+            )
+        })
+        .collect();
+    let mut failure = None;
+    while let Some(deadline) = pending.values().min().copied() {
+        let result = tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(deadline) => {
+                failure = Some(completion_boundary("Inline tool cleanup did not finish after cancellation."));
+                break;
+            }
+            result = done.recv() => result,
+        };
+        let Some(result) = result else {
+            failure = Some(completion_boundary(
+                "Inline tool completion could not be confirmed.",
+            ));
+            break;
+        };
+        pending.remove(executed_call_id(&result));
+        completed.push(result);
+    }
+    let error = failure
+        .or_else(|| executed_boundary_error(completed).cloned())
+        .unwrap_or_else(|| HarnessError::from(adam_model::ModelError::Aborted));
+    if error.is_boundary_hook() {
+        let _ = parts.send(HarnessStreamPart::Error(error.clone()));
+    } else {
+        let _ = parts.send(HarnessStreamPart::Abort { reason: None });
+    }
+    error
 }
 
 /// `logToolExecutionError`: logs a failed tool execution with its full source chain (the model
@@ -436,18 +517,40 @@ fn log_stream_error(error: &HarnessError) {
     );
 }
 
+async fn check_inline_admission(
+    settings: &ModelCallSettings,
+    parts: &mpsc::UnboundedSender<HarnessStreamPart>,
+) -> HarnessResult<()> {
+    let result = if let Some(journal) = crate::inline_completion::current_journal() {
+        journal.check_admission().await
+    } else if settings
+        .tools
+        .values()
+        .any(|tool| tool.completion_on_abort_ms.is_some())
+    {
+        Err(crate::inline_completion::unavailable())
+    } else {
+        Ok(())
+    };
+    if let Err(error) = &result {
+        let _ = parts.send(HarnessStreamPart::Error(error.clone()));
+    }
+    result
+}
+
 struct ToolTask {
     tool_call_id: String,
     tool_name: String,
     input: JsonValue,
     execute: WrappedExecuteFn,
+    completion_on_abort_ms: Option<u32>,
     project: Option<ToModelOutputFn>,
     applied: Option<crate::applied_session::AppliedSession>,
 }
 
 fn spawn_tool(
     task: ToolTask,
-    options: ToolExecuteOptions,
+    mut options: ToolExecuteOptions,
     part_tx: mpsc::UnboundedSender<HarnessStreamPart>,
     done_tx: mpsc::UnboundedSender<Executed>,
 ) {
@@ -463,8 +566,34 @@ fn spawn_tool(
             execute,
             ..
         } = &task;
-        let outcome = (execute)(input.clone(), options).await;
-        let finished = match outcome {
+        let lease = if task.completion_on_abort_ms.is_some() {
+            match crate::inline_completion::current_journal() {
+                Some(journal) => {
+                    journal
+                        .begin(crate::inline_completion::InlineCompletionCall {
+                            tool_name: tool_name.clone(),
+                            tool_call_id: tool_call_id.clone(),
+                        })
+                        .await
+                }
+                None => Err(crate::inline_completion::unavailable()),
+            }
+            .map(Some)
+        } else {
+            Ok(None)
+        };
+        let outcome = match &lease {
+            Ok(lease) => {
+                options.completion_lease = lease.clone();
+                if options.abort.is_cancelled() {
+                    Err(ToolError::Cancelled)
+                } else {
+                    (execute)(input.clone(), options).await
+                }
+            }
+            Err(error) => Err(ToolError::Other(Box::new(error.clone()))),
+        };
+        let mut finished = match outcome {
             Err(error) => failed_tool_execution(&task, error),
             Ok(NormalizedToolOutcome::Value(value)) => Executed::Result(StepToolResult {
                 tool_call_id: tool_call_id.clone(),
@@ -520,6 +649,17 @@ fn spawn_tool(
             };
             applied.completed(tool_call_id, output);
         }
+        if !matches!(finished, Executed::Boundary { .. })
+            && let Ok(Some(lease)) = &lease
+            && lease.acknowledge().await.is_err()
+        {
+            finished = failed_tool_execution(
+                &task,
+                ToolError::Other(Box::new(completion_boundary(
+                    "Inline tool completion could not be acknowledged.",
+                ))),
+            );
+        }
         for action in adam_context::nested_actions::take_nested_tool_actions(tool_call_id) {
             let _ = part_tx.send(HarnessStreamPart::NestedToolAction {
                 parent_call_id: tool_call_id.clone(),
@@ -554,9 +694,24 @@ async fn drive(
     let applied = crate::applied_session::current();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Executed>();
     let mut pending_tools: usize = 0;
+    let mut selected = HashMap::<String, u32>::new();
+    for tool in settings.tools.values() {
+        if tool.completion_on_abort_ms.is_some_and(|ms| {
+            !(1..=adam_definitions::tool::MAX_TOOL_COMPLETION_ON_ABORT_MS).contains(&ms)
+                || tool.execute.is_none()
+        }) {
+            return Err(HarnessError::type_error(
+                "Inline completionOnAbortMs must be 1..=60000 and requires an inline executor.",
+            ));
+        }
+    }
     let mut content: Vec<StepContentPart> = Vec::new();
     let mut response_messages: Vec<ModelMessage> = Vec::new();
     let mut prompt = messages.clone();
+
+    // Recovery hooks ran upstream. Pending private work blocks approved executors as well
+    // as the provider call; a new journal begin is not authority to bypass an old operation.
+    check_inline_admission(&settings, &part_tx).await?;
 
     // --- Approval resume -----------------------------------------------------------------
     let resumes = find_approval_resumes(&messages);
@@ -565,6 +720,7 @@ async fn drive(
         let mut resumed_results: Vec<Executed> = Vec::new();
         let (resume_tx, mut resume_rx) = mpsc::unbounded_channel::<Executed>();
         let mut spawned = 0;
+        let mut selected_resumes = HashMap::<String, u32>::new();
         for resume in &resumes {
             let Some(tool) = settings.tools.get(&resume.tool_name) else {
                 continue;
@@ -607,17 +763,32 @@ async fn drive(
                     continue;
                 }
             }
+            if settings.abort.is_cancelled() {
+                drop(resume_tx);
+                return Err(abort_tools(
+                    &selected_resumes,
+                    &mut resume_rx,
+                    &mut resumed_results,
+                    &part_tx,
+                )
+                .await);
+            }
             spawned += 1;
+            if let Some(ms) = tool.completion_on_abort_ms {
+                selected_resumes.insert(resume.tool_call_id.clone(), ms);
+            }
             spawn_tool(
                 ToolTask {
                     tool_call_id: resume.tool_call_id.clone(),
                     tool_name: resume.tool_name.clone(),
                     input: resume.input.clone(),
                     execute,
+                    completion_on_abort_ms: tool.completion_on_abort_ms,
                     project: tool.to_model_output.clone(),
                     applied: applied.clone(),
                 },
                 ToolExecuteOptions {
+                    completion_lease: None,
                     tool_call_id: resume.tool_call_id.clone(),
                     abort: settings.abort.clone(),
                     messages: messages.clone(),
@@ -628,11 +799,22 @@ async fn drive(
         }
         drop(resume_tx);
         while spawned > 0 {
-            let Some(executed) = resume_rx.recv().await else {
+            let executed = tokio::select! {
+                biased;
+                () = settings.abort.cancelled() => return Err(abort_tools(&selected_resumes, &mut resume_rx, &mut resumed_results, &part_tx).await),
+                executed = resume_rx.recv() => executed,
+            };
+            let Some(executed) = executed else {
                 break;
             };
+            selected_resumes.remove(executed_call_id(&executed));
             spawned -= 1;
             resumed_results.push(executed);
+        }
+        if !selected_resumes.is_empty() {
+            let error = completion_boundary("Inline tool completion could not be confirmed.");
+            let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
+            return Err(error);
         }
         if let Some(error) = executed_boundary_error(&resumed_results) {
             let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
@@ -675,6 +857,8 @@ async fn drive(
             response_messages.push(message);
         }
     }
+
+    check_inline_admission(&settings, &part_tx).await?;
 
     // --- Model call ----------------------------------------------------------------------
     let mut request = ModelRequest::new(prompt.clone());
@@ -774,13 +958,11 @@ async fn drive(
             Some(Some(part)) => part,
             Some(None) => break,
             None => {
-                let _ = part_tx.send(HarnessStreamPart::Abort { reason: None });
-                return Err(HarnessError::from(adam_model::ModelError::Aborted));
+                return Err(abort_tools(&selected, &mut done_rx, &mut executed, &part_tx).await);
             }
         };
         if settings.abort.is_cancelled() {
-            let _ = part_tx.send(HarnessStreamPart::Abort { reason: None });
-            return Err(HarnessError::from(adam_model::ModelError::Aborted));
+            return Err(abort_tools(&selected, &mut done_rx, &mut executed, &part_tx).await);
         }
         let part = match part {
             Ok(part) => part,
@@ -1005,18 +1187,32 @@ async fn drive(
                     None
                     | Some(ApprovalStatus::NotApplicable)
                     | Some(ApprovalStatus::Approved { .. }) => {
+                        if settings.abort.is_cancelled() {
+                            return Err(abort_tools(
+                                &selected,
+                                &mut done_rx,
+                                &mut executed,
+                                &part_tx,
+                            )
+                            .await);
+                        }
                         if let Some(execute) = tool.execute.clone() {
                             pending_tools += 1;
+                            if let Some(ms) = tool.completion_on_abort_ms {
+                                selected.insert(tool_call_id.clone(), ms);
+                            }
                             spawn_tool(
                                 ToolTask {
                                     tool_call_id: tool_call_id.clone(),
                                     tool_name: tool_name.clone(),
                                     input: execute_input.clone(),
                                     execute,
+                                    completion_on_abort_ms: tool.completion_on_abort_ms,
                                     project: tool.to_model_output.clone(),
                                     applied: applied.clone(),
                                 },
                                 ToolExecuteOptions {
+                                    completion_lease: None,
                                     tool_call_id: tool_call_id.clone(),
                                     abort: settings.abort.clone(),
                                     messages: prompt.clone(),
@@ -1139,11 +1335,23 @@ async fn drive(
 
     // Wait for inline tools.
     while pending_tools > 0 {
-        let Some(result) = done_rx.recv().await else {
+        let result = tokio::select! {
+            biased;
+            () = settings.abort.cancelled() => return Err(abort_tools(&selected, &mut done_rx, &mut executed, &part_tx).await),
+            result = done_rx.recv() => result,
+        };
+        let Some(result) = result else {
             break;
         };
+        selected.remove(executed_call_id(&result));
         pending_tools -= 1;
         executed.push(result);
+    }
+
+    if !selected.is_empty() {
+        let error = completion_boundary("Inline tool completion could not be confirmed.");
+        let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
+        return Err(error);
     }
 
     // Finish every started tool before settling the turn. A cleanup boundary takes priority

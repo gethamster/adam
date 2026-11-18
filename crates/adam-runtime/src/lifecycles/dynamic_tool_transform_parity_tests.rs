@@ -182,6 +182,7 @@ async fn run(
 ) -> Result<JsonValue, String> {
     let execute = tool.execute.clone().expect("replayed tools always execute");
     let options = ToolExecuteOptions {
+        completion_lease: None,
         tool_call_id: "call_1".into(),
         abort: Default::default(),
         messages: Vec::new(),

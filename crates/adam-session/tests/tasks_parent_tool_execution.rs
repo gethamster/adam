@@ -261,6 +261,7 @@ async fn execute_scope(
             batch,
             subagent_definition(name),
             ToolExecuteOptions {
+                completion_lease: None,
                 tool_call_id: call_id.to_string(),
                 abort: CancelToken::new(),
                 messages: Vec::new(),
@@ -849,6 +850,7 @@ mod fresh_dispatch {
                 batch,
                 definition,
                 ToolExecuteOptions {
+                    completion_lease: None,
                     tool_call_id: call_id.to_string(),
                     abort: CancelToken::new(),
                     messages: Vec::new(),

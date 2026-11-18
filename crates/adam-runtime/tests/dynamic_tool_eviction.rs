@@ -132,6 +132,7 @@ async fn run_first_tool(ctx: &SharedContext) -> Result<JsonValue, String> {
     let tools = build_dynamic_tools(&*ctx.lock()).unwrap();
     let execute = tools[0].execute.clone().unwrap();
     let options = ToolExecuteOptions {
+        completion_lease: None,
         tool_call_id: "call_1".into(),
         abort: Default::default(),
         messages: Vec::new(),

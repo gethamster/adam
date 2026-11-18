@@ -55,6 +55,7 @@ async fn execute(
         create_tool_execute_with_auth("connection_execute", run)(
             json!({"connection":name,"tool":tool,"input":input}),
             ToolExecuteOptions {
+                completion_lease: None,
                 tool_call_id: format!("{name}-call"),
                 abort: Default::default(),
                 messages: vec![],

@@ -104,6 +104,21 @@ pub fn compile_tool_entry(
             })
         }
         Some(Export::Tool(definition)) => {
+            if let Some(CompiledToolHandling::Inline {
+                completion_on_abort_ms,
+            }) = definition
+                .behavior
+                .as_ref()
+                .and_then(|behavior| behavior.handling.as_ref())
+                && (!(1..=adam_definitions::tool::MAX_TOOL_COMPLETION_ON_ABORT_MS)
+                    .contains(completion_on_abort_ms)
+                    || !matches!(definition.execution, ToolExecution::Inline(_)))
+            {
+                return Err(compile_err!(
+                    "Inline completionOnAbortMs must be 1..=60000 and requires an inline executor: {}",
+                    source.logical_path
+                ));
+            }
             let workflow_id = definition.execution.workflow_id().map(str::to_string);
             let is_background = definition.execution.is_background();
             if is_background

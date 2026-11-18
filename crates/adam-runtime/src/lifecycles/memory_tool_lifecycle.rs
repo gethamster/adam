@@ -617,6 +617,7 @@ mod tests {
             execute(
                 serde_json::json!({}),
                 adam_harness::execute_tool::ToolExecuteOptions {
+                    completion_lease: None,
                     tool_call_id: "call_1".into(),
                     abort: Default::default(),
                     messages: Vec::new(),
