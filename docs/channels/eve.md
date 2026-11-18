@@ -32,6 +32,12 @@ adam::export!(eve_channel(EveChannelInput::new(vec![local_dev(), placeholder_aut
 (Compiled version: `docs/snippets/src/channels/eve_channel.rs`, function
 `eve_channel_with_custom_auth`.)
 
+`EveChannelInput::fetch_file(..)` installs a native resolver for private attachment URLs. Pair it
+with `upload_policy(..)` to check the resolved byte count and supported image/PDF media types
+before sandbox staging. Final policy refusals become model-visible notes; inline HTTP preflight
+violations still return 413 or 415. See [custom channel attachments](./custom#file-uploads)
+for resolver results and safe error handling.
+
 ## Conversation ownership
 
 Applications with multiple users can enable

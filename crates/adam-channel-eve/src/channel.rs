@@ -20,7 +20,7 @@ use adam_channel::routes::{
 };
 use adam_channel::runtime::RunInputMessage;
 use adam_channel::session::{SessionDeliveryOptions, SessionRespondOptions, SessionSendOptions};
-use adam_channel::upload_policy::{UploadPolicy, merge_upload_policy};
+use adam_channel::upload_policy::{UploadPolicy, UploadPolicyInput, merge_upload_policy};
 use adam_channel_auth::{AuthFn, local_dev, route_auth, route_auth_with_agent_info_access};
 use adam_protocol::baggage::{
     BaggageRead, read_conversation_baggage, read_forwarded_audience_baggage,
@@ -77,6 +77,15 @@ pub fn try_eve_channel(input: EveChannelInput) -> Result<Channel, BoxError> {
             })
         })
         .events(events);
+    let definition = if input.upload_policy != UploadPolicyInput::Default {
+        definition.upload_policy(input.upload_policy.clone())
+    } else {
+        definition
+    };
+    let definition = match input.fetch_file.clone() {
+        Some(fetch) => definition.fetch_file(move |url, context| fetch(url, context)),
+        None => definition,
+    };
     let definition = match turn_policy {
         Some(policy) => definition.turn_policy(policy),
         None => definition,
@@ -952,4 +961,56 @@ async fn subagent_stream_route(
     let mut response = ChannelResponse::stream(status, Box::pin(body));
     response.headers = response_headers;
     Ok(response)
+}
+
+#[cfg(test)]
+mod final_upload_policy_tests {
+    use super::*;
+    use adam_channel::upload_policy::AllowedMediaTypes;
+
+    #[tokio::test]
+    async fn final_upload_policy_and_eve_fetch_file_reach_the_live_native_adapter() {
+        let default = eve_channel(EveChannelInput::new(Vec::new()));
+        assert_eq!(default.adapter.kind, "http");
+        assert!(default.adapter.upload_policy.is_none());
+        let input = EveChannelInput::new(Vec::new())
+            .upload_policy(UploadPolicyInput::Partial {
+                max_bytes: Some(4),
+                allowed_media_types: Some(AllowedMediaTypes::List(vec!["image/*".into()])),
+            })
+            .fetch_file(|url, _| async move {
+                assert_eq!(url, "https://files.example/owned");
+                Ok(Some(b"final bytes".to_vec().into()))
+            });
+        let channel = eve_channel(input);
+        assert_eq!(channel.adapter.kind, "defineChannel");
+        assert!(channel.adapter.carries_behavior());
+        let policy = channel.adapter.upload_policy.as_ref().unwrap();
+        assert_eq!(
+            policy,
+            &merge_upload_policy(
+                UploadPolicyInput::Partial {
+                    max_bytes: Some(4),
+                    allowed_media_types: Some(AllowedMediaTypes::List(vec!["image/*".into()])),
+                },
+                None
+            )
+            .unwrap()
+        );
+        let resolved =
+            channel.adapter.fetch_file().unwrap()("https://files.example/owned".into(), None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(&resolved.bytes[..], b"final bytes");
+        assert!(
+            adam_channel::upload_policy::evaluate_file_bytes(
+                &resolved.bytes,
+                "image/png",
+                None,
+                policy
+            )
+            .is_some()
+        );
+    }
 }

@@ -116,6 +116,7 @@ fn adapter(kind: &str, behavior: Arc<dyn AdapterBehavior>) -> ChannelAdapter {
         kind: kind.into(),
         state: None,
         behavior,
+        upload_policy: None,
         activity_presentation: None,
     }
 }

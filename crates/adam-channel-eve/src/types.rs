@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use adam_channel::adapter::{FetchFileContext, FetchFileFn, FetchFileResult};
 use adam_channel::audience::AudienceContext;
 use adam_channel::define_channel::ChannelEvents;
 use adam_channel::forwarded_principal::TrustedForwarders;
@@ -119,8 +120,11 @@ pub struct EveChannelInput {
     /// Which transport-authenticated callers may assert a forwarded principal, public trace
     /// audience, or remote parent lineage. Omit to reject forwarded principals with 403.
     pub trusted_forwarders: Option<TrustedForwarders>,
-    /// Attachment policy for inbound file parts. Violations reject with 413 or 415.
+    /// Inbound file policy: inline violations reject with 413/415; final resolved violations
+    /// become a model-safe note before sandbox staging.
     pub upload_policy: UploadPolicyInput,
+    /// Optional native resolver for private file URLs; final bytes still obey upload policy.
+    pub fetch_file: Option<FetchFileFn>,
     pub cors: Option<EveChannelCors>,
     /// Policy for follow-up messages that arrive while a turn is active.
     pub turn_policy: Option<TurnPolicy>,
@@ -137,6 +141,7 @@ impl EveChannelInput {
             audience: None,
             trusted_forwarders: None,
             upload_policy: UploadPolicyInput::Default,
+            fetch_file: None,
             cors: None,
             turn_policy: None,
             on_message: None,
@@ -164,6 +169,16 @@ impl EveChannelInput {
     }
     pub fn upload_policy(mut self, policy: UploadPolicyInput) -> Self {
         self.upload_policy = policy;
+        self
+    }
+    pub fn fetch_file<F, Fut>(mut self, fetch: F) -> Self
+    where
+        F: Fn(String, Option<FetchFileContext>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Option<FetchFileResult>, BoxError>>
+            + Send
+            + 'static,
+    {
+        self.fetch_file = Some(Arc::new(move |url, context| Box::pin(fetch(url, context))));
         self
     }
     pub fn cors(mut self, cors: EveChannelCors) -> Self {

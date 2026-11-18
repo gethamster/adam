@@ -114,6 +114,7 @@ async fn context_for(
             kind: "thread-context".into(),
             state: None,
             behavior,
+            upload_policy: None,
             activity_presentation: None,
         },
     );
@@ -159,6 +160,7 @@ async fn context_continuing(
             kind: "thread-context".into(),
             state: state.as_object().cloned(),
             behavior,
+            upload_policy: None,
             activity_presentation: None,
         },
     );
@@ -809,6 +811,7 @@ async fn context_for_input_hook_parity(
             kind: "input-hook-parity".into(),
             state: None,
             behavior: parity,
+            upload_policy: None,
             activity_presentation: None,
         },
     );

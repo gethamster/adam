@@ -1541,6 +1541,11 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
                 .unwrap_or(adam_protocol::DEFAULT_TURN_POLICY),
         );
 
+    let definition = if config.upload_policy != UploadPolicyInput::Default {
+        definition.upload_policy(config.upload_policy.clone())
+    } else {
+        definition
+    };
     let channel = try_define_channel(definition)?;
     let mut channel = channel;
     if let Some(compiled) = Arc::get_mut(&mut channel) {
@@ -2459,4 +2464,30 @@ async fn dispatch_slack_event(handler: SlackEventFallbackHandler, input: Dispatc
 
     let tasks: Vec<_> = std::mem::take(&mut *wait_until_tasks.lock());
     futures::future::join_all(tasks).await;
+}
+
+#[cfg(test)]
+mod final_upload_policy_tests {
+    use super::*;
+    #[test]
+    fn final_upload_policy_is_absent_when_unspecified_and_merged_when_configured() {
+        assert!(
+            slack_channel(SlackChannelConfig::default())
+                .adapter
+                .upload_policy
+                .is_none()
+        );
+        let input = UploadPolicyInput::Partial {
+            max_bytes: Some(4),
+            allowed_media_types: None,
+        };
+        let channel = slack_channel(SlackChannelConfig {
+            upload_policy: input.clone(),
+            ..Default::default()
+        });
+        assert_eq!(
+            channel.adapter.upload_policy,
+            Some(adam_channel::upload_policy::merge_upload_policy(input, None).unwrap())
+        );
+    }
 }

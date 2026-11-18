@@ -5180,7 +5180,8 @@ fn history_file_ref(result: &StepResult) -> adam_protocol::attachments::SandboxR
 #[tokio::test]
 async fn stages_inlinable_filepart_bytes_into_the_sandbox_hydrates_them_as_bytes_for_the_model_call_and_persists_refs_not_bytes_to_session_history()
  {
-    let image = vec![0x89u8; 1024];
+    let mut image = vec![0x89u8; 1024];
+    image[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
     let (sandbox, result, model) =
         run_with_sandbox("describe the image", image.clone(), "logo.png", "image/png").await;
 

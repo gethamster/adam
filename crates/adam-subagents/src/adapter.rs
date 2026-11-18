@@ -154,6 +154,7 @@ pub fn subagent_adapter() -> ChannelAdapter {
         kind: SUBAGENT_ADAPTER_KIND.to_string(),
         state: None,
         behavior: Arc::new(SubagentAdapterBehavior),
+        upload_policy: None,
         activity_presentation: None,
     }
 }

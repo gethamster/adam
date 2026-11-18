@@ -791,6 +791,13 @@ pub fn try_teams_channel(config: TeamsChannelConfig) -> Result<TeamsChannel, Box
             async move { teams_receive(input, ctx, config).await }
         })
         .events(merged_events);
+    if let Some(policy) = config
+        .files
+        .as_ref()
+        .and_then(|files| files.upload_policy.clone())
+    {
+        definition = definition.upload_policy(policy);
+    }
     if let Some(policy) = turn_policy {
         definition = definition.turn_policy(policy);
     }
@@ -1679,5 +1686,36 @@ mod tests {
         merge_teams_approval_state(&payload, &state);
 
         assert_eq!(read_teams_state(&state).pending_approval_cards.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod final_upload_policy_tests {
+    use super::*;
+    #[test]
+    fn final_upload_policy_preserves_absent_files_policy_and_forwards_explicit_default_or_disabled()
+    {
+        assert!(
+            teams_channel(TeamsChannelConfig::default())
+                .adapter
+                .upload_policy
+                .is_none()
+        );
+        for policy in [
+            adam_channel::upload_policy::UploadPolicyInput::Default,
+            adam_channel::upload_policy::UploadPolicyInput::Disabled,
+        ] {
+            let channel = teams_channel(TeamsChannelConfig {
+                files: Some(crate::attachments::TeamsFilesConfig {
+                    upload_policy: Some(policy.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            assert_eq!(
+                channel.adapter.upload_policy,
+                Some(adam_channel::upload_policy::merge_upload_policy(policy, None).unwrap())
+            );
+        }
     }
 }

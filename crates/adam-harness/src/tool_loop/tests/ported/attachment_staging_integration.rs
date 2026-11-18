@@ -355,7 +355,7 @@ async fn resolves_url_file_parts_via_the_bound_adapter_s_fetch_file() {
 async fn refines_file_part_media_type_when_fetch_file_returns_a_fetch_file_result() {
     let adapter = fetching_adapter(json!({}), |_, _| {
         Ok(Some(FetchFileResult {
-            bytes: bytes::Bytes::from_static(b"PNGDATA"),
+            bytes: bytes::Bytes::from_static(b"\x89PNG\r\n\x1a\nPNGDATA"),
             media_type: Some("image/png".into()),
             filename: None,
         }))
@@ -562,11 +562,15 @@ async fn works_alongside_non_file_parts_in_the_same_user_message() {
 // --- hydrateSandboxAttachments (integration) ---------------------------------------------------
 
 fn small_image() -> Vec<u8> {
-    vec![0x89; 1024]
+    let mut bytes = vec![0x89; 1024];
+    bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes
 }
 
 fn small_pdf() -> Vec<u8> {
-    vec![0x25; 1024]
+    let mut bytes = vec![0x25; 1024];
+    bytes[..5].copy_from_slice(b"%PDF-");
+    bytes
 }
 
 /// Stages `parts` in `sandbox`, then hydrates the staged user message against `hydrate_with`.
@@ -674,7 +678,11 @@ async fn assert_oversized_renders_text_reference(bytes: Vec<u8>, filename: &str,
 async fn treats_oversized_images_3_mib_as_non_inlinable_renders_a_text_reference_instead_of_bytes()
 {
     assert_oversized_renders_text_reference(
-        vec![0x89; 3 * 1024 * 1024 + 1],
+        {
+            let mut bytes = small_image();
+            bytes.resize(3 * 1024 * 1024 + 1, 0x89);
+            bytes
+        },
         "huge.png",
         "image/png",
     )
@@ -684,7 +692,11 @@ async fn treats_oversized_images_3_mib_as_non_inlinable_renders_a_text_reference
 #[tokio::test]
 async fn treats_oversized_pdfs_20_mib_as_non_inlinable_renders_a_text_reference_instead_of_bytes() {
     assert_oversized_renders_text_reference(
-        vec![0x25; 20 * 1024 * 1024 + 1],
+        {
+            let mut bytes = small_pdf();
+            bytes.resize(20 * 1024 * 1024 + 1, 0x25);
+            bytes
+        },
         "huge.pdf",
         "application/pdf",
     )
@@ -807,3 +819,6 @@ async fn does_not_touch_the_sandbox_when_every_ref_is_non_inlinable_text_referen
     );
     assert_eq!(mock.writes().len(), 1);
 }
+
+#[path = "attachment_final_policy.rs"]
+mod final_upload_policy;

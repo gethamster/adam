@@ -641,6 +641,9 @@ pub fn try_telegram_channel(config: TelegramChannelConfig) -> Result<Channel, Bo
             let bot_username = receive_bot_username.clone();
             async move { receive_telegram(input, ctx, runtime, bot_username).await }
         });
+    if config.upload_policy != UploadPolicyInput::Default {
+        definition = definition.upload_policy(config.upload_policy.clone());
+    }
     if let Some(turn_policy) = config.turn_policy {
         definition = definition.turn_policy(turn_policy);
     }
@@ -1336,5 +1339,31 @@ mod tests {
             Some(adam_protocol::UserContent::text("hello"))
         );
         assert_eq!(result.input_responses, None);
+    }
+}
+
+#[cfg(test)]
+mod final_upload_policy_tests {
+    use super::*;
+    #[test]
+    fn final_upload_policy_is_absent_when_unspecified_and_merged_when_configured() {
+        assert!(
+            telegram_channel(TelegramChannelConfig::default())
+                .adapter
+                .upload_policy
+                .is_none()
+        );
+        let input = UploadPolicyInput::Partial {
+            max_bytes: Some(4),
+            allowed_media_types: None,
+        };
+        let channel = telegram_channel(TelegramChannelConfig {
+            upload_policy: input.clone(),
+            ..Default::default()
+        });
+        assert_eq!(
+            channel.adapter.upload_policy,
+            Some(merge_upload_policy(input, None).unwrap())
+        );
     }
 }

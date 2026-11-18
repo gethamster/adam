@@ -31,6 +31,7 @@ use crate::channel_operations::ChannelReceiveContext;
 use crate::compiled_channel::{Channel, CompiledChannel, ReceiveFn, ReceiveInput};
 use crate::routes::RouteDefinition;
 use crate::session::{Session, SessionContinuation, SessionHandle};
+use crate::upload_policy::{UploadPolicy, UploadPolicyInput, merge_upload_policy};
 
 /// Channel context passed to event handlers and `deliver`: the channel-owned context `C` (built
 /// by the definition's `context` factory) plus continuation routing, state and the live session.
@@ -238,6 +239,8 @@ pub struct ChannelDefinition<C = ()> {
     pub receive: Option<ReceiveFn>,
     pub events: ChannelEvents<C>,
     pub fetch_file: Option<FetchFileFn>,
+    /// Optional final-bytes size and MIME limits, including adapter-resolved files.
+    pub upload_policy: Option<UploadPolicyInput>,
     pub metadata: Option<MetadataFn>,
     pub audience: Option<AudienceFn>,
     /// Identifier of the adapter family this channel belongs to (`slack`, ...). Defaults to
@@ -257,6 +260,7 @@ impl<C> Default for ChannelDefinition<C> {
             receive: None,
             events: ChannelEvents::default(),
             fetch_file: None,
+            upload_policy: None,
             metadata: None,
             audience: None,
             kind_hint: None,
@@ -326,6 +330,10 @@ impl<C: Send + Sync + 'static> ChannelDefinition<C> {
         self.fetch_file = Some(Arc::new(move |url, context| Box::pin(f(url, context))));
         self
     }
+    pub fn upload_policy(mut self, policy: UploadPolicyInput) -> Self {
+        self.upload_policy = Some(policy);
+        self
+    }
     pub fn metadata<F>(mut self, f: F) -> Self
     where
         F: Fn(&JsonObject) -> Result<JsonValue, BoxError> + Send + Sync + 'static,
@@ -368,7 +376,13 @@ pub fn try_define_channel<C: Send + Sync + 'static>(
     let routes = definition.routes.clone();
     let receive = definition.receive.clone();
     let turn_policy = definition.turn_policy;
-    let adapter = build_adapter(definition);
+    let upload_policy = definition
+        .upload_policy
+        .clone()
+        .map(|input| merge_upload_policy(input, None))
+        .transpose()
+        .map_err(|error| DefineChannelError(error.to_string()))?;
+    let adapter = build_adapter(definition, upload_policy);
     let mut compiled = CompiledChannel::new(routes, adapter, cors, receive, turn_policy);
     compiled.has_state = has_state;
     compiled.event_names = event_names;
@@ -482,12 +496,15 @@ fn unit_context_factory<C: Send + Sync + 'static>() -> Option<ContextFactory<C>>
     }
 }
 
-fn build_adapter<C: Send + Sync + 'static>(definition: ChannelDefinition<C>) -> ChannelAdapter {
+fn build_adapter<C: Send + Sync + 'static>(
+    definition: ChannelDefinition<C>,
+    upload_policy: Option<UploadPolicy>,
+) -> ChannelAdapter {
     let has_state = definition.state.is_some();
     let has_context = definition.context.is_some();
     let has_fetch_file = definition.fetch_file.is_some();
     let has_metadata = definition.metadata.is_some();
-    let has_behavior = has_state || has_context || has_metadata;
+    let has_behavior = has_state || has_context || has_metadata || upload_policy.is_some();
     let has_event_handlers = !definition.events.is_empty();
     let legacy_audience_kind = definition
         .kind_hint
@@ -553,13 +570,17 @@ fn build_adapter<C: Send + Sync + 'static>(definition: ChannelDefinition<C>) -> 
         },
         event_types,
     };
-    ChannelAdapter::new(
+    let adapter = ChannelAdapter::new(
         definition
             .kind_hint
             .unwrap_or_else(|| DEFINE_CHANNEL_ADAPTER_KIND.to_string()),
         Some(definition.state.unwrap_or_default()),
         Arc::new(behavior),
-    )
+    );
+    match upload_policy {
+        Some(policy) => adapter.with_upload_policy(policy),
+        None => adapter,
+    }
 }
 
 #[cfg(test)]

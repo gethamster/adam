@@ -62,6 +62,7 @@ pub use activity_renderer::*;
 pub use activity_sink::*;
 pub use adapter::*;
 pub use adapter_context::*;
+pub use attachment_error::{EveAttachmentError, EveAttachmentErrorKind, attachment_error};
 pub use audience::*;
 pub use channel_address::*;
 pub use channel_operations::*;
@@ -107,3 +108,6 @@ pub use adam_protocol::{
 pub type BoxError = adam_definitions::BoxError;
 /// Boxed future used by channel callbacks.
 pub type BoxFuture<'a, T> = adam_definitions::BoxFuture<'a, T>;
+
+#[cfg(test)]
+mod final_upload_policy_tests;

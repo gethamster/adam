@@ -353,16 +353,17 @@ For platforms like Slack where files sit behind authenticated URLs, declare `fet
 channel definition (`ChannelDefinition::fetch_file(..)`):
 
 ```rust
+use adam::channel::adapter::FetchFileResult;
 use adam::channel::define_channel::{ChannelDefinition, define_channel};
 
 adam::export!(
     define_channel(ChannelDefinition::<()>::new(routes))
-        .fetch_file(|url: String| async move {
+        .fetch_file(|url: String, _context| async move {
             if !url.starts_with("https://files.slack.com/") {
                 return Ok(None);
             }
             let bytes = reqwest::get(&url).await?.bytes().await?;
-            Ok(Some(bytes.to_vec()))
+            Ok(Some(FetchFileResult::from(bytes.to_vec())))
         })
         .into_export()
 );
@@ -371,8 +372,17 @@ adam::export!(
 If `fetch_file` returns an error, adam replaces that attachment with a model-visible error note
 and continues the turn. Built-in channels include safe details such as the upstream HTTP status.
 Custom channel errors use a generic note, while adam keeps the original error in operator logs.
+Return `adam::channel::attachment_error("Ask for a smaller file.", Some(cause))` to provide a
+model-safe reason and retain a private native cause. The message is shown verbatim; keep URLs,
+credentials, and upstream response bodies in the cause.
 
-The framework handles staging bytes to the sandbox, enforcing upload policy, and hydrating files
+Set `ChannelDefinition::upload_policy(..)` to limit final file bytes, including files returned by
+`fetch_file`. The policy remains active on a channel without delivery or event handlers. Before
+writing inline or resolved files to the sandbox, adam checks the actual byte count and verifies
+supported image/PDF signatures against the media type. A refusal becomes a model-visible note
+and other attachments continue. Omitting the policy preserves the channel's existing behavior.
+
+The framework handles staging bytes to the sandbox and hydrating files
 for the model call. See [Inbound attachments](../sandbox#inbound-attachments) for the shared
 storage, size, and provider-input behavior.
 

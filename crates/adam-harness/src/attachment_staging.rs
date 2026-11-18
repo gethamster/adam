@@ -5,6 +5,10 @@ use std::sync::Arc;
 
 use adam_channel::adapter::{ChannelAdapter, FetchFileContext, FetchFileResult, get_adapter_kind};
 use adam_channel::attachment_error::EveAttachmentError;
+use adam_channel::upload_policy::{
+    UploadPolicy, evaluate_file_bytes, format_upload_policy_violation, is_uploads_disabled,
+    verify_media_type,
+};
 use adam_context::key_names::CHANNEL_CONTEXT_KEY_NAME;
 use adam_context::keys::SANDBOX_KEY;
 use adam_context::{ContextReader, ContextReaderExt, SharedContext, current_context};
@@ -356,9 +360,10 @@ async fn stage_file_part(
                     .unwrap_or("file")
                     .to_string();
                 tracing::warn!(
-                    adapter_kind = adapter.map(get_adapter_kind).unwrap_or(""),
+                    adapter_kind = error.adapter_kind.as_deref().unwrap_or(""),
                     filename = %name,
-                    error = %error,
+                    error = ?error.cause,
+                    kind = ?error.kind,
                     "attachment resolver failed — degrading to text part"
                 );
                 return Ok(UserContentPart::Text {
@@ -375,8 +380,15 @@ async fn stage_file_part(
                 provider_options,
             });
         };
-        return stage_resolved_bytes(resolved, filename, media_type, provider_options, sandbox)
-            .await;
+        return stage_resolved_bytes(
+            resolved,
+            filename,
+            media_type,
+            provider_options,
+            sandbox,
+            adapter.and_then(|adapter| adapter.upload_policy.as_ref()),
+        )
+        .await;
     }
     let Some(bytes) = file_data_to_bytes(&data) else {
         return Ok(UserContentPart::File {
@@ -396,6 +408,7 @@ async fn stage_file_part(
         media_type,
         provider_options,
         sandbox,
+        adapter.and_then(|adapter| adapter.upload_policy.as_ref()),
     )
     .await
 }
@@ -406,8 +419,8 @@ async fn stage_resolved_bytes(
     media_type: String,
     provider_options: Option<adam_protocol::JsonObject>,
     sandbox: &Arc<dyn SandboxSession>,
+    policy: Option<&UploadPolicy>,
 ) -> HarnessResult<UserContentPart> {
-    let sha = sha256_prefix(&resolved.bytes);
     let media_type = resolved.media_type.clone().unwrap_or_else(|| {
         if media_type.is_empty() {
             DEFAULT_MEDIA_TYPE.to_string()
@@ -415,6 +428,27 @@ async fn stage_resolved_bytes(
             media_type
         }
     });
+    let media_type = verify_media_type(&resolved.bytes, &media_type).to_string();
+    if let Some(policy) = policy {
+        let outcome = if is_uploads_disabled(policy) {
+            Some("this channel does not accept file uploads.".to_string())
+        } else {
+            evaluate_file_bytes(&resolved.bytes, &media_type, None, policy)
+                .map(|violation| format_upload_policy_violation(&violation))
+        };
+        if let Some(outcome) = outcome {
+            let name = filename
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("file");
+            return Ok(UserContentPart::Text {
+                text: format!("Attachment {name} was not accepted: {outcome}"),
+                provider_options: None,
+            });
+        }
+    }
+    let sha = sha256_prefix(&resolved.bytes);
     let name = safe_filename(resolved.filename.as_deref().or(filename.as_deref()), &sha);
     let authored = format!("{ATTACHMENTS_ROOT}/{sha}/{name}");
     let size = resolved.bytes.len() as u64;
@@ -440,7 +474,7 @@ async fn stage_resolved_bytes(
 async fn try_fetch_file(
     url: &str,
     adapter: Option<&ChannelAdapter>,
-) -> HarnessResult<Option<FetchFileResult>> {
+) -> Result<Option<FetchFileResult>, EveAttachmentError> {
     let Some(adapter) = adapter else {
         return Ok(None);
     };
@@ -456,10 +490,17 @@ async fn try_fetch_file(
     fetch(url.to_string(), Some(context))
         .await
         .map_err(|cause| match cause.downcast::<EveAttachmentError>() {
-            Ok(safe) => HarnessError::message(safe.message),
-            Err(_) => HarnessError::message(format!(
-                "Attachment retrieval failed in the \"{adapter_kind}\" channel."
-            )),
+            Ok(safe) => EveAttachmentError {
+                adapter_kind: Some(adapter_kind),
+                ..*safe
+            },
+            Err(cause) => EveAttachmentError {
+                cause: Some(cause),
+                ..EveAttachmentError::resolver_threw(
+                    Some(&adapter_kind),
+                    format!("Attachment retrieval failed in the \"{adapter_kind}\" channel."),
+                )
+            },
         })
 }
 

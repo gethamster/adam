@@ -235,6 +235,7 @@ fn adapter(
         kind: kind.into(),
         state,
         behavior,
+        upload_policy: None,
         activity_presentation: None,
     }
 }
@@ -2954,6 +2955,7 @@ struct AuthorizationResumeAudit {
     milestones: Mutex<Vec<&'static str>>,
     calls: AtomicUsize,
     fail_recall: bool,
+    model_requests: Mutex<Vec<Vec<adam_model::mock::MockModelMessage>>>,
 }
 
 impl adam_definitions::memory::MemoryProvider for AuthorizationResumeAudit {
@@ -2985,7 +2987,7 @@ async fn authorization_resume_bundle(
     memory: Option<Arc<AuthorizationResumeAudit>>,
     instruction_inputs: Arc<Mutex<Vec<JsonValue>>>,
 ) -> CompiledBundle {
-    use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+    use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
     use adam_definitions::instructions::{
         DynamicInstructionsResult, InstructionsDefinition, InstructionsRole,
     };
@@ -2997,12 +2999,14 @@ async fn authorization_resume_bundle(
     let base = bundle().await;
     let root = &base.node;
     let mut agent = root.agent.clone();
-    let resolve: DynamicResolver<DynamicInstructionsResult> = Arc::new(move |event, context| {
+    let resolve: DynamicResolver<DynamicInstructionsResult> = Arc::new(move |context| {
         let inputs = instruction_inputs.clone();
         Box::pin(async move {
-            inputs
-                .lock()
-                .push(json!({"event": event, "messages": context.messages}));
+            let messages = context.messages().await?;
+            inputs.lock().push(json!({
+                "turnId": context.turn.as_ref().map(|turn| &turn.id),
+                "messages": messages,
+            }));
             Ok(Some(InstructionsDefinition {
                 content: "authorization-instruction: use the newly approved connection".into(),
                 role: Some(InstructionsRole::User),
@@ -3013,10 +3017,7 @@ async fn authorization_resume_bundle(
         .dynamic_instructions_resolvers
         .push(ResolvedDynamicInstructionsResolver {
             slug: "authorization-resume".into(),
-            event_names: vec!["turn.started".into()],
-            definition: Arc::new(DynamicDefinition::new(std::collections::BTreeMap::from([
-                (DynamicEvent::TurnStarted, resolve),
-            ]))),
+            definition: Arc::new(DynamicDefinition::new(resolve)),
             source: ModuleSourceRef::new(
                 "instructions/authorization-resume.ts",
                 "instructions/authorization-resume.ts",
@@ -3145,17 +3146,91 @@ fn authorization_resume_projection_spy(
     })
 }
 
+// This fixture normally scripts the harness boundary. Dynamic functions now run immediately
+// before a real model call, so this authorization scenario drives that ordinary native path.
+async fn authorization_resume_model_call(
+    call: HarnessStepCall,
+    audit: Arc<AuthorizationResumeAudit>,
+    with_memory: bool,
+) -> Result<StepResult, BoxError> {
+    let model_audit = audit.clone();
+    let model: adam_model::SharedModel = Arc::new(adam_model::mock::MockModel::respond(
+        move |request: adam_model::mock::MockModelRequest| {
+            let text = request
+                .messages
+                .iter()
+                .map(|message| message.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("earlier user intent"));
+            assert!(text.contains("authorization-instruction"));
+            assert_eq!(text.contains("authorization-recall:"), with_memory);
+            assert!(text.contains("queued-original-input"));
+            assert!(text.contains("current-resume-input"));
+            assert!(!text.contains("private-callback-code"));
+            assert_eq!(model_audit.recalls.lock().len(), usize::from(with_memory));
+            model_audit.model_requests.lock().push(request.messages);
+            "authorized continuation"
+        },
+    ));
+    let mut config = adam_harness::types::ToolLoopHarnessConfig::new(
+        RunMode::Conversation,
+        Default::default(),
+        adam_harness::types::ToolLoopHarnessConfig::resolve_model_fn(move |_, _| {
+            let model = model.clone();
+            async move { Ok(model) }
+        }),
+    );
+    config.handle_event = Some(call.handle_event);
+    config.history_view = Some(call.history_view);
+    let bundle = live(|ctx| {
+        ctx.get(&BUNDLE_KEY)
+            .cloned()
+            .expect("actual session bundle")
+    });
+    let lifecycles = adam_runtime::lifecycles::SessionLifecycles::new(
+        adam_runtime::lifecycles::SessionLifecyclesInput {
+            turn_agent: bundle.node.turn_agent(),
+            catalog: Arc::new(adam_model::catalog::GatewayModelCatalog::new(None)),
+            runtime_revision:
+                adam_runtime::loaders::resolve_runtime_compiled_artifacts_versioned_cache_key(
+                    &adam_runtime::runtime_session::get_active_runtime_session(),
+                    &bundle.compiled_artifacts_source,
+                ),
+            bundle,
+            abort: None,
+            connection_registry: None,
+            prepared_tool_lowering: None,
+            memory_instrumentation: None,
+        },
+    );
+    lifecycles.install(&mut config);
+    let mut session = call.session;
+    session.agent.model_reference = Some(adam_context::keys::RuntimeModelReference {
+        model: support::bundle::model_reference("authorization/mock"),
+        reasoning: None,
+    });
+    session.compaction.threshold = 100_000;
+    adam_harness::tool_loop::ToolLoopHarness::new(config)
+        .run_step(session, call.input)
+        .await
+        .map_err(|error| Box::new(error) as BoxError)
+}
+
 #[tokio::test]
 async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_preambles() {
     for with_memory in [false, true] {
         let audit = Arc::new(AuthorizationResumeAudit::default());
         let instruction_inputs = Arc::new(Mutex::new(Vec::new()));
         let call_audit = audit.clone();
-        let mut step =
-            Step::new(
-                serialized_context(RunMode::Conversation).await,
-                durable_state(&session_parked_for_tool_authorization("")),
-                script(move |session, input| {
+        let mut step = Step::new(
+            serialized_context(RunMode::Conversation).await,
+            durable_state(&session_parked_for_tool_authorization("")),
+            script_call(move |call| {
+                let call_audit = call_audit.clone();
+                async move {
+                    let session = &call.session;
+                    let input = &call.input;
                     call_audit.calls.fetch_add(1, Ordering::SeqCst);
                     call_audit.milestones.lock().push("harness-entered");
                     let emission = adam_harness::emission_state::get_harness_emission_state(
@@ -3165,7 +3240,7 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
                     assert_eq!(emission.step_index, 0);
                     let history = serde_json::to_string(&session.history).expect("history");
                     assert!(history.contains("earlier user intent"));
-                    assert!(history.contains("authorization-instruction"));
+                    assert!(!history.contains("authorization-instruction"));
                     assert_eq!(history.contains("authorization-recall:"), with_memory);
                     assert!(!history.contains("private-callback-code"));
                     call_audit.milestones.lock().push("harness-session-checked");
@@ -3175,7 +3250,7 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
                     assert!(input.contains("current-resume-input"));
                     assert!(!input.contains("private-callback-code"));
                     let deferred =
-                        adam_harness::pending_input_batches::get_deferred_step_input(&session)
+                        adam_harness::pending_input_batches::get_deferred_step_input(session)
                             .expect("the scripted seam has not consumed the deferred queue");
                     let deferred = serde_json::to_string(&deferred).expect("deferred input");
                     assert!(deferred.contains("queued-original-input"));
@@ -3192,12 +3267,10 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
                             &adam_context::keys::PENDING_DYNAMIC_INSTRUCTION_USER_MESSAGES_KEY
                         ));
                     });
-                    Ok(StepResult::new(
-                        StepNext::Done(StepDone::output("authorized continuation")),
-                        session,
-                    ))
-                }),
-            );
+                    authorization_resume_model_call(call, call_audit, with_memory).await
+                }
+            }),
+        );
         step.bundle_override = Some(
             authorization_resume_bundle(
                 with_memory.then_some(audit.clone()),
@@ -3237,8 +3310,10 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
         assert_eq!(instruction_inputs.lock().len(), 1);
         let instructions = instruction_inputs.lock()[0]["messages"].to_string();
         assert!(instructions.contains("earlier user intent"));
-        assert!(!instructions.contains("queued-original-input"));
-        assert!(!instructions.contains("current-resume-input"));
+        assert!(instructions.contains("queued-original-input"));
+        assert!(instructions.contains("current-resume-input"));
+        assert_eq!(instruction_inputs.lock()[0]["turnId"], "turn_4");
+        assert_eq!(audit.model_requests.lock().len(), 1);
         assert!(!instructions.contains("private-callback-code"));
         {
             let projections = audit.projections.lock();
@@ -3329,6 +3404,7 @@ async fn completed_tool_authorization_on_an_open_turn_keeps_its_existing_turn_wi
     result.expect("open-turn authorization resumes");
     assert!(audit.recalls.lock().is_empty());
     assert!(instruction_inputs.lock().is_empty());
+    assert!(audit.model_requests.lock().is_empty());
     assert!(!events.iter().any(|event| event["type"] == "turn.started"));
     let completed: Vec<_> = events
         .iter()

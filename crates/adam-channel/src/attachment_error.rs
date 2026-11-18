@@ -36,9 +36,34 @@ impl EveAttachmentError {
     }
 }
 
+/// Builds a model-safe resolver error while retaining its cause for private diagnostics.
+///
+/// The message is shown to the model verbatim. Do not include URLs, credentials or upstream
+/// response bodies in it; attach those diagnostics only as the native cause.
+pub fn attachment_error(message: impl Into<String>, cause: Option<BoxError>) -> EveAttachmentError {
+    EveAttachmentError {
+        cause,
+        ..EveAttachmentError::resolver_threw(None, message)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_error_keeps_display_and_private_cause_separate() {
+        let error = attachment_error(
+            "Ask for a smaller file.",
+            Some("private upstream cause".into()),
+        );
+        assert_eq!(error.to_string(), "Ask for a smaller file.");
+        assert!(error.adapter_kind.is_none());
+        assert_eq!(
+            std::error::Error::source(&error).unwrap().to_string(),
+            "private upstream cause"
+        );
+    }
 
     /// `internal/attachments/errors.test.ts`: "carries the kind discriminator and message
     /// through the Error base".

@@ -19,6 +19,7 @@ use bytes::Bytes;
 use crate::activity_renderer::ChannelActivityPresentation;
 use crate::adapter_context::AdapterContext;
 use crate::audience::AudienceContext;
+use crate::upload_policy::UploadPolicy;
 use crate::{BoxError, BoxFuture};
 
 /// Enriched return shape from a channel's `fetch_file` function. Return only `bytes` when
@@ -162,6 +163,8 @@ pub struct ChannelAdapter {
     /// Initial / current state. `None` for bare discriminators.
     pub state: Option<JsonObject>,
     pub behavior: Arc<dyn AdapterBehavior>,
+    /// Native final-bytes policy, rebound from the owning adapter registry after deserialization.
+    pub upload_policy: Option<UploadPolicy>,
     /// Hidden activity presentation stamped by channel wrappers (`Symbol.for(...)` in eve).
     pub activity_presentation: Option<Arc<ChannelActivityPresentation>>,
 }
@@ -188,6 +191,7 @@ impl ChannelAdapter {
             kind: kind.into(),
             state: None,
             behavior: Arc::new(NoBehavior),
+            upload_policy: None,
             activity_presentation: None,
         }
     }
@@ -201,6 +205,7 @@ impl ChannelAdapter {
             kind: kind.into(),
             state,
             behavior,
+            upload_policy: None,
             activity_presentation: None,
         }
     }
@@ -211,6 +216,7 @@ impl ChannelAdapter {
             kind: self.kind.clone(),
             state: Some(state),
             behavior: self.behavior.clone(),
+            upload_policy: self.upload_policy.clone(),
             activity_presentation: self.activity_presentation.clone(),
         }
     }
@@ -224,9 +230,18 @@ impl ChannelAdapter {
         self.with_state(state)
     }
 
+    /// Applies the channel's merged policy to every final file staged by the harness.
+    pub fn with_upload_policy(self, upload_policy: UploadPolicy) -> Self {
+        Self {
+            upload_policy: Some(upload_policy),
+            ..self
+        }
+    }
+
     /// Whether the adapter carries any authored behavior beyond the bare `kind` (and `state`).
     pub fn carries_behavior(&self) -> bool {
         self.activity_presentation.is_some()
+            || self.upload_policy.is_some()
             || self.behavior.has_deliver()
             || self.behavior.fetch_file().is_some()
             || self.behavior.has_adapter_context_factory()

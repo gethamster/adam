@@ -1202,6 +1202,7 @@ mod tests {
                             kind: "subagent".into(),
                             state: None,
                             behavior: Arc::new(adam_channel::adapter::NoBehavior),
+                            upload_policy: None,
                             activity_presentation: None,
                         },
                     );

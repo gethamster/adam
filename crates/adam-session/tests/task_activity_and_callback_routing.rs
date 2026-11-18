@@ -276,6 +276,7 @@ async fn projects_inherited_task_tool_activity_while_routing_hitl_only_to_the_pa
         behavior: Arc::new(RemoteTaskAdapter {
             input_requested_calls: input_requested_calls.clone(),
         }),
+        upload_policy: None,
         activity_presentation: None,
     };
     // Registered before the bundle is first resolved (`serialized_context` below), so

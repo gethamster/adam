@@ -200,6 +200,7 @@ mod tests {
             kind: "slack".into(),
             state: None,
             behavior: Arc::new(BareBehavior),
+            upload_policy: None,
             activity_presentation: None,
         };
         attach_channel_activity_presentation(&mut adapter, presentation);
@@ -333,6 +334,7 @@ mod tests {
                 kind: "slack".into(),
                 state: None,
                 behavior: Arc::new(BareBehavior),
+                upload_policy: None,
                 activity_presentation: None,
             },
         );
