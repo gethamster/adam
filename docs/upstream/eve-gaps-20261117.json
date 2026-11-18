@@ -2969,7 +2969,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/pending-authorization.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/authorization.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/defaults.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "02b775f7e26b4c6955ae40f95b771ebe231828cc",
+        "verification": "22 native checks passed: shared reducer3, actual Memory/SQLite snapshots6+retention2, Teams authorization7 with real TLS payloads, Telegram authorization4 with signed callbacks. Four owning libraries/native targets strict Clippy and formatting passed. Exact name+attempt completion retires private reveal; interleaved active matches survive; Teams labels use the actual requested approver. Recent lookup reads at most500 physical chunks plus one predecessor, bounds predecode to500 records/4MiB and normalized events to500, and refuses partial/error/timeout/overbudget results.",
+        "evidence": "docs/upstream/integration/eve-pending-sign-in-attempt-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "persistent-session-turn-contract",
@@ -22078,10 +22087,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "a1fb977f28f510767c0094722502e7bc65c29356",
-    "implemented_gap_entries": 62,
-    "open_gap_entries": 586,
-    "evidence": "docs/upstream/integration/eve-terminal-session-context-20261118.json",
+    "source_commit": "02b775f7e26b4c6955ae40f95b771ebe231828cc",
+    "implemented_gap_entries": 63,
+    "open_gap_entries": 585,
+    "evidence": "docs/upstream/integration/eve-pending-sign-in-attempt-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22438,6 +22447,14 @@
           "out-of-turn-terminal-session-context"
         ],
         "evidence": "docs/upstream/integration/eve-terminal-session-context-20261118.json"
+      },
+      {
+        "source_commit": "02b775f7e26b4c6955ae40f95b771ebe231828cc",
+        "gap_entries": 1,
+        "gap_keys": [
+          "pending-sign-in-attempt-lookup"
+        ],
+        "evidence": "docs/upstream/integration/eve-pending-sign-in-attempt-20261118.json"
       }
     ],
     "partial_batches": [

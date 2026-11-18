@@ -9649,9 +9649,10 @@
       "source_merge_commit": "a1c18f5cc313065eebee85308f2dc68ce51fe91a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native Teams already hides challenge URLs/codes/instructions on shared cards and privately reveals only to the exact authenticated pending attempt principal, rejecting completed attempts and admission-hook failures. It still names triggering_user rather than the requesting approver and scans from stream start. Telegram pending lookup selects the latest required event without removing matching completed attempts. The shared current pending-authorization helper requires a bounded recent window and completion-aware attempt keys; conformance additionally checks a second user never receives the challenge. Confirmed remaining behavior: Use name+attempt identity and completion-aware bounded recent-event lookup for private reveal, including Telegram; Teams public requester labels must reflect the actual requested approver.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-pending-sign-in-attempt-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-pending-sign-in-attempt-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-teams/src/authorization.rs:32",
           "crates/adam-channel-teams/src/authorization.rs:93",
@@ -9661,7 +9662,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/authorization.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/defaults.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "02b775f7e26b4c6955ae40f95b771ebe231828cc",
         "release": null
       }
     },
