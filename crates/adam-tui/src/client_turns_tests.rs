@@ -722,6 +722,153 @@ async fn does_not_call_the_cancel_api_before_a_session_has_started() {
     assert!(server.posts().is_empty());
 }
 
+fn cancellation_posts(server: &FakeServer) -> Vec<serde_json::Value> {
+    server
+        .posts()
+        .into_iter()
+        .filter(|(url, _)| url.ends_with("/cancel"))
+        .map(|(_, body)| body.expect("cancel body"))
+        .collect()
+}
+
+#[tokio::test]
+async fn early_cancellation_waits_for_this_submissions_turn_identity() {
+    let server = server(&[], vec![(("sess_1", 0), reply_turn("turn-owned", "done"))]);
+    let source = source(server.clone());
+    source.resume("sess_1").unwrap();
+    let mut result = source.stream_turn("work").unwrap();
+    source.cancel();
+    assert!(cancellation_posts(&server).is_empty());
+    assert!(matches!(
+        result.events.next().await,
+        Some(AgentTUIStreamEvent::TurnStart { .. })
+    ));
+    tokio::task::yield_now().await;
+    assert_eq!(cancellation_posts(&server)[0]["turnId"], "turn-owned");
+    result.events.collect::<Vec<_>>().await;
+}
+
+#[tokio::test]
+async fn cancellation_settled_before_identity_does_not_reach_the_next_turn() {
+    let server = server(
+        &[],
+        vec![
+            (("sess_1", 0), vec![waiting()]),
+            (("sess_1", 1), reply_turn("turn-next", "next")),
+        ],
+    );
+    let source = source(server.clone());
+    source.resume("sess_1").unwrap();
+    let result = source.stream_turn("work").unwrap();
+    result.cancel.as_ref().unwrap()();
+    result.events.collect::<Vec<_>>().await;
+    let next = source.stream_turn("next").unwrap();
+    let next_events = next.events.collect::<Vec<_>>().await;
+    assert!(next_events.iter().any(|event| matches!(event,
+        AgentTUIStreamEvent::TurnStart { turn_id } if turn_id == "turn-next"
+    )));
+    tokio::task::yield_now().await;
+    assert!(cancellation_posts(&server).is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_before_identity_keeps_the_first_turn_if_a_later_one_is_observed() {
+    let server = server(
+        &[],
+        vec![(
+            ("sess_1", 0),
+            vec![
+                json!({"type":"turn.started","data":{"sequence":0,"turnId":"turn-owned"}}),
+                json!({"type":"turn.started","data":{"sequence":1,"turnId":"turn-later"}}),
+                waiting(),
+            ],
+        )],
+    );
+    let source = source(server.clone());
+    source.resume("sess_1").unwrap();
+    let mut result = source.stream_turn("work").unwrap();
+    result.cancel.as_ref().unwrap()();
+    result.events.next().await.unwrap();
+    result.events.next().await.unwrap();
+    assert_eq!(source.turn_state().turn_id.as_deref(), Some("turn-later"));
+    tokio::task::yield_now().await;
+    assert_eq!(cancellation_posts(&server)[0]["turnId"], "turn-owned");
+    result.events.collect::<Vec<_>>().await;
+}
+
+#[tokio::test]
+async fn aborting_observation_releases_a_pending_identity_wait_without_cancel() {
+    let server = server(&[], vec![(("sess_1", 0), reply_turn("turn-next", "done"))]);
+    let source = source(server.clone());
+    source.resume("sess_1").unwrap();
+    let result = source.stream_turn("work").unwrap();
+    result.cancel.as_ref().unwrap()();
+    let old_turn = source.state.lock().turn.clone();
+    assert!(old_turn.lock().cancel_in_flight);
+    result.abort.as_ref().unwrap()();
+    tokio::task::yield_now().await;
+    assert!(!old_turn.lock().cancel_in_flight);
+    assert!(cancellation_posts(&server).is_empty());
+}
+
+#[tokio::test]
+async fn dropping_an_unpolled_observation_releases_its_identity_wait() {
+    let server = server(&[], Vec::new());
+    let source = source(server.clone());
+    source.resume("sess_1").unwrap();
+    let result = source.stream_turn("work").unwrap();
+    result.cancel.as_ref().unwrap()();
+    let old_turn = source.state.lock().turn.clone();
+    drop(result.events);
+    tokio::task::yield_now().await;
+    assert!(!old_turn.lock().cancel_in_flight);
+    assert!(server.posts().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_retries_keep_the_original_explicit_turn() {
+    let server = server(&[], Vec::new());
+    let recording = server.clone();
+    let transport = ScriptedTransport::with_handler(move |request| {
+        let is_cancel = request.url.ends_with("/cancel");
+        let response = recording.respond(request);
+        if is_cancel {
+            ScriptedResponse::json(200, json!({"ok":true,"status":"no_active_turn"}))
+        } else {
+            response
+        }
+    });
+    let client = Client::with_transport(
+        ClientOptions::new("https://agent.example.com"),
+        Arc::new(transport),
+        Arc::new(adam_client::clock::TokioSleeper),
+    );
+    let session = client.sessions.attach("sess_1", None).unwrap();
+    let state = Arc::new(Mutex::new(TurnState {
+        turn_id: Some("turn-owned".into()),
+        ..Default::default()
+    }));
+    let signal = CancelSignal::new();
+    spawn_cancellation(
+        state.clone(),
+        Arc::new(Mutex::new(Some(session))),
+        Arc::new(crate::env::TokioSleeper),
+        Arc::new(Notify::new()),
+        signal.clone(),
+        Arc::default(),
+    );
+    assert_eq!(cancellation_posts(&server).len(), 1);
+    state.lock().turn_id = Some("turn-later".into());
+    tokio::time::advance(TURN_CANCEL_RETRY_DELAY).await;
+    tokio::task::yield_now().await;
+    let posts = cancellation_posts(&server);
+    assert!(posts.len() >= 2);
+    assert!(posts.iter().all(|body| body["turnId"] == "turn-owned"));
+    signal.cancel();
+    tokio::task::yield_now().await;
+    assert!(!state.lock().cancel_in_flight);
+}
+
 #[tokio::test]
 async fn resume_attaches_to_an_existing_session() {
     let server = server(

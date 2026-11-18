@@ -39,6 +39,7 @@ use adam_protocol::message::{
 use adam_protocol::user_content::UserContent;
 use futures::StreamExt;
 use parking_lot::Mutex;
+use tokio::sync::Notify;
 
 use crate::env::Sleeper;
 use crate::errors::{
@@ -58,6 +59,15 @@ use crate::steering_stream::{EventStream as SteeringEventStream, SteeringSession
 const TURN_CANCEL_RETRY_DELAY: Duration = Duration::from_millis(250);
 /// eve's `turnCancelAttempts`.
 const TURN_CANCEL_ATTEMPTS: usize = 8;
+
+/// End an identity wait when observation finishes or its stream is dropped.
+struct TurnObservation(CancelSignal);
+
+impl Drop for TurnObservation {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
 
 /// eve's `AgentTUITurnState`: what one streamed turn observed, read by the runner once the
 /// stream ends.
@@ -859,6 +869,7 @@ struct SourceState {
     failed_session: Option<String>,
     turn: SharedTurnState,
     pending_requests: SharedPendingInputRequests,
+    cancel: Option<crate::runner::TurnControlFn>,
 }
 
 impl SourceState {
@@ -1002,6 +1013,7 @@ impl ClientTurnSource {
         if state.session.as_ref().map(ClientSession::session_id) != Some(session.session_id()) {
             state.turn = Arc::default();
             state.pending_requests = Arc::default();
+            state.cancel = None;
         }
         state.session = Some(session);
         state.failed_session = None;
@@ -1024,9 +1036,12 @@ impl ClientTurnSource {
             (state.session.clone(), pending_requests, turn_state)
         };
         let abort_signal = CancelSignal::new();
+        let cancellation_wake = Arc::new(Notify::new());
+        // An early key belongs to the first accepted turn even if the merged steering stream
+        // observes a later turn before the cancellation task gets scheduled.
+        let first_turn: Arc<Mutex<Option<String>>> = Arc::default();
         let steering: Arc<Mutex<Option<SteeringStream>>> = Arc::default();
-        // eve's `sourceSession`: a cancel requested before the send is accepted still reaches
-        // the session the turn is being sent into.
+        // Retain the dispatch's own session; cancellation still waits for its exact turn ID.
         let dispatched: Arc<Mutex<Option<ClientSession>>> =
             Arc::new(Mutex::new(source_session.clone()));
 
@@ -1037,9 +1052,13 @@ impl ClientTurnSource {
             let steering = steering.clone();
             let dispatched = dispatched.clone();
             let signal = abort_signal.clone();
+            let cancellation_wake = cancellation_wake.clone();
+            let first_turn = first_turn.clone();
             let local_hints = self.local_hints;
             let observer = self.observer.lock().clone();
+            let observation = TurnObservation(signal.clone());
             Box::pin(async_stream::stream! {
+                let _observation = observation;
                 let options = SendTurnOptions {
                     signal: Some(signal.clone()),
                     ..SendTurnOptions::default()
@@ -1114,6 +1133,7 @@ impl ClientTurnSource {
                     }
                 };
                 *dispatched.lock() = Some(session.clone());
+                cancellation_wake.notify_waiters();
                 let merged = SteeringStream::new(
                     ok_events(events),
                     Arc::new(ClientSteeringSession(session.clone())),
@@ -1124,7 +1144,12 @@ impl ClientTurnSource {
                     .with_pending_requests(pending_requests)
                     .with_observer(observer.clone());
                 while let Some(event) = wire.next().await {
-                    for out in translator.push(&event) {
+                    if let StreamEventBody::TurnStarted(data) = &event.body {
+                        first_turn.lock().get_or_insert_with(|| data.turn_id.clone());
+                    }
+                    let translated = translator.push(&event);
+                    cancellation_wake.notify_waiters();
+                    for out in translated {
                         yield out;
                     }
                     if translator.finished() {
@@ -1142,12 +1167,25 @@ impl ClientTurnSource {
 
         let mut result = AgentTUIStreamResult::from_stream(events);
         {
+            let cancellation_turn = turn_state.clone();
             let turn_state = turn_state.clone();
             let dispatched = dispatched.clone();
             let sleeper = self.sleeper.clone();
+            let signal = abort_signal.clone();
             result.cancel = Some(Arc::new(move || {
-                spawn_cancellation(turn_state.clone(), dispatched.clone(), sleeper.clone());
+                spawn_cancellation(
+                    turn_state.clone(),
+                    dispatched.clone(),
+                    sleeper.clone(),
+                    cancellation_wake.clone(),
+                    signal.clone(),
+                    first_turn.clone(),
+                );
             }));
+            let mut state = self.state.lock();
+            if Arc::ptr_eq(&state.turn, &cancellation_turn) {
+                state.cancel = result.cancel.clone();
+            }
         }
         {
             let state = self.state.clone();
@@ -1201,50 +1239,76 @@ fn dispatch_error(error: adam_client::session::SessionError) -> RemoteProbeError
     }
 }
 
-/// eve's `#requestTurnCancellation`, spawned: retries while the turn stays live, scoped to the
-/// turn id once `turn.started` named it. Single-flight per turn.
+/// Waits for this observation's turn identity before requesting cancellation. Retries retain
+/// that exact identity even if a subsequent turn appears. Single-flight per observation.
 fn spawn_cancellation(
     turn_state: SharedTurnState,
     session: Arc<Mutex<Option<ClientSession>>>,
     sleeper: Arc<dyn Sleeper>,
+    wake: Arc<Notify>,
+    signal: CancelSignal,
+    first_turn: Arc<Mutex<Option<String>>>,
 ) {
-    {
+    let observed_turn_id = {
         let mut state = turn_state.lock();
         if state.cancel_in_flight {
             return;
         }
         state.cancel_in_flight = true;
-    }
+        state.turn_id.clone()
+    };
     if tokio::runtime::Handle::try_current().is_err() {
         turn_state.lock().cancel_in_flight = false;
         return;
     }
-    // eve's `void this.#requestTurnCancellation(...)`: the first attempt goes out before the
-    // caller's next await, i.e. before the stream reads another event.
     crate::run_loop::spawn_eager(async move {
-        for _ in 0..TURN_CANCEL_ATTEMPTS {
-            let (turn_id, settled) = {
+        let target = loop {
+            let notified = wake.notified();
+            futures::pin_mut!(notified);
+            notified.as_mut().enable();
+            let settled = {
                 let state = turn_state.lock();
-                (
-                    state.turn_id.clone(),
-                    state.boundary_event.is_some() || state.aborted,
-                )
+                state.boundary_event.is_some() || state.aborted
+            };
+            if settled || signal.is_cancelled() {
+                break None;
+            }
+            if let Some(turn_id) = observed_turn_id
+                .clone()
+                .or_else(|| first_turn.lock().clone())
+                && let Some(session) = session.lock().clone()
+            {
+                break Some((session, turn_id));
+            }
+            tokio::select! {
+                _ = notified => {},
+                _ = signal.cancelled() => break None,
+            }
+        };
+        let Some((current, turn_id)) = target else {
+            turn_state.lock().cancel_in_flight = false;
+            return;
+        };
+        for _ in 0..TURN_CANCEL_ATTEMPTS {
+            let settled = {
+                let state = turn_state.lock();
+                state.boundary_event.is_some() || state.aborted || signal.is_cancelled()
             };
             if settled {
                 break;
             }
-            let current = session.lock().clone();
-            if let Some(current) = current {
-                let options = adam_client::session_controls::CancelOptions {
-                    turn_id,
-                    signal: None,
-                    tasks: None,
-                };
-                if let Ok(CancelTurnResult::Accepted { .. }) = current.cancel(Some(options)).await {
-                    break;
-                }
+            let options = adam_client::session_controls::CancelOptions {
+                turn_id: Some(turn_id.clone()),
+                signal: Some(signal.clone()),
+                tasks: None,
+            };
+            if let Ok(CancelTurnResult::Accepted { .. }) = current.cancel(Some(options)).await {
+                break;
             }
-            sleeper.sleep(TURN_CANCEL_RETRY_DELAY).await;
+            tokio::select! {
+                _ = sleeper.sleep(TURN_CANCEL_RETRY_DELAY) => {},
+                _ = signal.cancelled() => break,
+            }
         }
         turn_state.lock().cancel_in_flight = false;
     });
@@ -1264,11 +1328,10 @@ impl TurnSource for ClientTurnSource {
     }
 
     fn cancel(&self) {
-        let (turn, session) = {
-            let state = self.state.lock();
-            (state.turn.clone(), state.session.clone())
-        };
-        spawn_cancellation(turn, Arc::new(Mutex::new(session)), self.sleeper.clone());
+        let cancel = self.state.lock().cancel.clone();
+        if let Some(cancel) = cancel {
+            cancel();
+        }
     }
 
     fn stream_turn(&self, prompt: &str) -> Option<AgentTUIStreamResult> {
@@ -1361,6 +1424,7 @@ impl TurnSource for ClientTurnSource {
         state.session = None;
         state.turn = Arc::default();
         state.pending_requests = Arc::default();
+        state.cancel = None;
     }
 
     /// eve's `#recoverFailedSession`: drops the session only when it is the one that failed.
@@ -1376,6 +1440,7 @@ impl TurnSource for ClientTurnSource {
         {
             state.session = None;
             state.pending_requests = Arc::default();
+            state.cancel = None;
             state.turn.lock().pending = PendingTurnInput::default();
             return true;
         }
