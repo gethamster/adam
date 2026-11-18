@@ -294,6 +294,7 @@ impl CheckoutOperation {
         }
     }
 
+    #[cfg(test)]
     pub fn is_acknowledged(&self) -> bool {
         self.acknowledged.load(Ordering::SeqCst)
     }
@@ -447,7 +448,7 @@ async fn confirmed<F: std::future::Future<Output = Result<(), BoxError>>>(
     }
 }
 
-pub(super) async fn recover_session(session: &str) -> Result<(), BoxError> {
+pub(crate) async fn recover_session(session: &str) -> Result<(), BoxError> {
     let operations: Vec<_> = OPERATIONS
         .lock()
         .values()
@@ -462,7 +463,7 @@ pub(super) async fn recover_session(session: &str) -> Result<(), BoxError> {
 
 /// Terminal lifecycle revokes completed native manifest authority. Pending resources remain
 /// retained; the existing source lifecycle owns eventual private control-volume deletion.
-pub(super) fn retire_session(session: &str) {
+pub(crate) fn retire_session(session: &str) {
     let operations = OPERATIONS.lock();
     if operations
         .values()

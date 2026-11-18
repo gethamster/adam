@@ -9,8 +9,10 @@ use adam_channel::define_channel::{ChannelContext, ChannelEvents};
 use adam_channel::runtime::{RunInput, RunInputMessage};
 use adam_compiler::source_graph::ProgrammaticAgentModule;
 use adam_context::{
-    ContextReaderExt, SharedContext, channel_completion::channel_event_completion,
-    keys::SANDBOX_KEY, sandbox_access::SandboxAccess,
+    ContextReaderExt, SharedContext,
+    channel_completion::channel_event_completion,
+    keys::{SANDBOX_KEY, SESSION_ID_KEY},
+    sandbox_access::SandboxAccess,
 };
 use adam_definitions::sandbox::{
     SandboxBackendSource, SandboxDeleteOptions, SandboxReadTextFileOptions, SandboxSession,
@@ -32,6 +34,8 @@ use std::sync::{
 const TOKEN: &str = "ghs_adam_native_checkout_invalid_fixture";
 #[path = "checkout_native_cancel.rs"]
 mod cancel;
+#[path = "checkout_native_default.rs"]
+mod default_handler;
 #[path = "checkout_native_lease.rs"]
 mod lease;
 #[path = "checkout_native_rejection.rs"]
@@ -210,35 +214,54 @@ async fn runtime_with_policy(
     policy: Option<adam_definitions::sandbox::SandboxNetworkPolicy>,
 ) -> (TestRuntime, MockModel) {
     let callback = state.clone();
+    let use_default_checkout = state.mode.load(Ordering::SeqCst) == 6;
+    let mut events = ChannelEvents::default()
+        .turn_started(
+            move |_, channel: ChannelContext<crate::GitHubChannelContext>, ctx| {
+                let state = callback.clone();
+                let bundles = bundles.clone();
+                async move {
+                    let session = ctx.session().id.clone();
+                    let callback = native_callback(&state, &bundles, &channel.ctx, &session);
+                    if state.mode.load(Ordering::SeqCst) == 5 {
+                        // Test only: drop the real callback waiter after the provider has
+                        // installed a credential lease. The session command inbox is not
+                        // polled while TurnStarted itself is awaited.
+                        tokio::select! {
+                            result = callback => result,
+                            _ = state.cancel_waiter.notified() => Err(checkout_boundary_error()),
+                        }
+                    } else {
+                        callback.await
+                    }
+                }
+            },
+        )
+        .message_completed(|_, _, _| async { Ok(()) })
+        .turn_failed(|_, _, _| async { Ok(()) })
+        .session_failed(|_, _| async { Ok(()) });
+    if use_default_checkout {
+        // Exercise the actual built-in startup handler; no test hook substitutes for it.
+        events.turn_started = None;
+    }
+    let mint = state.clone();
     let channel = crate::github_channel(crate::GitHubChannelConfig {
         progress: Some(crate::GitHubProgressConfig {
             reactions: Some(false),
         }),
-        events: ChannelEvents::default()
-            .turn_started(
-                move |_, channel: ChannelContext<crate::GitHubChannelContext>, ctx| {
-                    let state = callback.clone();
-                    let bundles = bundles.clone();
-                    async move {
-                        let session = ctx.session().id.clone();
-                        let callback = native_callback(&state, &bundles, &channel.ctx, &session);
-                        if state.mode.load(Ordering::SeqCst) == 5 {
-                            // Test only: drop the real callback waiter after the provider has
-                            // installed a credential lease. The session command inbox is not
-                            // polled while TurnStarted itself is awaited.
-                            tokio::select! {
-                                result = callback => result,
-                                _ = state.cancel_waiter.notified() => Err(checkout_boundary_error()),
-                            }
-                        } else {
-                            callback.await
-                        }
-                    }
-                },
-            )
-            .message_completed(|_, _, _| async { Ok(()) })
-            .turn_failed(|_, _, _| async { Ok(()) })
-            .session_failed(|_, _| async { Ok(()) }),
+        credentials: Some(crate::GitHubChannelCredentials {
+            installation_token: Some(crate::GitHubInstallationToken::lazy(move || {
+                mint.mints.fetch_add(1, Ordering::SeqCst);
+                if let Some(context) = adam_context::current_context() {
+                    *mint.session.lock() = context.lock().get(&SESSION_ID_KEY).cloned();
+                    *mint.journal.lock() = current_journal();
+                    *mint.access.lock() = context.lock().get(&SANDBOX_KEY).cloned();
+                }
+                async { Ok(TOKEN.into()) }
+            })),
+            ..Default::default()
+        }),
+        events,
         ..Default::default()
     });
     let model = MockModel::text("checkout verified");

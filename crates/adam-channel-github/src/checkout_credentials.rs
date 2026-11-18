@@ -17,7 +17,6 @@ use crate::credential_lock::with_sandbox_lease_lock;
 
 /// The channel checkout owns its leases independently of optional Git command leases.
 pub const GITHUB_CREDENTIAL_OVERLAY_OWNER: &str = "adam.github.checkout";
-const MAX_CHECKOUT_OUTPUT: usize = 16_384;
 
 pub(super) async fn require_checkout_sandbox(sandbox: &dyn SandboxSession) -> Result<(), BoxError> {
     if !sandbox.supports_conditional_header_transforms()
@@ -41,28 +40,11 @@ pub(super) async fn require_checkout_sandbox(sandbox: &dyn SandboxSession) -> Re
 /// This value is never serialized or sent to a sandbox; only `environment` reaches commands.
 pub(super) struct CheckoutCommands {
     environment: BTreeMap<String, String>,
-    redactions: Vec<String>,
 }
 
 impl CheckoutCommands {
     pub(super) fn options(&self, command: &str) -> SandboxRunOptions {
         command_options(command, self.environment.clone())
-    }
-
-    pub(super) fn redact(&self, value: &str) -> String {
-        let mut result = value.to_owned();
-        for secret in &self.redactions {
-            result = result.replace(secret, "[redacted]");
-        }
-        if result.len() > MAX_CHECKOUT_OUTPUT {
-            let mut end = MAX_CHECKOUT_OUTPUT;
-            while !result.is_char_boundary(end) {
-                end -= 1;
-            }
-            result.truncate(end);
-            result.push_str(" [checkout output truncated]");
-        }
-        result
     }
 }
 
@@ -88,14 +70,6 @@ where
     let overlay = overlay(&lease, &basic, &placeholder_basic);
     let commands = CheckoutCommands {
         environment: checkout_environment(Some(&placeholder_basic)),
-        redactions: vec![
-            basic.clone(),
-            basic.trim_start_matches("Basic ").into(),
-            token.into(),
-            placeholder_basic.clone(),
-            placeholder_basic.trim_start_matches("Basic ").into(),
-            placeholder,
-        ],
     };
     with_sandbox_lease_lock(
         sandbox.as_ref(),

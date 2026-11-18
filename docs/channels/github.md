@@ -168,10 +168,9 @@ more paths to the skip list with `pull_request_context`'s excluded-files configu
 
 ### Sandbox checkout
 
-Before the first model call, every triggered turn checks out the relevant ref into the sandbox, so
-`read_file`/`glob`/`grep`/`bash` all run against the real tree (`checkout_github_repository`). The
-installation token never enters the sandbox. Within a session, checkout is incremental across
-turns.
+Before the first model call, the built-in handler checks the relevant ref into `/workspace` on a supported Docker source. It fetches through isolated private Git metadata with placeholder credentials; the real installation token stays in the proxy. Credentials are revoked before the provider fences workspace writers and materializes the tree.
+
+An existing checkout at the supplied immutable SHA needs no credential. Changed targets require an empty workspace or a previously channel-owned clean checkout. Unrelated untracked files are preserved; dirty or conflicting changes refuse checkout. Interrupted writes are repaired before the source resumes. Unknown restoration authority, unsupported isolation, or uncertain cleanup blocks model admission. See [GitHub credential boundaries](../guides/github) for image requirements and recovery limits.
 
 ### Arbitrary API calls
 

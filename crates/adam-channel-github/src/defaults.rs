@@ -10,7 +10,10 @@ use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use crate::BoxError;
 use crate::api::GitHubApiOptions;
 use crate::auth::{GitHubBotNameResolver, GitHubChannelCredentials};
-use crate::checkout::{GitHubCheckoutInput, checkout_current_if_clean};
+use crate::checkout::{
+    GitHubCheckoutInput, checkout_current_if_clean, checkout_for_native_event,
+    recover_checkout_session, retire_checkout_session,
+};
 use crate::github_channel::{
     GitHubChannelContext, GitHubInboundContext, GitHubInboundResult, GitHubProgressConfig,
 };
@@ -206,6 +209,7 @@ pub fn create_default_events(
         })
         .session_failed(
             |event, channel: ChannelContext<GitHubChannelContext>| async move {
+                retire_checkout_session(&channel.session.id());
                 let hint = format_error_hint(&event.message);
                 let error_id = extract_error_id(event.details.as_ref());
                 let mut lines = vec![
@@ -220,6 +224,10 @@ pub fn create_default_events(
                 post_failure(&channel, &lines.join("\n")).await
             },
         )
+        .session_completed(|_, channel, _| async move {
+            retire_checkout_session(&channel.session.id());
+            Ok(())
+        })
         .turn_failed(
             |event, channel: ChannelContext<GitHubChannelContext>, _ctx| async move {
                 let hint = format_error_hint(&event.message);
@@ -285,22 +293,29 @@ fn render_reply_instruction(
 async fn checkout_repository_for_turn(
     channel: &ChannelContext<GitHubChannelContext>,
     ctx: &dyn SessionContext,
-    _options: &GitHubDefaultEventOptions,
+    options: &GitHubDefaultEventOptions,
 ) -> Result<(), BoxError> {
+    let session_id = ctx.session().id.clone();
+    recover_checkout_session(&session_id).await?;
     let state = &channel.channel.state;
-    let checkout = checkout_current_if_clean(
-        &channel.ctx,
-        &ctx.session().id,
-        GitHubCheckoutInput {
-            owner: Some(state.owner.clone()),
-            installation_id: state.installation_id,
-            repo: Some(state.repo.clone()),
-            head_sha: state.head_sha.clone(),
-            base_ref: state.base_ref.clone(),
-            ..Default::default()
-        },
-    )
-    .await?;
+    let input = GitHubCheckoutInput {
+        api: options.api.clone(),
+        credentials: options.credentials.clone(),
+        owner: Some(state.owner.clone()),
+        installation_id: state.installation_id,
+        repo: Some(state.repo.clone()),
+        head_sha: state.head_sha.clone(),
+        head_ref: state.head_ref.clone(),
+        base_ref: state.base_ref.clone(),
+        base_sha: state.base_sha.clone(),
+        default_branch: state.default_branch.clone(),
+        pull_request_number: state.pull_request_number,
+        ..Default::default()
+    };
+    let checkout = match checkout_current_if_clean(&channel.ctx, &session_id, input.clone()).await {
+        Ok(checkout) => checkout,
+        Err(_) => checkout_for_native_event(&channel.ctx, &session_id, input).await?,
+    };
     let mut patch = channel.state.lock();
     patch.insert(
         "checkoutPath".into(),

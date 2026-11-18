@@ -1,13 +1,4 @@
-//! Ports eve's `public/channels/github/checkout.ts`.
-//!
-//! Trait seam: eve's `checkoutGitHubRepository(sandbox, input)` takes eve's own
-//! `SandboxSession` (`shared/sandbox-session.ts`). This port uses the equivalent trait already
-//! defined at the framework layer — `adam_definitions::sandbox::SandboxSession` — rather than
-//! inventing a duplicate one. `adam-channel-github` does not depend on `adam-sandbox`; a real
-//! sandbox backend crate implements `SandboxSession` and hands a `dyn SandboxSession` in here
-//! (typically via `SessionContext::get_sandbox()`, called from `crate::defaults`'s
-//! `turn.started` handler). This module never performs sandbox execution itself, only issues
-//! `run`/`resolve_path`/`set_network_policy` calls against the trait object.
+//! Channel checkout through an exact native event lease, private Git metadata and workspace transaction.
 
 use std::sync::Arc;
 
@@ -19,17 +10,17 @@ pub use credentials::GITHUB_CREDENTIAL_OVERLAY_OWNER;
 #[path = "checkout_noop.rs"]
 mod noop;
 pub(crate) use noop::checkout_current_if_clean;
-// The credentialed path stays unactivated until its combined native journey is qualified.
-#[allow(dead_code)]
 #[path = "checkout_isolated.rs"]
 mod isolated;
+pub(crate) use isolated::checkout_with_native_boundary as checkout_for_native_event;
 #[cfg(test)]
 #[path = "checkout_native_tests.rs"]
 mod native_tests;
-#[allow(dead_code)]
 #[path = "checkout_operation.rs"]
 mod operation;
-#[allow(dead_code)]
+pub(crate) use operation::{
+    recover_session as recover_checkout_session, retire_session as retire_checkout_session,
+};
 #[path = "checkout_private.rs"]
 mod private;
 
@@ -44,8 +35,6 @@ use crate::auth::{
 
 const DEFAULT_CHECKOUT_PATH: &str = "/workspace";
 const DEFAULT_CHECKOUT_DEPTH: u32 = 1;
-const GITHUB_CHECKOUT_NETWORK_HINT: &str =
-    "Verify the GitHub App installation has access to this repository.";
 
 /// Clone mode for [`GitHubCheckoutInput`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -85,17 +74,8 @@ pub struct GitHubCheckoutInput {
     pub repo: Option<String>,
 }
 
-/// Clones a described GitHub repository ref into the given sandbox.
-///
-/// The default channel handler refuses before sandbox lookup, which could restart a source
-/// and restore old credential authority. This entry point also fails critically before any
-/// probe or token mint. Its private implementation stays disabled until legacy restoration
-/// and shared workspace synchronization have verified boundaries.
-///
-/// Checkout credentials belong only to an exact ephemeral overlay. The supported isolated
-/// `gh api` command path is separate from this fixed checkout workflow.
-///
-/// Channel-internal; not part of the public GitHub channel API.
+/// A raw sandbox does not carry native channel-event or strict source-access authority.
+/// Callers without those capabilities fail before any probe or credential resolution.
 pub async fn checkout_github_repository(
     _sandbox: &Arc<dyn SandboxSession>,
     _input: GitHubCheckoutInput,
@@ -108,181 +88,6 @@ pub(crate) fn checkout_boundary_error() -> BoxError {
     Box::new(adam_channel::ChannelBoundaryError::new(
         "GitHub checkout requires verified clean credential state and isolated credential execution.",
     ))
-}
-
-// Kept separate so the token-free immutable-target path can be restored when the host supplies
-// the required boundary attestation. This is not an author-configurable escape hatch.
-#[cfg_attr(not(test), allow(dead_code))]
-async fn checkout_after_credential_boundary(
-    sandbox: &Arc<dyn SandboxSession>,
-    input: GitHubCheckoutInput,
-    control_path: &str,
-) -> Result<GitHubCheckout, BoxError> {
-    checkout_identity(&input)?;
-    let checkout_path =
-        sandbox.resolve_path(input.path.as_deref().unwrap_or(DEFAULT_CHECKOUT_PATH));
-    // Resolve a supplied immutable target without fetching metadata or credentials. This also
-    // keeps already-complete work usable on a backend that cannot install a credential overlay.
-    let local_ref = non_empty(input.r#ref.as_deref()).or_else(|| input.head_sha.clone());
-    if let Some(checkout_ref) = local_ref.filter(|value| is_full_git_sha(value))
-        && let Some(current_head) = read_checkout_head(sandbox, &checkout_path).await
-        && current_head == checkout_ref
-    {
-        return Ok(GitHubCheckout {
-            base_ref: input.base_ref,
-            path: checkout_path,
-            r#ref: checkout_ref,
-            sha: current_head,
-        });
-    }
-
-    credentials::require_checkout_sandbox(sandbox.as_ref()).await?;
-    let descriptor = resolve_checkout_descriptor(&input).await?;
-    let checkout_ref = resolve_checkout_ref(input.r#ref.as_deref(), &descriptor)?;
-    if is_full_git_sha(&checkout_ref)
-        && let Some(current_head) = read_checkout_head(sandbox, &checkout_path).await
-        && current_head == checkout_ref
-    {
-        return Ok(GitHubCheckout {
-            base_ref: descriptor.base_ref,
-            path: checkout_path,
-            r#ref: checkout_ref,
-            sha: current_head,
-        });
-    }
-    let depth = normalize_checkout_depth(input.depth)?;
-    let fetch_depth = if input.mode == GitHubCheckoutMode::Full {
-        String::new()
-    } else {
-        format!(" --depth {depth}")
-    };
-    let token = resolve_github_installation_token(ResolveGitHubInstallationTokenInput {
-        api: input.api.clone(),
-        credentials: input.credentials.clone(),
-        installation_id: Some(descriptor.installation_id),
-    })
-    .await
-    .map_err(|_| "GitHub checkout could not resolve its installation credential.")?;
-    let work = CheckoutWork {
-        descriptor,
-        checkout_path,
-        checkout_ref,
-        fetch_depth,
-        include_base: input.include_base,
-    };
-    credentials::with_checkout_credentials(
-        sandbox,
-        control_path,
-        &token,
-        &adam_definitions::context::CancelToken::new(),
-        |commands| async move { run_checkout_work(sandbox, commands, work).await },
-    )
-    .await
-}
-
-struct CheckoutWork {
-    descriptor: ResolvedCheckoutDescriptor,
-    checkout_path: String,
-    checkout_ref: String,
-    fetch_depth: String,
-    include_base: bool,
-}
-
-async fn run_checkout_work(
-    sandbox: &Arc<dyn SandboxSession>,
-    commands: credentials::CheckoutCommands,
-    work: CheckoutWork,
-) -> Result<GitHubCheckout, BoxError> {
-    let CheckoutWork {
-        descriptor,
-        checkout_path,
-        checkout_ref,
-        fetch_depth,
-        include_base,
-    } = work;
-    let remote = github_remote_url(&descriptor.owner, &descriptor.repo);
-    let fetched_ref = if is_full_git_sha(&checkout_ref) {
-        checkout_ref.clone()
-    } else {
-        "FETCH_HEAD".into()
-    };
-    for (command, label) in [
-        (
-            format!("/bin/mkdir -p {}", shell_quote(&checkout_path)),
-            "create checkout directory",
-        ),
-        (
-            format!("cd {} && /usr/bin/git init", shell_quote(&checkout_path)),
-            "initialize git repository",
-        ),
-        (
-            format!(
-                "cd {} && /usr/bin/git remote remove origin >/dev/null 2>&1 || true",
-                shell_quote(&checkout_path)
-            ),
-            "reset git remote",
-        ),
-        (
-            format!(
-                "cd {} && /usr/bin/git remote add origin {}",
-                shell_quote(&checkout_path),
-                shell_quote(&remote)
-            ),
-            "configure git remote",
-        ),
-        (
-            format!(
-                "cd {} && /usr/bin/git fetch{fetch_depth} origin {}",
-                shell_quote(&checkout_path),
-                shell_quote(&checkout_ref)
-            ),
-            "fetch GitHub ref",
-        ),
-        (
-            format!(
-                "cd {} && /usr/bin/git checkout --detach {}",
-                shell_quote(&checkout_path),
-                shell_quote(&fetched_ref)
-            ),
-            "checkout GitHub ref",
-        ),
-    ] {
-        run_checkout_command(sandbox, &commands, &command, label).await?;
-    }
-    if include_base && let Some(base_sha) = &descriptor.base_sha {
-        run_checkout_command(
-            sandbox,
-            &commands,
-            &format!(
-                "cd {} && /usr/bin/git fetch{fetch_depth} origin {}",
-                shell_quote(&checkout_path),
-                shell_quote(base_sha)
-            ),
-            "fetch GitHub base ref",
-        )
-        .await?;
-    }
-    let head = run_checkout_command(
-        sandbox,
-        &commands,
-        &format!(
-            "cd {} && /usr/bin/git rev-parse HEAD",
-            shell_quote(&checkout_path)
-        ),
-        "resolve checked out commit",
-    )
-    .await?;
-    let sha = if head.trim().is_empty() {
-        descriptor.head_sha.unwrap_or_else(|| checkout_ref.clone())
-    } else {
-        head.trim().to_owned()
-    };
-    Ok(GitHubCheckout {
-        base_ref: descriptor.base_ref,
-        path: checkout_path,
-        r#ref: checkout_ref,
-        sha,
-    })
 }
 
 fn checkout_identity(input: &GitHubCheckoutInput) -> Result<(String, String, i64), BoxError> {
@@ -443,33 +248,6 @@ async fn read_checkout_head(
     } else {
         None
     }
-}
-
-async fn run_checkout_command(
-    sandbox: &Arc<dyn SandboxSession>,
-    commands: &credentials::CheckoutCommands,
-    command: &str,
-    label: &str,
-) -> Result<String, BoxError> {
-    let result = sandbox
-        .run(commands.options(command))
-        .await
-        .map_err(|_| "GitHub checkout command transport failed.")?;
-    if result.exit_code == 0 {
-        return Ok(commands.redact(&result.stdout));
-    }
-    let mut parts = vec![format!(
-        "GitHub checkout failed during {label} (exit {}).",
-        result.exit_code
-    )];
-    if !result.stderr.is_empty() {
-        parts.push(format!("stderr: {}", commands.redact(&result.stderr)));
-    }
-    if !result.stdout.is_empty() {
-        parts.push(format!("stdout: {}", commands.redact(&result.stdout)));
-    }
-    parts.push(GITHUB_CHECKOUT_NETWORK_HINT.to_string());
-    Err(parts.join(" ").into())
 }
 
 fn normalize_checkout_depth(value: Option<u32>) -> Result<u32, BoxError> {

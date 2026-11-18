@@ -1,4 +1,4 @@
-//! Native event-owned checkout. The default handler does not activate this path yet.
+//! Native event-owned checkout with retained credential and transaction cleanup.
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -37,7 +37,7 @@ impl Drop for WaiterGuard {
 }
 
 #[allow(clippy::disallowed_methods)]
-pub(super) async fn checkout_with_native_boundary(
+pub(crate) async fn checkout_with_native_boundary(
     context: &SharedContext,
     session_id: &str,
     input: GitHubCheckoutInput,
