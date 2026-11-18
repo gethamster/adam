@@ -100,6 +100,8 @@ where
     result
 }
 
+// This is bounded live filesystem contention, outside durable workflow execution.
+#[allow(clippy::disallowed_methods)]
 async fn acquire(
     sandbox: &dyn SandboxSession,
     owner: &str,

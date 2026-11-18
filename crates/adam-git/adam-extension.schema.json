@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "properties": {
+    "authenticated": { "type": "boolean", "default": false },
+    "checkoutChannel": { "type": ["string", "null"] }
+  },
+  "additionalProperties": false
+}

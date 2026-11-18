@@ -1,0 +1,126 @@
+//! Session-start tools rebuilt from the owning mount's current typed configuration.
+use crate::{Config, GitHubConfig, GitHubShellInput};
+use adam_definitions::{
+    approval::{Approval, ApprovalStatus},
+    connection::CredentialOwner,
+    dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver},
+    tool::{DynamicToolResult, ToolContext, ToolDefinition, ToolError, ToolLabel, ToolOutcome},
+};
+use adam_protocol::{JsonObject, JsonValue};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+#[cfg(test)]
+#[path = "tool_tests.rs"]
+mod tests;
+
+pub fn dynamic_tools() -> DynamicDefinition<DynamicToolResult> {
+    let resolver: DynamicResolver<DynamicToolResult> = Arc::new(|_, _| {
+        Box::pin(async {
+            let config = Config::current()?;
+            config.validate()?;
+            if config.github.is_none() {
+                return Ok(DynamicToolResult::None);
+            }
+            let mut tools = BTreeMap::from([("gh".into(), Arc::new(gh_tool(config.clone())))]);
+            if matches!(config.github, Some(GitHubConfig::User(_))) {
+                tools.insert("sign_in".into(), Arc::new(sign_in_tool(config)));
+            }
+            Ok(DynamicToolResult::Map(tools))
+        })
+    });
+    DynamicDefinition::new(BTreeMap::from([(DynamicEvent::SessionStarted, resolver)]))
+        .with_key_prefix("adam.git.tools")
+        .with_callback_rebind()
+}
+
+fn object(value: JsonValue) -> JsonObject {
+    value.as_object().expect("authoredobjectschema").clone()
+}
+fn gh_tool(config: Arc<Config>) -> ToolDefinition {
+    let mut tool = ToolDefinition::new(
+        "Run one caller-authorized gh api command against GitHub from an isolated credential session. Put a literal API endpoint immediately after gh api, then method, header, field, pagination, slurp, silent, or include options. Declare the repository and concrete GitHub-side result. Use simple argument quoting. App credentials are scoped to the declared owner/repository; user credentials retain their own permissions. After a failed command check remote effects before retrying.",
+        object(
+            json!({"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":20000},"description":{"type":"string","minLength":1,"maxLength":500},"repository":{"type":"string"},"workingDirectory":{"type":"string","minLength":1,"maxLength":1000}},"required":["command","description"],"additionalProperties":false}),
+        ),
+        Arc::new(move |input, ctx| {
+            let config = config.clone();
+            Box::pin(async move {
+                let input: GitHubShellInput = serde_json::from_value(input).map_err(|_| {
+                    ToolError::InvalidInput("Invalid GitHub command arguments.".into())
+                })?;
+                crate::execution::execute(input, config, ctx).await
+            })
+        }),
+    );
+    tool.output_schema = Some(object(
+        json!({"type":"object","properties":{"exitCode":{"type":"integer"},"stderr":{"type":"string"},"stdout":{"type":"string"},"truncated":{"type":"boolean"}},"required":["exitCode","stderr","stdout","truncated"]}),
+    ));
+    tool.approval = Some(Approval::Policy(Arc::new(|ctx| {
+        Box::pin(async move {
+            let Some(input) = ctx.tool_input else {
+                return Ok(ApprovalStatus::NotApplicable);
+            };
+            let valid = serde_json::from_value::<GitHubShellInput>(input)
+                .map_err(|_| "Invalid GitHub command arguments.".to_string())
+                .and_then(|input| {
+                    crate::input::validate_input(&input)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+            Ok(match valid {
+                Ok(()) => ApprovalStatus::NotApplicable,
+                Err(reason) => ApprovalStatus::Denied {
+                    reason: Some(reason),
+                },
+            })
+        })
+    })));
+    tool.label = Some(ToolLabel {
+        start: Some(Arc::new(|input| {
+            input
+                .get("description")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("GitHub command")
+                .into()
+        })),
+        ..Default::default()
+    });
+    tool
+}
+
+fn sign_in_tool(config: Arc<Config>) -> ToolDefinition {
+    ToolDefinition::new(
+        "Sign in to GitHub without running a GitHub command. After a command rejected its credential, sign in here, check any remote effects, then decide whether to retry that command.",
+        object(json!({"type":"object","properties":{},"additionalProperties":false})),
+        Arc::new(move |_, ctx| {
+            let config = config.clone();
+            Box::pin(async move { sign_in(&config, ctx).await })
+        }),
+    )
+}
+async fn sign_in(config: &Config, ctx: Arc<dyn ToolContext>) -> Result<ToolOutcome, ToolError> {
+    let Some(GitHubConfig::User(config)) = &config.github else {
+        return Err(ToolError::message(
+            "This Git integration does not use caller sign-in.",
+        ));
+    };
+    if ctx.session().auth.current.is_none()
+        || config.authorization.credential_owner() != CredentialOwner::User
+    {
+        return Err(ToolError::message(
+            "GitHub sign-in requires an authenticated caller.",
+        ));
+    }
+    ctx.get_token(
+        config.authorization.clone(),
+        Some(crate::config::user_auth_options(
+            config,
+            &ctx.session().id,
+            ctx.tool_name(),
+        )),
+    )
+    .await?;
+    Ok(ToolOutcome::Value(json!({"signedIn":true})))
+}

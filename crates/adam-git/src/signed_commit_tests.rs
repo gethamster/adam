@@ -389,7 +389,7 @@ async fn expected_head_rejection_and_inconclusive_mutation_never_advance_or_retr
             .unwrap_err()
             .to_string();
         assert!(!error.contains("fixture-host-token-never-in-sandbox"));
-        assert_eq!(error.contains("may already have published"), inconclusive);
+        assert!(error.contains("may already have published"), "{error}");
         assert_eq!(fixture.index(), index);
         assert_eq!(fixture.head(), fixture.old);
         assert!(

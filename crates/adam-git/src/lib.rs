@@ -1,0 +1,19 @@
+//! Optional native Git integration. Mounting it does not grant command authority.
+extern crate self as adam;
+pub use adam_definitions::*;
+mod api_input;
+pub mod attribution;
+pub mod config;
+pub mod execution;
+#[path = "tool.rs"]
+mod native_tools;
+mod preflight;
+pub use attribution::GitHubCoAuthor;
+pub mod input;
+pub mod signed_commit;
+pub use config::{
+    Config, GitHubAppConfig, GitHubAuthorize, GitHubAuthorizeRequest, GitHubConfig,
+    GitHubCredentialScope, GitHubUserConfig,
+};
+pub use input::{GitHubShellInput, GitHubTarget, declared_target, parse_command};
+include!(concat!(env!("OUT_DIR"), "/adam_extension.rs"));

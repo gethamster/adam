@@ -20,6 +20,7 @@ pub mod binding;
 pub mod checkout;
 pub mod clock;
 pub mod constants;
+pub mod credential_lock;
 pub mod defaults;
 pub mod dispatch;
 pub mod env;

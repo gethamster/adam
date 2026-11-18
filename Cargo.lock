@@ -29,6 +29,7 @@ dependencies = [
  "adam-context",
  "adam-definitions",
  "adam-discover",
+ "adam-git",
  "adam-harness",
  "adam-host",
  "adam-instrumentation",
@@ -323,10 +324,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
  "url",
+ "uuid",
  "wiremock",
 ]
 
@@ -1012,6 +1015,34 @@ dependencies = [
  "thiserror 2.0.20",
  "toml 0.8.23",
  "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "adam-git"
+version = "0.1.30"
+dependencies = [
+ "adam-build",
+ "adam-channel-github",
+ "adam-compiler",
+ "adam-context",
+ "adam-definitions",
+ "adam-harness",
+ "adam-protocol",
+ "adam-runtime",
+ "adam-test-runtime",
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "parking_lot",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+ "wiremock",
 ]
 
 [[package]]

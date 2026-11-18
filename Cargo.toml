@@ -46,6 +46,7 @@ adam-channel-teams = { path = "crates/adam-channel-teams" }
 adam-channel-telegram = { path = "crates/adam-channel-telegram" }
 adam-channel-discord = { path = "crates/adam-channel-discord" }
 adam-channel-github = { path = "crates/adam-channel-github" }
+adam-git = { path = "crates/adam-git" }
 adam-channel-linear = { path = "crates/adam-channel-linear" }
 adam-runtime = { path = "crates/adam-runtime" }
 adam-harness = { path = "crates/adam-harness" }

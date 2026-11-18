@@ -164,7 +164,7 @@ pub fn create_default_events(
                     {
                         tracing::warn!(error = %error, "GitHub reaction failed — swallowed");
                     }
-                    checkout_repository_for_turn(&channel, ctx.as_ref(), &checkout_options).await;
+                    checkout_repository_for_turn(&channel, ctx.as_ref(), &checkout_options).await?;
                     Ok(())
                 }
             }
@@ -286,7 +286,7 @@ async fn checkout_repository_for_turn(
     channel: &ChannelContext<GitHubChannelContext>,
     ctx: &dyn SessionContext,
     options: &GitHubDefaultEventOptions,
-) {
+) -> Result<(), BoxError> {
     let state = channel.channel.state.clone();
     let result: Result<(), BoxError> = async {
         let sandbox = ctx.get_sandbox().await?;
@@ -332,8 +332,16 @@ async fn checkout_repository_for_turn(
     }
     .await;
     if let Err(error) = result {
-        tracing::warn!(error = %error, "GitHub checkout failed — swallowed");
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
+        while let Some(current) = cause {
+            if current.is::<adam_channel::ChannelBoundaryError>() {
+                return Err(error);
+            }
+            cause = current.source();
+        }
+        tracing::warn!("GitHub checkout failed before model execution.");
     }
+    Ok(())
 }
 
 async fn post_comment_chunks(

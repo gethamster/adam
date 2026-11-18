@@ -7,6 +7,8 @@ Extensions package adam tools, channels, connections, skills, schedules, subagen
 
 Ready-made extensions can also be distributed through the catalog. See [Add Integrations](./install-integrations.md) to discover one; this page explains how extension crates are authored, mounted, configured, and overridden.
 
+The experimental native [GitHub integration](./guides/github.md) documents its typed authorization configuration and current sandbox support boundary.
+
 This enables sharing many different capability sets. A browser extension might include several tools for navigating a site. A self-improving extension could pair hooks with dynamic instructions.
 
 ## Author: create an extension

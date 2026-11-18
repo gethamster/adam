@@ -32,6 +32,7 @@ url = "2"
 jsonwebtoken = "9"
 hmac = "0.12"
 base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 adam-channel = { workspace = true, features = ["testing"] }
@@ -39,3 +40,4 @@ pretty_assertions.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }
 wiremock = "0.6"
 bytes.workspace = true
+tempfile = "3"

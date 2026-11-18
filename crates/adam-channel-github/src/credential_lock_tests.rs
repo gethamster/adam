@@ -1,3 +1,5 @@
+// These tests coordinate real child processes contending on the filesystem lease.
+#![allow(clippy::disallowed_methods)]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

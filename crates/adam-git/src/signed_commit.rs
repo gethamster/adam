@@ -55,8 +55,8 @@ impl std::fmt::Debug for SignedCommitOptions {
 /// Parses arguments after the `gh-signed-commit` executable.
 pub fn parse_signed_commit_args(args: &[String]) -> Result<SignedCommitInput, BoxError> {
     let mut values = BTreeMap::new();
-    let mut chunks = args.chunks_exact(2);
-    for pair in &mut chunks {
+    let (chunks, remainder) = args.as_chunks::<2>();
+    for pair in chunks {
         let key = pair[0].as_str();
         if !matches!(key, "--repo" | "--branch" | "--base" | "-m" | "-b")
             || values.insert(key, pair[1].clone()).is_some()
@@ -64,7 +64,7 @@ pub fn parse_signed_commit_args(args: &[String]) -> Result<SignedCommitInput, Bo
             return Err("Unknown or repeated signed-commit argument.".into());
         }
     }
-    if !chunks.remainder().is_empty() {
+    if !remainder.is_empty() {
         return Err("A signed-commit argument is missing its value.".into());
     }
     let input = SignedCommitInput {
@@ -367,7 +367,7 @@ async fn staged_changes(
     let mut deletions = Vec::new();
     let mut total = 0usize;
     let mut paths = BTreeSet::new();
-    for pair in tokens.chunks_exact(2) {
+    for pair in tokens.as_chunks::<2>().0 {
         let header = std::str::from_utf8(pair[0]).map_err(|_| "Invalid staged Git diff header.")?;
         let path = std::str::from_utf8(pair[1])
             .map_err(|_| "Signed commits require UTF-8 file names; the index is preserved.")?;
@@ -618,10 +618,7 @@ pub async fn execute_signed_commit(
         .and_then(Value::as_array)
         .is_some_and(|errors| !errors.is_empty())
     {
-        return Err(
-            "GitHub declined the signed commit; the local index and worktree were preserved."
-                .into(),
-        );
+        return Err(PUBLISHED_WARNING.into());
     }
     let accepted = payload
         .pointer("/data/createCommitOnBranch/commit/oid")

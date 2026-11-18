@@ -24,6 +24,8 @@ pub mod subagents;
 pub mod workspace_serve;
 
 pub use adam_channel as channel;
+#[cfg(feature = "git")]
+pub use adam_git as git;
 pub use adam_context as context;
 pub use adam_definitions::*;
 pub use adam_host as host;

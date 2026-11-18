@@ -1247,69 +1247,48 @@ impl SandboxAccess for MockSandboxAccess {
     }
 }
 
-/// "turn.started checks out the triggering GitHub ref"
+/// The default handler must preserve the critical marker through its ordinary soft-failure path.
 #[tokio::test]
-async fn turn_started_checks_out_the_triggering_github_ref() {
+async fn turn_started_stops_before_model_when_checkout_credential_authority_is_unverified() {
     let head_sha = "c".repeat(40);
-    let head_sha_probe = head_sha.clone();
-    let sandbox = mock_sandbox(move |options| {
-        let command = options.shell_command().unwrap_or_default();
-        if command.contains("git rev-parse HEAD 2>/dev/null") {
-            SandboxCommandResult {
-                exit_code: 128,
-                stderr: String::new(),
-                stdout: String::new(),
-            }
-        } else if command.contains("git rev-parse HEAD") {
-            SandboxCommandResult {
-                exit_code: 0,
-                stderr: String::new(),
-                stdout: format!("{head_sha_probe}\n"),
-            }
-        } else {
-            SandboxCommandResult {
-                exit_code: 0,
-                stderr: String::new(),
-                stdout: String::new(),
-            }
-        }
-    });
-
+    let sandbox = mock_sandbox(|_| panic!("unverified checkout must not run any command"));
     let mut state = issue_state();
     state
         .as_object_mut()
         .unwrap()
         .insert("headSha".into(), json!(head_sha));
-
     let harness = event_harness_with_sandbox(
         GitHubChannelConfig {
             credentials: Some(app_credentials()),
+            progress: Some(GitHubProgressConfig {
+                reactions: Some(false),
+            }),
             ..Default::default()
         },
         state,
         Some(Arc::new(MockSandboxAccess(sandbox.clone())) as Arc<dyn SandboxAccess>),
     );
-
-    (harness.events.turn_started.clone().unwrap())(
-        event(json!({ "sequence": 0, "turnId": "t1" })),
+    let error = (harness.events.turn_started.clone().unwrap())(
+        event(json!({"sequence":0,"turnId":"t1"})),
         harness.context(),
         harness.session.clone(),
     )
     .await
-    .unwrap();
-
-    let state_after = harness.channel.state.lock().clone();
-    assert_eq!(
-        state_after.get("checkoutPath").and_then(Value::as_str),
-        Some("/workspace")
+    .unwrap_err();
+    assert!(error.is::<adam_channel::ChannelBoundaryError>());
+    assert!(
+        error
+            .to_string()
+            .contains("verified clean credential state")
     );
-    assert_eq!(
-        state_after.get("headSha").and_then(Value::as_str),
-        Some(head_sha.as_str())
+    assert!(
+        harness
+            .channel
+            .state
+            .lock()
+            .get("checkoutPath")
+            .and_then(Value::as_str)
+            .is_none()
     );
-
-    let log = sandbox.command_log.lock().clone();
-    assert!(log.contains(&format!(
-        "cd '/workspace' && GIT_TERMINAL_PROMPT=0 git fetch --depth 1 origin '{head_sha}'"
-    )));
+    assert!(sandbox.command_log.lock().is_empty());
 }

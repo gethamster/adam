@@ -51,6 +51,7 @@ adam-subagents.workspace = true
 adam-connections.workspace = true
 adam-oauth.workspace = true
 adam-self-modification.workspace = true
+adam-git = { workspace = true, optional = true }
 adam-workflow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -71,6 +72,7 @@ libc.workspace = true
 
 [features]
 default = ["channels"]
+git = ["dep:adam-git"]
 # Every named channel (`adam::channels::{mcp,slack,discord,...}`).
 channels = [
     "channel-chat-sdk",

@@ -4,6 +4,28 @@
   "homepage": "https://github.com/gethamster/adam",
   "items": [
     {
+      "name": "extensions/git",
+      "type": "registry:item",
+      "title": "Git (Experimental)",
+      "description": "Mount optional caller-authorized GitHub tools; authenticated execution requires a supported isolated credential sandbox.",
+      "dependencies": [
+        "adam-git"
+      ],
+      "files": [
+        {
+          "path": "extensions/git.rs",
+          "type": "registry:file",
+          "target": "agent/extensions/git.rs"
+        }
+      ],
+      "meta": {
+        "adam": {
+          "requires": ">=0.1.0",
+          "hidden": true
+        }
+      }
+    },
+    {
       "name": "experimental/self-modification",
       "type": "registry:item",
       "title": "Self-modification (Experimental)",
