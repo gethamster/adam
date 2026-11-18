@@ -239,6 +239,9 @@ pub struct RequestCoordinates {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowToolRunRequestMessage {
+    /// Preserved runtime provenance for a child prompt; absent for the workflow's own ask hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_owner: Option<crate::session::SubagentInputRequestOwner>,
     pub from: WorkflowToolRunRef,
     pub reply_to: String,
     pub request: WorkflowToolRequest,

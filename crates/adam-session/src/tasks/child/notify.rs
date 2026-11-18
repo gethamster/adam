@@ -173,6 +173,7 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
                 .map(|request| serde_json::to_value(request).unwrap_or(JsonValue::Null))
                 .collect();
             let delivery = TaskInputRequestDelivery {
+                request_owner: message.request_owner.clone(),
                 reply_to: message.reply_to.clone(),
                 sequence: coordinates.sequence,
                 step_index: coordinates.step_index,

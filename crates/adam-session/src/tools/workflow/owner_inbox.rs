@@ -107,6 +107,7 @@ mod tests {
 
     fn request(request: WorkflowToolRequest) -> WorkflowToolRunRequestMessage {
         WorkflowToolRunRequestMessage {
+            request_owner: None,
             from: from(),
             reply_to: "hk_reply".into(),
             request,

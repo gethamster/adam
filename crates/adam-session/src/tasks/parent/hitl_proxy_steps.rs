@@ -65,15 +65,48 @@ pub fn record_task_input_request(
         return Ok(RecordedTaskInputRequest::Rejected);
     }
 
-    // A claimed remote child is answered through the parent-derived capability URL rather than
-    // its continuation hook.
-    let remote_response_url = get_agent_handle_store(durable.state.as_ref())
+    let handles = get_agent_handle_store(durable.state.as_ref())
         .map_err(|error| SessionError::message(error.to_string()))?
         .map(|store| store.handles)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(owner) = &request.request_owner {
+        if owner.call_id.is_empty()
+            || owner.child_session_id.is_empty()
+            || owner.turn_id != request.turn_id
+        {
+            return Ok(RecordedTaskInputRequest::Rejected);
+        }
+        // The private invocation reply channel supplied this source; bind it back to the
+        // parent's actual task-owned handle before trusting it as a prompt owner.
+        let owns_child = handles.iter().any(|handle| match handle {
+            AgentHandle::Claimed {
+                owner_id,
+                call_id,
+                address,
+                ..
+            } => {
+                owner_id == &request.task_id
+                    && call_id.as_deref() == Some(owner.call_id.as_str())
+                    && address.session_id() == owner.child_session_id
+            }
+            AgentHandle::Reserved {
+                owner_id, call_id, ..
+            } => owner_id == &request.task_id && call_id.as_deref() == Some(owner.call_id.as_str()),
+            _ => false,
+        });
+        if !owns_child {
+            return Ok(RecordedTaskInputRequest::Rejected);
+        }
+    }
+    // Select the actual requesting child when several remote children belong to this task.
+    let remote_response_url = handles
         .into_iter()
         .find(|handle| {
-            matches!(handle, AgentHandle::Claimed { owner_id, .. } if owner_id == &request.task_id)
+            matches!(handle, AgentHandle::Claimed { owner_id, call_id, address, .. }
+            if owner_id == &request.task_id && request.request_owner.as_ref().is_none_or(|owner| {
+                call_id.as_deref() == Some(owner.call_id.as_str())
+                    && address.session_id() == owner.child_session_id
+            }))
         })
         .and_then(|handle| match handle {
             AgentHandle::Claimed {
@@ -105,6 +138,7 @@ pub fn record_task_input_request(
         entries.push((
             parent_request_id.clone(),
             ProxyInputRequest {
+                request_owner: request.request_owner.clone(),
                 answer_hook: None,
                 batch: None,
                 child_continuation_token: request.reply_to.clone(),

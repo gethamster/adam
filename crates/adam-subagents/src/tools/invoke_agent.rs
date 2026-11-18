@@ -116,6 +116,7 @@ async fn run_invocation(
             invocation_id: invocation_id.to_string(),
         }),
         None,
+        None,
     )
     .await?;
 
@@ -152,6 +153,7 @@ async fn run_invocation(
                             result: child.clone(),
                         }),
                         None,
+                        None,
                     )
                     .await?;
                     loop {
@@ -172,7 +174,9 @@ async fn run_invocation(
                 }
                 return Ok(result.output().clone());
             }
-            AgentInvocationReply::Event(HookPayload::SubagentInputRequest(payload)) => {
+            AgentInvocationReply::Event(HookPayload::SubagentInputRequest(payload))
+                if payload.call_id == invocation_id && payload.subagent_name == input.target =>
+            {
                 // Current session inboxes use their physical token. A remote child's create-once
                 // operation hook is already a narrowed reply capability.
                 // The logical session-command token: `route_deliver_payload` stores this
@@ -200,16 +204,24 @@ async fn run_invocation(
                         step_index: payload.event.step_index,
                         turn_id: payload.event.turn_id.clone(),
                     }),
+                    Some(adam_protocol::SubagentInputRequestOwner {
+                        call_id: payload.call_id.clone(),
+                        child_session_id: payload.child_session_id.clone(),
+                        turn_id: payload.event.turn_id.clone(),
+                    }),
                 )
                 .await?;
             }
-            AgentInvocationReply::Event(HookPayload::SubagentAuthorizationEvent(event)) => {
+            AgentInvocationReply::Event(HookPayload::SubagentAuthorizationEvent(event))
+                if event.call_id == invocation_id && event.subagent_name == input.target =>
+            {
                 send_request(
                     ctx,
                     call.owner_inbox,
                     call.from,
                     replies.token(),
                     WorkflowToolRequest::Authorization { event },
+                    None,
                     None,
                 )
                 .await?;
@@ -250,6 +262,7 @@ async fn send_request(
     reply_to: &str,
     request: WorkflowToolRequest,
     coordinates: Option<adam_protocol::RequestCoordinates>,
+    request_owner: Option<adam_protocol::SubagentInputRequestOwner>,
 ) -> Result<(), String> {
     let mut message = JsonObject::new();
     message.insert("kind".into(), JsonValue::String("request".into()));
@@ -266,6 +279,12 @@ async fn send_request(
         message.insert(
             "requestCoordinates".into(),
             serde_json::to_value(coordinates).map_err(|error| error.to_string())?,
+        );
+    }
+    if let Some(request_owner) = request_owner {
+        message.insert(
+            "requestOwner".into(),
+            serde_json::to_value(request_owner).map_err(|error| error.to_string())?,
         );
     }
     send_owner_message(ctx, owner_inbox, JsonValue::Object(message))

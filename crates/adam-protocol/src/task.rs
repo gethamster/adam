@@ -219,6 +219,9 @@ pub enum TaskRunInboundPayload {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskInputRequestDelivery {
+    /// Preserved runtime provenance for a child prompt; absent for the workflow's own ask hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_owner: Option<crate::session::SubagentInputRequestOwner>,
     pub reply_to: String,
     pub sequence: u64,
     pub step_index: u64,

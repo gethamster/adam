@@ -464,6 +464,7 @@ async fn child_approval_remains_deliverable_after_refusal_and_closes_on_settleme
     h.command(ready()).await;
     h.owner_message(json!({
         "kind": "request", "from": from(OWNER_RUN), "replyTo": "child-token",
+        "requestOwner": { "callId": "tool-call-1", "childSessionId": "child-session", "turnId": "child-turn" },
         "requestCoordinates": { "turnId": "child-turn", "stepIndex": 1, "sequence": 0 },
         "request": {
             "kind": "tool-approval", "requestId": "approval-1", "prompt": "Approve?",
@@ -487,6 +488,13 @@ async fn child_approval_remains_deliverable_after_refusal_and_closes_on_settleme
         },
     });
     h.owner_message(rejected).await;
+    let mut foreign = authorization_request_from("child", true, "another-child");
+    foreign["request"]["event"]["callId"] = json!("another-call");
+    foreign["request"]["event"]["event"] = json!({
+        "type": "approval.settled", "data": { "outcome": "approved", "requestId": "approval-1",
+            "responderPrincipalId": "other-user", "sequence": 0, "stepIndex": 2, "turnId": "child-turn" },
+    });
+    h.owner_message(foreign).await;
     h.resume(TASK_TOKEN, answer("permitted-user")).await;
     let child_token = session_inbox_hook_token("child-token");
     let forwarded = h.world.store.resumes_of(&child_token);

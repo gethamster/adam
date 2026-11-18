@@ -268,6 +268,7 @@ async fn run_background_owner(
         ctx: ctx.clone(),
         parent_session_id: input.session.id.clone(),
         answer_hooks: std::collections::HashMap::new(),
+        input_request_owner: None,
         update_index: 0,
         consumed_reports: 0,
         view,
@@ -401,6 +402,8 @@ struct BackgroundOwner {
     /// Reply hooks of the body's own `ask()` requests, by reply token (`answerHooks`): an
     /// answer to one resumes that hook directly instead of a child session.
     answer_hooks: std::collections::HashMap<String, String>,
+    /// Runtime-owned source of the current child input batch, rebuilt by durable replay.
+    input_request_owner: Option<adam_protocol::SubagentInputRequestOwner>,
     update_index: u64,
     /// Body reports delivered so far (`consumedReports`).
     consumed_reports: u64,
@@ -621,6 +624,11 @@ impl BackgroundOwner {
             WorkflowToolRequest::Authorization { event } => {
                 if let adam_protocol::SubagentAuthorizationEvent::ApprovalSettled(settled) =
                     &event.event
+                    && self.input_request_owner.as_ref().is_some_and(|owner| {
+                        owner.call_id == event.call_id
+                            && owner.child_session_id == event.child_session_id
+                            && owner.turn_id == settled.turn_id
+                    })
                     && matches!(&self.view.state,
                     adam_protocol::TaskViewState::InputRequired { input_requests }
                         if input_requests.iter().any(|request| {
@@ -674,6 +682,7 @@ impl BackgroundOwner {
                 if !accepted {
                     return Ok(());
                 }
+                self.input_request_owner = message.request_owner.clone();
                 self.notify_parent(TaskParentNotification::Request {
                     task_id,
                     request: message,

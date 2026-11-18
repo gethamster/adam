@@ -1197,6 +1197,7 @@ mod tests {
             &[(
                 "request-1".to_string(),
                 ProxyInputRequest {
+                    request_owner: None,
                     answer_hook: None,
                     batch: None,
                     child_continuation_token: CHILD_CONTINUATION_TOKEN.into(),
@@ -1286,6 +1287,7 @@ mod tests {
             &[(
                 answer_token.to_string(),
                 ProxyInputRequest {
+                    request_owner: None,
                     answer_hook: Some(crate::proxy_input_requests::AnswerHookRoute {
                         run_id: "run-1".into(),
                         question: None,
@@ -1307,6 +1309,7 @@ mod tests {
             &[(
                 "other-request".to_string(),
                 ProxyInputRequest {
+                    request_owner: None,
                     answer_hook: None,
                     batch: None,
                     child_continuation_token: CHILD_CONTINUATION_TOKEN.into(),

@@ -181,6 +181,7 @@ mod notify_task_parent_tests {
         let token = "parent-token";
         let (engine, run_id) = park_hook(token).await;
         let request = WorkflowToolRunRequestMessage {
+            request_owner: None,
             from: WorkflowToolRunRef {
                 call_id: "call-1".into(),
                 execution: WorkflowToolExecution::Background,

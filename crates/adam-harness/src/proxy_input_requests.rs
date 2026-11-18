@@ -44,6 +44,8 @@ pub struct ProxyInputRequestBatch {
 #[serde(rename_all = "camelCase")]
 pub struct ProxyInputRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_owner: Option<adam_protocol::SubagentInputRequestOwner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_hook: Option<AnswerHookRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<ProxyInputRequestBatch>,
@@ -228,6 +230,11 @@ pub fn to_proxy_input_request_entries(
             (
                 request.request_id.clone(),
                 ProxyInputRequest {
+                    request_owner: Some(adam_protocol::SubagentInputRequestOwner {
+                        call_id: payload.call_id.clone(),
+                        child_session_id: payload.child_session_id.clone(),
+                        turn_id: payload.event.turn_id.clone(),
+                    }),
                     answer_hook: None,
                     batch: Some(batch.clone()),
                     child_continuation_token: payload.child_continuation_token.clone(),
@@ -271,6 +278,20 @@ fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<Prox
     let object = value.as_object()?;
     let child_continuation_token = object.get("childContinuationToken")?.as_str()?.to_string();
     let kind: InputRequestKind = serde_json::from_value(object.get("kind")?.clone()).ok()?;
+    let request_owner = match object.get("requestOwner") {
+        None | Some(JsonValue::Null) => None,
+        Some(value) => {
+            let owner: adam_protocol::SubagentInputRequestOwner =
+                serde_json::from_value(value.clone()).ok()?;
+            if owner.call_id.is_empty()
+                || owner.child_session_id.is_empty()
+                || owner.turn_id.is_empty()
+            {
+                return None;
+            }
+            Some(owner)
+        }
+    };
     let task_id = match object.get("taskId") {
         None | Some(JsonValue::Null) => None,
         Some(JsonValue::String(s)) if !s.is_empty() => Some(s.clone()),
@@ -310,6 +331,7 @@ fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<Prox
         }
     };
     Some(ProxyInputRequest {
+        request_owner,
         answer_hook,
         batch: batch.filter(|batch| batch.request_ids.iter().any(|id| id == request_id)),
         child_continuation_token,
@@ -439,6 +461,7 @@ mod tests {
 
     fn route(child_continuation_token: &str, kind: InputRequestKind) -> ProxyInputRequest {
         ProxyInputRequest {
+            request_owner: None,
             answer_hook: None,
             batch: None,
             child_continuation_token: child_continuation_token.into(),
@@ -652,6 +675,11 @@ mod tests {
                 (
                     "question-1".to_string(),
                     ProxyInputRequest {
+                        request_owner: Some(adam_protocol::SubagentInputRequestOwner {
+                            call_id: "call-1".into(),
+                            child_session_id: "child-session".into(),
+                            turn_id: "turn-1".into(),
+                        }),
                         batch: Some(batch.clone()),
                         ..route("child-a", InputRequestKind::Question)
                     }
@@ -659,6 +687,11 @@ mod tests {
                 (
                     "approval-1".to_string(),
                     ProxyInputRequest {
+                        request_owner: Some(adam_protocol::SubagentInputRequestOwner {
+                            call_id: "call-1".into(),
+                            child_session_id: "child-session".into(),
+                            turn_id: "turn-1".into(),
+                        }),
                         batch: Some(batch),
                         ..route("child-a", InputRequestKind::ToolApproval)
                     }

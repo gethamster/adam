@@ -309,6 +309,7 @@ impl WorkflowToolContext for WorkflowBodyContext {
             // No `requestCoordinates`: its absence marks this a bare `ctx.ask()` hook rather than
             // a routed descendant session's own request (`ask.ts`'s `ask()` never sets it).
             let message = WorkflowToolRunRequestMessage {
+                request_owner: None,
                 from: self.from.clone(),
                 reply_to: self.reply_to.clone(),
                 request: WorkflowToolRequest::Ask { request },

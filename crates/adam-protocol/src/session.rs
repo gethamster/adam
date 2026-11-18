@@ -636,6 +636,16 @@ pub struct AllowanceTopUpRequestHookPayload {
     pub kind: AllowanceTopUpRequestKind,
 }
 
+/// Runtime-owned source of a delegated human-input request. Approval events must retain this
+/// exact invocation, child session, and turn before they may settle its parent's proxy route.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentInputRequestOwner {
+    pub call_id: String,
+    pub child_session_id: String,
+    pub turn_id: String,
+}
+
 /// Responder-specific lifecycle event forwarded from a delegated child.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]

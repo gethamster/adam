@@ -78,6 +78,9 @@ pub async fn proxy_subagent_event(
 
     match payload {
         HookPayload::SubagentAuthorizationEvent(event) => {
+            if !approval_event_owns_route(&durable, event, task_id) {
+                return Ok(SessionStateTransition::default());
+            }
             let proxied = proxied_authorization_event(&event.event, task_id);
             (sink.handle_event)(StreamEventBody::from(proxied), None)
                 .await
@@ -171,6 +174,34 @@ fn proxied_authorization_event(
     event
 }
 
+/// Admission proves the sender owns a child; this additional check proves its event owns this
+/// particular prompt. In particular, another valid remote child cannot close colliding IDs.
+fn approval_event_owns_route(
+    durable: &adam_session::durable_session_store::DurableSession,
+    event: &SubagentAuthorizationEventHookPayload,
+    task_id: Option<&str>,
+) -> bool {
+    let (request_id, turn_id) = match &event.event {
+        SubagentAuthorizationEvent::ApprovalCandidate(data) => (&data.request_id, &data.turn_id),
+        SubagentAuthorizationEvent::ApprovalSettled(data) => (&data.request_id, &data.turn_id),
+        _ => return true,
+    };
+    let parent_request_id = task_id.map_or_else(
+        || request_id.clone(),
+        |task_id| create_task_input_request_id(task_id, request_id),
+    );
+    let entries = get_proxy_input_requests(durable.state.as_ref());
+    entries.get(&parent_request_id).is_none_or(|route| {
+        route.kind == InputRequestKind::ToolApproval
+            && route.task_id.as_deref() == task_id
+            && route.request_owner.as_ref().is_some_and(|owner| {
+                owner.call_id == event.call_id
+                    && owner.child_session_id == event.child_session_id
+                    && &owner.turn_id == turn_id
+            })
+    })
+}
+
 /// The child, rather than the forwarding transport, owns the terminal approval decision.
 fn retire_settled_approval(
     durable: &adam_session::durable_session_store::DurableSession,
@@ -190,10 +221,11 @@ fn retire_settled_approval(
     };
     if route.kind != InputRequestKind::ToolApproval
         || route.task_id.as_deref() != task_id
-        || route
-            .child_session_inbox
-            .as_ref()
-            .is_some_and(|inbox| inbox.session_id != event.child_session_id)
+        || !route.request_owner.as_ref().is_some_and(|owner| {
+            owner.call_id == event.call_id
+                && owner.child_session_id == event.child_session_id
+                && owner.turn_id == data.turn_id
+        })
     {
         return durable.state.clone();
     }

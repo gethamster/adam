@@ -418,6 +418,7 @@ fn agent_invoke_message(
     invocation_id: &str,
 ) -> WorkflowToolRunRequestMessage {
     WorkflowToolRunRequestMessage {
+        request_owner: None,
         from: WorkflowToolRunRef {
             call_id: call_id.to_string(),
             execution: WorkflowToolExecution::Blocking,
@@ -454,6 +455,7 @@ fn agent_invoke_message_with(
     message: &str,
 ) -> WorkflowToolRunRequestMessage {
     WorkflowToolRunRequestMessage {
+        request_owner: None,
         from: WorkflowToolRunRef {
             call_id: call_id.to_string(),
             execution: WorkflowToolExecution::Blocking,
@@ -486,6 +488,7 @@ fn agent_settled_message(
     result: SubagentChildResult,
 ) -> WorkflowToolRunRequestMessage {
     WorkflowToolRunRequestMessage {
+        request_owner: None,
         from: WorkflowToolRunRef {
             call_id: call_id.to_string(),
             execution: WorkflowToolExecution::Blocking,
@@ -934,6 +937,7 @@ fn agent_invoke_message_with_turn(
     sequence: u64,
 ) -> WorkflowToolRunRequestMessage {
     WorkflowToolRunRequestMessage {
+        request_owner: None,
         from: WorkflowToolRunRef {
             call_id: call_id.to_string(),
             execution: WorkflowToolExecution::Blocking,

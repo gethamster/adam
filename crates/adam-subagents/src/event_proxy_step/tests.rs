@@ -475,6 +475,7 @@ async fn child_settlement_retires_only_its_approval_and_closes_the_parent_visibl
                     "childContinuationToken": "child-token",
                     "childSessionInbox": { "sessionId": "child-session" },
                     "childRequestId": "approval-1",
+                    "requestOwner": { "callId": "call-child", "childSessionId": "child-session", "turnId": "child-turn" },
                     "kind": "tool-approval", "taskId": task_id,
                 }),
             );
@@ -1025,5 +1026,94 @@ fn approval_settlement_cannot_retire_another_child_or_non_approval_route() {
             retire_settled_approval(&durable, &event, None),
             durable.state
         );
+    }
+}
+
+#[tokio::test]
+async fn another_remote_child_cannot_settle_a_colliding_request_even_in_the_same_task() {
+    use adam_harness::proxy_input_requests::{PROXY_INPUT_REQUESTS_KEY, get_proxy_input_requests};
+    for task_id in [None, Some("task-1")] {
+        let request_id =
+            task_id.map_or_else(|| "shared".to_owned(), |task| format!("{task}:shared"));
+        let before = create_durable_session_state(&HarnessSession {
+            continuation_token: "http:proxy-test".into(), session_id: "parent-session".into(),
+            state: Some(json!({ PROXY_INPUT_REQUESTS_KEY: { (request_id.clone()): {
+                "childContinuationToken": "remote-a-token", "kind": "tool-approval",
+                "childRequestId": task_id.map(|_| "shared"), "taskId": task_id,
+                "requestOwner": { "callId": "call-a", "childSessionId": "remote-a", "turnId": "turn-a" },
+            } } }).as_object().unwrap().clone()),
+            ..Default::default()
+        });
+        let store = Arc::new(MemoryStore::new());
+        // Admission accepts several valid children. No local inbox exists on a remote route:
+        // the saved child/call/turn must bind the particular prompt and its channel controls.
+        for (call, child, turn) in [
+            ("call-b", "remote-b", "turn-b"),
+            ("call-b", "remote-a", "turn-a"),
+            ("call-a", "remote-a", "stale-turn"),
+        ] {
+            let event =
+                HookPayload::SubagentAuthorizationEvent(SubagentAuthorizationEventHookPayload {
+                    call_id: call.into(),
+                    child_session_id: child.into(),
+                    subagent_name: "researcher".into(),
+                    kind: Default::default(),
+                    event: SubagentAuthorizationEvent::ApprovalSettled(ApprovalSettledData {
+                        outcome: ApprovalSettledOutcome::Approved,
+                        request_id: "shared".into(),
+                        responder_principal_id: "user-1".into(),
+                        sequence: 0,
+                        step_index: 1,
+                        turn_id: turn.into(),
+                    }),
+                });
+            let transition = proxy_subagent_event(
+                context_for(Arc::new(Aliasing), false).await,
+                &before,
+                RunWritable::new(store.clone(), "parent-session".into(), None),
+                &event,
+                None,
+                task_id,
+                true,
+            )
+            .await
+            .expect("foreign event ignored");
+            assert!(transition.session_state.is_none());
+            assert_eq!(
+                written_events(&store).await,
+                0,
+                "foreign settlement must not close channel controls"
+            );
+        }
+        let owned =
+            HookPayload::SubagentAuthorizationEvent(SubagentAuthorizationEventHookPayload {
+                call_id: "call-a".into(),
+                child_session_id: "remote-a".into(),
+                subagent_name: "researcher".into(),
+                kind: Default::default(),
+                event: SubagentAuthorizationEvent::ApprovalSettled(ApprovalSettledData {
+                    outcome: ApprovalSettledOutcome::Approved,
+                    request_id: "shared".into(),
+                    responder_principal_id: "user-1".into(),
+                    sequence: 0,
+                    step_index: 1,
+                    turn_id: "turn-a".into(),
+                }),
+            });
+        let closed = proxy_subagent_event(
+            context_for(Arc::new(Aliasing), false).await,
+            &before,
+            RunWritable::new(store.clone(), "parent-session".into(), None),
+            &owned,
+            None,
+            task_id,
+            true,
+        )
+        .await
+        .expect("owning child settles")
+        .session_state
+        .unwrap();
+        assert!(!get_proxy_input_requests(closed.session_state()).contains_key(&request_id));
+        assert_eq!(written_events(&store).await, 1);
     }
 }

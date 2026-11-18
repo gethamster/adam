@@ -117,6 +117,7 @@ fn request_delivery(request_id: &str) -> TaskInputRequestDelivery {
         request_id: request_id.to_string(),
     };
     TaskInputRequestDelivery {
+        request_owner: None,
         reply_to: "reply-to".to_string(),
         sequence: 0,
         step_index: 2,
@@ -221,6 +222,69 @@ fn records_a_narrowed_remote_response_route_for_a_claimed_remote_child() {
         Some(
             "https://remote.example/eve/v1/task-input/eve%3Atask-input%3A0123456789abcdef0123456789abcdef"
         )
+    );
+}
+
+#[test]
+fn task_prompt_source_selects_its_exact_remote_child_and_survives_storage() {
+    let session = session_with_task(None);
+    let handles = AgentHandleStore {
+        handles: ["a", "b"]
+            .into_iter()
+            .map(|name| AgentHandle::Claimed {
+                identity: AgentIdentity {
+                    id: format!("agent-{name}"),
+                    name: "research".into(),
+                    node_id: "node".into(),
+                },
+                operation_id: format!("operation-{name}"),
+                call_id: Some(format!("call-{name}")),
+                address: AgentAddress::Remote {
+                    session_id: format!("child-{name}"),
+                    url: format!("https://{name}.example"),
+                    callback_base_url: "https://parent.example".into(),
+                    credential_resolver: None,
+                },
+                owner_id: "task-1".into(),
+            })
+            .collect(),
+        extra: JsonObject::new(),
+    };
+    let state = set_agent_handle_store(session.state.as_ref(), &handles).unwrap();
+    let state = create_durable_session_state(&HarnessSession {
+        state: Some(state),
+        ..session
+    });
+    let mut request = request_delivery("shared");
+    request.reply_to = "eve:eve:op:0123456789abcdef0123456789abcdef".into();
+    request.request_owner = Some(adam_protocol::SubagentInputRequestOwner {
+        call_id: "call-b".into(),
+        child_session_id: "child-b".into(),
+        turn_id: request.turn_id.clone(),
+    });
+    let RecordedTaskInputRequest::Accepted { session_state, .. } =
+        record_task_input_request(&request, &state).unwrap()
+    else {
+        panic!("owned child accepted")
+    };
+    let entries = get_proxy_input_requests(session_state.session_state());
+    let route = &entries["task-1:shared"];
+    assert_eq!(route.request_owner, request.request_owner);
+    assert!(
+        route
+            .child_response_url
+            .as_ref()
+            .unwrap()
+            .starts_with("https://b.example/"),
+        "a sibling task child must not receive this answer"
+    );
+    request.request_owner.as_mut().unwrap().child_session_id = "child-a".into();
+    assert!(
+        matches!(
+            record_task_input_request(&request, &state).unwrap(),
+            RecordedTaskInputRequest::Rejected
+        ),
+        "the runtime invocation call must own the named child"
     );
 }
 
@@ -360,6 +424,7 @@ mod terminal_task_views {
             &[(
                 "task-1:question".to_string(),
                 ProxyInputRequest {
+                    request_owner: None,
                     answer_hook: None,
                     batch: None,
                     child_continuation_token: "question-hook".to_string(),
