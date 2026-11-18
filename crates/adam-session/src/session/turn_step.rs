@@ -189,7 +189,6 @@ pub async fn run_session_step(
         {
             tracing::warn!(%error, "rejected unauthorized steering delivery; continuing admitted turn");
             emit_actor_scope_rejection(input, deps, incoming).await?;
-            raw_delivery = None;
             delivery = None;
         }
         // Foreign text belongs in the owner's input queue, never this turn. Only current,
@@ -980,6 +979,7 @@ async fn emit_actor_scope_rejection(
     deps.session_writable
         .write(adam_protocol::encode_message_stream_event(&stamped))
         .await
+        .map(|_| ())
         .map_err(|error| SessionError::message(error.to_string()))
 }
 
