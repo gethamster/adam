@@ -6377,7 +6377,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/eve-workflow-attributes.ts#L79",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn.ts#L218"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "29340ecaecd8cca09dbdec0e4d937e6d3b608877",
+        "verification": "67 distinct focused tests passed: root attributes41, real Engine recovery diagnostic1 across seven native branches, and existing session-turn25. Root policy covers72 contexts with144 visibility/attribute assertions plus absent decisions. Native boundary remains fatal/no-replay; ordinary exhaustion and successful retries retain behavior. Strict owning library/native Clippy, formatting and diff checks passed.",
+        "evidence": "docs/upstream/integration/eve-root-trace-recovery-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "trace-policy-session-retention",
@@ -21920,10 +21929,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "7f1299a3ac8f51b514cd79131d40a93992c623a4",
-    "implemented_gap_entries": 46,
-    "open_gap_entries": 602,
-    "evidence": "docs/upstream/integration/eve-slack-literal-20261118.json",
+    "source_commit": "29340ecaecd8cca09dbdec0e4d937e6d3b608877",
+    "implemented_gap_entries": 47,
+    "open_gap_entries": 601,
+    "evidence": "docs/upstream/integration/eve-root-trace-recovery-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22166,6 +22175,14 @@
           "eve-5517-204"
         ],
         "evidence": "docs/upstream/integration/eve-slack-literal-20261118.json"
+      },
+      {
+        "source_commit": "29340ecaecd8cca09dbdec0e4d937e6d3b608877",
+        "gap_entries": 1,
+        "gap_keys": [
+          "root-trace-and-recovery-content-redaction"
+        ],
+        "evidence": "docs/upstream/integration/eve-root-trace-recovery-20261118.json"
       }
     ],
     "partial_batches": [

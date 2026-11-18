@@ -21863,9 +21863,10 @@
       "source_merge_commit": "edfc94eef3810c85fb9637534e793f65062a27bc",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Root workflow content visibility must honor its own trace decision, and exhausted turn recovery must avoid persisting/logging raw request-bearing error messages. This is a surviving current contract. Confirmed remaining behavior: Root workflow content visibility must honor its own trace decision, and exhausted turn recovery must avoid persisting/logging raw request-bearing error messages.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-root-trace-recovery-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-root-trace-recovery-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/eve_workflow_attributes.rs:112",
           "crates/adam-session/src/session/turn.rs:280",
@@ -21873,7 +21874,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/eve-workflow-attributes.ts#L79",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn.ts#L218"
         ],
-        "adam_commit": null,
+        "adam_commit": "29340ecaecd8cca09dbdec0e4d937e6d3b608877",
         "release": null
       }
     },

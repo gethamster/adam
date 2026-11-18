@@ -1,0 +1,20 @@
+{
+  "source_commit": "29340ecaecd8cca09dbdec0e4d937e6d3b608877",
+  "gap_keys": [
+    "root-trace-and-recovery-content-redaction"
+  ],
+  "worker_commit": "b22fbf125d99b1bc62e3c2ba10d05747245ea955",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-trace-recovery-redaction-worker.json",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "67 distinct focused tests passed: root attributes41, real Engine recovery diagnostic1 across seven native branches, and existing session-turn25. Root policy covers72 contexts with144 visibility/attribute assertions plus absent decisions. Native boundary remains fatal/no-replay; ordinary exhaustion and successful retries retain behavior. Strict owning library/native Clippy, formatting and diff checks passed."
+}
