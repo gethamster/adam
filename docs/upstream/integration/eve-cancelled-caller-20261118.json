@@ -1,0 +1,49 @@
+{
+  "source_commit": "0a787229110e250e8de23c095e39503801a93b13",
+  "gap_keys": [
+    "eve-4319-64"
+  ],
+  "behavior": [
+    "Cancelled-batch rollback retains interrupted current caller auth rather than reverting to before-batch or completed-call credentials.",
+    "Explicit anonymous null is preserved; absent auth deletes stale checkpoint auth instead of recovering an earlier identity.",
+    "Initiator and durable turn-owner state remain checkpoint-owned; delivery IDs and existing trace/instrumentation behavior are unchanged."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-session --lib cancelled_model_call_batch",
+      "passed": 2,
+      "log": "cancelled-caller-lib.log",
+      "coverage": "Six-case authenticated/null/absent identity matrix across checkpoint/no-checkpoint, fresh context deserialization, unchanged initiator/session identity and existing trace state."
+    },
+    {
+      "command": "cargo test --locked -p adam-session --test session_turn_step cancellation_",
+      "passed": 4,
+      "log": "cancelled-caller-native.log",
+      "coverage": "Real session turn steps inside workflow runs with scripted model-call seam: authenticated/anonymous delivery survives cancelled first call and fresh-step deserialization; refreshed same-owner claims survive completed-call rollback; completed history and settled-turn cancellation regressions pass."
+    },
+    {
+      "command": "cargo clippy --locked -p adam-session --lib --test session_turn_step -- -D warnings",
+      "result": "passed",
+      "log": "cancelled-caller-clippy.log"
+    },
+    {
+      "command": "rustfmt --edition 2024 --check crates/adam-session/src/cancelled_model_call_batch.rs crates/adam-session/tests/session_turn_step.rs; git diff --check",
+      "result": "passed"
+    }
+  ],
+  "limitations": [
+    "No Hamster or runtime SDK consumer deployment; parent owns canonical source integration and component publication.",
+    "Fresh durable result/context deserialization is exercised; no separate OS process or live model/provider was required for this context-restoration contract."
+  ],
+  "cli_component_publication": {
+    "status": "pending_accepted_source_publication",
+    "qualifies": "CLI packaging only; caller identity behavior is qualified by focused native source checks"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Six actual tests and owning Clippy passed: authenticated, anonymous and absent caller state across cancelled batch rollback, completed-call checkpoints, fresh context deserialization and later native session steps."
+}

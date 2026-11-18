@@ -201,6 +201,7 @@ backend: Some(adam::SandboxBackendSource::Value(adam_sandbox_docker::docker(
         env: Some([("TZ".to_string(), "UTC".to_string())].into()),
         pull_policy: Some(adam_sandbox_docker::DockerSandboxPullPolicy::IfNotPresent),
         network_policy: Some(adam::SandboxNetworkPolicy::DENY_ALL),
+        workspace_volume: false,
     },
 ))),
 ```
@@ -211,6 +212,11 @@ backend: Some(adam::SandboxBackendSource::Value(adam_sandbox_docker::docker(
 | `env`            | none                     | environment baked into every container the backend creates                                         |
 | `pull_policy`    | `IfNotPresent`           | `IfNotPresent` pulls a missing image, `Always` pulls before every template build, `Never` fails when it is missing. The local `adam-sandbox-base` image is never pulled |
 | `network_policy` | allow-all                | the policy new containers start with; a domain allow-list is enforced as described in [Network policy](#network-policy) |
+| `workspace_volume` | `false` | creates an owned named workspace volume for provider-isolated credential commands; source ownership stays with the creating backend instance |
+
+With `workspace_volume: true`, an eligible numeric non-root image can open a provider-owned credential command session with separate process/network namespaces and private control storage. The immutable authored image supplies its tools; the model sandbox supplies only the shared workspace. Parent policy changes reach existing credential children, and ephemeral credential overlays are excluded from captured base state.
+
+Opt-in sources remain bound to their creating backend generation for their entire lifetime. Another SDK instance or restarted process cannot reopen, change policy, stop, or delete them. Keep `workspace_volume: false` for sessions that require cross-instance reconnection. Existing containers are never migrated. The optional Git tools remain guarded until their command and cancellation boundaries are qualified.
 
 The options are hashed into the template image name, so changing any of them builds a fresh template. Commands run under a small wrapper that records the process id, so `kill()` and an aborted run stop the whole process tree inside the container, not just the local `docker exec` client. Template images are tracked with per-app usage markers under `.adam/cache/sandbox/docker/templates/`; `DockerBackend::prune_templates` (or `adam_sandbox_docker::prune_docker_sandbox_templates`) removes templates outside the five most recently used and not used in the last 15 minutes, keeping any that a container still uses.
 

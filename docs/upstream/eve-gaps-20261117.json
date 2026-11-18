@@ -584,7 +584,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/cancelled-model-call-batch.ts#L74"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "0a787229110e250e8de23c095e39503801a93b13",
+        "verification": "Six actual tests and owning Clippy passed: authenticated, anonymous and absent caller state across cancelled batch rollback, completed-call checkpoints, fresh context deserialization and later native session steps.",
+        "evidence": "docs/upstream/integration/eve-cancelled-caller-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4478-90",
@@ -21758,15 +21767,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "d890706f2d307f2eb0d6d181e8c0efdcd356cda9",
-    "implemented_gap_entries": 28,
-    "open_gap_entries": 620,
-    "evidence": "docs/upstream/integration/eve-approval-denial-notes-20261118.json",
+    "source_commit": "0a787229110e250e8de23c095e39503801a93b13",
+    "implemented_gap_entries": 29,
+    "open_gap_entries": 619,
+    "evidence": "docs/upstream/integration/eve-cancelled-caller-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21860,6 +21869,14 @@
           "eve-4478-90"
         ],
         "evidence": "docs/upstream/integration/eve-approval-denial-notes-20261118.json"
+      },
+      {
+        "source_commit": "0a787229110e250e8de23c095e39503801a93b13",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4319-64"
+        ],
+        "evidence": "docs/upstream/integration/eve-cancelled-caller-20261118.json"
       }
     ],
     "partial_batches": [
@@ -21878,6 +21895,18 @@
       {
         "source_commit": "ff1bfee30958a3918e78828ae1d2f9e1d2ac18e3",
         "evidence": "docs/upstream/integration/eve-github-guarded-tools-20261118.json",
+        "status": "partial_prerequisite_verified",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "811e1e3a7223ca4114b2aa61902ec983568da306",
+        "evidence": "docs/upstream/integration/eve-credential-isolation-20261118.json",
+        "status": "partial_prerequisite_verified",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "373ce0e7fb301aba6f05b5c96a5582b2b7993de9",
+        "evidence": "docs/upstream/integration/eve-tool-cleanup-boundaries-20261118.json",
         "status": "partial_prerequisite_verified",
         "closed_gap_entries": 0
       }

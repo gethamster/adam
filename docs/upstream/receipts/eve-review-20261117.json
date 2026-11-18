@@ -5272,16 +5272,17 @@
       "source_merge_commit": "414cee7e8f4d7bc69e4ca76b131ef5af2d55018b",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Cancelled batch result restores checkpoint/before-batch context and carries interrupted delivery IDs, trace and model selection forward but never interrupted AuthKey. Its caller passes the pre-turn serialized context, so pre-first-call cancellation may restore the previous caller. Confirmed remaining behavior: Preserve interrupted caller auth through cancelled model-batch rollback, including explicit anonymous auth.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-cancelled-caller-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-cancelled-caller-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/cancelled_model_call_batch.rs:91",
           "crates/adam-session/src/session/turn_step.rs:852",
           "https://github.com/vercel/eve/commit/414cee7e8f4d7bc69e4ca76b131ef5af2d55018b.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/cancelled-model-call-batch.ts#L74"
         ],
-        "adam_commit": null,
+        "adam_commit": "0a787229110e250e8de23c095e39503801a93b13",
         "release": null
       }
     },
@@ -5326,15 +5327,16 @@
       "source_merge_commit": "cdad50a9e88d2578a1126da03677275f5149749c",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve explicitly preserves the interrupted caller AuthKey when rolling back a cancelled model-call batch, including anonymous callers. Adam copies checkpoint/before context and moves delivery IDs plus observability/dynamic-model state, but never copies or clears the interrupted auth slot. Confirmed remaining behavior: Preserve current authenticated or anonymous caller across cancelled-turn checkpoint restoration.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-cancelled-caller-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-cancelled-caller-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/cancelled_model_call_batch.rs:92",
           "https://github.com/vercel/eve/commit/cdad50a9e88d2578a1126da03677275f5149749c.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/cancelled-model-call-batch.ts#L74"
         ],
-        "adam_commit": null,
+        "adam_commit": "0a787229110e250e8de23c095e39503801a93b13",
         "release": null
       }
     },
