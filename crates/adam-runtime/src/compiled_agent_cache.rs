@@ -105,6 +105,7 @@ async fn load_full_bundle(
     let manifest = load_compiled_manifest(session, source)?;
     let module_map = load_compiled_module_map(session, source, &manifest)?;
     let graph = resolve_runtime_agent_graph(&manifest, &module_map).await?;
+    let module_map = graph.module_map.clone();
     let adapter_registry =
         create_runtime_adapter_registry(&framework_adapters(), &collect_resolved_channels(&graph))?;
     Ok(Arc::new(CompiledRuntimeAgentBundle {
@@ -156,6 +157,7 @@ pub async fn get_compiled_runtime_agent_bundle(
         adapter_registry: full.adapter_registry.clone(),
         compiled_artifacts_source: full.compiled_artifacts_source.clone(),
         graph: ResolvedAgentGraphBundle {
+            module_map: full.module_map.clone(),
             nodes_by_node_id: full.graph.nodes_by_node_id.clone(),
             root: node.clone(),
         },

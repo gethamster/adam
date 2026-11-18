@@ -321,3 +321,6 @@ async fn binds_mounted_config_so_a_composed_tool_reads_it() {
         json!({ "apiKey": "sk-authored" })
     );
 }
+
+#[path = "mounted_extension_authored_source_scenario/mount_scopes.rs"]
+mod mount_scopes;

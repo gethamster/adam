@@ -17,6 +17,7 @@ pub type ExportFactory = Arc<dyn Fn() -> CompileResult<Export> + Send + Sync>;
 
 struct ModuleValueInner {
     factory: ExportFactory,
+    source_factory: ExportFactory,
     cell: OnceLock<CompileResult<Export>>,
 }
 
@@ -38,6 +39,7 @@ impl ModuleValue {
     pub fn factory(factory: ExportFactory) -> Self {
         Self {
             inner: Arc::new(ModuleValueInner {
+                source_factory: factory.clone(),
                 factory,
                 cell: OnceLock::new(),
             }),
@@ -55,6 +57,23 @@ impl ModuleValue {
             .cell
             .get_or_init(|| (self.inner.factory)())
             .clone()
+    }
+
+    /// Instantiates a fresh runtime value with its owning mount ancestry.
+    pub fn scoped(&self, scope: adam_definitions::extension_scope::ExtensionConfigScope) -> Self {
+        let source_factory = self.inner.source_factory.clone();
+        let factory = source_factory.clone();
+        Self {
+            inner: Arc::new(ModuleValueInner {
+                source_factory,
+                factory: Arc::new(move || {
+                    scope.run(|| factory()).map(|export| {
+                        adam_definitions::extension_scoped_export::scope_export(export, &scope)
+                    })
+                }),
+                cell: OnceLock::new(),
+            }),
+        }
     }
 
     /// Whether the factory already ran.
@@ -102,6 +121,16 @@ impl ModuleNamespace {
         )]))
     }
 
+    /// Creates independently memoized runtime factories for one node and extension mount.
+    pub fn scoped(&self, scope: adam_definitions::extension_scope::ExtensionConfigScope) -> Self {
+        Self::new(
+            self.exports
+                .iter()
+                .map(|(name, value)| (name.clone(), value.scoped(scope.clone())))
+                .collect(),
+        )
+    }
+
     pub fn get(&self, export_name: &str) -> Option<&ModuleValue> {
         self.exports.get(export_name)
     }
@@ -134,4 +163,64 @@ pub fn describe_load_failure(
         "Failed to execute the {kind} export \"{}\" from \"{display_path}\": {error}",
         export_name.unwrap_or("default")
     ))
+}
+
+#[cfg(test)]
+mod mount_scope_tests {
+    use super::*;
+    use adam_definitions::extension::BoundExtensionConfig;
+    use adam_definitions::extension_scope::ExtensionConfigScope;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn scope(value: &str) -> ExtensionConfigScope {
+        ExtensionConfigScope::default().with_mount(
+            value.into(),
+            "pkg".into(),
+            BoundExtensionConfig {
+                package_name: "pkg".into(),
+                config_json: serde_json::json!(value),
+                config: Arc::new(()),
+            },
+        )
+    }
+    #[test]
+    fn runtime_factory_is_independent_of_compiler_and_prior_runtime_memoization() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let namespace = ModuleNamespace::default_factory(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let description = ExtensionConfigScope::current()
+                .and_then(|scope| scope.for_package("pkg"))
+                .map(|config| config.config_json.as_str().unwrap().to_string())
+                .unwrap_or_else(|| "compiler".into());
+            Ok(Export::Tool(Arc::new(
+                adam_definitions::ToolDefinition::new(
+                    description,
+                    Default::default(),
+                    Arc::new(|_, _| {
+                        Box::pin(async {
+                            Ok(adam_definitions::ToolOutcome::Value(
+                                serde_json::Value::Null,
+                            ))
+                        })
+                    }),
+                ),
+            )))
+        }));
+        let source = ModuleSourceRef::new("tools/value", "tools/value.rs");
+        let description = |namespace: &ModuleNamespace| {
+            let Export::Tool(tool) = namespace.selected(&source).unwrap().unwrap() else {
+                panic!("tool")
+            };
+            tool.description.clone()
+        };
+        assert_eq!(description(&namespace), "compiler");
+        let first = namespace.scoped(scope("first"));
+        assert_eq!(description(&first), "first");
+        assert_eq!(description(&first), "first");
+        let second = first.scoped(scope("second"));
+        assert_eq!(description(&second), "second");
+        assert_eq!(description(&first), "first");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
 }

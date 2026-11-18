@@ -952,6 +952,7 @@ mod tests {
             ),
             compiled_artifacts_source: RuntimeCompiledArtifactsSource::Bundled,
             graph: adam_runtime::graph::ResolvedAgentGraphBundle {
+                module_map: Default::default(),
                 nodes_by_node_id: std::collections::HashMap::new(),
                 root: node.clone(),
             },

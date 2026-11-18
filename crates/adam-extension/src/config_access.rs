@@ -1,26 +1,8 @@
-//! `ctx.extension_config::<C>()` accessor for a mounted extension's bound configuration.
+//! Reads explicit step-local configuration overrides or the current mounted source's config.
 //!
-//! Ground truth (see the task brief): `adam-extension` is allowed to depend on `adam-context`, and
-//! this is built entirely on its existing typed-key context machinery — `ContextKey<T>`,
-//! `ContextReader`/`ContextReaderExt`, `ContextContainer` — without modifying `adam-context`'s
-//! source. A per-namespace, per-config-type key is constructed at runtime under a computed name
-//! (`"eve.extension.config.<namespace>"`) and registered as a [`adam_context::ContextKey::transient`]
-//! value (step-local, never serialized — a mounted extension's config is fixed at compile time by
-//! `MountedExtension::config`, so there is nothing durable to serialize here; it only needs to be
-//! *readable* through the ambient context during a step).
-//!
-//! `ContextKey::transient` is a `const fn` that requires a `'static str` name, so a name computed
-//! at runtime is interned once per namespace behind a small leaked-string cache (`key_name`) —
-//! bounded by the number of distinct namespaces a process mounts, which is small and fixed for the
-//! process's lifetime, so the leak is a one-time, effectively-static cost, not a per-call one.
-//!
-//! The context value is an override: when no step has set one, the accessor falls back to the
-//! process-global registry the runtime binds every mount into while hydrating a compiled agent
-//! (`adam_runtime::bind_extension_mount_configs`, eve's mount-module evaluation binding into
-//! `public/definitions/extension.ts`'s `configRegistry`), keyed by the extension's package
-//! namespace (`CompiledExtensionMount::package_namespace`, e.g. `acme-crm` for `@acme/crm`).
-//! Extension code with its own `PACKAGE` static in scope reads the same registry through
-//! `adam_definitions::ExtensionPackage::config`.
+//! Mount configuration is never looked up in a process-global package map. An override is a
+//! transient typed context value; otherwise the accessor uses only the executing source's
+//! immutable ancestry, including its nearest enclosing package mount.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -112,21 +94,34 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_the_config_the_runtime_bound_for_the_mount() {
-        adam_definitions::extension::bind_extension_config(
-            "acme-bound",
-            "@acme/bound",
-            serde_json::json!({"api_key": "bound"}),
-            Arc::new(CrmConfig {
-                api_key: "bound".to_string(),
-            }),
+    fn reads_only_the_runtime_scope_or_an_explicit_transient_override() {
+        let scope = adam_definitions::extension_scope::ExtensionConfigScope::default().with_mount(
+            "acme-bound".into(),
+            "acme-bound".into(),
+            adam_definitions::extension::BoundExtensionConfig {
+                package_name: "@acme/bound".into(),
+                config_json: serde_json::json!({"api_key":"bound"}),
+                config: Arc::new(CrmConfig {
+                    api_key: "bound".into(),
+                }),
+            },
         );
         let container = ContextContainer::default();
-        let config = container
-            .extension_config::<CrmConfig>("acme-bound")
-            .unwrap();
-        assert_eq!(config.api_key, "bound");
-        assert!(container.extension_config::<String>("acme-bound").is_none());
+        assert!(
+            container
+                .extension_config::<CrmConfig>("acme-bound")
+                .is_none()
+        );
+        scope.run(|| {
+            assert_eq!(
+                container
+                    .extension_config::<CrmConfig>("acme-bound")
+                    .unwrap()
+                    .api_key,
+                "bound"
+            );
+            assert!(container.extension_config::<String>("acme-bound").is_none());
+        });
 
         let mut overridden = ContextContainer::default();
         set_extension_config(

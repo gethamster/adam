@@ -1,0 +1,397 @@
+//! Preserves a mounted source's immutable configuration around live callbacks.
+
+use std::sync::Arc;
+
+use adam_protocol::{JsonObject, JsonValue};
+
+use crate::approval::*;
+use crate::connection::*;
+use crate::durable_callbacks::*;
+use crate::dynamic::DynamicDefinition;
+use crate::extension_scope::ExtensionConfigScope;
+use crate::tool::*;
+use crate::{BoxError, BoxFuture, Export};
+
+macro_rules! async_callback {
+    ($scope:expr, $callback:expr, $ty:ty, $($arg:ident),+) => {{
+        let scope = $scope.clone();
+        let callback = $callback.clone();
+        let wrapped: $ty = Arc::new(move |$($arg),+| scope.call_future(|| callback($($arg),+)));
+        wrapped
+    }};
+}
+macro_rules! sync_callback {
+    ($scope:expr, $callback:expr, $ty:ty, $($arg:ident),+) => {{
+        let scope = $scope.clone();
+        let callback = $callback.clone();
+        let wrapped: $ty = Arc::new(move |$($arg),+| scope.run(|| callback($($arg),+)));
+        wrapped
+    }};
+}
+
+fn approval(approval: &Approval, scope: &ExtensionConfigScope) -> Approval {
+    Approval::Configured {
+        request: async_callback!(scope, approval.request_policy(), ApprovalPolicy, context),
+        response: approval
+            .response_policy()
+            .map(|callback| async_callback!(scope, callback, ApprovalResponsePolicy, context)),
+    }
+}
+
+fn tool(tool: &ToolDefinition, scope: &ExtensionConfigScope) -> Arc<ToolDefinition> {
+    let mut result = tool.clone();
+    result.execution = match &tool.execution {
+        ToolExecution::Inline(f) => {
+            ToolExecution::Inline(async_callback!(scope, f, ToolExecuteFn, input, context))
+        }
+        ToolExecution::BackgroundInline(f) => ToolExecution::BackgroundInline(async_callback!(
+            scope,
+            f,
+            ToolExecuteFn,
+            input,
+            context
+        )),
+        ToolExecution::Workflow {
+            workflow_id,
+            execute,
+        } => ToolExecution::Workflow {
+            workflow_id: workflow_id.clone(),
+            execute: async_callback!(scope, execute, WorkflowToolExecuteFn, input, context),
+        },
+        ToolExecution::Background {
+            workflow_id,
+            execute,
+        } => ToolExecution::Background {
+            workflow_id: workflow_id.clone(),
+            execute: async_callback!(scope, execute, WorkflowToolExecuteFn, input, context),
+        },
+        ToolExecution::Native => ToolExecution::Native,
+    };
+    result.approval = tool.approval.as_ref().map(|a| approval(a, scope));
+    result.approval_key = tool
+        .approval_key
+        .as_ref()
+        .map(|f| sync_callback!(scope, f, ApprovalKeyFn, input));
+    result.to_model_output = tool
+        .to_model_output
+        .as_ref()
+        .map(|f| async_callback!(scope, f, ToModelOutputFn, output));
+    result.label = tool.label.as_ref().map(|label| ToolLabel {
+        start: label
+            .start
+            .as_ref()
+            .map(|f| sync_callback!(scope, f, LabelStartFn, input)),
+        delta: label
+            .delta
+            .as_ref()
+            .map(|f| sync_callback!(scope, f, LabelProgressFn, input, value)),
+        complete: label
+            .complete
+            .as_ref()
+            .map(|f| sync_callback!(scope, f, LabelProgressFn, input, value)),
+    });
+    if let Some(callbacks) = &mut result.durable_callbacks {
+        scope_durable_callbacks(callbacks, scope);
+    }
+    Arc::new(result)
+}
+
+type DurableRequest = Arc<
+    dyn Fn(JsonObject, ApprovalContext) -> BoxFuture<'static, Result<ApprovalStatus, BoxError>>
+        + Send
+        + Sync,
+>;
+type DurableResponse = Arc<
+    dyn Fn(
+            JsonObject,
+            ApprovalResponseContext,
+        ) -> BoxFuture<'static, Result<ApprovalResponseDecision, BoxError>>
+        + Send
+        + Sync,
+>;
+type DurableKey = Arc<dyn Fn(JsonObject, &JsonValue) -> Result<String, BoxError> + Send + Sync>;
+type DurableStart = Arc<dyn Fn(JsonObject, &JsonValue) -> String + Send + Sync>;
+type DurableProgress = Arc<dyn Fn(JsonObject, &JsonValue, &JsonValue) -> String + Send + Sync>;
+type DurableOutput = Arc<
+    dyn Fn(JsonObject, JsonValue) -> BoxFuture<'static, Result<ToolModelOutput, BoxError>>
+        + Send
+        + Sync,
+>;
+
+fn scope_durable_callbacks(
+    callbacks: &mut LiveDurableDynamicToolCallbacks,
+    scope: &ExtensionConfigScope,
+) {
+    macro_rules! wrap_async {
+        ($entry:expr, $ty:ty, $($arg:ident),+) => {
+            if let Some(stamped) = $entry.as_mut()
+                && let Some(callback) = stamped.callback.downcast_ref::<$ty>()
+            {
+                let wrapped = async_callback!(scope, callback, $ty, $($arg),+);
+                stamped.callback = Arc::new(wrapped);
+            }
+        };
+    }
+    macro_rules! wrap_sync {
+        ($entry:expr, $ty:ty, $($arg:ident),+) => {
+            if let Some(stamped) = $entry.as_mut()
+                && let Some(callback) = stamped.callback.downcast_ref::<$ty>()
+            {
+                let wrapped = sync_callback!(scope, callback, $ty, $($arg),+);
+                stamped.callback = Arc::new(wrapped);
+            }
+        };
+    }
+    wrap_async!(
+        callbacks.execute,
+        DurableToolExecuteFn,
+        closure,
+        input,
+        context
+    );
+    wrap_async!(callbacks.approval_request, DurableRequest, closure, context);
+    wrap_async!(
+        callbacks.approval_response,
+        DurableResponse,
+        closure,
+        context
+    );
+    wrap_async!(callbacks.to_model_output, DurableOutput, closure, output);
+    wrap_sync!(callbacks.approval_key, DurableKey, closure, input);
+    if let Some(label) = &mut callbacks.label {
+        wrap_sync!(label.start, DurableStart, closure, input);
+        wrap_sync!(label.delta, DurableProgress, closure, input, value);
+        wrap_sync!(label.complete, DurableProgress, closure, input, value);
+    }
+}
+
+fn dynamic<R: Send + 'static>(
+    definition: &DynamicDefinition<R>,
+    scope: &ExtensionConfigScope,
+    project: fn(R, &ExtensionConfigScope) -> R,
+) -> Arc<DynamicDefinition<R>> {
+    let events = definition
+        .events
+        .iter()
+        .map(|(event, callback)| {
+            let callback = callback.clone();
+            let scope = scope.clone();
+            let wrapped: crate::dynamic::DynamicResolver<R> = Arc::new(move |event, context| {
+                let future = scope.call_future(|| callback(event, context));
+                let scope = scope.clone();
+                Box::pin(async move { future.await.map(|result| project(result, &scope)) })
+            });
+            (*event, wrapped)
+        })
+        .collect();
+    Arc::new(DynamicDefinition {
+        events,
+        definition_key: definition.definition_key.clone(),
+        rebind_missing_callbacks: definition.rebind_missing_callbacks,
+    })
+}
+
+fn dynamic_tools(result: DynamicToolResult, scope: &ExtensionConfigScope) -> DynamicToolResult {
+    match result {
+        DynamicToolResult::Single(value) => DynamicToolResult::Single(tool(&value, scope)),
+        DynamicToolResult::Map(values) => DynamicToolResult::Map(
+            values
+                .into_iter()
+                .map(|(key, value)| (key, tool(&value, scope)))
+                .collect(),
+        ),
+        DynamicToolResult::None => DynamicToolResult::None,
+    }
+}
+
+fn headers(value: &HeadersDefinition, scope: &ExtensionConfigScope) -> HeadersDefinition {
+    match value {
+        HeadersDefinition::Resolver(f) => {
+            HeadersDefinition::Resolver(async_callback!(scope, f, _, context))
+        }
+        HeadersDefinition::Map(values) => HeadersDefinition::Map(
+            values
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        match value {
+                            HeaderValue::Static(value) => HeaderValue::Static(value.clone()),
+                            HeaderValue::Resolver(f) => {
+                                HeaderValue::Resolver(async_callback!(scope, f, _, context))
+                            }
+                        },
+                    )
+                })
+                .collect(),
+        ),
+    }
+}
+
+struct ScopedAuthorization {
+    inner: Arc<dyn Authorization>,
+    scope: ExtensionConfigScope,
+}
+impl Authorization for ScopedAuthorization {
+    fn credential_owner(&self) -> CredentialOwner {
+        self.inner.credential_owner()
+    }
+    fn display_name(&self) -> Option<&str> {
+        self.inner.display_name()
+    }
+    fn connector(&self) -> Option<&str> {
+        self.inner.connector()
+    }
+    fn get_token(
+        &self,
+        request: TokenRequest,
+    ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
+        self.scope.call_future(|| self.inner.get_token(request))
+    }
+    fn evict(&self, request: TokenRequest) -> BoxFuture<'_, ()> {
+        self.scope.call_future(|| self.inner.evict(request))
+    }
+    fn invalidate_rejected_token<'a>(
+        &'a self,
+        request: TokenRequest,
+        rejected: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        self.scope
+            .call_future(|| self.inner.invalidate_rejected_token(request, rejected))
+    }
+    fn interactive(&self) -> Option<&dyn InteractiveAuthorization> {
+        self.inner
+            .interactive()
+            .map(|_| self as &dyn InteractiveAuthorization)
+    }
+}
+impl InteractiveAuthorization for ScopedAuthorization {
+    fn start_authorization(
+        &self,
+        request: TokenRequest,
+        callback_url: String,
+    ) -> BoxFuture<'_, Result<StartedAuthorization, ConnectionAuthError>> {
+        self.scope.call_future(|| {
+            self.inner
+                .interactive()
+                .expect("interactive wrapper is exposed only for interactive providers")
+                .start_authorization(request, callback_url)
+        })
+    }
+    fn complete_authorization(
+        &self,
+        request: CompleteAuthorizationRequest,
+    ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
+        self.scope.call_future(|| {
+            self.inner
+                .interactive()
+                .expect("interactive wrapper is exposed only for interactive providers")
+                .complete_authorization(request)
+        })
+    }
+}
+fn auth(
+    value: &ConnectionAuthDefinition,
+    scope: &ExtensionConfigScope,
+) -> ConnectionAuthDefinition {
+    match value {
+        ConnectionAuthDefinition::Provider(inner) => {
+            ConnectionAuthDefinition::Provider(Arc::new(ScopedAuthorization {
+                inner: inner.clone(),
+                scope: scope.clone(),
+            }))
+        }
+        ConnectionAuthDefinition::Resolver(f) => {
+            let callback = f.clone();
+            let scope = scope.clone();
+            ConnectionAuthDefinition::Resolver(Arc::new(move |context| {
+                let future = scope.call_future(|| callback(context));
+                let scope = scope.clone();
+                Box::pin(async move {
+                    future.await.map(|inner| {
+                        Arc::new(ScopedAuthorization { inner, scope }) as Arc<dyn Authorization>
+                    })
+                })
+            }))
+        }
+    }
+}
+fn connection(value: &ConnectionDefinition, scope: &ExtensionConfigScope) -> ConnectionDefinition {
+    let mut result = value.clone();
+    let (approval_value, auth_value, headers_value, call_value) = match &mut result {
+        ConnectionDefinition::Mcp(value) => (
+            &mut value.approval,
+            &mut value.auth,
+            &mut value.headers,
+            &mut value.tool_call,
+        ),
+        ConnectionDefinition::OpenApi(value) => (
+            &mut value.approval,
+            &mut value.auth,
+            &mut value.headers,
+            &mut value.tool_call,
+        ),
+    };
+    *approval_value = approval_value.as_ref().map(|value| approval(value, scope));
+    *auth_value = auth_value.as_ref().map(|value| auth(value, scope));
+    *headers_value = headers_value.as_ref().map(|value| headers(value, scope));
+    if let Some(call) = call_value
+        && let Some(values) = &mut call.provided_arguments
+    {
+        for value in values.values_mut() {
+            if let ProvidedArgumentValue::Resolver(f) = value {
+                *f = async_callback!(scope, f, _, context);
+            }
+        }
+    }
+    result
+}
+fn dynamic_connections(
+    result: DynamicConnectionResult,
+    scope: &ExtensionConfigScope,
+) -> DynamicConnectionResult {
+    match result {
+        DynamicConnectionResult::Single(value) => {
+            DynamicConnectionResult::Single(connection(&value, scope))
+        }
+        DynamicConnectionResult::Map(values) => DynamicConnectionResult::Map(
+            values
+                .into_iter()
+                .map(|(key, value)| (key, connection(&value, scope)))
+                .collect(),
+        ),
+        DynamicConnectionResult::None => DynamicConnectionResult::None,
+    }
+}
+
+/// Attaches a source's mount ancestry to its live callback implementations.
+pub fn scope_export(export: Export, scope: &ExtensionConfigScope) -> Export {
+    match export {
+        Export::Tool(value) => Export::Tool(tool(&value, scope)),
+        Export::DynamicTools(value) => Export::DynamicTools(dynamic(&value, scope, dynamic_tools)),
+        Export::DynamicConnections(value) => {
+            Export::DynamicConnections(dynamic(&value, scope, dynamic_connections))
+        }
+        Export::DynamicSkills(value) => {
+            Export::DynamicSkills(dynamic(&value, scope, |value, _| value))
+        }
+        Export::DynamicInstructions(value) => {
+            Export::DynamicInstructions(dynamic(&value, scope, |value, _| value))
+        }
+        Export::Connection(value) => Export::Connection(Arc::new(connection(&value, scope))),
+        Export::Hook(value) => {
+            let events = value
+                .events
+                .iter()
+                .map(|(event, f)| {
+                    (
+                        event.clone(),
+                        async_callback!(scope, f, crate::hook::HookHandler, event, context),
+                    )
+                })
+                .collect();
+            Export::Hook(Arc::new(crate::hook::HookDefinition { events }))
+        }
+        value => value,
+    }
+}

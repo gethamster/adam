@@ -24,6 +24,8 @@ pub mod durable_callbacks;
 pub mod dynamic;
 pub mod export;
 pub mod extension;
+pub mod extension_scope;
+pub mod extension_scoped_export;
 pub mod hook;
 pub mod instructions;
 pub mod instrumentation;

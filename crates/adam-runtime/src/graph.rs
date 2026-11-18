@@ -51,6 +51,8 @@ impl ResolvedRuntimeAgentNode {
 /// Recursive runtime-owned compiled graph bundle shared across root and child execution.
 #[derive(Clone, Debug)]
 pub struct ResolvedAgentGraphBundle {
+    /// Source-scoped runtime factories retained for cold callback reconstruction.
+    pub module_map: Arc<adam_compiler::module_map::CompiledModuleMap>,
     pub nodes_by_node_id: HashMap<String, Arc<ResolvedRuntimeAgentNode>>,
     pub root: Arc<ResolvedRuntimeAgentNode>,
 }

@@ -1,95 +1,116 @@
-//! Binds every mounted extension's configuration when a compiled agent is hydrated.
+//! Validates and binds configuration to each node's extension-owned runtime namespaces.
 //!
-//! eve evaluates each mount module (`agent/extensions/<ns>.ts`, `export default crm({ apiKey })`)
-//! while hydrating the compiled module map (`internal/authored-module-map-loader.ts`
-//! `hydrateCompiledNodeScope`, with the mount's `packageNamespace` as the ambient config scope).
-//! Evaluating it calls the extension handle, which validates the values against the extension's
-//! declared schema — applying defaults, rejecting async schemas, and throwing
-//! `Invalid extension config: <path>: <message>; ...` — and stores the result in the
-//! process-global config registry under the package namespace
-//! (`public/definitions/extension.ts`). The extension's own tools, hooks and connections then read
-//! it back through `extension.config`.
-//!
-//! adam's mount module (`adam::mount!(pkg, Config { .. })`) yields an
-//! [`adam_definitions::Export::Extension`]; [`bind_extension_mount_configs`] materializes each
-//! node's mounts, validates `config_json` against the package's JSON Schema
-//! ([`adam_definitions::ExtensionPackage::config_schema`], the analogue of eve's zod `config`
-//! schema), applies schema defaults, and binds the result with
-//! [`adam_definitions::bind_extension_config`]. Extension code reads it back with
-//! [`adam_definitions::ExtensionPackage::config`].
-
-use std::sync::Arc;
+//! Each hydrated module retains its logical mount ancestry. Namespace factories are memoized
+//! independently from compiler evaluation, and callbacks restore their source scope on every
+//! asynchronous poll. Typed configuration remains live only; durable descriptors keep source IDs.
 
 use adam_compiler::manifest::{
     CompiledAgentManifest, CompiledExtensionMount, ROOT_COMPILED_AGENT_NODE_ID,
 };
 use adam_compiler::module_map::CompiledModuleMap;
 use adam_definitions::Export;
-use adam_definitions::extension::{ExtensionConfigError, bind_extension_config};
+use adam_definitions::extension::{BoundExtensionConfig, ExtensionConfigError};
+use adam_definitions::extension_scope::ExtensionConfigScope;
 use adam_protocol::JsonValue;
 
 use crate::error::ResolveAgentError;
 
-/// Materializes, validates and binds every extension mount across the root node and its
-/// subagents, in manifest order (a later mount of the same package replaces an earlier binding,
-/// as in eve).
+/// Creates independently scoped runtime namespaces for every node and logical mount.
+/// Configuration values belong to this returned bundle, never a process-global package map.
 pub fn bind_extension_mount_configs(
     manifest: &CompiledAgentManifest,
     module_map: &CompiledModuleMap,
-) -> Result<(), ResolveAgentError> {
-    let nodes = std::iter::once((
-        ROOT_COMPILED_AGENT_NODE_ID,
-        &manifest.node.resources.extension_mounts,
-    ))
-    .chain(manifest.subagents.iter().map(|subagent| {
-        (
-            subagent.node_id.as_str(),
-            &subagent.resources().extension_mounts,
-        )
-    }));
-    for (node_id, mounts) in nodes {
+) -> Result<CompiledModuleMap, ResolveAgentError> {
+    let mut result = module_map.clone();
+    let nodes = std::iter::once((ROOT_COMPILED_AGENT_NODE_ID, &manifest.node.resources)).chain(
+        manifest
+            .subagents
+            .iter()
+            .map(|node| (node.node_id.as_str(), node.resources())),
+    );
+    for (node_id, resources) in nodes {
+        let Some(node) = module_map.nodes.get(node_id) else {
+            continue;
+        };
+        let mut mounts: Vec<_> = resources.extension_mounts.iter().collect();
+        mounts.sort_by_key(|mount| mount.namespace.len());
+        let mut configs = Vec::new();
         for mount in mounts {
-            bind_mount(module_map, node_id, mount)?;
+            let enclosing = scope_for_namespace(&configs, &mount.namespace, false);
+            let Some(value) = node
+                .modules
+                .get(&mount.mount_source_id)
+                .and_then(|namespace| namespace.get("default"))
+            else {
+                return Err(ResolveAgentError::at(
+                    "Missing extension mount module.",
+                    &mount.mount_logical_path,
+                    &mount.mount_source_id,
+                ));
+            };
+            let at = |message: String| {
+                ResolveAgentError::at(message, &mount.mount_logical_path, &mount.mount_source_id)
+            };
+            let export = value
+                .scoped(enclosing)
+                .materialize()
+                .map_err(|error| at(format!("Failed to load the extension mount: {error}")))?;
+            let Export::Extension(mounted) = export else {
+                return Err(at("Expected an extension mount definition.".into()));
+            };
+            if mounted.package.package_name != mount.package_name {
+                return Err(at(
+                    "Extension mount package identity differs from the compiled manifest.".into(),
+                ));
+            }
+            let config_json =
+                validate_extension_config(mounted.package.config_schema, &mounted.config_json)
+                    .map_err(|error| at(error.to_string()))?;
+            configs.push((
+                mount.clone(),
+                BoundExtensionConfig {
+                    package_name: mount.package_name.clone(),
+                    config_json,
+                    config: mounted.config.clone(),
+                },
+            ));
+        }
+        let target = result.nodes.get_mut(node_id).expect("cloned node exists");
+        for (source_id, namespace) in &mut target.modules {
+            let scope = resources
+                .bindings
+                .get(source_id)
+                .and_then(|binding| match &binding.owner {
+                    adam_compiler::source_graph::AgentSourceOwner::Extension {
+                        namespace, ..
+                    } => Some(scope_for_namespace(&configs, namespace, true)),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            *namespace = namespace.scoped(scope);
         }
     }
-    Ok(())
+    Ok(result)
 }
 
-fn bind_mount(
-    module_map: &CompiledModuleMap,
-    node_id: &str,
-    mount: &CompiledExtensionMount,
-) -> Result<(), ResolveAgentError> {
-    let Some(value) = module_map
-        .nodes
-        .get(node_id)
-        .and_then(|scope| scope.modules.get(&mount.mount_source_id))
-        .and_then(|namespace| namespace.get("default"))
-    else {
-        return Ok(());
-    };
-    let at = |message: String| {
-        ResolveAgentError::at(message, &mount.mount_logical_path, &mount.mount_source_id)
-    };
-    let export = value.materialize().map_err(|error| {
-        at(format!(
-            "Failed to load the extension mount \"{}\": {error}",
-            mount.mount_logical_path
-        ))
-    })?;
-    let Export::Extension(mounted) = export else {
-        return Ok(());
-    };
-    let config_json =
-        validate_extension_config(mounted.package.config_schema, &mounted.config_json)
-            .map_err(|error| at(error.to_string()))?;
-    bind_extension_config(
-        &mount.package_namespace,
-        mounted.package.package_name,
-        config_json,
-        Arc::clone(&mounted.config),
-    );
-    Ok(())
+fn scope_for_namespace(
+    configs: &[(CompiledExtensionMount, BoundExtensionConfig)],
+    namespace: &str,
+    include_self: bool,
+) -> ExtensionConfigScope {
+    configs
+        .iter()
+        .filter(|(mount, _)| {
+            (include_self && mount.namespace == namespace)
+                || namespace.starts_with(&format!("{}__", mount.namespace))
+        })
+        .fold(ExtensionConfigScope::default(), |scope, (mount, config)| {
+            scope.with_mount(
+                mount.namespace.clone(),
+                mount.package_namespace.clone(),
+                config.clone(),
+            )
+        })
 }
 
 /// Validates bound config values against an extension's declared JSON Schema, applying schema

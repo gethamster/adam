@@ -69,7 +69,9 @@ pub async fn resolve_runtime_agent_graph(
         .map_err(|error| ResolveAgentError::new(error.to_string()))?;
     // eve binds each mount's config while hydrating the module map, before any tool, hook or
     // connection of the extension can read `extension.config`.
-    crate::extension_config::bind_extension_mount_configs(manifest, module_map)?;
+    let module_map = Arc::new(crate::extension_config::bind_extension_mount_configs(
+        manifest, module_map,
+    )?);
     let mut nodes_by_node_id: HashMap<String, Arc<ResolvedRuntimeAgentNode>> = HashMap::new();
     let child_node_ids_by_parent_node_id = create_child_node_ids_by_parent_node_id(manifest);
     let subagent_nodes_by_id: HashMap<&str, &CompiledSubagentNode> = manifest
@@ -78,14 +80,14 @@ pub async fn resolve_runtime_agent_graph(
         .map(|node| (node.node_id.as_str(), node))
         .collect();
     let root_approval = resolve_config_approval(
-        module_map,
+        &module_map,
         Some(ROOT_COMPILED_AGENT_NODE_ID),
         Some(&manifest.node.config),
     )?;
     let context = GraphContext {
         root_approval,
         child_node_ids_by_parent_node_id: &child_node_ids_by_parent_node_id,
-        module_map,
+        module_map: &module_map,
         subagent_nodes_by_id: &subagent_nodes_by_id,
     };
     let root = resolve_runtime_agent_node(
@@ -102,6 +104,7 @@ pub async fn resolve_runtime_agent_graph(
     .await?;
     attach_inherited_sandbox_workspace_resources(manifest, &nodes_by_node_id)?;
     Ok(ResolvedAgentGraphBundle {
+        module_map,
         nodes_by_node_id,
         root,
     })

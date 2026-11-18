@@ -307,6 +307,7 @@ pub fn minimal_compiled_bundle() -> crate::compiled_agent_cache::CompiledRuntime
         compiled_artifacts_source: crate::artifacts_source::RuntimeCompiledArtifactsSource::bundled(
         ),
         graph: ResolvedAgentGraphBundle {
+            module_map: Default::default(),
             nodes_by_node_id,
             root: Arc::clone(&node),
         },
