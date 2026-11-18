@@ -5694,3 +5694,80 @@ async fn leaves_behavior_unchanged_when_the_signal_never_aborts() {
     assert!(bare.next.is_park(), "{:?}", bare.next);
     assert_eq!(inert_types, bare_types);
 }
+
+#[tokio::test]
+async fn agent_wide_approval_parks_an_ungated_tool_and_revalidates_current_policy_after_reload() {
+    use adam_definitions::approval::ApprovalStatus;
+    for deny_on_resume in [false, true] {
+        let model = ScriptedModel::new(|_, index| {
+            Ok(if index == 0 {
+                vec![
+                    tool_call("root-gated", "bash", json!({"command":"write"})),
+                    finish(FinishReason::ToolCalls, ModelUsage::default()),
+                ]
+            } else {
+                reply("Finished", FinishReason::Stop)
+            })
+        });
+        let executed = StdArc::new(PlMutex::new(0));
+        let tools = tool_map(vec![bash_tool(json!("written"), &executed)]);
+        let mut config = scripted_config(
+            RunMode::Conversation,
+            tools.clone(),
+            &model,
+            &EventCollector::new(),
+        );
+        config.agent_approval = Some(Approval::always().request_policy().clone());
+        let ctx = test_context();
+        let parked = adam_context::scoped(
+            ctx.clone(),
+            ToolLoopHarness::new(config).run_step(test_session(), Some(user_input("Write it"))),
+        )
+        .await
+        .unwrap();
+        assert!(parked.next.is_park());
+        assert_eq!(*executed.lock(), 0);
+        let id = pending_ids(&parked.session)
+            .into_iter()
+            .next()
+            .expect("agent policy must create an approval request");
+        let persisted = serde_json::to_vec(&parked.session).unwrap();
+        let mut current =
+            scripted_config(RunMode::Conversation, tools, &model, &EventCollector::new());
+        current.agent_approval = Some(if deny_on_resume {
+            Arc::new(|_| {
+                Box::pin(async {
+                    Ok(ApprovalStatus::Denied {
+                        reason: Some("Agent policy changed".into()),
+                    })
+                })
+            })
+        } else {
+            Approval::always().request_policy().clone()
+        });
+        let resumed = adam_context::scoped(
+            ctx,
+            ToolLoopHarness::new(current).run_step(
+                serde_json::from_slice(&persisted).unwrap(),
+                Some(StepInput {
+                    input_responses: Some(vec![adam_protocol::InputResponse {
+                        request_id: id,
+                        option_id: Some("approve".into()),
+                        text: None,
+                    }]),
+                    ..Default::default()
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(*executed.lock(), u32::from(!deny_on_resume));
+        if deny_on_resume {
+            assert!(
+                serde_json::to_string(&resumed.session.history)
+                    .unwrap()
+                    .contains("Agent policy changed")
+            );
+        }
+    }
+}

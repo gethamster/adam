@@ -89,6 +89,7 @@ pub fn compile_agent_config(
 
     let mut compaction = CompiledAgentCompactionDefinition::default();
     let mut compiled = CompiledAgentDefinition {
+        has_approval: definition.approval.is_some(),
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: definition.default_tools,

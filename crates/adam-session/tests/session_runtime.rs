@@ -151,6 +151,7 @@ async fn install_bundle() -> tokio::sync::MutexGuard<'static, ()> {
 
 fn install_bundle_snapshot() {
     let config = CompiledAgentDefinition {
+        has_approval: false,
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: Some(false),

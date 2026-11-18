@@ -87,12 +87,13 @@ pub(crate) fn input_text_policy_from_context(
 
 /// Builds the tool-loop harness for one resolved runtime node.
 pub fn create_execution_node_step(input: CreateExecutionNodeStepInput) -> ToolLoopHarness {
-    let tools = create_node_harness_tools(&input.node, &input.turn_agent);
+    let tools = create_node_harness_tools_unapproved(&input.node, &input.turn_agent);
     let mut config = ToolLoopHarnessConfig::new(
         input.mode,
         tools,
         create_runtime_model_resolver(input.model_resolver, input.model_resolution_scope),
     );
+    config.agent_approval = input.node.approval.clone();
     config.input_text_policy = input.input_text_policy;
     config.steering = input.steering;
     config.abort = input.abort;
@@ -127,6 +128,16 @@ pub fn build_runtime_identity(
 
 /// Resolves the harness-visible tool map from the node's registries.
 pub fn create_node_harness_tools(
+    node: &ResolvedRuntimeAgentNode,
+    turn_agent: &adam_runtime::bootstrap::RuntimeTurnAgent,
+) -> HarnessToolMap {
+    adam_harness::agent_approval::with_agent_approval_on_tools(
+        create_node_harness_tools_unapproved(node, turn_agent),
+        node.approval.as_ref(),
+    )
+}
+
+fn create_node_harness_tools_unapproved(
     node: &ResolvedRuntimeAgentNode,
     turn_agent: &adam_runtime::bootstrap::RuntimeTurnAgent,
 ) -> HarnessToolMap {
@@ -207,6 +218,7 @@ fn resolve_harness_tool_definition_body(
     definition.input_schema = authored.input_schema.clone();
     definition.output_schema = authored.output_schema.clone().or(definition.output_schema);
     definition.approval = authored.approval.clone();
+    definition.approval_target = authored.approval_target;
     definition.label = authored
         .label
         .clone()
@@ -564,6 +576,7 @@ mod tests {
 
     async fn build_base_bundle() -> CompiledBundle {
         let config = CompiledAgentDefinition {
+            has_approval: false,
             build: None,
             compaction: CompiledAgentCompactionDefinition::default(),
             default_tools: Some(false),
@@ -685,6 +698,7 @@ mod tests {
         let mut agent = base.agent.clone();
         agent.dynamic_tool_resolvers = dynamic_tool_resolvers;
         Arc::new(ResolvedRuntimeAgentNode {
+            approval: None,
             agent,
             channels: base.channels.clone(),
             hook_registry: base.hook_registry.clone(),
@@ -1046,6 +1060,35 @@ mod tests {
             session_id: session_id.into(),
             ..HarnessSession::default()
         }
+    }
+
+    #[tokio::test]
+    async fn direct_node_entries_keep_the_agent_policy_and_framework_exemptions() {
+        let base = base_bundle().await;
+        let mut node = node_with_tools(
+            &base.node,
+            vec![
+                owned_tool_definition("regular-tool", Some(AgentSourceOwner::Application)),
+                framework_tool_definition(
+                    TASK_CANCEL_TOOL_NAME,
+                    adam_tools::tools::task_cancel::task_cancel(),
+                ),
+            ],
+            vec![],
+            vec![],
+        );
+        Arc::get_mut(&mut node)
+            .expect("unique fixture node")
+            .approval = Some(Approval::always().request_policy().clone());
+        let tools = create_node_harness_tools(&node, &node.turn_agent());
+        assert!(
+            tools["regular-tool"].approval.is_some(),
+            "direct entry consumers must receive the root policy"
+        );
+        assert!(
+            tools[TASK_CANCEL_TOOL_NAME].approval.is_none(),
+            "explicit framework control stays usable"
+        );
     }
 
     #[tokio::test]

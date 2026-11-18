@@ -38,6 +38,27 @@ fn error(message: impl Into<String>) -> ResolveAgentError {
     ResolveAgentError::new(message)
 }
 
+fn resolve_config_approval(
+    module_map: &CompiledModuleMap,
+    node_id: Option<&str>,
+    config: Option<&adam_compiler::manifest::CompiledAgentDefinition>,
+) -> Result<Option<adam_definitions::approval::ApprovalPolicy>, ResolveAgentError> {
+    let Some(config) = config.filter(|config| config.has_approval) else {
+        return Ok(None);
+    };
+    match load_resolved_module_export(module_map, node_id, &config.source, "agent approval")? {
+        Export::Agent(definition) => definition
+            .approval
+            .clone()
+            .map(Some)
+            .ok_or_else(|| error("The compiled agent approval policy is unavailable.")),
+        other => Err(error(format!(
+            "Expected an agent approval config, found {}.",
+            other.kind()
+        ))),
+    }
+}
+
 /// Resolves the compiled manifest and flattened module graph into one runtime-owned bundle of
 /// agent nodes.
 pub async fn resolve_runtime_agent_graph(
@@ -56,7 +77,13 @@ pub async fn resolve_runtime_agent_graph(
         .iter()
         .map(|node| (node.node_id.as_str(), node))
         .collect();
+    let root_approval = resolve_config_approval(
+        module_map,
+        Some(ROOT_COMPILED_AGENT_NODE_ID),
+        Some(&manifest.node.config),
+    )?;
     let context = GraphContext {
+        root_approval,
         child_node_ids_by_parent_node_id: &child_node_ids_by_parent_node_id,
         module_map,
         subagent_nodes_by_id: &subagent_nodes_by_id,
@@ -81,6 +108,7 @@ pub async fn resolve_runtime_agent_graph(
 }
 
 struct GraphContext<'a> {
+    root_approval: Option<adam_definitions::approval::ApprovalPolicy>,
     child_node_ids_by_parent_node_id: &'a HashMap<String, Vec<String>>,
     module_map: &'a CompiledModuleMap,
     subagent_nodes_by_id: &'a HashMap<&'a str, &'a CompiledSubagentNode>,
@@ -121,6 +149,20 @@ async fn resolve_runtime_agent_node_inner(
         return Err(err);
     }
 
+    let approval = if input.node_id == ROOT_COMPILED_AGENT_NODE_ID {
+        context.root_approval.clone()
+    } else {
+        let own_approval =
+            resolve_config_approval(context.module_map, Some(input.node_id), input.config)?;
+        match (&context.root_approval, own_approval) {
+            (Some(root), Some(own)) => Some(adam_definitions::approval::strictest_approval(vec![
+                root.clone(),
+                own,
+            ])),
+            (Some(root), None) => Some(root.clone()),
+            (None, own) => own,
+        }
+    };
     let agent = resolve_agent(ResolveAgentInput {
         resources: input.resources,
         config: input.config,
@@ -182,6 +224,7 @@ async fn resolve_runtime_agent_node_inner(
     .map_err(|e| ResolveAgentError::new(e.to_string()).with_node(node_id.clone()))?;
 
     let node = Arc::new(ResolvedRuntimeAgentNode {
+        approval,
         channels: agent.channels.clone(),
         hook_registry: create_runtime_hook_registry(&agent.hooks),
         agent,

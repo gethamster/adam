@@ -66,10 +66,11 @@ impl LanguageModel for Model {
     }
 }
 
-fn harness(
+fn harness_with_agent_approval(
     agent: &ResolvedAgent,
     model: &Arc<Model>,
     events: &Arc<Mutex<Vec<StreamEventBody>>>,
+    approval: Option<adam_definitions::approval::ApprovalPolicy>,
 ) -> ToolLoopHarness {
     let model: adam_model::SharedModel = model.clone();
     let mut config = ToolLoopHarnessConfig::new(
@@ -80,6 +81,7 @@ fn harness(
             Box::pin(async move { Ok(model) })
         }),
     );
+    config.agent_approval = approval;
     let resolvers = agent.dynamic_tool_resolvers.clone();
     config.resolve_step_dynamic_tools = Some(Arc::new(move |input| {
         let resolvers = resolvers.clone();
@@ -124,10 +126,19 @@ fn harness(
 #[tokio::test]
 async fn cold_approval_rebind_executes_only_the_original_connection_instance() {
     let agent = compile_real_framework().await;
-    for case in 0..3 {
-        let changed = case != 0;
+    for case in 0..5 {
+        let root_only = case >= 3;
+        let changed = case == 1 || case == 2 || case == 4;
+        let root: Option<adam_definitions::approval::ApprovalPolicy> = root_only.then(|| {
+            Arc::new(|context: adam_definitions::approval::ApprovalContext| {
+                assert_eq!(context.tool_name, "notes__save");
+                assert_eq!(context.tool_input, Some(json!({"note":"hello"})));
+                Box::pin(async { Ok(adam_definitions::approval::ApprovalStatus::UserApproval) })
+                    as BoxFuture<'static, Result<_, adam_definitions::BoxError>>
+            }) as adam_definitions::approval::ApprovalPolicy
+        });
         let registry = Arc::new(Registry {
-            approval: Some(Approval::always()),
+            approval: (!root_only).then(Approval::always),
             ..Default::default()
         });
         *registry.catalog.lock() = vec![ConnectionSummary {
@@ -161,7 +172,7 @@ async fn cold_approval_rebind_executes_only_the_original_connection_instance() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let first = adam_context::scoped(
             ctx.clone(),
-            harness(&agent, &model, &events).run_step(
+            harness_with_agent_approval(&agent, &model, &events, root.clone()).run_step(
                 session,
                 Some(StepInput {
                     message: Some(UserContent::Text("Save hello".into())),
@@ -225,12 +236,12 @@ async fn cold_approval_rebind_executes_only_the_original_connection_instance() {
             registry.clone() as Arc<dyn ConnectionRegistryAccess>,
         );
         let restored = share(restored);
-        if case == 1 {
+        if case == 1 || case == 4 {
             registry.catalog.lock()[0].instance_id = Some("replacement".into());
         }
         let resumed = adam_context::scoped(
             restored.clone(),
-            harness(&agent, &model, &events).run_step(
+            harness_with_agent_approval(&agent, &model, &events, root.clone()).run_step(
                 serde_json::from_slice(&persisted_session).unwrap(),
                 Some(StepInput {
                     input_responses: Some(vec![InputResponse {
@@ -247,7 +258,8 @@ async fn cold_approval_rebind_executes_only_the_original_connection_instance() {
         let final_session = if resumed.next.is_continue() {
             adam_context::scoped(
                 restored,
-                harness(&agent, &model, &events).run_step(resumed.session, None),
+                harness_with_agent_approval(&agent, &model, &events, root.clone())
+                    .run_step(resumed.session, None),
             )
             .await
             .unwrap()

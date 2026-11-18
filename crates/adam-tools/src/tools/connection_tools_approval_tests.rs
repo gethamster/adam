@@ -614,9 +614,20 @@ async fn serialized_parked_approval_stays_fenced_after_pin_eviction_and_policy_r
         let DynamicToolResult::Map(tools) = resolve_connection_tools().await.unwrap() else {
             panic!("tools expected")
         };
-        assert!(
-            tools["connection_execute"].approval.is_none(),
-            "a fresh unconfigured tool keeps default approval controls"
+        let status = tools["connection_execute"]
+            .approval
+            .as_ref()
+            .expect("native lease callback remains available for agent-wide policies")
+            .request_policy()(policy_context(
+            json!({"connection":"issues","tool":"list_issues"}),
+            Default::default(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            status,
+            ApprovalStatus::NotApplicable,
+            "a fresh unconfigured connection does not require human approval"
         );
     })
     .await;

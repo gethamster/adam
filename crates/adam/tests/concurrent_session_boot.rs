@@ -87,6 +87,7 @@ impl ModelResolver for MockResolver {
 /// `adam::serve::install_artifacts` does at boot.
 fn install_bundle_snapshot() {
     let config = CompiledAgentDefinition {
+        has_approval: false,
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: Some(false),

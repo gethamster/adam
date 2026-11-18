@@ -71,6 +71,7 @@ impl InstrumentationExport for StubInstrumentationProvider {
 #[test]
 fn allows_subagents_to_configure_workflow_model_calls_per_step_and_keeps_world_root_only() {
     let mut definition = adam_compiler::manifest::CompiledAgentDefinition {
+        has_approval: false,
         build: None,
         compaction: Default::default(),
         default_tools: None,

@@ -382,6 +382,7 @@ fn create_metadata(input: CreateMetadataInput<'_>) -> Result<CurrentDynamicToolM
     };
     Ok(CurrentDynamicToolMetadata {
         base: DynamicToolMetadataBase {
+            approval_target: input.entry.approval_target,
             available_in_subagents: input.entry.available_in_subagents,
             name: input.name.to_string(),
             description: input.entry.description.clone(),

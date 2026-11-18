@@ -159,6 +159,7 @@ impl ModelResolver for MockResolver {
 async fn install_bundle(executions: Observations, policies: Observations) {
     {
         let config = CompiledAgentDefinition {
+            has_approval: false,
             build: None,
             compaction: CompiledAgentCompactionDefinition::default(),
             default_tools: Some(false),

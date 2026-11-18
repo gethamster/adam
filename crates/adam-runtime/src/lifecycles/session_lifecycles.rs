@@ -346,6 +346,7 @@ impl SessionLifecycles {
 
     /// Fills in the resolver-driven hooks on a harness config.
     pub fn install(&self, config: &mut ToolLoopHarnessConfig) {
+        config.agent_approval = self.bundle.node.approval.clone();
         config.on_compaction = Some(create_on_compaction_fn());
         let connections = self.connections.clone();
         config.prepare_approval_turn = Some(Arc::new(move |ctx, event| {

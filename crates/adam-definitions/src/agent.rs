@@ -366,8 +366,12 @@ pub struct BuildConfig {
 }
 
 /// Public agent configuration authored in `agent.rs`. Identity is path-derived: there is no `name`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AgentDefinition {
+    /// Request policy applied to all executable tools and inherited by local subagents.
+    /// The strictest agent and entry decision wins; entry responder rules remain in force.
+    /// Set this to `Some(Approval::always().request_policy().clone())` to gate every action.
+    pub approval: Option<crate::approval::ApprovalPolicy>,
     /// Required for subagents: the parent sees it as the lowered subagent tool's description.
     pub description: Option<String>,
     pub build: Option<BuildConfig>,
@@ -388,9 +392,33 @@ pub struct AgentDefinition {
     pub output_schema: Option<JsonObject>,
 }
 
+impl std::fmt::Debug for AgentDefinition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentDefinition")
+            .field("has_approval", &self.approval.is_some())
+            .field("description", &self.description)
+            .field("build", &self.build)
+            .field("compaction", &self.compaction)
+            .field("default_tools", &self.default_tools)
+            .field("experimental", &self.experimental)
+            .field("model", &self.model)
+            .field(
+                "model_context_window_tokens",
+                &self.model_context_window_tokens,
+            )
+            .field("model_options", &self.model_options)
+            .field("reasoning", &self.reasoning)
+            .field("limits", &self.limits)
+            .field("tool", &self.tool)
+            .field("output_schema", &self.output_schema)
+            .finish()
+    }
+}
+
 impl AgentDefinition {
     pub fn new(model: impl Into<AgentModel>) -> Self {
         Self {
+            approval: None,
             description: None,
             build: None,
             compaction: None,

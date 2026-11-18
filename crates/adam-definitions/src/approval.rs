@@ -6,11 +6,13 @@ use std::sync::Arc;
 use adam_protocol::{JsonValue, SessionAuthContext, SessionParent, SessionTurn};
 use serde::{Deserialize, Serialize};
 
+pub use crate::agent_approval::{strictest_approval, with_agent_approval};
 pub use crate::approval_evaluation::{
     ApprovalAsk, ApprovalEvaluation, ApprovalMemory, ApprovalMemoryEntry, EvaluatedApproval,
     RememberRequest, RememberedApproval, RememberedApprovalOutcome, approval_evaluation,
     evaluate_approval, evaluate_approval_scoped,
 };
+
 use crate::connection::{ConnectionAuthError, TokenResult, ToolAuthOptions, ToolAuthProvider};
 use crate::context::{CancelToken, SessionContext};
 use crate::{BoxError, BoxFuture};
@@ -56,6 +58,7 @@ impl ApprovalStatus {
 }
 
 /// Context passed to an approval policy.
+#[derive(Clone)]
 pub struct ApprovalContext {
     pub session: Arc<dyn SessionContext>,
     /// Cancels policy work when the active model generation is cancelled.
@@ -68,6 +71,14 @@ pub struct ApprovalContext {
     pub call_id: String,
     pub tool_input: Option<JsonValue>,
     pub tool_name: String,
+}
+
+/// Framework-owned projection of an approval request onto the actual resource being called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApprovalTarget {
+    /// The fixed connection executor's `{ connection, tool, input }` envelope.
+    ConnectionTool,
 }
 
 /// Request-time approval policy.

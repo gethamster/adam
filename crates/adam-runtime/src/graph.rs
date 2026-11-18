@@ -15,6 +15,8 @@ pub const ROOT_RUNTIME_AGENT_NODE_ID: &str = "__root__";
 
 /// One resolved runtime-owned agent node in the recursive compiled graph.
 pub struct ResolvedRuntimeAgentNode {
+    /// Live root and node request policies, rebound from the compiled module map.
+    pub approval: Option<adam_definitions::approval::ApprovalPolicy>,
     pub agent: ResolvedAgent,
     /// The merged set of channels the host should mount for this node.
     pub channels: Vec<ResolvedChannelDefinition>,

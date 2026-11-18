@@ -897,6 +897,7 @@ mod tests {
     /// [`build_ensure_input`] without compiling a real authored agent.
     fn minimal_bundle(registry: RuntimeSandboxRegistry) -> Arc<CompiledRuntimeAgentBundle> {
         let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
+            approval: None,
             agent: adam_runtime::types::ResolvedAgent {
                 channels: Vec::new(),
                 config: None,

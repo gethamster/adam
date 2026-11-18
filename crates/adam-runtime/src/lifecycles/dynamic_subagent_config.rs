@@ -40,6 +40,9 @@ pub async fn normalize_dynamic_subagent_agent_config(
     else {
         return Err(format!("{message} The \"description\" field is required.").into());
     };
+    if definition.approval.is_some() {
+        return Err(format!("{message} The \"approval\" field cannot be selected at runtime; the root agent's approval applies.").into());
+    }
     if definition.build.is_some() {
         return Err(format!("{message} The \"build\" field cannot be selected at runtime.").into());
     }

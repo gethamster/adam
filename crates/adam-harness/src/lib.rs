@@ -25,6 +25,7 @@ pub mod action_result_helpers;
 pub mod action_results;
 pub mod active_turn_id;
 pub mod advertised_tools;
+pub mod agent_approval;
 pub mod announcements;
 pub mod approval_candidates;
 pub mod approval_delivery_coordinator;

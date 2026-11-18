@@ -547,6 +547,8 @@ impl InputTextPolicy {
 /// Dependencies injected into the tool-loop harness at construction time.
 #[derive(Clone)]
 pub struct ToolLoopHarnessConfig {
+    /// Live request policy inherited from the root and current agent configuration.
+    pub agent_approval: Option<adam_definitions::approval::ApprovalPolicy>,
     /// Runtime-owned policy applied before text can resolve pending human input.
     pub input_text_policy: InputTextPolicy,
     pub steering: Option<CancelToken>,
@@ -598,6 +600,7 @@ impl ToolLoopHarnessConfig {
     /// A config with the required fields set and every optional hook absent.
     pub fn new(mode: RunMode, tools: HarnessToolMap, resolve_model: ResolveModelFn) -> Self {
         ToolLoopHarnessConfig {
+            agent_approval: None,
             input_text_policy: InputTextPolicy::HumanResponses,
             steering: None,
             abort: None,

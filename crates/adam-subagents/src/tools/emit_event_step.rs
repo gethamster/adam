@@ -87,6 +87,7 @@ mod tests {
         let base = crate::test_support::bundle_with(None, None, Default::default()).await;
         let root = &base.node;
         let node = ResolvedRuntimeAgentNode {
+            approval: None,
             agent: root.agent.clone(),
             channels: root.channels.clone(),
             hook_registry: registry,

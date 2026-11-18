@@ -16,6 +16,8 @@ adam_protocol::literal_marker!(BackgroundExecutionMarker = "background");
 #[serde(rename_all = "camelCase")]
 pub struct DynamicToolMetadataBase {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_target: Option<adam_definitions::approval::ApprovalTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_in_subagents: Option<bool>,
     pub name: String,
     pub description: String,

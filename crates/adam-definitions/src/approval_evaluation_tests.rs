@@ -289,3 +289,84 @@ fn recheck_does_not_issue_consent_for_a_changed_key_or_bypass_an_independent_ini
         );
     });
 }
+
+#[test]
+fn agent_and_entry_composition_keeps_only_the_winning_ask_and_response_authorizer() {
+    use crate::approval::{ApprovalResponseDecision, ApprovalResponsePolicy, with_agent_approval};
+    futures::executor::block_on(async {
+        let ask = |key: &'static str| -> ApprovalPolicy {
+            Arc::new(move |context| {
+                Box::pin(async move {
+                    Ok(approval_evaluation(&context).unwrap().ask(RememberRequest {
+                        key: key.into(),
+                        state: None,
+                    }))
+                })
+            })
+        };
+        let response: ApprovalResponsePolicy =
+            Arc::new(|_| Box::pin(async { Ok(ApprovalResponseDecision::Allowed) }));
+        let root = ask("root");
+        for own_asks in [false, true] {
+            let own = Approval::Configured {
+                request: if own_asks {
+                    ask("entry")
+                } else {
+                    Approval::never().request_policy().clone()
+                },
+                response: Some(response.clone()),
+            };
+            let composed = with_agent_approval(Some(&root), Some(&own)).unwrap();
+            assert!(Arc::ptr_eq(composed.response_policy().unwrap(), &response));
+            let evaluated = evaluate_approval(
+                composed.request_policy(),
+                context("alice", "resource"),
+                ApprovalMemory::default(),
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(evaluated.status, ApprovalStatus::UserApproval);
+            let remembered = evaluated.remember.unwrap();
+            assert!(
+                remembered.key.ends_with(if own_asks {
+                    ",\"entry\"]"
+                } else {
+                    ",\"root\"]"
+                }),
+                "{}",
+                remembered.key
+            );
+        }
+        let deny: ApprovalPolicy = Arc::new(|_| {
+            Box::pin(async {
+                Ok(ApprovalStatus::Denied {
+                    reason: Some("agent denied".into()),
+                })
+            })
+        });
+        let unreachable = Approval::Policy(Arc::new(|_| {
+            panic!("entry policy must not run after an agent denial")
+        }));
+        let composed = with_agent_approval(Some(&deny), Some(&unreachable)).unwrap();
+        assert_eq!(
+            composed.request_policy()(context("alice", "resource"))
+                .await
+                .unwrap(),
+            ApprovalStatus::Denied {
+                reason: Some("agent denied".into())
+            }
+        );
+        let composed = with_agent_approval(
+            Some(&Approval::never().request_policy().clone()),
+            Some(&Approval::always()),
+        )
+        .unwrap();
+        assert_eq!(
+            composed.request_policy()(context("alice", "resource"))
+                .await
+                .unwrap(),
+            ApprovalStatus::UserApproval
+        );
+    });
+}

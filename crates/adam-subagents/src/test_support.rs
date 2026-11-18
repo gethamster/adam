@@ -227,6 +227,7 @@ pub(crate) async fn bundle_with(
         config.description = description.map(str::to_string);
     }
     let node = adam_runtime::graph::ResolvedRuntimeAgentNode {
+        approval: None,
         agent,
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),
@@ -261,6 +262,7 @@ pub(crate) async fn inheriting_graph(
     let mut sandbox_registry = root.sandbox_registry.read().clone();
     sandbox_registry.sandbox.definition.inherits_parent = true;
     let node = adam_runtime::graph::ResolvedRuntimeAgentNode {
+        approval: None,
         agent: root.agent.clone(),
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),
@@ -287,6 +289,7 @@ async fn base_bundle() -> adam_runtime::runtime_context_keys::CompiledBundle {
         AgentSourceBacking, AgentSourceOwner, CompiledModuleBinding, CompiledModuleUsage,
     };
     let config = CompiledAgentDefinition {
+        has_approval: false,
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: Some(false),

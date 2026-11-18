@@ -122,6 +122,7 @@ async fn install_bundle() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
         let config = CompiledAgentDefinition {
+            has_approval: false,
             build: None,
             compaction: CompiledAgentCompactionDefinition::default(),
             default_tools: Some(false),

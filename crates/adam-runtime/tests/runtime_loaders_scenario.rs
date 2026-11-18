@@ -707,3 +707,91 @@ fn rejects_invalid_compiled_module_maps() {
         error.message
     );
 }
+
+#[tokio::test]
+async fn rebinds_root_approval_from_disk_and_inherits_it_into_local_subagents() {
+    use adam_definitions::approval::{Approval, ApprovalContext, ApprovalStatus};
+    let mut root = AgentDefinition::new("openai/gpt-5.4");
+    root.approval = Some(Approval::always().request_policy().clone());
+    let mut child = AgentDefinition::new("openai/gpt-5.4");
+    child.description = Some("A local child".into());
+    let mut denied = child.clone();
+    denied.approval = Some(Arc::new(|_| {
+        Box::pin(async {
+            Ok(ApprovalStatus::Denied {
+                reason: Some("child denied".into()),
+            })
+        })
+    }));
+    let app = App::new(PACKAGE_NAME)
+        .module("agent.mjs", agent(root))
+        .file("instructions.md", "Follow approval policy.")
+        .file(
+            "subagents/inherited/instructions.md",
+            "Follow approval policy.",
+        )
+        .file(
+            "subagents/denied/instructions.md",
+            "Follow approval policy.",
+        )
+        .file(
+            "subagents/denied/subagents/grandchild/instructions.md",
+            "Follow approval policy.",
+        )
+        .module("subagents/inherited/agent.mjs", agent(child))
+        .module("subagents/denied/agent.mjs", agent(denied))
+        .module(
+            "subagents/denied/subagents/grandchild/agent.mjs",
+            agent({
+                let mut definition = AgentDefinition::new("openai/gpt-5.4");
+                definition.description = Some("Nested child".into());
+                definition
+            }),
+        );
+    app.compile();
+    let bundle = load_bundle(app.session(), app.source()).await;
+    assert!(bundle.node.approval.is_some());
+    let evaluate = |node: &adam_runtime::graph::ResolvedRuntimeAgentNode| {
+        node.approval.as_ref().unwrap()(ApprovalContext {
+            session: CallContext::new(),
+            abort: Default::default(),
+            approved_tools: Default::default(),
+            evaluation: None,
+            call_id: "call".into(),
+            tool_input: Some(json!({})),
+            tool_name: "write".into(),
+        })
+    };
+    let inherited = bundle
+        .graph
+        .nodes_by_node_id
+        .values()
+        .find(|node| node.node_id.contains("inherited"))
+        .unwrap();
+    assert_eq!(
+        evaluate(inherited).await.unwrap(),
+        ApprovalStatus::UserApproval
+    );
+    let grandchild = bundle
+        .graph
+        .nodes_by_node_id
+        .values()
+        .find(|node| node.node_id.contains("grandchild"))
+        .unwrap();
+    assert_eq!(
+        evaluate(grandchild).await.unwrap(),
+        ApprovalStatus::UserApproval
+    );
+    let denied = bundle
+        .graph
+        .nodes_by_node_id
+        .values()
+        .find(|node| node.node_id.contains("denied") && !node.node_id.contains("grandchild"))
+        .unwrap();
+    assert_eq!(
+        evaluate(denied).await.unwrap(),
+        ApprovalStatus::Denied {
+            reason: Some("child denied".into())
+        }
+    );
+}

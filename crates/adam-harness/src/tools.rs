@@ -316,6 +316,12 @@ pub fn build_tool_set_with_provider_tools(
         if definition.execute.is_some() || disabled.is_some_and(|d| d.contains(&definition.name)) {
             continue;
         }
+        // Provider-managed actions execute remotely before the harness sees their arguments.
+        // Advertising one here would discard the request policy and bypass its approval.
+        if definition.approval.is_some() {
+            tools.shift_remove(&definition.name);
+            continue;
+        }
         match resolve_web_search_backend(model_reference, *provider) {
             None => {
                 tools.shift_remove(&definition.name);
@@ -996,6 +1002,53 @@ mod tests {
             result["web_search"].output_schema,
             Some(resolve_web_search_output_schema(WebSearchBackend::Parallel))
         );
+    }
+
+    #[test]
+    fn agent_approval_never_advertises_an_unguardable_provider_action() {
+        let mut sentinel = web_search_tool(adam_definitions::tool::WebSearchProvider::Exa);
+        let root = Approval::always().request_policy().clone();
+        let guarded =
+            crate::agent_approval::with_agent_approval_on_tool(sentinel.clone(), Some(&root));
+        for (definition, advertised) in [(sentinel.clone(), true), (guarded, false)] {
+            let tools = tool_map(vec![definition]);
+            let assembled = build_tool_set_with_provider_tools(
+                BuildToolSetInput {
+                    approval_memory: None,
+                    approved_tools: &HashSet::new(),
+                    background_batch: &create_background_tool_call_batch(),
+                    capabilities: None,
+                    disabled_provider_tools: None,
+                    tools: &tools,
+                },
+                &gateway_model("openai/gpt-5.4"),
+            )
+            .unwrap();
+            assert_eq!(assembled.contains_key("web_search"), advertised);
+        }
+        sentinel.execute = Some(HarnessToolDefinition::execute_fn(|_, _| async {
+            Ok(adam_definitions::tool::ToolOutcome::Value(json!(
+                "local search"
+            )))
+        }));
+        let tools = tool_map(vec![crate::agent_approval::with_agent_approval_on_tool(
+            sentinel,
+            Some(&root),
+        )]);
+        let assembled = build_tool_set_with_provider_tools(
+            BuildToolSetInput {
+                approval_memory: None,
+                approved_tools: &HashSet::new(),
+                background_batch: &create_background_tool_call_batch(),
+                capabilities: None,
+                disabled_provider_tools: None,
+                tools: &tools,
+            },
+            &gateway_model("openai/gpt-5.4"),
+        )
+        .unwrap();
+        assert!(assembled["web_search"].execute.is_some());
+        assert!(assembled["web_search"].approval.is_some());
     }
 
     #[test]

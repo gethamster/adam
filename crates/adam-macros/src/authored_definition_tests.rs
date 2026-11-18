@@ -423,3 +423,12 @@ fn handles_define_dynamic_with_multiple_events() {
     assert!(tokens.contains("DynamicEvent :: StepStarted"), "{tokens}");
     assert!(tokens.contains("Export :: DynamicTools"), "{tokens}");
 }
+
+#[test]
+fn accepts_an_agent_wide_request_policy() {
+    let tokens = agent_tokens(quote!(model: "openai/gpt-5.5", approval: policy));
+    assert!(
+        tokens.contains("__agent . approval = :: std :: option :: Option :: Some (policy)"),
+        "{tokens}"
+    );
+}

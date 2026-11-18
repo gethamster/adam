@@ -199,6 +199,7 @@ fn lifecycle_hook(label: &'static str) -> adam_definitions::hook::HookHandler {
 
 fn install_bundle() {
     let config = CompiledAgentDefinition {
+        has_approval: false,
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: Some(false),

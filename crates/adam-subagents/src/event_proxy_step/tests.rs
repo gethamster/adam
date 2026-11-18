@@ -732,6 +732,7 @@ async fn bundle_with_hook_registry(registry: RuntimeHookRegistry) -> CompiledBun
     let base = crate::test_support::bundle_with(None, None, Default::default()).await;
     let root = &base.node;
     let node = adam_runtime::graph::ResolvedRuntimeAgentNode {
+        approval: None,
         agent: root.agent.clone(),
         channels: root.channels.clone(),
         hook_registry: registry,

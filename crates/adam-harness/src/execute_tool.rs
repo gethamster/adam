@@ -138,6 +138,8 @@ pub struct HarnessToolDefinition {
     pub available_in_subagents: Option<bool>,
     pub label: Option<ToolLabel>,
     pub approval: Option<Approval>,
+    /// Projects an agent policy onto the resource inside a framework wrapper.
+    pub approval_target: Option<adam_definitions::approval::ApprovalTarget>,
     pub approval_key: Option<HarnessApprovalKeyFn>,
     pub behavior: Option<PreparedToolBehavior>,
     pub execute: Option<HarnessExecuteFn>,
@@ -633,6 +635,7 @@ impl HarnessToolDefinition {
             available_in_subagents: None,
             label: None,
             approval: None,
+            approval_target: None,
             approval_key: None,
             behavior: None,
             execute: None,

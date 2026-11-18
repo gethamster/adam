@@ -64,7 +64,7 @@ use crate::coordination::{
     resolve_pending_coordination, set_pending_coordination_batch,
 };
 use crate::current_messages::{CurrentMessages, has_tail_approval_response};
-use crate::dynamic_tools::{build_dynamic_tools, build_response_authorization_tools};
+use crate::dynamic_tools::{build_dynamic_tools, build_response_authorization_tools_with_agent};
 use crate::emission::{
     StreamActionEmissionOptions, advance_step, emit_failed_step, emit_recoverable_failed_turn,
     emit_step_started, emit_stream_content, emit_turn_epilogue, emit_turn_preamble,
@@ -167,7 +167,11 @@ pub struct ToolLoopHarness {
 }
 
 impl ToolLoopHarness {
-    pub fn new(config: ToolLoopHarnessConfig) -> Self {
+    pub fn new(mut config: ToolLoopHarnessConfig) -> Self {
+        config.tools = crate::agent_approval::with_agent_approval_on_tools(
+            config.tools,
+            config.agent_approval.as_ref(),
+        );
         Self { config }
     }
 
@@ -307,6 +311,10 @@ fn build_harness_tools_with_dynamic_subagents(
                 subagent.name
             )));
         }
+        let subagent = crate::agent_approval::with_agent_approval_on_tool(
+            subagent,
+            config.agent_approval.as_ref(),
+        );
         effective.insert(subagent.name.clone(), subagent);
     }
     Ok(effective)
@@ -330,8 +338,16 @@ fn response_policy_request_ids(
     requests: &[adam_protocol::InputRequest],
 ) -> HarnessResult<Vec<String>> {
     let tools = match current_context() {
-        Some(ctx) => build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?,
-        None => build_response_authorization_tools(&config.tools, None)?,
+        Some(ctx) => build_response_authorization_tools_with_agent(
+            &config.tools,
+            Some(&*ctx.lock()),
+            config.agent_approval.as_ref(),
+        )?,
+        None => build_response_authorization_tools_with_agent(
+            &config.tools,
+            None,
+            config.agent_approval.as_ref(),
+        )?,
     };
     Ok(requests
         .iter()
@@ -810,7 +826,11 @@ impl<'a> StepExecution<'a> {
                 effective_step_input.as_ref(),
             ) {
             match &store {
-                Some(ctx) => build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?,
+                Some(ctx) => build_response_authorization_tools_with_agent(
+                    &config.tools,
+                    Some(&*ctx.lock()),
+                    config.agent_approval.as_ref(),
+                )?,
                 None => config.tools.clone(),
             }
         } else {
@@ -820,6 +840,7 @@ impl<'a> StepExecution<'a> {
             (Some(context), Some(resolve)) => Some(ApprovalPolicyPreparation {
                 context: context.clone(),
                 authored_tools: config.tools.clone(),
+                agent_approval: config.agent_approval.clone(),
                 prepare_turn: config.prepare_approval_turn.clone(),
                 resolve: resolve.clone(),
                 event: StepStartedData {
@@ -1060,7 +1081,11 @@ impl<'a> StepExecution<'a> {
                         .project(&coordination_messages, session.state.as_ref()),
                 })
                 .await?;
-                build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?
+                build_response_authorization_tools_with_agent(
+                    &config.tools,
+                    Some(&*ctx.lock()),
+                    config.agent_approval.as_ref(),
+                )?
             } else {
                 response_authorization_tools
             }
@@ -1592,8 +1617,16 @@ impl<'a> StepExecution<'a> {
                 .await;
         }
         let response_tools_for_approval = match &store {
-            Some(ctx) => build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?,
-            None => build_response_authorization_tools(&config.tools, None)?,
+            Some(ctx) => build_response_authorization_tools_with_agent(
+                &config.tools,
+                Some(&*ctx.lock()),
+                config.agent_approval.as_ref(),
+            )?,
+            None => build_response_authorization_tools_with_agent(
+                &config.tools,
+                None,
+                config.agent_approval.as_ref(),
+            )?,
         };
         let approval_key_resolver = resolve_approval_key_from_tools(&response_tools_for_approval);
         let approved_tools = get_approved_tools(&session, Some(&approval_key_resolver));
@@ -2290,6 +2323,10 @@ impl<'a> ModelCallState<'a> {
             // `or_insert` instead — first write (narrowest scope) keeps its slot.
             let mut dynamic_by_name = HarnessToolMap::new();
             for tool in build_dynamic_tools(&*store.lock())? {
+                let tool = crate::agent_approval::with_agent_approval_on_tool(
+                    tool,
+                    self.config.agent_approval.as_ref(),
+                );
                 dynamic_by_name.entry(tool.name.clone()).or_insert(tool);
             }
             let dynamic = get_advertised_tools(&self.session, &dynamic_by_name);

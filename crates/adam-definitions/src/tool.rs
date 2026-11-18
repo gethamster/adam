@@ -655,6 +655,8 @@ pub struct ToolDefinition {
     pub available_in_subagents: Option<bool>,
     pub label: Option<ToolLabel>,
     pub approval: Option<Approval>,
+    /// Projects an agent policy onto the resource inside a framework wrapper.
+    pub approval_target: Option<crate::approval::ApprovalTarget>,
     /// Derives the input-scoped key recorded when this tool is approved.
     pub approval_key: Option<ApprovalKeyFn>,
     pub execution: ToolExecution,
@@ -698,6 +700,7 @@ impl ToolDefinition {
             available_in_subagents: None,
             label: None,
             approval: None,
+            approval_target: None,
             approval_key: None,
             execution: ToolExecution::Inline(execute),
             to_model_output: None,
@@ -749,6 +752,7 @@ impl ToolDefinition {
             available_in_subagents: None,
             label: None,
             approval: None,
+            approval_target: None,
             approval_key: None,
             execution: ToolExecution::Inline(inline_execute),
             to_model_output: None,

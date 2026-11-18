@@ -176,6 +176,9 @@ pub struct CompiledAgentLimitsDefinition {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledAgentDefinition {
+    /// Whether the authored config must be loaded for its live approval policy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_approval: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<CompiledAgentBuildDefinition>,
     pub compaction: CompiledAgentCompactionDefinition,
@@ -1060,6 +1063,7 @@ pub fn clone_compiled_agent_definition(
     config: &CompiledAgentDefinition,
 ) -> CompiledAgentDefinition {
     CompiledAgentDefinition {
+        has_approval: config.has_approval,
         build: config.build.clone(),
         compaction: config.compaction.clone(),
         default_tools: config.default_tools,

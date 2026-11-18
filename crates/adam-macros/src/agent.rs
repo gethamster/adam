@@ -6,6 +6,7 @@ use quote::quote;
 use crate::config::{ConfigObject, ConfigValue, option_into, option_verbatim, parse_config};
 
 const AGENT_KEYS: &[&str] = &[
+    "approval",
     "description",
     "build",
     "compaction",
@@ -43,6 +44,7 @@ pub fn expand_agent(input: TokenStream) -> syn::Result<TokenStream> {
 /// The `AgentDefinition` expression for a config object (shared with `dynamic!(subagent ..)`).
 pub fn agent_definition_expr(config: &ConfigObject) -> syn::Result<TokenStream> {
     let model = config.require("model", "agent")?.expr()?;
+    let approval = option_verbatim(config.get("approval"))?;
     let description = option_into(config.get("description"))?;
     let default_tools = option_verbatim(config.get("default_tools"))?;
     let tool = option_verbatim(config.get("tool"))?;
@@ -57,6 +59,7 @@ pub fn agent_definition_expr(config: &ConfigObject) -> syn::Result<TokenStream> 
     Ok(quote! {
         {
             let mut __agent = ::adam::AgentDefinition::new(::adam::AgentModel::from(#model));
+            __agent.approval = #approval;
             __agent.description = #description;
             __agent.build = #build;
             __agent.compaction = #compaction;

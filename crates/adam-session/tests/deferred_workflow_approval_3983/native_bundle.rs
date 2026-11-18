@@ -70,6 +70,7 @@ pub(super) fn bundle(effects: Arc<Mutex<Vec<String>>>, denied: bool) -> BundledC
         Approval::always()
     });
     let config = CompiledAgentDefinition {
+        has_approval: false,
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: Some(false),

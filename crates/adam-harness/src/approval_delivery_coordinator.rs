@@ -43,6 +43,7 @@ use crate::authorization::{
     AuthorizationChallenge, authorization_attempt_key, clear_pending_authorization,
     get_authorization_result, get_pending_authorization,
 };
+#[cfg(test)]
 use crate::dynamic_tools::build_response_authorization_tools;
 use crate::error::{HarnessError, HarnessResult};
 use crate::input_request_class::is_approval_request;
@@ -221,6 +222,7 @@ pub async fn coordinate_approval_delivery(
 pub(crate) struct ApprovalPolicyPreparation {
     pub context: SharedContext,
     pub authored_tools: HarnessToolMap,
+    pub agent_approval: Option<adam_definitions::approval::ApprovalPolicy>,
     pub prepare_turn: Option<PrepareApprovalTurnFn>,
     pub resolve: ResolveStepDynamicToolsFn,
     pub event: StepStartedData,
@@ -295,7 +297,11 @@ impl ApprovalPolicyPreparation {
             messages: self.messages.clone(),
         })
         .await?;
-        build_response_authorization_tools(&self.authored_tools, Some(&*self.context.lock()))
+        crate::dynamic_tools::build_response_authorization_tools_with_agent(
+            &self.authored_tools,
+            Some(&*self.context.lock()),
+            self.agent_approval.as_ref(),
+        )
     }
 }
 
@@ -1372,6 +1378,7 @@ mod replay_preparation_tests {
             let preparation = ApprovalPolicyPreparation {
                 context: context.clone(),
                 authored_tools: HarnessToolMap::new(),
+                agent_approval: None,
                 prepare_turn: None,
                 resolve: Arc::new(|input| {
                     Box::pin(async move {
@@ -1502,6 +1509,7 @@ mod replay_preparation_tests {
             let preparation = ApprovalPolicyPreparation {
                 context: context.clone(),
                 authored_tools: tools.clone(),
+                agent_approval: None,
                 prepare_turn: None,
                 resolve: Arc::new(move |input| {
                     *resolver_frame.lock() = input.event.turn_id;

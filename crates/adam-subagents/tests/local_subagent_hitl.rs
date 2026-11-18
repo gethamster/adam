@@ -104,6 +104,7 @@ fn empty_object_schema() -> JsonObject {
 /// A single-agent bundle whose only tool always requires approval.
 fn install_bundle() {
     let config = CompiledAgentDefinition {
+        has_approval: false,
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: Some(false),

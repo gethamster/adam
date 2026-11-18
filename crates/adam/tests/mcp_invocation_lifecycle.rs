@@ -112,6 +112,7 @@ fn lifecycle_model() -> MockModel {
 /// Installs a single-agent compiled bundle as this process's bundled snapshot.
 fn install_bundle_snapshot() {
     let config = CompiledAgentDefinition {
+        has_approval: false,
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: None,

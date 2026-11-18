@@ -564,6 +564,7 @@ mod terminal_task_views {
             CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
         };
         let config = CompiledAgentDefinition {
+            has_approval: false,
             build: None,
             compaction: CompiledAgentCompactionDefinition::default(),
             default_tools: Some(false),

@@ -359,6 +359,7 @@ async fn test_agent_bundle() -> CompiledBundle {
         CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
     };
     let config = CompiledAgentDefinition {
+        has_approval: false,
         build: None,
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: Some(false),
@@ -1926,6 +1927,7 @@ async fn bundle_with_instructions(instructions: &[&str]) -> CompiledBundle {
     let mut turn_agent = root.turn_agent.read().clone();
     turn_agent.instructions = instructions.iter().map(|line| line.to_string()).collect();
     let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
+        approval: None,
         agent: root.agent.clone(),
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),
@@ -1986,6 +1988,7 @@ async fn bundle_with_hook_registry(registry: RuntimeHookRegistry) -> CompiledBun
     let base = bundle().await;
     let root = &base.node;
     let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
+        approval: None,
         agent: root.agent.clone(),
         channels: root.channels.clone(),
         hook_registry: registry,
@@ -2890,6 +2893,7 @@ async fn authorization_resume_bundle(
         });
     }
     let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
+        approval: None,
         agent,
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),

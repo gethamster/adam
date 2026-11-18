@@ -157,7 +157,21 @@ async fn request(mut context: ApprovalContext) -> Result<ApprovalStatus, BoxErro
     if recheck && !matches(&context.call_id, &target, &connection) {
         record(&context.call_id, &target, &connection, true, None);
     }
-    let Some(approval) = registry.connection_approval(&target.connection) else {
+    let approval = registry.connection_approval(&target.connection);
+    if !recheck {
+        record(
+            &context.call_id,
+            &target,
+            &connection,
+            false,
+            Some(
+                approval
+                    .as_ref()
+                    .is_some_and(|approval| approval.response_policy().is_some()),
+            ),
+        );
+    }
+    let Some(approval) = approval else {
         return Ok(ApprovalStatus::NotApplicable);
     };
     let qualified = target.qualified_name();
@@ -170,23 +184,7 @@ async fn request(mut context: ApprovalContext) -> Result<ApprovalStatus, BoxErro
     context.tool_input = Some(JsonValue::Object(target.input.clone()));
     context.evaluation = adam_definitions::approval::approval_evaluation(&context)
         .map(|evaluation| evaluation.scoped(target_key(&target)));
-    let call = context.call_id.clone();
-    let status = (approval.request_policy())(context).await?;
-    if !recheck
-        && matches!(
-            status,
-            ApprovalStatus::UserApproval | ApprovalStatus::UserApprovalWithMemory(_)
-        )
-    {
-        record(
-            &call,
-            &target,
-            &connection,
-            false,
-            Some(approval.response_policy().is_some()),
-        );
-    }
-    Ok(status)
+    (approval.request_policy())(context).await
 }
 fn original_response_policy_required(call: &str) -> bool {
     get_context(&PINS)
@@ -268,11 +266,8 @@ pub(super) fn configure(tool: &mut ToolDefinition, registry: &dyn ConnectionRegi
         .collect();
     let current_response = approvals.iter().any(|a| a.response_policy().is_some());
     let mut phases = get_context(&PHASES).ok().flatten().unwrap_or_default();
-    phases.request |= !approvals.is_empty();
     phases.response |= current_response;
-    if !phases.request {
-        return;
-    }
+    phases.request = true;
     let has_response = phases.response;
     if let Some(ctx) = current_context() {
         ctx.lock().set(&PHASES, phases);

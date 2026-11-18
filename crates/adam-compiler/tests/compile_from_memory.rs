@@ -640,3 +640,27 @@ fn compiled_manifest_golden() {
     let manifest = from_memory(&test, input).manifest;
     insta::assert_snapshot!(serde_json::to_string_pretty(&manifest).unwrap());
 }
+
+#[test]
+fn keeps_agent_approval_as_a_live_runtime_entry_without_serializing_the_policy() {
+    let test = TestEnvironment::eve();
+    let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
+    let mut agent = AgentDefinition::new("openai/gpt-5.4");
+    agent.approval = Some(
+        adam_definitions::approval::Approval::always()
+            .request_policy()
+            .clone(),
+    );
+    input.agent = Some(agent);
+    let compiled = from_memory(&test, input);
+    assert!(compiled.manifest.config.has_approval);
+    assert!(
+        compiled.manifest.bindings[&compiled.manifest.config.source.source_id]
+            .usage
+            .runtime_entry
+    );
+    let serialized = serde_json::to_value(&compiled.manifest).unwrap();
+    assert_eq!(serialized["config"]["hasApproval"], true);
+    assert!(serialized["config"].get("approval").is_none());
+    validate_compiled_module_map(&compiled.manifest, &compiled.module_map).unwrap();
+}

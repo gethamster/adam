@@ -203,6 +203,7 @@ pub fn replay_dynamic_tools(
             definition.execute = Some(create_tool_execute_with_auth(&entry.base.name, execute));
             definition.execution = entry.base.execution.map(|_| ToolExecutionMode::Background);
             definition.approval = build_replayed_approval(entry, &owner);
+            definition.approval_target = entry.base.approval_target;
             if let Some(reference) = &entry.callbacks.approval_key {
                 let closure = reference.closure.clone();
                 let callback = lookup::<
@@ -364,9 +365,18 @@ pub fn build_response_authorization_tools(
     authored_tools: &HarnessToolMap,
     context: Option<&dyn ContextReader>,
 ) -> HarnessResult<HarnessToolMap> {
+    build_response_authorization_tools_with_agent(authored_tools, context, None)
+}
+
+pub(crate) fn build_response_authorization_tools_with_agent(
+    authored_tools: &HarnessToolMap,
+    context: Option<&dyn ContextReader>,
+    agent: Option<&adam_definitions::approval::ApprovalPolicy>,
+) -> HarnessResult<HarnessToolMap> {
     let mut tools = HarnessToolMap::new();
     if let Some(ctx) = context {
         for tool in build_dynamic_tools(ctx)? {
+            let tool = crate::agent_approval::with_agent_approval_on_tool(tool, agent);
             tools.entry(tool.name.clone()).or_insert(tool);
         }
     }

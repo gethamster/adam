@@ -45,6 +45,7 @@ pub(super) fn execute_definition() -> ToolDefinition {
     },"required":["connection","tool"],"additionalProperties":false})),
         Arc::new(|input, ctx| Box::pin(execute_connection_tool(input, ctx))),
     );
+    definition.approval_target = Some(adam_definitions::approval::ApprovalTarget::ConnectionTool);
     label(&mut definition, execute_label);
     definition.to_model_output = Some(Arc::new(|output| {
         Box::pin(async move {

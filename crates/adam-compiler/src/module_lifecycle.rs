@@ -113,6 +113,9 @@ pub fn mark_config_runtime_entries(
     config: &CompiledAgentDefinition,
     evaluation: &NodeModuleEvaluationContext<'_>,
 ) {
+    if config.has_approval {
+        evaluation.require_runtime_entry(&config.source.source_id);
+    }
     if let Some(dynamic_model) = &config.dynamic_model {
         evaluation.require_runtime_entry(&dynamic_model.source_id);
     }
