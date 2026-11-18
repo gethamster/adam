@@ -21865,7 +21865,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22101,6 +22101,12 @@
       {
         "source_commit": "ef7288464c632daeec5fb33a291e90d73dc619e4",
         "evidence": "docs/upstream/integration/eve-checkout-prelookup-20261118.json",
+        "status": "verified_prerequisite",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "27d135fd768fa370a876157d78d62e56dd792d89",
+        "evidence": "docs/upstream/integration/eve-credential-restore-guard-20261118.json",
         "status": "verified_prerequisite",
         "closed_gap_entries": 0
       }
