@@ -2898,13 +2898,13 @@
         "Authorization or primary session/client correctness."
       ],
       "requirements": [
-        "Install current/initiator auth, parent/session and last turn (turn_0 for never-used sessions) for terminal callbacks, then close the durable terminal stream even on degraded writes."
+        "Install current/initiator auth, parent/session and optional native callback turn: completion supplies last/open turn; absent coordinates use turn_0. Successful terminal writes close in restored and unrestorable-context paths; failed storage writes remain best effort and open."
       ],
       "consequences": [
         "Out-of-turn channel handlers cannot read complete session context, and readers can wait for EOF after terminal publication."
       ],
       "acceptance": [
-        "Expiry/reset/closure callbacks read the last turn with auth; unused sessions use turn_0; success/failure/degraded terminal writes reach EOF."
+        "Actual authored terminal callback receives current/initiator auth and parent/session; completion uses last/open turn, and absent callback coordinates use turn_0 independently of instrumentation turnId. Successful writes reach EOF even when context restoration is unavailable; failed writes remain open."
       ],
       "depends_on": [],
       "source_records": [
@@ -2920,7 +2920,23 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/publish-session-events.ts#L636",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/publish-session-events.ts#L645",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts#L400"
-      ]
+      ],
+      "inventory_corrections": [
+        {
+          "based_on": "frozen6fcd4658 plus native d4f8a69c-based proof",
+          "reason": "Frozen3402 and current code distinguish degraded context restoration from failed storage writes; earlier inventory incorrectly required closing even after a failed write.",
+          "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/terminal-session-context-worker.json"
+        }
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "a1fb977f28f510767c0094722502e7bc65c29356",
+        "verification": "Exact native terminal target7 passed first attempt: two new tests/16 real restoration and authored callback branches plus previous5 controls. Strict owning Session lib/native Clippy and formatting passed. Transient SESSION_KEY restores private current/initiator auth, parent/session and supplied callback turn; completion carries native last/open turn, absent coordinates use turn_0 independently of instrumentation. Closing and provider semantics unchanged.",
+        "evidence": "docs/upstream/integration/eve-terminal-session-context-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "pending-sign-in-attempt-lookup",
@@ -3271,13 +3287,13 @@
         "Primary session correctness or client compatibility"
       ],
       "requirements": [
-        "Native pending challenges retain principal/recipient for token completion but no complete requester SessionAuthContext; matched callback handling does not restore AuthKey before resuming execution. Between-turn deliveries can replace ambient auth while the sign-in remains pending."
+        "Retain full original requester authentication privately for each normal sign-in attempt and restore it on matching callback-only completion, including interrupts from per-call executor forks. Existing principal admission blocks another speaker; refreshed claims from the same principal can replace ambient context while waiting."
       ],
       "consequences": [
-        "The resumed call or turn can run under the last speaker rather than the person whose credentials and request caused sign-in."
+        "A matched callback can resume under refreshed ambient claims rather than the full original execution requester."
       ],
       "acceptance": [
-        "Alice starts sign-in, Bob speaks while it waits, and callback resumes with Alice original auth attributes/issuer/principal while a responder-candidate callback remains bound to its own responder; requester snapshot is absent from model-facing events."
+        "A normal sign-in retains full original auth across same-principal refreshed claims and SQLite reopening; an approved Alice executor under Bob parent preserves Alice. Bob remains filtered while pending and is admitted after completion; candidate, legacy and explicit-anonymous behavior remains distinct; private snapshot stays out of events/model history."
       ],
       "depends_on": [],
       "source_records": [
@@ -3292,7 +3308,23 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn-step.ts#L264",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/authorization.ts#L35"
-      ]
+      ],
+      "inventory_corrections": [
+        {
+          "based_on": "frozen6fcd4658 plus native d4f8a69c-based proof",
+          "reason": "Actual Bob admission was already refused; real native same-principal refresh and Alice executor under Bob parent demonstrate the full-snapshot gap.",
+          "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/signin-requester-worker.json"
+        }
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "536383a68ac698b205897f8aa19e407121a148f3",
+        "verification": "40 focused native checks passed with strict Harness/Session libs and two native fixture Clippy/fmt. Actual provider+wrapped tool, two SQLite journal reopenings and exact callback restore original full Alice claims; existing guard filters Bob while pending. Actual approved Alice fork under Bob, exact interrupt forwarding, candidate/legacy/anonymous/mixed inputs and privacy controls pass. No new OS-process restart claim; prior49/52 unchanged evidence reused.",
+        "evidence": "docs/upstream/integration/eve-signin-requester-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "sign-in-stopped-call-resume",
@@ -22046,15 +22078,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "95cf9aaf6c91bd924f7028b1913a6c8af4005202",
-    "implemented_gap_entries": 60,
-    "open_gap_entries": 588,
-    "evidence": "docs/upstream/integration/eve-terminal-session-close-20261118.json",
+    "source_commit": "a1fb977f28f510767c0094722502e7bc65c29356",
+    "implemented_gap_entries": 62,
+    "open_gap_entries": 586,
+    "evidence": "docs/upstream/integration/eve-terminal-session-context-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22390,6 +22422,22 @@
           "session-stream-availability-and-terminal-close"
         ],
         "evidence": "docs/upstream/integration/eve-terminal-session-close-20261118.json"
+      },
+      {
+        "source_commit": "536383a68ac698b205897f8aa19e407121a148f3",
+        "gap_entries": 1,
+        "gap_keys": [
+          "sign-in-requester-resume-identity"
+        ],
+        "evidence": "docs/upstream/integration/eve-signin-requester-20261118.json"
+      },
+      {
+        "source_commit": "a1fb977f28f510767c0094722502e7bc65c29356",
+        "gap_entries": 1,
+        "gap_keys": [
+          "out-of-turn-terminal-session-context"
+        ],
+        "evidence": "docs/upstream/integration/eve-terminal-session-context-20261118.json"
       }
     ],
     "partial_batches": [

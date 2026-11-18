@@ -4121,8 +4121,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: slack-installation-principal-identity shipped at 3aa4fc217721328f79808ffbf92f6dd0b19849a4, with focused behavior verification in docs/upstream/integration/eve-slack-installation-principal-20261118.json. This source still contributes open gaps: held-human-input-turn-lifecycle, sign-in-requester-resume-identity, single-grant-sign-in-deduplication, deferred-callable-catalog, slack-human-input-control-retirement. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: sign-in-requester-resume-identity shipped at 536383a68ac698b205897f8aa19e407121a148f3, with focused behavior verification in docs/upstream/integration/eve-signin-requester-20261118.json. This source still contributes open gaps: held-human-input-turn-lifecycle, single-grant-sign-in-deduplication, deferred-callable-catalog, slack-human-input-control-retirement. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-signin-requester-20261118.json",
           "docs/upstream/integration/eve-slack-installation-principal-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/input_requests.rs:187",
@@ -5580,8 +5581,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native terminal publication restores durable context and flushes instrumentation, but does not install transient callback session/last-turn context or close the stream itself. Its HTTP stream error mapping also collapses transient failures to 404. Current Eve keeps terminal callback context and write/close semantics, and maps unavailable streams to 503; the historical unconditional tail preflight evolved into current eager line opening. Confirmed remaining behavior: Install current/initiator auth, parent/session and last turn (turn_0 for never-used sessions) for terminal callbacks, then close the durable terminal stream even on degraded writes. Return a transient unavailable response for stream source failures separately from missing-session 404 before committing the response.",
+        "reason": "Partial implementation update: out-of-turn-terminal-session-context shipped at a1fb977f28f510767c0094722502e7bc65c29356, with focused behavior verification in docs/upstream/integration/eve-terminal-session-context-20261118.json. This source still contributes open gaps: session-stream-transient-errors. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-terminal-session-context-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/terminal_session_event.rs:260",
           "crates/adam-session/src/terminal_session_event.rs:345",

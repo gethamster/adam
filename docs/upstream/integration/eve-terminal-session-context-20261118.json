@@ -1,0 +1,23 @@
+{
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "batch": "requester-and-terminal-context",
+  "source_commit": "a1fb977f28f510767c0094722502e7bc65c29356",
+  "worker_commit": "cfcde9df996da8f7205c879c1e38e26ef19f0c03",
+  "gap_keys": [
+    "out-of-turn-terminal-session-context"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/terminal-session-context-worker.json",
+  "worker_receipt_sha256": "95fd2728388cfc090ef254b5c9962ec1278f12b9a443fe2b493daf45067e2cc1",
+  "inventory_correction": "Frozen3402 and current code distinguish degraded context restoration from failed storage writes; earlier inventory incorrectly required closing even after a failed write.",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Exact native terminal target7 passed first attempt: two new tests/16 real restoration and authored callback branches plus previous5 controls. Strict owning Session lib/native Clippy and formatting passed. Transient SESSION_KEY restores private current/initiator auth, parent/session and supplied callback turn; completion carries native last/open turn, absent coordinates use turn_0 independently of instrumentation. Closing and provider semantics unchanged."
+}

@@ -1,0 +1,24 @@
+{
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "batch": "requester-and-terminal-context",
+  "source_commit": "536383a68ac698b205897f8aa19e407121a148f3",
+  "worker_commit": "da2eaae9a757136f39374b75da56b08fbc9c056a",
+  "gap_keys": [
+    "sign-in-requester-resume-identity"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/signin-requester-worker.json",
+  "worker_receipt_sha256": "920d2cc6756e38bdec4dfcddb7d9abf39b1c5d9a8ede953eb56d1797ba966163",
+  "verified_patch_sha256": "3cb5d03962c5186ba1fd1b42d557e07590dff5c903481e440aa29e3606d32f33",
+  "inventory_correction": "Actual Bob admission was already refused; real native same-principal refresh and Alice executor under Bob parent demonstrate the full-snapshot gap.",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "40 focused native checks passed with strict Harness/Session libs and two native fixture Clippy/fmt. Actual provider+wrapped tool, two SQLite journal reopenings and exact callback restore original full Alice claims; existing guard filters Bob while pending. Actual approved Alice fork under Bob, exact interrupt forwarding, candidate/legacy/anonymous/mixed inputs and privacy controls pass. No new OS-process restart claim; prior49/52 unchanged evidence reused."
+}

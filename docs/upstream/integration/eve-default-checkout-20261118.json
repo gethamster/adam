@@ -9,7 +9,13 @@
   "runtime_sdk_deployed": false,
   "hamster_deployment": "excluded_by_user",
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified_through_signed_descendant",
+    "own_source": "790578d5c1a18ee3a6956672c9b23e4e9d44d2f2",
+    "own_artifact_claimed": false,
+    "forward_source": "d4f8a69c5131de7647bca2009e44c4f14969946d",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-default-checkout/forward-publication-proof.json",
+    "verified_at": "2026-11-18T18:48:26.308207+00:00",
+    "runtime_sdk_deployed": false
   },
   "proof_limits": [
     "Successful authenticated fixed-github.com/default fetch followed by model admission.",
