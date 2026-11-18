@@ -1,0 +1,111 @@
+{
+  "source_commit": "9895059f86d4aa6521098d6c56e7d93ba1a492e5",
+  "gap_keys": [
+    "callback-hook-purpose-isolation"
+  ],
+  "behavior": [
+    "Persist closed optional native hook purpose without upgrading historical None hooks; None fields omitted on ordinary wire.",
+    "Remote callbacks accept only stored RemoteReply; production connection resumer only stored SessionInbox/ConnectionAuthorization with native system/webhook checks.",
+    "Mint new default callback capabilities with CSPRNG; reuse exact current-run operation token from existing HookCreated/HookConflict replay, refuse conflicting recorded tokens.",
+    "Resolve native hook once and atomically compare token and expected purpose on actual HookReceived materialization; stale/disposed/replacement hooks produce no effects.",
+    "Preserve per-message child call IDs, connection attempt IDs, ordering, existing cancellation/auth settlement cleanup and shipped safe500 storage classification."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --offline --locked -p adam-workflow --lib callback_hook",
+      "result": "pass",
+      "passed": 5,
+      "ignored": 0,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-workflow-lib.log",
+      "sha256": "40a9628c7bf8a0dd93efe08c2a8fced64d49bcde4931cd2bd810a6237762df24"
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-workflow --test callback_capabilities --test engine hook",
+      "result": "pass",
+      "passed": 5,
+      "ignored": 0,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-workflow-existing.log",
+      "sha256": "d77aed644e453b2dbe10bb074694855280209160d51d25df476ece85e08dd625"
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-workflow --test callback_capabilities",
+      "result": "pass",
+      "passed": 1,
+      "ignored": 1,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-fresh-process.log",
+      "sha256": "88e9b1a3e0d6f28543b372fdddbb408e7136a65644f51bfd90ba2aa629051d3c"
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-subagents --lib callback_route",
+      "result": "pass",
+      "passed": 31,
+      "ignored": 0,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-remote-routes.log",
+      "sha256": "affd4128a977bb6886dda63f888ed14af59e8995225292bb2179e7462aa419e5"
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-session --lib connection_authorization_resume",
+      "result": "pass",
+      "passed": 2,
+      "ignored": 0,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-connection-native.log",
+      "sha256": "9682da19f025ee770e9121e16b131b4c48a5e9a544a50f28c09bb713288a78ce"
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-subagents --test invoke_agent_eve_ports",
+      "result": "pass",
+      "passed": 8,
+      "ignored": 0,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-invoke-native.log",
+      "sha256": "abf662d919bea0fafb15115ef1ca2a4b164a55f536689f7195d0cc12c9d4ffec"
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-session --test session_workflow_tool_run",
+      "result": "pass",
+      "passed": 6,
+      "ignored": 0,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-session-native.log",
+      "sha256": "6fc8224129a0532a4584a67edd0dc3b1e7a06e3d738d47242f29b49ea1590dc2"
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-connections --lib callback_route",
+      "result": "pass",
+      "passed": 7,
+      "ignored": 0,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-connection-routes.log",
+      "sha256": "d6ceda71c8a86e0b31b023e1e47041283f0ad60d3322745fdf95614f9bf8c277"
+    },
+    {
+      "command": "cargo clippy --offline --locked -p adam-workflow -p adam-subagents -p adam-session -p adam-connections --lib -- -D warnings",
+      "result": "pass",
+      "passed": null,
+      "ignored": null,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-clippy-lib.log",
+      "sha256": "96171a3fa8311f7bf0d03bf0e967273ab667107a363b84f2b1c63788e76e1f8b"
+    },
+    {
+      "command": "cargo clippy --offline --locked -p adam-workflow --test callback_capabilities -p adam-subagents --test invoke_agent_eve_ports -p adam-session --test session_workflow_tool_run -- -D warnings",
+      "result": "pass",
+      "passed": null,
+      "ignored": null,
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/callback-purpose-clippy-native.log",
+      "sha256": "5ff6759677ff23172eb71ee784dd5934050934aed5bb7e6dcfd426ae8ebbd399"
+    }
+  ],
+  "limitations": [
+    "Native actual HTTP handlers and Memory/SQLite durable engine; no tenant deployment or live network ingress smoke.",
+    "No Hamster/System/consumer changes, no real credentials, no GitHub writes; parent owns canonical integration/publication/register update.",
+    "Connection route custom-resumer error classification deliberately unchanged pending typed error contract."
+  ],
+  "compatibility": "Missing stored purpose grants no public callback authority and is never upgraded on replay. Ordinary omitted-purpose wire fields stay omitted; historical exact tokens replay unchanged.",
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "65 top-level focused checks passed, plus four actual fresh-process fixture executions. Native routes, Memory/SQLite exact-hook materialization, old-wire/replay controls and production connection callback resumer passed; four owning libraries and three selected native targets passed strict Clippy."
+}

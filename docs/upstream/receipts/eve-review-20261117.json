@@ -23592,9 +23592,10 @@
       "source_merge_commit": "7818dbb822151036bd0d5381605491d669c55098",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native remote callbacks reject system and webhook hooks but accept any ordinary authored hook, and connection callback routes forward any token without a domain check. Current Eve reserves remote reply/sign-in domains, generates durable random remote reply tokens, preserves message order and sender context around token naming, and refuses stale incompatible callback domains. Confirmed remaining behavior: Allow unauthenticated remote replies only on remote reply hooks and connection callbacks only on session/sign-in hooks; preserve random durable remote capability tokens, per-message sender identity and ordering.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-callback-purpose-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-callback-purpose-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/callback_route.rs:375",
           "crates/adam-connections/src/callback_route.rs:110",
@@ -23603,7 +23604,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/callback-hook-tokens.ts#L21",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/steps.ts#L82"
         ],
-        "adam_commit": null,
+        "adam_commit": "9895059f86d4aa6521098d6c56e7d93ba1a492e5",
         "release": null
       }
     },

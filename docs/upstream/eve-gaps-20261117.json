@@ -5030,7 +5030,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/callback-hook-tokens.ts#L9",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/callback-hook-tokens.ts#L21",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/steps.ts#L82"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "9895059f86d4aa6521098d6c56e7d93ba1a492e5",
+        "verification": "65 top-level focused checks passed, plus four actual fresh-process fixture executions. Native routes, Memory/SQLite exact-hook materialization, old-wire/replay controls and production connection callback resumer passed; four owning libraries and three selected native targets passed strict Clippy.",
+        "evidence": "docs/upstream/integration/eve-callback-purpose-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "cancellable-relayed-answer-and-report-hooks",
@@ -21866,15 +21875,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "dd002e4c3304e69e091941809f742e9007fbb417",
-    "implemented_gap_entries": 40,
-    "open_gap_entries": 608,
-    "evidence": "docs/upstream/integration/eve-settled-callback-20261118.json",
+    "source_commit": "9895059f86d4aa6521098d6c56e7d93ba1a492e5",
+    "implemented_gap_entries": 41,
+    "open_gap_entries": 607,
+    "evidence": "docs/upstream/integration/eve-callback-purpose-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22064,6 +22073,14 @@
           "remote-settled-callback-not-pending"
         ],
         "evidence": "docs/upstream/integration/eve-settled-callback-20261118.json"
+      },
+      {
+        "source_commit": "9895059f86d4aa6521098d6c56e7d93ba1a492e5",
+        "gap_entries": 1,
+        "gap_keys": [
+          "callback-hook-purpose-isolation"
+        ],
+        "evidence": "docs/upstream/integration/eve-callback-purpose-20261118.json"
       }
     ],
     "partial_batches": [

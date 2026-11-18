@@ -113,6 +113,16 @@ separate binding contract and are not inferred from the current dynamic selectio
 
 ## Verifier helpers
 
+### Callback hook purposes
+
+Framework callback routes require the hook's recorded purpose. Remote child replies use
+`RemoteReply`; connection callbacks use `SessionInbox` or `ConnectionAuthorization`. An authored
+hook, webhook, or hook registered for another purpose returns 404 on these routes.
+
+The engine checks the exact hook token and purpose again when committing delivery. New framework
+callback tokens are random and retained in the hook journal across restarts. A historical hook
+with no recorded purpose keeps that state and cannot acquire callback authority during replay.
+
 `adam-channel-auth` ships these strategy constructors:
 
 ### `local_dev()`
