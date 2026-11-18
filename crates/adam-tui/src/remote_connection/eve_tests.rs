@@ -263,7 +263,7 @@ fn not_found() -> Reply {
 }
 
 fn is_ready_with_info(state: &RemoteConnectionState) -> bool {
-    matches!(state, RemoteConnectionState::Ready { info: Some(info) } if info.agent.name == "Weather Agent")
+    matches!(state, RemoteConnectionState::Ready { info: Some(info), .. } if info.agent.name == "Weather Agent")
 }
 
 fn prepared(
@@ -429,7 +429,10 @@ async fn stays_ready_after_an_unusable_info_payload_when_health_confirms_eve() {
     let harness = Harness::routes(|_| Reply::Json(200, json!({"not": "info"})), healthy);
     assert_eq!(
         harness.controller.check().await,
-        RemoteConnectionState::Ready { info: None }
+        RemoteConnectionState::Ready {
+            info: None,
+            warning: None
+        }
     );
     assert_eq!(harness.health_requests(), 1);
 }
@@ -450,7 +453,10 @@ async fn stays_ready_when_the_info_route_is_missing_but_health_confirms_a_live_d
     let harness = Harness::routes(|_| not_found(), healthy);
     assert_eq!(
         harness.controller.check().await,
-        RemoteConnectionState::Ready { info: None }
+        RemoteConnectionState::Ready {
+            info: None,
+            warning: None
+        }
     );
 }
 

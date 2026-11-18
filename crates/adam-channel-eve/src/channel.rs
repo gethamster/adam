@@ -21,7 +21,7 @@ use adam_channel::routes::{
 use adam_channel::runtime::RunInputMessage;
 use adam_channel::session::{SessionDeliveryOptions, SessionRespondOptions, SessionSendOptions};
 use adam_channel::upload_policy::{UploadPolicy, merge_upload_policy};
-use adam_channel_auth::{AuthFn, route_auth};
+use adam_channel_auth::{AuthFn, local_dev, route_auth, route_auth_with_agent_info_access};
 use adam_protocol::baggage::{
     BaggageRead, read_conversation_baggage, read_forwarded_audience_baggage,
     read_forwarded_parent_session_baggage,
@@ -192,7 +192,33 @@ fn routes(input: Arc<EveChannelInput>, upload_policy: Arc<UploadPolicy>) -> Vec<
             move |request, args| {
                 let input = input.clone();
                 async move {
-                    try_response!(authenticate(&request, &input.auth).await?);
+                    let auth =
+                        match route_auth_with_agent_info_access(&request, &input.auth).await? {
+                            Outcome::Value(auth) => auth,
+                            Outcome::Response(response) => return Ok(response),
+                        };
+                    let allowed = match auth.allow_agent_info {
+                        Some(allow) => allow,
+                        None if matches!(
+                            auth.caller.principal_type.as_str(),
+                            "service" | "runtime" | "local-dev"
+                        ) =>
+                        {
+                            true
+                        }
+                        None if input.auth.iter().any(AuthFn::is_local_dev) => {
+                            local_dev().call(request.clone()).await?.is_some()
+                        }
+                        None => false,
+                    };
+                    if !allowed {
+                        return Ok(no_store(ChannelResponse::json(
+                            StatusCode::FORBIDDEN,
+                            &serde_json::json!({
+                                "ok": false, "code": AGENT_INFO_FORBIDDEN_CODE, "error": AGENT_INFO_FORBIDDEN_MESSAGE,
+                            }),
+                        )));
+                    }
                     let Some(respond) = args.extensions.get::<AgentInfoRouteResponse>() else {
                         return Ok(json_error(
                             StatusCode::INTERNAL_SERVER_ERROR,

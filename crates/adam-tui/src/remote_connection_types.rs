@@ -59,6 +59,8 @@ pub enum RemoteConnectionState {
         /// The parsed inspection payload, when available. Shared (`Arc`) because the same
         /// snapshot is handed to every `onChange` observer.
         info: Option<Arc<AgentInfoResult>>,
+        /// Inspection-only recovery guidance; conversation access remains usable.
+        warning: Option<String>,
     },
     /// The target demands authentication before it will serve requests.
     AuthRequired {
@@ -104,11 +106,23 @@ impl PartialEq for RemoteConnectionState {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Checking, Self::Checking) => true,
-            (Self::Ready { info: a }, Self::Ready { info: b }) => match (a, b) {
-                (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                _ => false,
-            },
+            (
+                Self::Ready {
+                    info: a,
+                    warning: aw,
+                },
+                Self::Ready {
+                    info: b,
+                    warning: bw,
+                },
+            ) => {
+                aw == bw
+                    && match (a, b) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        _ => false,
+                    }
+            }
             (Self::AuthRequired { challenge: a }, Self::AuthRequired { challenge: b })
             | (Self::Authenticating { challenge: a }, Self::Authenticating { challenge: b })
             | (Self::AuthFailed { challenge: a }, Self::AuthFailed { challenge: b }) => a == b,
@@ -517,11 +531,20 @@ mod tests {
     #[test]
     fn ready_states_compare_by_info_identity() {
         assert_eq!(
-            RemoteConnectionState::Ready { info: None },
-            RemoteConnectionState::Ready { info: None }
+            RemoteConnectionState::Ready {
+                info: None,
+                warning: None
+            },
+            RemoteConnectionState::Ready {
+                info: None,
+                warning: None
+            }
         );
         assert_ne!(
-            RemoteConnectionState::Ready { info: None },
+            RemoteConnectionState::Ready {
+                info: None,
+                warning: None
+            },
             RemoteConnectionState::Checking
         );
     }

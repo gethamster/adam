@@ -66,9 +66,24 @@ The session routes use only durable session IDs. Create a session explicitly, th
 returned ID in every follow-up, control, and stream path.
 
 `GET /eve/v1/health` is public and returns `{ ok: true, status: "ready", workflowId: string }`.
-`GET /eve/v1/info` uses the channel's auth policy and returns agent-info version 4. The
-`adam-client` Rust client validates both successful payloads and surfaces a typed `ClientError` on
-a non-success response from either route.
+`GET /eve/v1/info` returns agent-info version 4 only to operator credentials: verified
+`service`, `runtime`, or `local-dev` principals. When `local_dev()` is configured, its actual
+request checks can also admit local inspection independently of the first authenticated caller.
+Ordinary conversation authentication does not grant access to source and configuration details.
+
+Use `auth.allow_agent_info(true)` to grant inspection to callers admitted by that authenticator,
+or `auth.allow_agent_info(false)` to deny it even to operators. For a per-request decision,
+`AuthFn::with_agent_info_access` receives the request and verified caller; return
+`Ok(Some(true))`, `Ok(Some(false))`, or `Ok(None)` to use the default. The first successful authenticator determines both identity and this
+permission. OAuth resource wrappers preserve the decision. Inspection permission is never
+persisted or forwarded as session identity and does not affect conversation routes.
+
+A denied inspection returns HTTP 403 with `code: "info_forbidden"` and recovery guidance,
+without agent details. Authenticate with operator credentials or explicitly grant access in the
+auth policy. The TUI confirms public health and keeps conversation access usable with a warning
+when only inspection is forbidden. Other authorization failures remain failures. The
+`adam-client` Rust client validates successful health and inspection payloads and exposes typed
+`ClientError` failures; `ClientError::is_agent_info_forbidden()` recognizes this case.
 
 ### Start and continue a session
 

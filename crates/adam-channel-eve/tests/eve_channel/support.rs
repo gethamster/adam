@@ -310,7 +310,7 @@ impl Harness {
         sender
     }
 
-    fn args(&self, params: BTreeMap<String, String>) -> RouteHandlerArgs {
+    pub(super) fn args(&self, params: BTreeMap<String, String>) -> RouteHandlerArgs {
         let runtime: Arc<dyn Runtime> = self.runtime.clone();
         let operations = create_channel_operations(ChannelAddressInput {
             task_delivery_policy: None,

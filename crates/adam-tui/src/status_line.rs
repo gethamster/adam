@@ -697,7 +697,10 @@ mod tests {
     #[test]
     fn strips_terminal_controls_from_a_remote_model_id() {
         let theme = plain();
-        let snapshot = remote(RemoteConnectionState::Ready { info: None });
+        let snapshot = remote(RemoteConnectionState::Ready {
+            info: None,
+            warning: None,
+        });
         let line = build_status_line(&StatusLineInput {
             dev_build: None,
             model: Some("openai/gpt\u{1b}[31m-5\n"),
@@ -1168,7 +1171,10 @@ mod tests {
             " ↗ vpoke.playground-vercel.tools  Remote unavailable"
         );
 
-        let deployed = deployed_remote(RemoteConnectionState::Ready { info: None });
+        let deployed = deployed_remote(RemoteConnectionState::Ready {
+            info: None,
+            warning: None,
+        });
         let deployed_line = line_text(
             &build_status_line(&StatusLineInput {
                 dev_build: None,
@@ -1225,7 +1231,10 @@ mod tests {
             width: 120,
         })
         .unwrap();
-        let deployed = deployed_remote(RemoteConnectionState::Ready { info: None });
+        let deployed = deployed_remote(RemoteConnectionState::Ready {
+            info: None,
+            warning: None,
+        });
         let connected_line = build_status_line(&StatusLineInput {
             dev_build: None,
             model: None,
@@ -1266,7 +1275,10 @@ mod tests {
     #[test]
     fn omits_endpoint_status_for_a_remote_and_preserves_the_badge_as_width_narrows() {
         let theme = color();
-        let deployed = deployed_remote(RemoteConnectionState::Ready { info: None });
+        let deployed = deployed_remote(RemoteConnectionState::Ready {
+            info: None,
+            warning: None,
+        });
         let line = build_status_line(&StatusLineInput {
             dev_build: None,
             model: Some("openai/gpt-5.5"),
@@ -1302,7 +1314,10 @@ mod tests {
     #[test]
     fn closes_the_remote_badge_style_when_the_narrowest_variant_is_clipped() {
         let theme = color();
-        let deployed = deployed_remote(RemoteConnectionState::Ready { info: None });
+        let deployed = deployed_remote(RemoteConnectionState::Ready {
+            info: None,
+            warning: None,
+        });
         let line = build_status_line(&StatusLineInput {
             dev_build: None,
             model: None,

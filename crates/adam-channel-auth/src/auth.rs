@@ -479,11 +479,29 @@ impl OAuthResourceOptions {
     }
 }
 
-/// Route auth callback with its declared `www-authenticate` challenges and optional OAuth
-/// protected-resource metadata.
+/// Verified route identity and request-local inspection permission. This is never session data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentInfoAuth {
+    pub caller: SessionAuthContext,
+    pub allow_agent_info: Option<bool>,
+}
+
+type RequestAuthResult = Result<Option<AgentInfoAuth>, AuthError>;
+type AgentInfoAccessFn = Arc<
+    dyn Fn(
+            ChannelRequest,
+            SessionAuthContext,
+        ) -> BoxFuture<'static, Result<Option<bool>, AuthError>>
+        + Send
+        + Sync,
+>;
+
+/// Route auth callback with its declared challenges and request-local inspection policy.
 #[derive(Clone)]
 pub struct AuthFn {
-    inner: Arc<dyn Fn(ChannelRequest) -> BoxFuture<'static, AuthFnResult> + Send + Sync>,
+    inner: Arc<dyn Fn(ChannelRequest, bool) -> BoxFuture<'static, RequestAuthResult> + Send + Sync>,
+    agent_info_access: Option<AgentInfoAccessFn>,
+    local_dev: bool,
     challenges: Option<Vec<UnauthorizedChallenge>>,
     oauth_resource: Option<OAuthResourceOptions>,
 }
@@ -491,6 +509,7 @@ pub struct AuthFn {
 impl std::fmt::Debug for AuthFn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthFn")
+            .field("has_agent_info_access", &self.agent_info_access.is_some())
             .field("challenges", &self.challenges)
             .field("oauth_resource", &self.oauth_resource)
             .finish()
@@ -505,14 +524,68 @@ impl AuthFn {
         Fut: std::future::Future<Output = AuthFnResult> + Send + 'static,
     {
         Self {
-            inner: Arc::new(move |request| Box::pin(f(request))),
+            inner: Arc::new(move |request, _| {
+                let result = f(request);
+                Box::pin(async move {
+                    Ok(result.await?.map(|caller| AgentInfoAuth {
+                        caller,
+                        allow_agent_info: None,
+                    }))
+                })
+            }),
+            agent_info_access: None,
+            local_dev: false,
             challenges: None,
             oauth_resource: None,
         }
     }
 
     pub fn call(&self, request: ChannelRequest) -> BoxFuture<'static, AuthFnResult> {
-        (self.inner)(request)
+        let result = self.call_authenticated(request, false);
+        Box::pin(async move { Ok(result.await?.map(|auth| auth.caller)) })
+    }
+
+    fn call_authenticated(
+        &self,
+        request: ChannelRequest,
+        inspection: bool,
+    ) -> BoxFuture<'static, RequestAuthResult> {
+        let result = (self.inner)(request.clone(), inspection);
+        let access = self.agent_info_access.clone().filter(|_| inspection);
+        Box::pin(async move {
+            let Some(mut auth) = result.await? else {
+                return Ok(None);
+            };
+            if let Some(access) = access
+                && let Some(allow) = access(request, auth.caller.clone()).await?
+            {
+                auth.allow_agent_info = Some(allow);
+            }
+            Ok(Some(auth))
+        })
+    }
+
+    /// Overrides inspection access for this authenticator's admitted callers only.
+    /// This permission never changes normal route authentication or enters session identity.
+    pub fn allow_agent_info(self, allow: bool) -> Self {
+        self.with_agent_info_access(move |_, _| async move { Ok(Some(allow)) })
+    }
+
+    /// Resolves inspection access for the winning authenticated request. `None` uses defaults.
+    pub fn with_agent_info_access<F, Fut>(mut self, access: F) -> Self
+    where
+        F: Fn(ChannelRequest, SessionAuthContext) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Option<bool>, AuthError>> + Send + 'static,
+    {
+        self.agent_info_access = Some(Arc::new(move |request, caller| {
+            Box::pin(access(request, caller))
+        }));
+        self
+    }
+
+    /// Whether this policy contains the real local-development authenticator.
+    pub fn is_local_dev(&self) -> bool {
+        self.local_dev
     }
 
     /// The challenges declared via [`with_auth_challenges`], or `None`.
@@ -525,9 +598,8 @@ impl AuthFn {
 /// behavior. `route_auth` reads them back when every entry in the walk skips.
 pub fn with_auth_challenges(f: AuthFn, challenges: Vec<UnauthorizedChallenge>) -> AuthFn {
     AuthFn {
-        inner: f.inner,
         challenges: Some(challenges),
-        oauth_resource: f.oauth_resource,
+        ..f
     }
 }
 
@@ -573,17 +645,23 @@ pub fn oauth_resource(auth: AuthList, options: OAuthResourceOptions) -> Result<A
     let list = Arc::new(auth);
     let declared = collect_declared_challenges(&list);
     let walk = list.clone();
-    let composed = AuthFn::new(move |request| {
-        let walk = walk.clone();
-        async move {
-            for f in walk.iter() {
-                if let Some(result) = f.call(request.clone()).await? {
-                    return Ok(Some(result));
+    let composed = AuthFn {
+        local_dev: walk.iter().any(AuthFn::is_local_dev),
+        inner: Arc::new(move |request, inspection| {
+            let walk = walk.clone();
+            Box::pin(async move {
+                for f in walk.iter() {
+                    if let Some(result) = f.call_authenticated(request.clone(), inspection).await? {
+                        return Ok(Some(result));
+                    }
                 }
-            }
-            Ok(None)
-        }
-    });
+                Ok(None)
+            })
+        }),
+        agent_info_access: None,
+        challenges: None,
+        oauth_resource: None,
+    };
     let mut wrapped = with_auth_challenges(
         composed,
         if declared.is_empty() {
@@ -613,8 +691,27 @@ pub async fn route_auth(
     request: &ChannelRequest,
     auth: &[AuthFn],
 ) -> Result<Outcome<SessionAuthContext>, BoxError> {
+    Ok(match route_auth_request(request, auth, false).await? {
+        Outcome::Value(auth) => Outcome::Value(auth.caller),
+        Outcome::Response(response) => Outcome::Response(response),
+    })
+}
+
+/// Authenticates an inspection request, retaining only the winning policy's local permission.
+pub async fn route_auth_with_agent_info_access(
+    request: &ChannelRequest,
+    auth: &[AuthFn],
+) -> Result<Outcome<AgentInfoAuth>, BoxError> {
+    route_auth_request(request, auth, true).await
+}
+
+async fn route_auth_request(
+    request: &ChannelRequest,
+    auth: &[AuthFn],
+    inspection: bool,
+) -> Result<Outcome<AgentInfoAuth>, BoxError> {
     for f in auth {
-        match f.call(request.clone()).await {
+        match f.call_authenticated(request.clone(), inspection).await {
             Ok(Some(result)) => return Ok(Outcome::Value(result)),
             Ok(None) => {}
             Err(error) => {
@@ -704,7 +801,7 @@ pub fn none() -> AuthFn {
 /// The deployment flag is never inferred from request headers. A local tunnel or reverse proxy
 /// must authenticate its callers before this fallback because its accepted peer is local.
 pub fn local_dev() -> AuthFn {
-    AuthFn::new(|request| async move {
+    let mut auth = AuthFn::new(|request| async move {
         Ok(
             if is_local_development_server()
                 && !is_cross_site_browser_request(&request)
@@ -715,7 +812,9 @@ pub fn local_dev() -> AuthFn {
                 None
             },
         )
-    })
+    });
+    auth.local_dev = true;
+    auth
 }
 
 fn is_cross_site_browser_request(request: &ChannelRequest) -> bool {

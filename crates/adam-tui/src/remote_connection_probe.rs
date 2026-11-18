@@ -321,7 +321,10 @@ pub async fn probe_remote_info(
     sleeper: &Arc<dyn Sleeper>,
 ) -> RemoteConnectionState {
     match probe_agent_info(client, cancel, sleeper, DEFAULT_PROBE_TIMEOUT).await {
-        Ok(info) => RemoteConnectionState::Ready { info: Some(info) },
+        Ok(info) => RemoteConnectionState::Ready {
+            info: Some(info),
+            warning: None,
+        },
         Err(error) => {
             // Inspection is best-effort: an authorized response we cannot use must not block the
             // connection, since the conversation transport does not depend on
@@ -330,7 +333,21 @@ pub async fn probe_remote_info(
             let is_missing_or_unrecognized = matches!(error, InfoError::Response(_))
                 || matches!(&error, InfoError::Client(client_error) if client_error.status == 404);
             if is_missing_or_unrecognized && probe_deployment_health(client).await {
-                return RemoteConnectionState::Ready { info: None };
+                return RemoteConnectionState::Ready {
+                    info: None,
+                    warning: None,
+                };
+            }
+            if matches!(&error, InfoError::Client(error) if error.is_agent_info_forbidden())
+                && probe_deployment_health(client).await
+            {
+                return RemoteConnectionState::Ready {
+                    info: None,
+                    warning: Some(format!(
+                        "The remote agent refused GET /eve/v1/info. {}",
+                        adam_protocol::routes::AGENT_INFO_FORBIDDEN_MESSAGE
+                    )),
+                };
             }
             classify_remote_error(&RemoteProbeError::from(error), phase)
         }
@@ -542,6 +559,86 @@ mod tests {
             }
         )));
         let _ = sleeper; // keep the import exercised for documentation purposes
+    }
+
+    #[tokio::test]
+    async fn forbidden_inspection_preserves_healthy_connection_with_recovery_warning() {
+        use adam_client::transport::{ScriptedResponse, ScriptedTransport};
+        use adam_client::types::ClientOptions;
+        let transport = Arc::new(ScriptedTransport::new(vec![
+            ScriptedResponse::json(
+                403,
+                serde_json::json!({
+                    "ok":false,"code":adam_protocol::routes::AGENT_INFO_FORBIDDEN_CODE,
+                    "error":adam_protocol::routes::AGENT_INFO_FORBIDDEN_MESSAGE,
+                }),
+            ),
+            ScriptedResponse::json(
+                200,
+                serde_json::json!({"ok":true,"status":"ready","workflowId":"eve"}),
+            ),
+        ]));
+        let client = Client::with_transport(
+            ClientOptions::new("https://eve.test"),
+            transport.clone(),
+            Arc::new(adam_client::clock::TokioSleeper),
+        );
+        let state = probe_remote_info(
+            &client,
+            RemoteProbePhase::ConnectionCheck,
+            CancelSignal::new(),
+            &(Arc::new(crate::env::TokioSleeper) as Arc<dyn Sleeper>),
+        )
+        .await;
+        let RemoteConnectionState::Ready { info, warning } = state else {
+            panic!("conversation should remain ready");
+        };
+        assert!(info.is_none());
+        let warning = warning.expect("inspection recovery warning");
+        assert!(warning.contains("GET /eve/v1/info"));
+        assert!(warning.contains("operator credentials"));
+        let requests = transport.requests.lock().await;
+        assert_eq!(
+            requests.len(),
+            2,
+            "one info refusal and one health probe, no auth retry"
+        );
+        assert!(requests[1].url.ends_with("/eve/v1/health"));
+    }
+
+    #[tokio::test]
+    async fn ordinary_forbidden_responses_and_unhealthy_targets_do_not_become_ready() {
+        use adam_client::transport::{ScriptedResponse, ScriptedTransport};
+        use adam_client::types::ClientOptions;
+        for code in [
+            "forbidden",
+            adam_protocol::routes::AGENT_INFO_FORBIDDEN_CODE,
+        ] {
+            let transport = Arc::new(ScriptedTransport::new(vec![
+                ScriptedResponse::json(
+                    403,
+                    serde_json::json!({"ok":false,"code":code,"error":"Forbidden"}),
+                ),
+                ScriptedResponse::json(503, serde_json::json!({"ok":false,"error":"Unavailable"})),
+            ]));
+            let client = Client::with_transport(
+                ClientOptions::new("https://eve.test"),
+                transport.clone(),
+                Arc::new(adam_client::clock::TokioSleeper),
+            );
+            let state = probe_remote_info(
+                &client,
+                RemoteProbePhase::ConnectionCheck,
+                CancelSignal::new(),
+                &(Arc::new(crate::env::TokioSleeper) as Arc<dyn Sleeper>),
+            )
+            .await;
+            assert!(matches!(state, RemoteConnectionState::Unavailable { .. }));
+            assert_eq!(
+                transport.requests.lock().await.len(),
+                if code == "forbidden" { 1 } else { 2 }
+            );
+        }
     }
 
     /// Ports of eve's `services/dev-client/agent-info-probe.test.ts`, driving `probe_agent_info`

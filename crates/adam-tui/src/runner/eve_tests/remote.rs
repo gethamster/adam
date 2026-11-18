@@ -493,3 +493,49 @@ async fn keeps_a_ready_remote_connected_after_an_agent_session_failure() {
     assert_eq!(log.remote.last().map(String::as_str), Some("ready"));
     assert!(!log.remote.contains(&"unavailable".to_string()));
 }
+
+#[tokio::test(start_paused = true)]
+async fn inspection_denial_warns_without_blocking_the_first_conversation_message() {
+    let eve = FakeEve::new();
+    eve.info_always(|_| {
+        ready(Reply::Json(
+            403,
+            json!({
+                "ok":false,"code":adam_protocol::routes::AGENT_INFO_FORBIDDEN_CODE,
+                "error":adam_protocol::routes::AGENT_INFO_FORBIDDEN_MESSAGE,
+            }),
+        ))
+    });
+    let calls = Arc::new(FlowCalls::default());
+    let setup = FakeSetupFlow::new();
+    let renderer = FakeRenderer::submitting(&["hello"]).with_setup(setup.clone());
+    let session = FakeSession::yielding("session_test", vec![json!({"type":"session.waiting"})]);
+    let mut options = options(
+        &renderer,
+        eve.source_at(SERVER_URL, Some(&session), false),
+        "eve",
+    );
+    options.target = DevelopmentTuiTarget::Remote(target());
+    options.server_url = Some(SERVER_URL.into());
+    options.remote = Some(remote_options(
+        unresolved_deployment(),
+        Some(successful_auth(calls.clone(), Vec::new())),
+    ));
+    run(options).await.expect("run");
+    assert_eq!(session.sent_messages(), vec!["hello"]);
+    assert!(
+        calls.0.lock().is_empty(),
+        "inspection refusal must not trigger login repair"
+    );
+    assert_eq!(setup.begins.load(Ordering::SeqCst), 0);
+    let log = renderer.log.lock();
+    assert_eq!(log.remote.last().map(String::as_str), Some("ready"));
+    assert!(
+        log.warnings
+            .iter()
+            .any(|warning| warning.contains("GET /eve/v1/info")
+                && warning.contains("operator credentials")),
+        "{:?}",
+        log.warnings
+    );
+}

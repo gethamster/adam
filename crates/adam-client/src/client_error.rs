@@ -45,6 +45,12 @@ impl ClientError {
         }
     }
 
+    /// Whether detailed inspection was denied independently of conversation access.
+    pub fn is_agent_info_forbidden(&self) -> bool {
+        self.status == 403
+            && self.code.as_deref() == Some(adam_protocol::routes::AGENT_INFO_FORBIDDEN_CODE)
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         let name = name.to_ascii_lowercase();
         self.headers

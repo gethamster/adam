@@ -7,6 +7,10 @@ pub const EVE_ROUTE_PREFIX: &str = "/eve/v1";
 pub const EVE_PRODUCTION_CRON_ROUTE_PATTERN: &str = "/eve/v1/cron/:token";
 pub const EVE_HEALTH_ROUTE_PATH: &str = "/eve/v1/health";
 pub const EVE_INFO_ROUTE_PATH: &str = "/eve/v1/info";
+/// Detailed inspection was denied independently of conversation access.
+pub const AGENT_INFO_FORBIDDEN_CODE: &str = "info_forbidden";
+/// Recovery guidance contains no agent configuration or source details.
+pub const AGENT_INFO_FORBIDDEN_MESSAGE: &str = "Agent info is served only to operator credentials (service, runtime, or local-dev). Authenticate with operator credentials or explicitly allow_agent_info for this caller in the eve channel auth policy.";
 pub const EVE_SESSION_ROUTE_PATH: &str = "/eve/v1/session";
 pub const EVE_SESSION_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId";
 pub const EVE_SESSION_CANCEL_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/cancel";

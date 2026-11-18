@@ -418,7 +418,10 @@ mod tests {
     #[tokio::test]
     async fn returns_none_when_not_blocked_on_deployment_protection() {
         let controller: Arc<dyn RemoteConnectionController> = Arc::new(StubController {
-            snapshot: snapshot(RemoteConnectionState::Ready { info: None }),
+            snapshot: snapshot(RemoteConnectionState::Ready {
+                info: None,
+                warning: None,
+            }),
             authenticate_calls: Mutex::new(0),
         });
         let result = prepare_remote_tui_access(PrepareRemoteTuiAccessInput {

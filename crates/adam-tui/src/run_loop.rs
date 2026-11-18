@@ -522,7 +522,7 @@ impl Runtime {
         }
         let mut info = None;
         if let Some(connection) = &self.remote_connection {
-            if let RemoteConnectionState::Ready { info: ready } = connection.check().await {
+            if let RemoteConnectionState::Ready { info: ready, .. } = connection.check().await {
                 info = ready.map(|info| (*info).clone());
             }
         } else if let Some(client) = &self.client {
@@ -639,7 +639,9 @@ impl Runtime {
         let Some(connection) = &self.remote_connection else {
             return;
         };
-        let RemoteConnectionState::Ready { info: Some(info) } = connection.current().connection
+        let RemoteConnectionState::Ready {
+            info: Some(info), ..
+        } = connection.current().connection
         else {
             return;
         };
@@ -705,8 +707,18 @@ impl Runtime {
             }
             ordered_setup_issues(&state.boot_issues, state.auth_issue.as_ref())
         };
+        let inspection_warning = self.remote_connection.as_ref().and_then(|connection| {
+            match connection.current().connection {
+                RemoteConnectionState::Ready { warning, .. } => warning,
+                _ => None,
+            }
+        });
         if issues.is_empty() {
-            self.renderer.clear_setup_warning();
+            if let Some(warning) = inspection_warning {
+                self.renderer.render_setup_warning(&warning);
+            } else {
+                self.renderer.clear_setup_warning();
+            }
         } else {
             self.renderer
                 .render_setup_warning(&format_setup_issues_line(&issues));
@@ -1827,7 +1839,7 @@ fn remote_startup_outcome(
     use crate::remote_connection_types::RemoteAuthCompletion;
     match access? {
         RemoteAuthCompletion::Authenticated => {
-            if let RemoteConnectionState::Ready { info } = connection.current().connection {
+            if let RemoteConnectionState::Ready { info, .. } = connection.current().connection {
                 runtime.replace_agent_info(info.map(|info| (*info).clone()));
             }
             None

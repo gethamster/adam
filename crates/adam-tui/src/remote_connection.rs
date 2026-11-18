@@ -488,7 +488,10 @@ mod tests {
             RemoteAuthChallenge::EveOidc
         );
         assert_eq!(
-            challenge_for(&RemoteConnectionState::Ready { info: None }),
+            challenge_for(&RemoteConnectionState::Ready {
+                info: None,
+                warning: None
+            }),
             RemoteAuthChallenge::EveOidc
         );
     }
