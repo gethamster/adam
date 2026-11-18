@@ -103,8 +103,11 @@ authorizes every caller it accepts to assert third-party identities. Malformed a
 private attributes are rejected before delivery.
 
 The built-in static remote answer transport re-resolves the retained authored remote name, URL,
-and resolver ID. It validates the exact task-input destination before invoking credential
-callbacks, refuses redirects, and keeps resolved headers out of durable state. Legacy routes
+and resolver ID within the parent runtime node retained by the session's bundle context.
+Missing, invalid, or ambiguous owner bindings fail before credential callbacks; a reused remote
+source under another parent cannot supply its headers. It validates the exact task-input
+destination before invoking credential callbacks, refuses redirects, and keeps resolved headers
+out of durable state. Legacy routes
 without that descriptor remain answer-only. Dynamic opening-bound remote credentials use a
 separate binding contract and are not inferred from the current dynamic selection.
 

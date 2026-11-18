@@ -113,7 +113,8 @@ fn delivery_responder(delivery: &DeliverHookPayload) -> Option<adam_protocol::Re
     }
 }
 
-fn remote_answer_target(
+async fn remote_answer_target(
+    serialized_context: &JsonObject,
     session: &HarnessSession,
     child: &ChildBucket,
 ) -> SessionResult<Option<adam_protocol::RemoteWorkflowAnswerTarget>> {
@@ -182,6 +183,7 @@ fn remote_answer_target(
             continue;
         };
         let candidate = adam_protocol::RemoteWorkflowAnswerTarget {
+            owner_node_id: None,
             name: identity.name,
             url,
             resolver_id,
@@ -192,6 +194,22 @@ fn remote_answer_target(
             ));
         }
         target = Some(candidate);
+    }
+    if let Some(target) = target.as_mut()
+        && serialized_context.contains_key(adam_runtime::runtime_context_keys::BUNDLE_KEY.name())
+    {
+        // This is the parent's retained runtime context, never a field supplied by an answer.
+        // Use the existing bundle codec to validate its artifact source and active node together.
+        use adam_context::ContextReaderExt;
+        let context = adam_context::deserialize_context(serialized_context.clone())
+            .await
+            .map_err(SessionError::from)?;
+        let bundle = context
+            .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
+            .ok_or_else(|| {
+                SessionError::message("Remote answer owner requires its retained runtime bundle.")
+            })?;
+        target.owner_node_id = Some(bundle.node.node_id.clone());
     }
     Ok(target)
 }
@@ -361,7 +379,7 @@ pub async fn route_proxied_deliver(
                     .is_none()
                     .then(|| delivery.workflow_responder.clone())
                     .flatten(),
-                remote_target: remote_answer_target(&session, &child)?,
+                remote_target: remote_answer_target(serialized_context, &session, &child).await?,
                 auth: delivery
                     .auth
                     .as_ref()
@@ -409,7 +427,7 @@ pub async fn route_proxied_deliver(
                     responses,
                     delivery_responder(&delivery),
                     &child.child_continuation_token,
-                    remote_answer_target(&session, &child)?,
+                    remote_answer_target(serialized_context, &session, &child).await?,
                 )
                 .await?;
         } else {
@@ -679,8 +697,8 @@ mod tests {
         serde_json::from_value(value).expect("route")
     }
 
-    #[test]
-    fn remote_answer_target_requires_retained_owner_and_exact_destination() {
+    #[tokio::test]
+    async fn remote_answer_target_requires_retained_owner_and_exact_destination() {
         use adam_harness::handles::store::{
             AgentAddress, AgentHandle, AgentIdentity, CredentialResolverRef, write_handles,
         };
@@ -723,16 +741,28 @@ mod tests {
             task_id: None,
         };
         assert!(
-            remote_answer_target(&session, &child).unwrap().is_none(),
+            remote_answer_target(&JsonObject::new(), &session, &child)
+                .await
+                .unwrap()
+                .is_none(),
             "URL alone grants no parent-owned binding"
         );
         child.task_id = Some("other-task".into());
-        assert!(remote_answer_target(&session, &child).unwrap().is_none());
+        assert!(
+            remote_answer_target(&JsonObject::new(), &session, &child)
+                .await
+                .unwrap()
+                .is_none()
+        );
         child.task_id = Some("task-1".into());
-        let target = remote_answer_target(&session, &child).unwrap().unwrap();
+        let target = remote_answer_target(&JsonObject::new(), &session, &child)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             target,
             adam_protocol::RemoteWorkflowAnswerTarget {
+                owner_node_id: None,
                 name: "child".into(),
                 url: "https://remote.test".into(),
                 resolver_id: "child".into()
@@ -744,7 +774,12 @@ mod tests {
                 .contains("authorization")
         );
         child.child_response_url = Some("https://foreign.test/eve/v1/task-input/x".into());
-        assert!(remote_answer_target(&session, &child).unwrap().is_none());
+        assert!(
+            remote_answer_target(&JsonObject::new(), &session, &child)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     fn session(state: Option<JsonValue>) -> HarnessSession {

@@ -43,31 +43,44 @@ pub(crate) fn validate_destination(
 }
 
 pub(crate) async fn static_headers(
-    registries: &[&RuntimeSubagentRegistry],
+    registries: &[(&str, &RuntimeSubagentRegistry)],
     target: &RemoteWorkflowAnswerTarget,
     url: &str,
     child_token: &str,
 ) -> Result<BTreeMap<String, String>, String> {
     validate_destination(url, target, child_token)?;
-    for registry in registries {
-        let Some(registered) = registry.subagents_by_node_id.get(&target.resolver_id) else {
-            continue;
-        };
-        let ResolvedRuntimeDelegationNode::Remote(remote) = &registered.definition else {
-            return Err("Remote answer resolver is not an authored static remote agent.".into());
-        };
-        if remote.name != target.name || remote.url != target.url {
-            return Err("Remote answer resolver does not match its retained name and URL.".into());
+    let owner_node_id = target.owner_node_id.as_deref().ok_or_else(|| {
+        "Remote answer credentials require their retained parent runtime owner.".to_string()
+    })?;
+    let mut matches = registries.iter().filter_map(|(owner, registry)| {
+        if owner_node_id != *owner {
+            return None;
         }
-        return crate::remote_dispatch::resolve_remote_agent_request_headers(
-            remote.headers.as_ref(),
-            remote.auth.as_ref(),
-        )
-        .await
-        .map_err(|error| error.to_string());
+        registry.subagents_by_node_id.get(&target.resolver_id)
+    });
+    let Some(registered) = matches.next() else {
+        // Dynamic opening-bound credentials are a separate contract; never borrow current selection.
+        return Err(
+            "Remote answer attribution requires its retained static owner and credential resolver."
+                .into(),
+        );
+    };
+    if matches.next().is_some() {
+        // Validate the complete ownership choice before evaluating either credential callback.
+        return Err("Remote answer credential resolver is ambiguous across runtime owners.".into());
     }
-    // Dynamic opening-bound credentials are a separate contract; never borrow current selection.
-    Err("Remote answer attribution requires a retained static credential resolver.".into())
+    let ResolvedRuntimeDelegationNode::Remote(remote) = &registered.definition else {
+        return Err("Remote answer resolver is not an authored static remote agent.".into());
+    };
+    if remote.name != target.name || remote.url != target.url {
+        return Err("Remote answer resolver does not match its retained name and URL.".into());
+    }
+    crate::remote_dispatch::resolve_remote_agent_request_headers(
+        remote.headers.as_ref(),
+        remote.auth.as_ref(),
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) async fn post_answers(
@@ -84,18 +97,24 @@ pub(crate) async fn post_answers(
         (Some(responder), Some(target)) => {
             // Check before loading/evaluating any credential callback, and again at resolution.
             validate_destination(url, target, child_token)?;
+            let owner = target.owner_node_id.as_deref().ok_or_else(|| {
+                "Remote answer credentials require their retained parent runtime owner.".to_string()
+            })?;
             let bundle = get_compiled_runtime_agent_bundle(source, None)
                 .await
                 .map_err(|error| error.to_string())?;
-            let mut registries = vec![&bundle.graph.root.subagent_registry];
-            registries.extend(
-                bundle
-                    .graph
-                    .nodes_by_node_id
-                    .values()
-                    .map(|node| &node.subagent_registry),
-            );
-            let headers = static_headers(&registries, target, url, child_token).await?;
+            // Runtime node IDs are unique in the graph; remote resolver IDs are owner-scoped.
+            // Resolve only the retained parent, without searching any other node's credentials.
+            let node = bundle.graph.nodes_by_node_id.get(owner).ok_or_else(|| {
+                "Remote answer parent runtime owner is not in the retained graph.".to_string()
+            })?;
+            let headers = static_headers(
+                &[(node.node_id.as_str(), &node.subagent_registry)],
+                target,
+                url,
+                child_token,
+            )
+            .await?;
             body["responder"] =
                 serde_json::to_value(responder).map_err(|error| error.to_string())?;
             headers
@@ -122,4 +141,122 @@ pub(crate) async fn post_answers(
         ));
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    use adam_definitions::source_ref::ModuleSourceRef;
+    use adam_definitions::subagent::HeadersValue;
+    use adam_runtime::subagent_registry::{
+        CreateSubagentRegistryInput, create_runtime_subagent_registry,
+    };
+    use adam_runtime::types::ResolvedRuntimeRemoteAgentNode;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn reused_remote(headers: &'static str, calls: Arc<AtomicUsize>) -> RuntimeSubagentRegistry {
+        create_runtime_subagent_registry(CreateSubagentRegistryInput {
+            disabled_tool_names: &[],
+            reserved_tool_names: &[],
+            subagents: vec![ResolvedRuntimeDelegationNode::Remote(
+                ResolvedRuntimeRemoteAgentNode {
+                    name: "shared".into(),
+                    node_id: "shared-remote".into(),
+                    description: "Reused authored remote".into(),
+                    auth: None,
+                    forward_principal: false,
+                    headers: Some(HeadersValue::Resolver(Arc::new(move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Box::pin(async move {
+                            Ok(BTreeMap::from([("authorization".into(), headers.into())]))
+                        })
+                    }))),
+                    output_schema: None,
+                    path: "/eve/v1/session".into(),
+                    tool: Some(false),
+                    url: "https://remote.test".into(),
+                    // The same authored source and resolver are reused by two distinct parent nodes.
+                    source: ModuleSourceRef::new("shared-source", "subagents/shared.rs"),
+                },
+            )],
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn reused_static_remote_uses_retained_owner_and_ambiguity_runs_no_credentials() {
+        let root_calls = Arc::new(AtomicUsize::new(0));
+        let child_calls = Arc::new(AtomicUsize::new(0));
+        let root = reused_remote("root-private-fixture", root_calls.clone());
+        let child = reused_remote("child-private-fixture", child_calls.clone());
+        let registries = [("__root__", &root), ("local-child", &child)];
+        let token = "eve:eve:op:0123456789abcdef0123456789abcdef";
+        let capability =
+            adam_session::task_input_capability::create_task_input_capability_token(token).unwrap();
+        let url = crate::remote_route_url::create_remote_agent_route_url(
+            "https://remote.test",
+            &adam_protocol::routes::create_eve_task_input_route_path(&capability),
+        )
+        .unwrap();
+        let mut target = RemoteWorkflowAnswerTarget {
+            owner_node_id: None,
+            name: "shared".into(),
+            url: "https://remote.test".into(),
+            resolver_id: "shared-remote".into(),
+        };
+        let error = static_headers(&registries, &target, &url, token)
+            .await
+            .unwrap_err();
+        assert!(error.contains("retained parent runtime owner"));
+        assert_eq!(root_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(child_calls.load(Ordering::SeqCst), 0);
+        // An invalid retained owner never falls back to another node with the same source.
+        target.owner_node_id = Some("missing-owner".into());
+        assert!(
+            static_headers(&registries, &target, &url, token)
+                .await
+                .is_err()
+        );
+        assert_eq!(root_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(child_calls.load(Ordering::SeqCst), 0);
+        target.owner_node_id = Some("__root__".into());
+        let ambiguous = [("__root__", &root), ("__root__", &child)];
+        assert!(
+            static_headers(&ambiguous, &target, &url, token)
+                .await
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        assert_eq!(root_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(child_calls.load(Ordering::SeqCst), 0);
+        target.owner_node_id = Some("local-child".into());
+        assert_eq!(
+            static_headers(&registries, &target, &url, token)
+                .await
+                .unwrap()["authorization"],
+            "child-private-fixture"
+        );
+        assert_eq!(root_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(child_calls.load(Ordering::SeqCst), 1);
+        target.owner_node_id = Some("__root__".into());
+        assert_eq!(
+            static_headers(&registries, &target, &url, token)
+                .await
+                .unwrap()["authorization"],
+            "root-private-fixture"
+        );
+        assert_eq!(root_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(child_calls.load(Ordering::SeqCst), 1);
+        // Registry traversal order cannot change the authorized credential owner.
+        let reversed = [("local-child", &child), ("__root__", &root)];
+        assert_eq!(
+            static_headers(&reversed, &target, &url, token)
+                .await
+                .unwrap()["authorization"],
+            "root-private-fixture"
+        );
+        assert_eq!(root_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(child_calls.load(Ordering::SeqCst), 1);
+    }
 }

@@ -200,6 +200,181 @@ struct Bridge {
     route: AnswerRoute,
     requests: Mutex<Vec<HttpRequest>>,
 }
+
+/// Inspects the retained descriptor at the real parent router's transport boundary.
+struct OwnerCheckedTransport(Arc<SubagentChildRuntime>);
+impl ProxiedDeliverTransport for OwnerCheckedTransport {
+    fn send_task_answer<'a>(
+        &'a self,
+        _: &'a str,
+        _: TaskInboundAnswerInput,
+    ) -> BoxFuture<
+        'a,
+        adam_session::error::SessionResult<adam_subagents::proxied_deliver::TaskAnswerDelivery>,
+    > {
+        unreachable!("direct remote child")
+    }
+    fn resume_answer_hook<'a>(
+        &'a self,
+        _: &'a str,
+        _: Vec<InputResponse>,
+    ) -> BoxFuture<'a, adam_session::error::SessionResult<()>> {
+        unreachable!("remote child")
+    }
+    fn resume_child_inbox<'a>(
+        &'a self,
+        _: &'a str,
+        _: Option<&'a adam_protocol::inbox::SessionInboxAddress>,
+        _: adam_protocol::DeliverHookPayload,
+    ) -> BoxFuture<'a, adam_session::error::SessionResult<()>> {
+        unreachable!("remote child")
+    }
+    fn post_remote_answers<'a>(
+        &'a self,
+        _: &'a str,
+        _: Vec<InputResponse>,
+    ) -> BoxFuture<'a, adam_session::error::SessionResult<()>> {
+        unreachable!("attributed transport required")
+    }
+    fn post_remote_answers_with_responder<'a>(
+        &'a self,
+        url: &'a str,
+        responses: Vec<InputResponse>,
+        responder: Option<ResponderIdentity>,
+        child_token: &'a str,
+        target: Option<RemoteWorkflowAnswerTarget>,
+    ) -> BoxFuture<'a, adam_session::error::SessionResult<()>> {
+        assert_eq!(
+            target
+                .as_ref()
+                .and_then(|target| target.owner_node_id.as_deref()),
+            Some(adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID)
+        );
+        self.0
+            .post_remote_answers_with_responder(url, responses, responder, child_token, target)
+    }
+}
+
+#[tokio::test]
+async fn remote_proxy_binds_credentials_to_the_retained_parent_runtime_node() {
+    use adam_context::{ContextContainer, serialize_context};
+    use adam_harness::handles::store::{
+        AgentAddress, AgentHandle, AgentIdentity, CredentialResolverRef, write_handles,
+    };
+    use adam_harness::proxy_input_requests::{ProxyInputRequest, upsert_proxy_input_requests};
+    use adam_harness::types::HarnessSession;
+    use adam_protocol::{
+        DeliverHookPayload, DeliverPayload, InputRequestKind, SubagentInputRequestOwner,
+    };
+    let ask = Ask::parked().await;
+    let bridge = Arc::new(Bridge {
+        route: AnswerRoute::new(&ask, true),
+        requests: Mutex::new(Vec::new()),
+    });
+    let runtime = SubagentChildRuntime::new(
+        SubagentTierConfig::new(
+            ask.engine.clone(),
+            RuntimeCompiledArtifactsSource::bundled(),
+        )
+        .with_http(bridge),
+    );
+    let parent = upsert_proxy_input_requests(
+        &HarnessSession {
+            session_id: "parent-session".into(),
+            continuation_token: "parent-token".into(),
+            ..Default::default()
+        },
+        &[(
+            "question-1".into(),
+            ProxyInputRequest {
+                request_owner: Some(SubagentInputRequestOwner {
+                    call_id: "call-child".into(),
+                    child_session_id: "remote-child".into(),
+                    turn_id: "child-turn".into(),
+                }),
+                answer_hook: None,
+                batch: None,
+                child_continuation_token: OPERATION.into(),
+                child_session_inbox: None,
+                child_request_id: None,
+                child_response_url: Some(answer_url("https://remote.test")),
+                kind: InputRequestKind::Question,
+                question: None,
+                task_id: None,
+            },
+        )],
+        OPERATION,
+    );
+    let parent = write_handles(
+        &parent,
+        vec![AgentHandle::Claimed {
+            identity: AgentIdentity {
+                id: "ag_child:1".into(),
+                name: "child".into(),
+                node_id: "child".into(),
+            },
+            operation_id: "operation-child".into(),
+            call_id: Some("call-child".into()),
+            owner_id: "workflow-owner".into(),
+            address: AgentAddress::Remote {
+                session_id: "remote-child".into(),
+                url: "https://remote.test".into(),
+                callback_base_url: "https://parent.test".into(),
+                credential_resolver: Some(CredentialResolverRef {
+                    resolver_id: Some("child".into()),
+                }),
+            },
+        }],
+    )
+    .unwrap();
+    let resolutions = Arc::new(AtomicUsize::new(0));
+    with_bundled_compiled_artifacts(
+        bundle::bundle("https://remote.test", resolutions.clone()),
+        None,
+        async {
+            let bundle = adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+                &RuntimeCompiledArtifactsSource::bundled(),
+                None,
+            )
+            .await
+            .unwrap();
+            let mut context = ContextContainer::new();
+            context.set(&adam_runtime::runtime_context_keys::BUNDLE_KEY, bundle);
+            let serialized = serialize_context(&context).unwrap();
+            let request =
+                ChannelRequest::new(Method::POST, "https://parent.test/answer".parse().unwrap())
+                    .with_header("authorization", "Bearer answerer");
+            let adam_channel::http::Outcome::Value(auth) =
+                adam_channel_auth::route_auth(&request, &[input_auth(false)])
+                    .await
+                    .unwrap()
+            else {
+                panic!("verified answerer")
+            };
+            let delivery = DeliverHookPayload {
+                auth: Some(Some(auth)),
+                payloads: vec![DeliverPayload {
+                    input_responses: Some(vec![response()]),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            adam_subagents::proxied_deliver::route_proxied_deliver(
+                &OwnerCheckedTransport(runtime),
+                &serialized,
+                &adam_session::durable_session_store::create_durable_session_state(&parent),
+                delivery,
+            )
+            .await
+            .unwrap();
+        },
+    )
+    .await;
+    assert_eq!(resolutions.load(Ordering::SeqCst), 1);
+    let delivery = ask.accepted_delivery().await;
+    ask.proxy(delivery).await;
+    ask.result(Some("answerer")).await;
+}
 impl RemoteHttp for Bridge {
     fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, HttpResult<HttpResponse>> {
         Box::pin(async move {
@@ -247,6 +422,7 @@ async fn static_remote_controller_authenticates_forwarder_and_replays_public_ans
     let mut answer = task_answer(OPERATION);
     answer.child_response_url = Some(answer_url("https://remote.test"));
     answer.remote_target = Some(RemoteWorkflowAnswerTarget {
+        owner_node_id: Some(adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.into()),
         name: "child".into(),
         url: "https://remote.test".into(),
         resolver_id: "child".into(),
@@ -303,6 +479,7 @@ async fn static_forwarding_refuses_destination_drift_before_credentials_and_redi
         .with_http(bridge.clone()),
     );
     let target = RemoteWorkflowAnswerTarget {
+        owner_node_id: Some(adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.into()),
         name: "child".into(),
         url: "https://remote.test".into(),
         resolver_id: "child".into(),
@@ -330,6 +507,14 @@ async fn static_forwarding_refuses_destination_drift_before_credentials_and_redi
                 );
             }
             for mismatch in [
+                RemoteWorkflowAnswerTarget {
+                    owner_node_id: None,
+                    ..target.clone()
+                },
+                RemoteWorkflowAnswerTarget {
+                    owner_node_id: Some("missing-parent-owner".into()),
+                    ..target.clone()
+                },
                 RemoteWorkflowAnswerTarget {
                     name: "other".into(),
                     ..target.clone()
@@ -379,6 +564,7 @@ async fn static_forwarding_refuses_destination_drift_before_credentials_and_redi
         .with_http(Arc::new(ReqwestRemoteHttp::default())),
     );
     let target = RemoteWorkflowAnswerTarget {
+        owner_node_id: Some(adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.into()),
         name: "child".into(),
         url: origin.uri(),
         resolver_id: "child".into(),

@@ -86,6 +86,9 @@ fn deserialize_responder<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteWorkflowAnswerTarget {
+    /// Parent runtime node whose registry authored the remote. Missing on older retained routes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_node_id: Option<String>,
     pub name: String,
     pub url: String,
     pub resolver_id: String,
@@ -310,6 +313,11 @@ mod responder_tests {
         let answer: ToolInputResponse = serde_json::from_value(legacy.clone()).unwrap();
         assert!(answer.responder.is_none());
         assert_eq!(serde_json::to_value(answer).unwrap(), legacy);
+        let old_target = json!({"name":"remote","url":"https://remote.test","resolverId":"remote"});
+        let target: RemoteWorkflowAnswerTarget =
+            serde_json::from_value(old_target.clone()).unwrap();
+        assert!(target.owner_node_id.is_none());
+        assert_eq!(serde_json::to_value(target).unwrap(), old_target);
         let auth: crate::SessionAuthContext = serde_json::from_value(json!({"attributes":{"token":"private-canary"},"authenticator":"verified","principalId":"bob","principalType":"user","issuer":"issuer","subject":"private-subject"})).unwrap();
         let public = ResponderIdentity::from(&auth);
         assert_eq!(
