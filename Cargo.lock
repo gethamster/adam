@@ -1248,6 +1248,7 @@ dependencies = [
  "futures",
  "futures-core",
  "hmac 0.12.1",
+ "if-addrs",
  "ipnet",
  "percent-encoding",
  "pretty_assertions",
@@ -1304,6 +1305,7 @@ dependencies = [
  "futures",
  "hex",
  "http",
+ "if-addrs",
  "indexmap",
  "inventory",
  "jsonschema",
@@ -6203,6 +6205,16 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
