@@ -5,13 +5,14 @@
 //! [`adam_channel::testing::RecordingRuntime`] records every continuation command, so eve's
 //! `send.mock.calls[0][0]` address `TENANT:CONV:` is the runtime token `teams:TENANT:CONV:`.
 //! eve stubs `thread.post` / `fetch`; here the Bot Connector `serviceUrl` points at a
-//! [`MockServer`] and the recorded requests are asserted.
+//! [`wiremock::MockServer`] and the recorded requests are asserted.
 
+use crate::test_support::ConnectorServer;
 use adam_channel::testing::{RecordingRuntime, fire_receive, fire_route};
 use adam_context::keys::{AUTH_KEY, SESSION_ID_KEY, SESSION_KEY, Session as ContextSession};
 use http::Method;
 use wiremock::matchers::any;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
 use crate::api::{TeamsAccessTokenResult, TeamsTokenProvider};
@@ -23,9 +24,9 @@ mod receipt_tests;
 #[path = "teams_ai_generated_tests.rs"]
 mod ai_generated_tests;
 
-async fn connector(activity_id: &str) -> MockServer {
+async fn connector(activity_id: &str) -> ConnectorServer {
     // A dedicated origin cannot inherit another test runtime's pooled connection.
-    let server = MockServer::builder().start().await;
+    let server = ConnectorServer::start().await;
     Mock::given(any())
         // Keep fixture connections on the request's own test runtime, including
         // explicit runtime-lifetime tests; production pooling remains unchanged.
@@ -632,7 +633,7 @@ impl EventHarness {
     }
 }
 
-fn defaults_harness(server: &MockServer, state: Value) -> EventHarness {
+fn defaults_harness(server: &ConnectorServer, state: Value) -> EventHarness {
     let mut base = json!({
         "bot": null,
         "channelId": null,
@@ -660,7 +661,7 @@ fn event<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).unwrap()
 }
 
-async fn requests(server: &MockServer) -> Vec<(String, String, Value)> {
+async fn requests(server: &ConnectorServer) -> Vec<(String, String, Value)> {
     server
         .received_requests()
         .await
@@ -1010,7 +1011,7 @@ async fn falls_back_to_the_title_cased_connection_name_without_a_displayname() {
 #[tokio::test]
 async fn updates_a_posted_approval_card_after_a_durable_cancel_settlement() {
     // eve: the first Bot Connector call answers an empty 200, so no card id is recorded.
-    let server = MockServer::start().await;
+    let server = ConnectorServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(200))
         .up_to_n_times(1)

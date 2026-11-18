@@ -286,10 +286,12 @@ const BOT_FRAMEWORK_TENANT: &str = "botframework.com";
 const BOT_FRAMEWORK_SCOPE: &str = "https://api.botframework.com/.default";
 
 static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .user_agent(format!("adam/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .expect("reqwest client")
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!("adam/{}", env!("CARGO_PKG_VERSION")));
+    #[cfg(test)]
+    let builder = builder.add_root_certificate(crate::test_support::connector_certificate());
+    builder.build().expect("reqwest client")
 });
 
 static ACCESS_TOKEN_CACHE: LazyLock<Mutex<HashMap<String, (String, i64)>>> =
@@ -488,6 +490,21 @@ async fn parse_response_body(response: reqwest::Response) -> Result<Value, BoxEr
     Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
 }
 
+fn validate_connector_service_url(service_url: &str) -> Result<(), BoxError> {
+    let destination = url::Url::parse(service_url).ok();
+    if destination.is_none_or(|url| {
+        url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+    }) {
+        return Err("Teams Connector service URL must be an absolute HTTPS URL without credentials, query, or fragment.".into());
+    }
+    Ok(())
+}
+
 /// Low-level Bot Framework Connector API call.
 pub async fn call_teams_connector_api(
     service_url: &str,
@@ -496,8 +513,13 @@ pub async fn call_teams_connector_api(
     body: Option<&Value>,
     api: &TeamsApiOptions,
 ) -> Result<TeamsApiResponse, BoxError> {
-    let token = resolve_teams_access_token(api).await?;
+    validate_connector_service_url(service_url)?;
     let url = format!("{}{path}", trim_trailing_slash(service_url));
+    // Validate the assembled destination too: the raw helper accepts a caller-owned path.
+    validate_connector_service_url(&url)?;
+    let token = resolve_teams_access_token(api)
+        .await
+        .map_err(|_| "Teams Connector access-token resolution failed.")?;
     let mut request = HTTP_CLIENT
         .request(method, &url)
         .header("authorization", format!("Bearer {token}"))
@@ -505,9 +527,17 @@ pub async fn call_teams_connector_api(
     if let Some(body) = body {
         request = request.body(serde_json::to_vec(body)?);
     }
-    let response = request.send().await?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "Teams Connector request failed.")?;
     let status = response.status();
-    let body = parse_response_body(response).await?;
+    if status.is_redirection() {
+        return Err("Teams Connector redirects are not allowed.".into());
+    }
+    let body = parse_response_body(response)
+        .await
+        .map_err(|_| "Teams Connector response could not be read.")?;
     Ok(TeamsApiResponse {
         status: status.as_u16(),
         ok: status.is_success(),
@@ -614,30 +644,12 @@ pub async fn update_teams_activity(
     .await?;
     if !response.ok {
         return Err(format!(
-            "Teams update activity failed with HTTP {} for conversation \"{conversation_id}\" activity \"{activity_id}\": {}",
-            response.status,
-            format_connector_error_body(&response.body)
+            "Teams update activity failed with HTTP {}.",
+            response.status
         )
         .into());
     }
     Ok(to_posted_activity(&response.body))
-}
-
-fn format_connector_error_body(body: &Value) -> String {
-    let value = match body {
-        Value::String(text) => text.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    };
-    if value.is_empty() {
-        return "empty response body".to_string();
-    }
-    if value.chars().count() <= 1_000 {
-        value
-    } else {
-        let head: String = value.chars().take(997).collect();
-        format!("{head}...")
-    }
 }
 
 /// Triggers Teams' typing indicator for one conversation.
@@ -745,8 +757,9 @@ pub fn normalize_teams_post_input(message: TeamsPostInput) -> TeamsMessageBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ConnectorServer;
     use pretty_assertions::assert_eq;
-    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::matchers::{body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
@@ -809,9 +822,10 @@ mod tests {
 
     #[tokio::test]
     async fn calls_connector_endpoints_with_bearer_auth() {
-        let server = MockServer::start().await;
+        let server = ConnectorServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v3/conversations/CONV/activities"))
+            .and(header("authorization", "Bearer connector-token"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "ACTIVITY_1" })),
             )
@@ -870,11 +884,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_connector_update_failures_with_the_response_body_and_target() {
-        let server = MockServer::start().await;
+    async fn reports_connector_update_failures_without_response_contents() {
+        let server = ConnectorServer::start().await;
         Mock::given(method("PUT"))
             .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
-                "error": { "code": "BadArgument", "message": "Activity cannot be updated." }
+                "error": { "code": "BadArgument", "message": "connector-token https://private-destination.invalid" }
             })))
             .mount(&server)
             .await;
@@ -906,18 +920,16 @@ mod tests {
                 .to_string()
                 .contains("Teams update activity failed with HTTP 400")
         );
-        assert!(
-            error
-                .to_string()
-                .contains("conversation \"CONV\" activity \"ACTIVITY_1\"")
+        assert_eq!(
+            error.to_string(),
+            "Teams update activity failed with HTTP 400."
         );
-        assert!(error.to_string().contains("BadArgument"));
     }
 
     /// Ports "exposes a raw Connector request helper" (`public/channels/teams/api.test.ts`).
     #[tokio::test]
     async fn exposes_a_raw_connector_request_helper() {
-        let server = MockServer::start().await;
+        let server = ConnectorServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v3/conversations/C/activities"))
             .respond_with(

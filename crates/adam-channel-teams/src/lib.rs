@@ -96,3 +96,9 @@ pub struct TeamsInstrumentationMetadata {
     pub conversation_type: Option<String>,
     pub team_id: Option<String>,
 }
+
+#[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
+mod auth_boundary_tests;

@@ -73,7 +73,8 @@ pub struct TeamsJwtVerifyOptions {
 /// Connector keys and the resolved app id. Returns an error when the verifier rejects the
 /// request, the bearer token is missing, no app id can be resolved (`app_id` option or
 /// `MICROSOFT_APP_ID`/`TEAMS_APP_ID`), metadata or keys cannot be loaded, or JWT verification
-/// fails.
+/// fails. Bot Connector requests must carry a string `serviceurl` claim matching the
+/// activity's exact `serviceUrl`; a trusted custom verifier owns its own authentication.
 pub async fn verify_teams_request(
     request: &ChannelRequest,
     options: &TeamsVerifyOptions,
@@ -94,7 +95,7 @@ pub async fn verify_teams_request(
     let token = read_bearer_token(authorization)
         .ok_or("teamsChannel: inbound request missing bearer token.")?;
 
-    verify_teams_jwt(
+    let claims = verify_teams_jwt(
         token,
         &TeamsJwtVerifyOptions {
             app_id: options.app_id.clone(),
@@ -104,6 +105,17 @@ pub async fn verify_teams_request(
         },
     )
     .await?;
+    let service_url = claims
+        .get("serviceurl")
+        .and_then(Value::as_str)
+        .ok_or("teamsChannel: verified token is missing its service URL claim.")?;
+    // Malformed JSON is acknowledged by the route without dispatch. Bind every parsed
+    // activity before its service URL can enter conversation state or a Connector request.
+    if let Ok(activity) = serde_json::from_str::<Value>(&body)
+        && activity.get("serviceUrl").and_then(Value::as_str) != Some(service_url)
+    {
+        return Err("teamsChannel: activity service URL does not match the verified token.".into());
+    }
     Ok(body)
 }
 
@@ -112,25 +124,29 @@ pub async fn verify_teams_jwt(
     token: &str,
     options: &TeamsJwtVerifyOptions,
 ) -> Result<serde_json::Map<String, Value>, BoxError> {
-    let app_id = resolve_teams_app_id(options.app_id.as_ref()).await?;
+    let header =
+        jsonwebtoken::decode_header(token).map_err(|_| "teamsChannel: invalid JWT header.")?;
+    if header.alg != jsonwebtoken::Algorithm::RS256 {
+        return Err("teamsChannel: inbound JWT must use RS256.".into());
+    }
+    let app_id = resolve_teams_app_id(options.app_id.as_ref())
+        .await
+        .map_err(|_| "teamsChannel: could not resolve app id.")?;
     let jwks = load_jwks(options).await?;
-
-    let header = jsonwebtoken::decode_header(token)
-        .map_err(|error| format!("teamsChannel: invalid JWT header ({error})."))?;
     let selected = select_jwk(&jwks, header.kid.as_deref(), header.x5t.as_deref())?;
-    let jwk: jsonwebtoken::jwk::Jwk = serde_json::from_value(selected)
-        .map_err(|error| format!("teamsChannel: invalid JWK ({error})."))?;
-    let decoding_key = jsonwebtoken::DecodingKey::from_jwk(&jwk)
-        .map_err(|error| format!("teamsChannel: invalid JWK ({error})."))?;
+    let jwk: jsonwebtoken::jwk::Jwk =
+        serde_json::from_value(selected).map_err(|_| "teamsChannel: invalid JWK.")?;
+    let decoding_key =
+        jsonwebtoken::DecodingKey::from_jwk(&jwk).map_err(|_| "teamsChannel: invalid JWK.")?;
 
-    let mut validation = jsonwebtoken::Validation::new(header.alg);
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
     validation.set_audience(&[app_id]);
     validation.set_issuer(&[BOT_CONNECTOR_ISSUER]);
     validation.leeway = options.max_skew_seconds.unwrap_or(60 * 5);
 
     let data =
         jsonwebtoken::decode::<serde_json::Map<String, Value>>(token, &decoding_key, &validation)
-            .map_err(|error| format!("teamsChannel: JWT verification failed ({error})."))?;
+            .map_err(|_| "teamsChannel: JWT verification failed.")?;
     Ok(data.claims)
 }
 
@@ -153,7 +169,8 @@ async fn load_jwks(options: &TeamsJwtVerifyOptions) -> Result<Vec<Value>, BoxErr
         .get(&jwks_url)
         .header("accept", "application/json")
         .send()
-        .await?;
+        .await
+        .map_err(|_| "Teams verification metadata request failed.")?;
     if !response.status().is_success() {
         return Err(format!(
             "Teams JWKS route returned HTTP {}.",
@@ -161,7 +178,10 @@ async fn load_jwks(options: &TeamsJwtVerifyOptions) -> Result<Vec<Value>, BoxErr
         )
         .into());
     }
-    let body: Value = response.json().await?;
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|_| "Teams verification metadata response is malformed.")?;
     let keys = body
         .get("keys")
         .and_then(Value::as_array)
@@ -178,7 +198,8 @@ async fn load_jwks_url(options: &TeamsJwtVerifyOptions) -> Result<String, BoxErr
         .get(&metadata_url)
         .header("accept", "application/json")
         .send()
-        .await?;
+        .await
+        .map_err(|_| "Teams verification metadata request failed.")?;
     if !response.status().is_success() {
         return Err(format!(
             "Teams OpenID metadata route returned HTTP {}.",
@@ -186,7 +207,10 @@ async fn load_jwks_url(options: &TeamsJwtVerifyOptions) -> Result<String, BoxErr
         )
         .into());
     }
-    let body: Value = response.json().await?;
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|_| "Teams verification metadata response is malformed.")?;
     body.get("jwks_uri")
         .and_then(Value::as_str)
         .map(str::to_string)
