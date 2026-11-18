@@ -97,6 +97,15 @@ async fn binds_signed_service_url_before_route_dispatch() {
                 webhook_verifier: Some(verifier),
                 ..Default::default()
             }),
+            on_message: Some(Arc::new(|_, _| {
+                Box::pin(async {
+                    Ok(Some(TeamsInboundResultValue {
+                        auth: None,
+                        context: None,
+                        title: None,
+                    }))
+                })
+            })),
             ..Default::default()
         });
         let mut body = json!({

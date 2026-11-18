@@ -9,6 +9,16 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
 use wiremock::MockServer;
 
+// Connector fixtures must outlive the runtime whose client connection is being tested.
+#[allow(clippy::disallowed_methods)]
+static TLS_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+});
+
 static CERTIFICATE: LazyLock<rcgen::CertifiedKey<rcgen::KeyPair>> =
     LazyLock::new(|| rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap());
 
@@ -26,7 +36,11 @@ impl ConnectorServer {
     pub(crate) async fn start() -> Self {
         let server = MockServer::builder().start().await;
         let destination = *server.address();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TLS_RUNTIME
+            .spawn(TcpListener::bind("127.0.0.1:0"))
+            .await
+            .unwrap()
+            .unwrap();
         let uri = format!("https://{}", listener.local_addr().unwrap());
         let config = ServerConfig::builder_with_provider(Arc::new(
             tokio_rustls::rustls::crypto::ring::default_provider(),
@@ -40,7 +54,7 @@ impl ConnectorServer {
         )
         .unwrap();
         let acceptor = TlsAcceptor::from(Arc::new(config));
-        let task = tokio::spawn(async move {
+        let task = TLS_RUNTIME.spawn(async move {
             let mut connections = JoinSet::new();
             loop {
                 tokio::select! {
