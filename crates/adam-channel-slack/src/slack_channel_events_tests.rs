@@ -2353,3 +2353,89 @@ async fn covers_the_observed_e0_batched_escalation_approval_run() {
             .contains(&"/api/chat.update".to_string())
     );
 }
+
+#[tokio::test]
+async fn authored_approval_controls_disable_text_answers_without_discarding_messages_or_controls() {
+    let server = ok_server().await;
+    for mode in ["default", "on_input_response", "approval_channel"] {
+        let base = SlackChannelConfig {
+            credentials: SlackChannelCredentials {
+                bot_token: Some(SlackBotToken::from("xoxb-test")),
+                signing_secret: Some(crate::testing::SIGNING_SECRET.into()),
+                webhook_verifier: None,
+            },
+            transport: test_transport(&server),
+            clock: crate::testing::fixed_clock(),
+            ..Default::default()
+        };
+        let config = match mode {
+            "on_input_response" => SlackChannelConfig {
+                on_input_response: Some(Arc::new(|ctx, _| {
+                    Box::pin(
+                        async move { Ok(crate::slack_channel::default_on_input_response(&ctx)) },
+                    )
+                })),
+                ..base
+            },
+            "approval_channel" => SlackChannelConfig {
+                approval_channel: Some(Arc::new(|_, _| {
+                    Box::pin(async { SlackApprovalChannel::DirectMessage })
+                })),
+                ..base
+            },
+            _ => base,
+        };
+        let channel = slack_channel(config);
+        let (adapter, ctx) = compiled_adapter_context(&channel);
+        let payload = adam_protocol::DeliverPayload {
+            message: Some(adam_protocol::UserContent::text("red")),
+            ..Default::default()
+        };
+        let input = adapter
+            .behavior
+            .deliver(&payload, &ctx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(input.message, payload.message, "{mode}");
+        assert_eq!(input.text_responses_disabled, mode != "default", "{mode}");
+        let restored: adam_protocol::StepInput =
+            serde_json::from_value(serde_json::to_value(&input).unwrap()).unwrap();
+        assert_eq!(restored, input);
+
+        let fired = fire_post_with(
+            &channel,
+            signed_interaction_request(&hitl_button_payload(
+                &format!("{HITL_ACTION_PREFIX}question_1:button:0"),
+                "red",
+                "U_APPROVER",
+                json!([]),
+            )),
+            &["C01:1700000000.000001"],
+        )
+        .await;
+        let sends = resume_sends(&fired);
+        assert_eq!(sends.len(), 1, "{mode}");
+        assert_eq!(
+            sends[0].payload.input_responses.as_ref().unwrap()[0].request_id,
+            "question_1"
+        );
+        assert_eq!(
+            sends[0]
+                .auth
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .principal_id,
+            "slack:T01:U_APPROVER"
+        );
+        let control = adapter
+            .behavior
+            .deliver(&sends[0].payload, &ctx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(control.input_responses, sends[0].payload.input_responses);
+    }
+}

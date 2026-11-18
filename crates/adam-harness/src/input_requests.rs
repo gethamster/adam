@@ -227,8 +227,8 @@ pub fn resolve_pending_input_with_text_policy(
         ));
     }
 
-    // Delegated text must neither infer answers nor dismiss an unanswered question. Keep
-    // it durable until the human supplies the structured response that unblocks this session.
+    // Delegated and framework text cannot dismiss a question. Adapter-restricted human
+    // text still carries ordinary turn input, even when it cannot supply an answer.
     let has_answered_batch = match &route {
         PendingInputRoute::SessionLimit(batch) => batch.requests.iter().all(|request| {
             responses
@@ -246,7 +246,7 @@ pub fn resolve_pending_input_with_text_policy(
             !find_answered_question_batches(&batches, &responses).is_empty()
         }
     };
-    if !allow_text_responses
+    if !input_text_policy.allows_turn_input(step_input)
         && resolved_step_input
             .as_ref()
             .is_some_and(|resolved| resolved.input.message.is_some())
@@ -1349,6 +1349,108 @@ mod tests {
                 ids(&[&request.request_id])
             );
             assert!(replayed.resolved_inputs.is_empty());
+        }
+    }
+
+    #[test]
+    fn controls_only_text_cannot_approve_after_coalescing_and_cold_replay() {
+        let resolve_deferred = |session: &HarnessSession, input: &StepInput| {
+            resolve_pending_input_with_text_policy(
+                InputTextPolicy::HumanResponses,
+                true,
+                None,
+                None,
+                None,
+                false,
+                session,
+                Some(input),
+            )
+            .unwrap()
+        };
+        for (request, message) in [
+            (bash_approval("approval-1", "call-1", "pwd"), "approve"),
+            (limit_request(), "continue"),
+        ] {
+            let session = append(
+                &create_harness_session(),
+                None,
+                vec![request.clone()],
+                Vec::new(),
+            );
+            let input = StepInput {
+                text_responses_disabled: true,
+                ..message_input(message)
+            };
+            let result = resolve_deferred(&session, &input);
+            assert_eq!(result.outcome, ResolutionOutcome::Unresolved, "{message}");
+            assert!(!result.consumed_message);
+            assert!(result.resolved_inputs.is_empty());
+            let restored: HarnessSession =
+                serde_json::from_value(serde_json::to_value(&result.session).unwrap()).unwrap();
+            let (queued, resumed_session) = consume_deferred_step_input(&restored, None, false);
+            assert_eq!(queued, Some(input));
+            let combined = crate::messages::coalesce_turn_inputs(
+                &queued.unwrap(),
+                &message_input("more context"),
+            );
+            assert!(combined.text_responses_disabled);
+            let replayed = resolve_deferred(&resumed_session, &combined);
+            assert_eq!(replayed.outcome, ResolutionOutcome::Unresolved);
+            assert_eq!(
+                get_pending_input_request_ids(replayed.session.state.as_ref()),
+                ids(&[&request.request_id])
+            );
+        }
+    }
+
+    #[test]
+    fn controls_only_question_text_can_steer_without_answering() {
+        for message in ["red", "do something else"] {
+            let session = append(
+                &create_harness_session(),
+                None,
+                vec![collection_question("question-1", "call-1")],
+                Vec::new(),
+            );
+            let input = StepInput {
+                text_responses_disabled: true,
+                ..message_input(message)
+            };
+            let result = resolve(&session, Some(&input));
+            assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+            assert!(
+                !result.consumed_message,
+                "message remains ordinary turn input"
+            );
+            assert!(!has_pending_input_batch(result.session.state.as_ref()));
+            let ModelMessage::Tool { content, .. } = result.messages.last().unwrap() else {
+                panic!("question has an ignored result")
+            };
+            let ToolContentPart::ToolResult {
+                output: ToolResultOutput::Json { value },
+                ..
+            } = &content[0]
+            else {
+                panic!("question result JSON expected")
+            };
+            assert_eq!(value, &json!({"status":"ignored"}));
+        }
+    }
+
+    #[test]
+    fn controls_only_input_preserves_structured_answers() {
+        for (request, option) in [
+            (bash_approval("approval-1", "call-1", "pwd"), "approve"),
+            (collection_question("question-1", "call-1"), "red"),
+        ] {
+            let input = StepInput {
+                text_responses_disabled: true,
+                ..responses_input(vec![response(&request.request_id, option)])
+            };
+            let session = append(&create_harness_session(), None, vec![request], Vec::new());
+            let result = resolve(&session, Some(&input));
+            assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+            assert!(!has_pending_input_batch(result.session.state.as_ref()));
         }
     }
 

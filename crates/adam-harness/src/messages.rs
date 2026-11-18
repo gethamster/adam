@@ -76,6 +76,7 @@ pub fn coalesce_turn_inputs(a: &StepInput, b: &StepInput) -> StepInput {
     let output_schema = b.output_schema.clone().or_else(|| a.output_schema.clone());
 
     StepInput {
+        text_responses_disabled: a.text_responses_disabled || b.text_responses_disabled,
         attributed_input_responses: match (
             &a.attributed_input_responses,
             &b.attributed_input_responses,

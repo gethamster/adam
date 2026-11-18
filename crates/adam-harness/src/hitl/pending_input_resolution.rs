@@ -195,6 +195,7 @@ pub fn compact_step_input(input: Option<&ResolvedStepInput>) -> ResolvedStepInpu
     }
     if input.input.message.is_some() {
         result.message = input.input.message.clone();
+        result.text_responses_disabled = input.input.text_responses_disabled;
         result.framework_message_kind = input.input.framework_message_kind;
     }
     if input.input.output_schema.is_some() {

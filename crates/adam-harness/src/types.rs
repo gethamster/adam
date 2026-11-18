@@ -535,6 +535,10 @@ pub enum InputTextPolicy {
 
 impl InputTextPolicy {
     pub(crate) fn allows_responses(self, input: Option<&StepInput>) -> bool {
+        self.allows_turn_input(input) && !input.is_some_and(|input| input.text_responses_disabled)
+    }
+
+    pub(crate) fn allows_turn_input(self, input: Option<&StepInput>) -> bool {
         self == Self::HumanResponses
             && !input.is_some_and(|input| {
                 input

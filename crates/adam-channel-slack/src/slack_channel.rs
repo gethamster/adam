@@ -1388,6 +1388,8 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
         })
     });
 
+    let text_responses_disabled =
+        config.on_input_response.is_some() || config.approval_channel.is_some();
     let defaults = crate::defaults::default_events(config.clock.clone());
     let merged = merge_slack_events(&config, defaults, activity_owns_typing_status);
 
@@ -1464,7 +1466,7 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
                 &context_transport,
             ))
         })
-        .deliver(|payload, channel: SlackEventContext| async move {
+        .deliver(move |payload, channel: SlackEventContext| async move {
             // `pendingApprovalCards` and `approvalResponderUsers` arrive as state patches from the
             // interactivity route; merge them into the live adapter state before the harness starts.
             if let Some(cards) = payload
@@ -1482,7 +1484,14 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
             {
                 merge_approval_responders(&channel, responders);
             }
-            Ok(adam_channel::adapter::default_deliver_result(&payload))
+            Ok(
+                adam_channel::adapter::default_deliver_result(&payload).map(|input| {
+                    adam_protocol::StepInput {
+                        text_responses_disabled,
+                        ..input
+                    }
+                }),
+            )
         })
         .receive(move |input, ctx| {
             let credentials = receive_credentials.clone();

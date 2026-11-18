@@ -33,6 +33,10 @@ pub struct AttributedInputResponse {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepInput {
+    /// Adapter-owned restriction: ordinary message text cannot answer human prompts.
+    /// Structured input responses remain available to the channel's authenticated controls.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub text_responses_disabled: bool,
     /// Internal responder-bound input produced at the delivery boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attributed_input_responses: Option<Vec<AttributedInputResponse>>,
@@ -69,6 +73,10 @@ pub struct StepInput {
     /// message kind its model message retains. Never produced by channels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub framework_message_kind: Option<crate::UserMessageKind>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl StepInput {
