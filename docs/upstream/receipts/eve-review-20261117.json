@@ -15187,8 +15187,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native HTTP input rejects three native internal reference spellings through has_internal_ref_scheme, but that predicate is literal case-sensitive prefix matching. It lacks the case/leading-whitespace normalized marker admission boundary. chat-sdk-file has no native trusted resolver yet, so its absence alone is a precursor concern rather than an established arbitrary read. Linq still forwards URLs and lacks public-HTTPS-only DNS/address validation, bounded credential-free byte rehydration and consistent over-limit errors. Typed ResponseTooLarge refactor upstream exists to preserve that error contract; tests/eval cover marker variants and unsafe downloads. Confirmed remaining behavior: Reject all active native internal marker schemes independent of casing/leading whitespace, and include adapter-owned markers when their resolver is installed. Use public-destination address/DNS/redirect checks, 30-second timeout, no credentials and upload-limit-specific failure mapping for Linq files.",
+        "reason": "Partial implementation update: http-internal-attachment-marker-boundary shipped at 6ab6ce6c5ca7a55da70cde0b0b79aa8528775109, with focused behavior verification in docs/upstream/integration/eve-http-attachment-marker-20261118.json. This source still contributes open gaps: linq-public-bounded-attachment-fetch. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-http-attachment-marker-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-protocol/src/attachments.rs:17",
           "crates/adam-protocol/src/attachments.rs:39",

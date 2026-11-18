@@ -3984,7 +3984,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/attachments/url-refs.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/linq/inboundContent.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/public-destination.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "6ab6ce6c5ca7a55da70cde0b0b79aa8528775109",
+        "verification": "16 native tests passed: protocol attachments4, actual HTTP create/continue matrix2, owner isolation6 and trusted Telegram attachments4. The HTTP matrix rejects168 private scheme/case/leading whitespace or BOM variants before hook/create/dispatch and preserves20 ordinary values exactly. Three owning libraries plus clean Protocol/Telegram native targets strict Clippy, formatting and diff checks passed. Existing shared HTTP parser enforces the boundary; trusted marker decoding and published Telegram scheme value are unchanged.",
+        "evidence": "docs/upstream/integration/eve-http-attachment-marker-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "approval-resume-preamble-isolation",
@@ -22096,10 +22105,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "b383932ef0c0427edfb37d0ecb8fdb9375cce35d",
-    "implemented_gap_entries": 64,
-    "open_gap_entries": 584,
-    "evidence": "docs/upstream/integration/eve-terminal-signin-20261118.json",
+    "source_commit": "6ab6ce6c5ca7a55da70cde0b0b79aa8528775109",
+    "implemented_gap_entries": 65,
+    "open_gap_entries": 583,
+    "evidence": "docs/upstream/integration/eve-http-attachment-marker-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22472,6 +22481,14 @@
           "terminal-sign-in-failure-suppression"
         ],
         "evidence": "docs/upstream/integration/eve-terminal-signin-20261118.json"
+      },
+      {
+        "source_commit": "6ab6ce6c5ca7a55da70cde0b0b79aa8528775109",
+        "gap_entries": 1,
+        "gap_keys": [
+          "http-internal-attachment-marker-boundary"
+        ],
+        "evidence": "docs/upstream/integration/eve-http-attachment-marker-20261118.json"
       }
     ],
     "partial_batches": [
