@@ -90,7 +90,7 @@
       "uri": "https://dl.tryhamster.dev/channels/tracks.json"
     },
     "public_readback": "passed ordinary anonymous curl from Foundry; retained/public SHA256 and size match",
-    "scope": "CLI depends on none of the changed harness, session, or channel crates. This smoke qualifies CLI packaging only; runtime SDK fixes are accepted-source plus focused tests and await consumer deployment. No tenant was changed.",
+    "scope": "CLI depends on none of the changed harness, session, or channel crates. This smoke qualifies CLI packaging only; runtime SDK fixes are accepted source plus focused tests. Hamster deployment is outside the requested scope. No tenant was changed.",
     "packaging_smoke_completed_at": "2026-11-18T03:43:59.320824+00:00",
     "signed_feed": {
       "uri": "https://dl.tryhamster.dev/channels/tracks.json",
@@ -120,10 +120,16 @@
     "commit_to_cli_packaging_smoke_seconds": 619.321
   },
   "runtime_sdk_consumer": {
-    "status": "pending_target_selection",
+    "status": "not_requested",
     "deployed": false,
-    "reason": "The CLI archive does not contain the changed runtime crates. Existing System agent consumers pin an older SDK; a selected consumer must rebuild against this source. No contributor test tenant is configured."
+    "reason": "Andrew explicitly excluded Hamster deployment. No tenant or SDK consumer update is required for this batch; runtime fixes are accepted source plus focused verification."
   },
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
-  "release_qualification": "No SDK runtime or tenant release claim follows from CLI packaging. Runtime release fields remain unset."
+  "release_qualification": "No SDK runtime or tenant release claim follows from CLI packaging. Runtime release fields remain unset.",
+  "delivery_scope": {
+    "status": "complete",
+    "endpoint": "accepted_source_and_local_behavioral_verification",
+    "hamster_deployment": "not_requested_by_user",
+    "user_instruction": "Don't worry about deploying to hamster at all."
+  }
 }

@@ -362,7 +362,9 @@
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "verification": "passed local behavioral checks",
         "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
-        "runtime_sdk_deployed": false
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
       }
     },
     {
@@ -769,7 +771,9 @@
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "verification": "passed local behavioral checks",
         "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
-        "runtime_sdk_deployed": false
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
       }
     },
     {
@@ -929,7 +933,9 @@
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "verification": "passed local behavioral checks",
         "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
-        "runtime_sdk_deployed": false
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
       }
     },
     {
@@ -969,7 +975,9 @@
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "verification": "passed local behavioral checks",
         "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
-        "runtime_sdk_deployed": false
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
       }
     },
     {
@@ -1061,7 +1069,9 @@
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "verification": "passed local behavioral checks",
         "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
-        "runtime_sdk_deployed": false
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
       }
     },
     {
@@ -1130,7 +1140,9 @@
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "verification": "passed local behavioral checks",
         "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
-        "runtime_sdk_deployed": false
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
       }
     },
     {
@@ -1239,7 +1251,9 @@
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "verification": "passed local behavioral checks",
         "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
-        "runtime_sdk_deployed": false
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
       }
     },
     {
@@ -21552,6 +21566,8 @@
     "open_gap_entries": 641,
     "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
-    "runtime_sdk_deployed": false
+    "runtime_sdk_deployed": false,
+    "requested_scope_complete": true,
+    "hamster_deployment": "not_requested_by_user"
   }
 }

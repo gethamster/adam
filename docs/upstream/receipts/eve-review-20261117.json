@@ -12310,7 +12310,7 @@
       "coverage": "complete",
       "review": {
         "status": "implemented",
-        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Andrew excluded Hamster deployment; the requested endpoint is accepted source and focused verification. CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
           "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
@@ -13125,7 +13125,7 @@
       "coverage": "complete",
       "review": {
         "status": "implemented",
-        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Andrew excluded Hamster deployment; the requested endpoint is accepted source and focused verification. CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
           "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
@@ -15207,7 +15207,7 @@
       "coverage": "complete",
       "review": {
         "status": "implemented",
-        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Andrew excluded Hamster deployment; the requested endpoint is accepted source and focused verification. CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
           "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
@@ -17093,7 +17093,7 @@
       "coverage": "complete",
       "review": {
         "status": "implemented",
-        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Andrew excluded Hamster deployment; the requested endpoint is accepted source and focused verification. CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
           "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
@@ -17875,7 +17875,7 @@
       "coverage": "complete",
       "review": {
         "status": "implemented",
-        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Andrew excluded Hamster deployment; the requested endpoint is accepted source and focused verification. CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
           "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
@@ -24003,7 +24003,7 @@
       "coverage": "complete",
       "review": {
         "status": "implemented",
-        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Andrew excluded Hamster deployment; the requested endpoint is accepted source and focused verification. CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
           "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
