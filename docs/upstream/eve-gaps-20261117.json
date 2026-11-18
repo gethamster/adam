@@ -5123,7 +5123,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/connections/approval-scope.ts#L10",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L155"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "3769e281a8a677325c766b4ca8d87617ca51bdd8",
+        "verification": "70 focused native checks passed across real MCP HTTP/SSE/MRTR/concurrency/cancel/401, OpenAPI arguments/headers/Required/anonymous, same-provider/authKey principal cache isolation, no authorization memo/signal, private winning capture, off-wire forgery, lifetime and full SQLite partial Bob/Carol winners→actual headers. Strict five owning libraries/Connections tests/SQLite target Clippy and formatting passed.",
+        "evidence": "docs/upstream/integration/eve-connection-approver-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "delegated-completion-after-owned-nested-work",
@@ -21965,10 +21974,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "63aaaca52360cc661cb014d707c4dab092abb4a0",
-    "implemented_gap_entries": 51,
-    "open_gap_entries": 597,
-    "evidence": "docs/upstream/integration/eve-slack-action-token-20261118.json",
+    "source_commit": "3769e281a8a677325c766b4ca8d87617ca51bdd8",
+    "implemented_gap_entries": 52,
+    "open_gap_entries": 596,
+    "evidence": "docs/upstream/integration/eve-connection-approver-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22251,6 +22260,14 @@
           "eve-6088-225"
         ],
         "evidence": "docs/upstream/integration/eve-slack-action-token-20261118.json"
+      },
+      {
+        "source_commit": "3769e281a8a677325c766b4ca8d87617ca51bdd8",
+        "gap_entries": 1,
+        "gap_keys": [
+          "connection-callback-approver-context"
+        ],
+        "evidence": "docs/upstream/integration/eve-connection-approver-20261118.json"
       }
     ],
     "partial_batches": [

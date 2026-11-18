@@ -16634,9 +16634,10 @@
       "source_merge_commit": "203edc7ca187fa2705e01e89dc00245bf83d7586",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Approved connection callbacks now receive an isolated approver context while session identity remains the requester. Adam constructs provided arguments with only session/call_id/tool_name and resolves headers from ordinary connection_callback_context; no per-call approver is forwarded to either callback. Confirmed remaining behavior: Provided-argument/header callbacks only receive requester session context; no isolated call approver and approver credential lookup is forwarded.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-connection-approver-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-connection-approver-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-connections/src/provided_arguments.rs:37",
           "crates/adam-connections/src/mcp_client.rs:730",
@@ -16645,7 +16646,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/connections/approval-scope.ts#L10",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L155"
         ],
-        "adam_commit": null,
+        "adam_commit": "3769e281a8a677325c766b4ca8d87617ca51bdd8",
         "release": null
       }
     },
