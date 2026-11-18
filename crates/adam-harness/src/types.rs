@@ -523,9 +523,32 @@ pub trait AttemptScope: Send + Sync {
     }
 }
 
+/// Whether ordinary text may answer or dismiss pending human input requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InputTextPolicy {
+    /// A root session may interpret a person's own message as a response.
+    #[default]
+    HumanResponses,
+    /// Delegated session text is task input and cannot speak for the human.
+    DelegatedMessages,
+}
+
+impl InputTextPolicy {
+    pub(crate) fn allows_responses(self, input: Option<&StepInput>) -> bool {
+        self == Self::HumanResponses
+            && !input.is_some_and(|input| {
+                input
+                    .framework_message_kind
+                    .is_some_and(|kind| kind.is_framework())
+            })
+    }
+}
+
 /// Dependencies injected into the tool-loop harness at construction time.
 #[derive(Clone)]
 pub struct ToolLoopHarnessConfig {
+    /// Runtime-owned policy applied before text can resolve pending human input.
+    pub input_text_policy: InputTextPolicy,
     pub steering: Option<CancelToken>,
     /// Cancellation signal for the active turn.
     pub abort: Option<CancelToken>,
@@ -575,6 +598,7 @@ impl ToolLoopHarnessConfig {
     /// A config with the required fields set and every optional hook absent.
     pub fn new(mode: RunMode, tools: HarnessToolMap, resolve_model: ResolveModelFn) -> Self {
         ToolLoopHarnessConfig {
+            input_text_policy: InputTextPolicy::HumanResponses,
             steering: None,
             abort: None,
             capabilities: None,

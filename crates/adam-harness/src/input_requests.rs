@@ -23,7 +23,7 @@ use crate::pending_input_batches::{
     PendingInputBatch, get_deferred_step_input, get_pending_input_batches,
     queue_deferred_step_input, try_get_pending_input_batches,
 };
-use crate::types::{HarnessSession, StepInput};
+use crate::types::{HarnessSession, InputTextPolicy, StepInput};
 
 pub use crate::hitl::approval_input_requests::get_approved_tools;
 pub use crate::hitl::session_limit_input_requests::clear_pending_session_limit_prompt;
@@ -127,6 +127,30 @@ pub fn resolve_pending_input(
     session: &HarnessSession,
     step_input: Option<&StepInput>,
 ) -> HarnessResult<ResolvePendingInputResult> {
+    resolve_pending_input_with_text_policy(
+        InputTextPolicy::HumanResponses,
+        defer_messages_while_approvals_pending,
+        history,
+        resolve_approval_key,
+        active_turn_id,
+        internal_step,
+        session,
+        step_input,
+    )
+}
+
+/// Resolves pending human input under the runtime's delegated-text policy.
+pub fn resolve_pending_input_with_text_policy(
+    input_text_policy: InputTextPolicy,
+    defer_messages_while_approvals_pending: bool,
+    history: Option<&[ModelMessage]>,
+    resolve_approval_key: Option<ResolveApprovalKeyFn<'_>>,
+    active_turn_id: Option<&str>,
+    internal_step: bool,
+    session: &HarnessSession,
+    step_input: Option<&StepInput>,
+) -> HarnessResult<ResolvePendingInputResult> {
+    let allow_text_responses = input_text_policy.allows_responses(step_input);
     let base_history: Vec<ModelMessage> = history
         .map(|h| h.to_vec())
         .unwrap_or_else(|| session.history.clone());
@@ -165,6 +189,7 @@ pub fn resolve_pending_input(
     }
     let defer_turn_input = has_tail_approval_response(&base_history);
     let text_resolution_batch = match &route {
+        _ if !allow_text_responses => None,
         PendingInputRoute::SessionLimit(batch) => Some(*batch),
         _ if batches.len() == 1 => batches.first(),
         _ => None,
@@ -200,6 +225,43 @@ pub fn resolve_pending_input(
             base_history,
             next_session,
         ));
+    }
+
+    // Delegated text must neither infer answers nor dismiss an unanswered question. Keep
+    // it durable until the human supplies the structured response that unblocks this session.
+    let has_answered_batch = match &route {
+        PendingInputRoute::SessionLimit(batch) => batch.requests.iter().all(|request| {
+            responses
+                .iter()
+                .any(|response| response.request_id == request.request_id)
+        }),
+        PendingInputRoute::Approval {
+            approval_batches,
+            question_batches,
+        } => {
+            has_answered_approval_batch(approval_batches, &responses)
+                || !find_answered_question_batches(question_batches, &responses).is_empty()
+        }
+        PendingInputRoute::Question => {
+            !find_answered_question_batches(&batches, &responses).is_empty()
+        }
+    };
+    if !allow_text_responses
+        && resolved_step_input
+            .as_ref()
+            .is_some_and(|resolved| resolved.input.message.is_some())
+        && !has_answered_batch
+    {
+        let mut result = ResolvePendingInputResult::simple(
+            ResolutionOutcome::Unresolved,
+            base_history,
+            queue_deferred_step_input(
+                session,
+                &compact_step_input_plain(resolved_step_input.as_ref()),
+            ),
+        );
+        result.deferred_message = true;
+        return Ok(result);
     }
 
     if let PendingInputRoute::Approval {
@@ -1149,6 +1211,123 @@ mod tests {
 
         assert_eq!(result.outcome, ResolutionOutcome::Resolved);
         assert!(get_approved_tools(&result.session, None).contains("bash"));
+    }
+
+    fn resolve_delegated(
+        session: &HarnessSession,
+        input: Option<&StepInput>,
+    ) -> ResolvePendingInputResult {
+        resolve_pending_input_with_text_policy(
+            InputTextPolicy::DelegatedMessages,
+            false,
+            None,
+            None,
+            None,
+            false,
+            session,
+            input,
+        )
+        .expect("delegated input resolves")
+    }
+
+    #[test]
+    fn delegated_text_cannot_approve_answer_dismiss_or_continue_even_after_queue_replay() {
+        let cases = [
+            (bash_approval("approval-1", "call-1", "pwd"), "approve"),
+            (bash_approval("approval-1", "call-1", "pwd"), "1"),
+            (collection_question("question-1", "call-1"), "red"),
+            (
+                collection_question("question-1", "call-1"),
+                "do something else",
+            ),
+            (
+                question_request("question-1", "call-1", InputDisplay::Text, None),
+                "freeform answer",
+            ),
+            (limit_request(), "continue"),
+        ];
+        for (request, message) in cases {
+            let session = append(
+                &create_harness_session(),
+                None,
+                vec![request.clone()],
+                Vec::new(),
+            );
+            let input = message_input(message);
+            let result = resolve_delegated(&session, Some(&input));
+            assert_eq!(result.outcome, ResolutionOutcome::Unresolved, "{message}");
+            assert_eq!(result.limit_continuation, None);
+            assert!(!result.consumed_message);
+            assert!(result.resolved_inputs.is_empty());
+            assert!(get_approved_tools(&result.session, None).is_empty());
+            assert_eq!(
+                get_pending_input_request_ids(result.session.state.as_ref()),
+                ids(&[&request.request_id])
+            );
+
+            // A durable queue round trip must not turn delegated text into a human answer.
+            let restored: HarnessSession =
+                serde_json::from_value(serde_json::to_value(&result.session).unwrap()).unwrap();
+            let (queued, resumed_session) = consume_deferred_step_input(&restored, None, false);
+            assert_eq!(queued, Some(input));
+            let replayed = resolve_delegated(&resumed_session, queued.as_ref());
+            assert_eq!(
+                replayed.outcome,
+                ResolutionOutcome::Unresolved,
+                "queued {message}"
+            );
+            assert_eq!(
+                get_pending_input_request_ids(replayed.session.state.as_ref()),
+                ids(&[&request.request_id])
+            );
+            assert!(replayed.resolved_inputs.is_empty());
+        }
+    }
+
+    #[test]
+    fn root_text_still_approves_answers_dismisses_and_continues() {
+        for (request, message) in [
+            (bash_approval("approval-1", "call-1", "pwd"), "approve"),
+            (collection_question("question-1", "call-1"), "red"),
+            (
+                collection_question("question-1", "call-1"),
+                "do something else",
+            ),
+            (limit_request(), "continue"),
+        ] {
+            let session = append(&create_harness_session(), None, vec![request], Vec::new());
+            let result = resolve(&session, Some(&message_input(message)));
+            assert_eq!(result.outcome, ResolutionOutcome::Resolved, "{message}");
+            assert!(!has_pending_input_batch(result.session.state.as_ref()));
+        }
+    }
+
+    #[test]
+    fn delegated_policy_preserves_structured_human_answers() {
+        for (request, option) in [
+            (bash_approval("approval-1", "call-1", "pwd"), "approve"),
+            (collection_question("question-1", "call-1"), "red"),
+            (limit_request(), "continue"),
+        ] {
+            let input = responses_input(vec![response(&request.request_id, option)]);
+            let session = append(&create_harness_session(), None, vec![request], Vec::new());
+            let result = resolve_delegated(&session, Some(&input));
+            assert_eq!(result.outcome, ResolutionOutcome::Resolved, "{option}");
+            assert!(!has_pending_input_batch(result.session.state.as_ref()));
+        }
+    }
+
+    #[test]
+    fn framework_task_text_cannot_resolve_a_root_sessions_human_prompt() {
+        let session = create_limit_batch_session();
+        let input = StepInput {
+            framework_message_kind: Some(adam_protocol::UserMessageKind::ExecutionBackgroundTask),
+            ..message_input("continue")
+        };
+        let result = resolve(&session, Some(&input));
+        assert_eq!(result.outcome, ResolutionOutcome::Unresolved);
+        assert_eq!(result.limit_continuation, None);
+        assert!(has_pending_input_batch(result.session.state.as_ref()));
     }
 
     // ---------------------------------------------------------------------------------------

@@ -38,7 +38,8 @@ use crate::eve_workflow_attributes::{derive_session_title, derive_session_title_
 use crate::history_view::ExecutionHistoryView;
 use crate::model_call_batching::run_model_call_batch;
 use crate::node_step::{
-    CreateExecutionNodeStepInput, create_execution_node_step, model_resolver_from_context,
+    CreateExecutionNodeStepInput, create_execution_node_step, input_text_policy_from_context,
+    model_resolver_from_context,
 };
 use crate::reconcile_session_continuation_token::reconcile_session_continuation_token;
 use crate::session::event_sink::{
@@ -650,6 +651,7 @@ pub async fn run_session_step(
     let control = input.input.as_ref().and_then(|input| input.control);
     let history_projector = history.projector();
     let harness = create_execution_node_step(CreateExecutionNodeStepInput {
+        input_text_policy: input_text_policy_from_context(&*ctx.lock()),
         steering: input.steering.clone(),
         abort: input.abort.clone(),
         capabilities,

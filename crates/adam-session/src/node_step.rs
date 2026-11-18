@@ -15,7 +15,7 @@ use adam_harness::execute_tool::{
     FrameworkAction, HarnessRuntimeActionDefinition, HarnessToolDefinition, PreparedDispatchTarget,
     ToolExecutionMode,
 };
-use adam_harness::types::{HarnessToolMap, ResolveModelFn, ToolLoopHarnessConfig};
+use adam_harness::types::{HarnessToolMap, InputTextPolicy, ResolveModelFn, ToolLoopHarnessConfig};
 use adam_harness::{HarnessError, ToolLoopHarness};
 use adam_model::resolve::{MODEL_RESOLVER_KEY, ModelResolver};
 use adam_protocol::{RunMode, RuntimeIdentity, SessionCapabilities};
@@ -39,6 +39,8 @@ pub const ADAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Inputs for building the harness step of one node.
 pub struct CreateExecutionNodeStepInput {
+    /// Runtime-owned distinction between a human message and delegated task text.
+    pub input_text_policy: InputTextPolicy,
     pub steering: Option<CancelToken>,
     pub abort: Option<CancelToken>,
     pub capabilities: Option<SessionCapabilities>,
@@ -63,6 +65,26 @@ pub struct CreateExecutionNodeStepInput {
     pub lifecycles: Option<Arc<adam_runtime::lifecycles::SessionLifecycles>>,
 }
 
+/// Delegated sessions receive task text; only structured responses may answer their human prompts.
+pub(crate) fn input_text_policy_from_context(
+    ctx: &(impl adam_context::ContextReader + ?Sized),
+) -> InputTextPolicy {
+    use adam_context::ContextReaderExt;
+    use adam_context::keys::{PARENT_SESSION_KEY, SESSION_CALLBACK_KEY};
+    use adam_runtime::runtime_context_keys::CHANNEL_KEY;
+
+    if ctx.has(&PARENT_SESSION_KEY)
+        || ctx.has(&SESSION_CALLBACK_KEY)
+        || ctx
+            .get(&CHANNEL_KEY)
+            .is_some_and(|channel| channel.kind == "subagent")
+    {
+        InputTextPolicy::DelegatedMessages
+    } else {
+        InputTextPolicy::HumanResponses
+    }
+}
+
 /// Builds the tool-loop harness for one resolved runtime node.
 pub fn create_execution_node_step(input: CreateExecutionNodeStepInput) -> ToolLoopHarness {
     let tools = create_node_harness_tools(&input.node, &input.turn_agent);
@@ -71,6 +93,7 @@ pub fn create_execution_node_step(input: CreateExecutionNodeStepInput) -> ToolLo
         tools,
         create_runtime_model_resolver(input.model_resolver, input.model_resolution_scope),
     );
+    config.input_text_policy = input.input_text_policy;
     config.steering = input.steering;
     config.abort = input.abort;
     config.capabilities = input.capabilities;
@@ -1052,6 +1075,7 @@ mod tests {
             }
         });
         let step = create_execution_node_step(CreateExecutionNodeStepInput {
+            input_text_policy: InputTextPolicy::HumanResponses,
             steering: None,
             abort: None,
             capabilities: None,
@@ -1093,6 +1117,116 @@ mod tests {
         match second.next {
             StepNext::Done(done) => assert_eq!(done.output, json!("tool-output")),
             other => panic!("expected a done step, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn node_step_keeps_local_remote_and_queued_delegated_text_out_of_human_approvals() {
+        use adam_context::keys::{PARENT_SESSION_KEY, SESSION_CALLBACK_KEY};
+        use adam_harness::pending_input_batches::{
+            get_pending_input_request_ids, has_deferred_step_input,
+        };
+        use adam_runtime::runtime_context_keys::CHANNEL_KEY;
+
+        assert_eq!(
+            input_text_policy_from_context(&ContextContainer::new()),
+            InputTextPolicy::HumanResponses
+        );
+        let base = base_bundle().await;
+        for kind in ["local-parent", "local-channel", "remote-callback"] {
+            let mut ctx = ContextContainer::new();
+            match kind {
+                "local-parent" => {
+                    ctx.set(
+                        &PARENT_SESSION_KEY,
+                        adam_protocol::SessionParent {
+                            call_id: "call-child".into(),
+                            root_session_id: "root".into(),
+                            session_id: "parent".into(),
+                            turn: adam_protocol::SessionTurn {
+                                id: "turn-parent".into(),
+                                sequence: 1,
+                            },
+                        },
+                    );
+                }
+                "local-channel" => {
+                    ctx.set(
+                        &CHANNEL_KEY,
+                        adam_channel::adapter::ChannelAdapter {
+                            kind: "subagent".into(),
+                            state: None,
+                            behavior: Arc::new(adam_channel::adapter::NoBehavior),
+                            activity_presentation: None,
+                        },
+                    );
+                }
+                _ => {
+                    ctx.set(
+                        &SESSION_CALLBACK_KEY,
+                        adam_protocol::SessionCallback {
+                            call_id: "call-child".into(),
+                            subagent_name: "child".into(),
+                            task_id: None,
+                            token: "callback-token".into(),
+                            url: "https://parent.test/callback".into(),
+                        },
+                    );
+                }
+            }
+            let policy = input_text_policy_from_context(&ctx);
+            assert_eq!(policy, InputTextPolicy::DelegatedMessages, "{kind}");
+            let step = create_execution_node_step(CreateExecutionNodeStepInput {
+                input_text_policy: policy,
+                steering: None,
+                abort: None,
+                capabilities: None,
+                clear_only: false,
+                compact_only: false,
+                handle_event: None,
+                history_projector: None,
+                history_view: None,
+                instrumentation: None,
+                mode: RunMode::Conversation,
+                model_resolver: Arc::new(FixedModelResolver(Arc::new(MockModel::respond(|_| {
+                    panic!("delegated approval text must park before any model call")
+                })))),
+                model_resolution_scope: RuntimeModelResolutionScope {
+                    module_map: base.module_map.clone(),
+                    node_id: None,
+                },
+                node: base.node.clone(),
+                turn_agent: base.node.turn_agent(),
+                tasks_enabled: None,
+                lifecycles: None,
+            });
+            let first = step
+                .run_step(
+                    pending_wired_approval_session(kind),
+                    Some(StepInput {
+                        message: Some(UserContent::text("approve")),
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .expect("delegated text parks");
+            assert!(first.next.is_park(), "{kind}: {:?}", first.next);
+            assert!(has_deferred_step_input(&first.session));
+            let restored =
+                serde_json::from_value(serde_json::to_value(&first.session).unwrap()).unwrap();
+            let replayed = step
+                .run_step(restored, None)
+                .await
+                .expect("queued delegated text stays parked");
+            assert!(replayed.next.is_park(), "{kind}: {:?}", replayed.next);
+            assert_eq!(
+                get_pending_input_request_ids(replayed.session.state.as_ref()),
+                std::collections::HashSet::from(["approval-wired".to_string()])
+            );
+            assert!(
+                adam_harness::input_requests::get_approved_tools(&replayed.session, None)
+                    .is_empty()
+            );
         }
     }
 
@@ -1290,6 +1424,7 @@ mod tests {
             },
         ));
         let step = create_execution_node_step(CreateExecutionNodeStepInput {
+            input_text_policy: InputTextPolicy::DelegatedMessages,
             steering: None,
             abort: None,
             capabilities: None,

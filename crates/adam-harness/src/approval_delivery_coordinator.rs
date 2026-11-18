@@ -48,8 +48,8 @@ use crate::tool_auth::{
     build_approval_response_authorization, handle_approval_response_policy_error,
 };
 use crate::types::{
-    HarnessSession, HarnessToolMap, PrepareApprovalTurnFn, ResolveStepDynamicToolsFn,
-    ResolveStepDynamicToolsInput, StepInput,
+    HarnessSession, HarnessToolMap, InputTextPolicy, PrepareApprovalTurnFn,
+    ResolveStepDynamicToolsFn, ResolveStepDynamicToolsInput, StepInput,
 };
 
 const UNAUTHENTICATED_APPROVAL_FEEDBACK: &str =
@@ -115,6 +115,7 @@ pub fn should_prepare_approval_policy_tools(
 
 /// Whether this invocation can replay a previously approved tool call.
 pub fn should_prepare_approval_replay_tools(
+    input_text_policy: InputTextPolicy,
     now: u64,
     session: &HarnessSession,
     step_input: Option<&StepInput>,
@@ -123,7 +124,7 @@ pub fn should_prepare_approval_replay_tools(
         return true;
     }
     let batches = get_pending_input_batches(session.state.as_ref());
-    let responses = approval_replay_responses(session, step_input);
+    let responses = approval_replay_responses(input_text_policy, session, step_input);
     let approved: HashSet<&str> = responses
         .iter()
         .filter(|r| r.option_id.as_deref() == Some("approve"))
@@ -139,12 +140,14 @@ pub fn should_prepare_approval_replay_tools(
 }
 
 fn approval_replay_responses(
+    input_text_policy: InputTextPolicy,
     session: &HarnessSession,
     step_input: Option<&StepInput>,
 ) -> Vec<InputResponse> {
     let batches = get_pending_input_batches(session.state.as_ref());
     let mut responses = all_responses(step_input);
-    if batches.len() == 1
+    if input_text_policy.allows_responses(step_input)
+        && batches.len() == 1
         && let Some(UserContent::Text(message)) =
             step_input.and_then(|input| input.message.as_ref())
         && !responses.iter().any(|response| {
@@ -224,13 +227,15 @@ pub(crate) struct ApprovalPolicyPreparation {
 impl ApprovalPolicyPreparation {
     pub(crate) async fn tools_for_answered_batch(
         &self,
+        input_text_policy: InputTextPolicy,
         session: &HarnessSession,
         step_input: Option<&StepInput>,
     ) -> HarnessResult<Option<HarnessToolMap>> {
-        let response_ids: HashSet<String> = approval_replay_responses(session, step_input)
-            .into_iter()
-            .map(|response| response.request_id)
-            .collect();
+        let response_ids: HashSet<String> =
+            approval_replay_responses(input_text_policy, session, step_input)
+                .into_iter()
+                .map(|response| response.request_id)
+                .collect();
         let batches = get_pending_input_batches(session.state.as_ref());
         let request = batches
             .iter()
@@ -993,7 +998,35 @@ mod replay_preparation_tests {
     }
 
     fn prepares(session: &HarnessSession, input: serde_json::Value) -> bool {
-        should_prepare_approval_replay_tools(0, session, Some(&step_input(input)))
+        should_prepare_approval_replay_tools(
+            InputTextPolicy::HumanResponses,
+            0,
+            session,
+            Some(&step_input(input)),
+        )
+    }
+
+    #[test]
+    fn delegated_text_never_prepares_approval_replay_but_structured_answers_do() {
+        let session = session_with_requests(vec![approval()], None);
+        for message in ["approve", "APPROVE", "1"] {
+            let input = step_input(json!({ "message": message }));
+            assert!(!should_prepare_approval_replay_tools(
+                InputTextPolicy::DelegatedMessages,
+                0,
+                &session,
+                Some(&input),
+            ));
+        }
+        let input = step_input(json!({ "inputResponses": [{
+            "requestId": approval().request_id, "optionId": "approve",
+        }] }));
+        assert!(should_prepare_approval_replay_tools(
+            InputTextPolicy::DelegatedMessages,
+            0,
+            &session,
+            Some(&input),
+        ));
     }
 
     #[test]
@@ -1482,7 +1515,11 @@ mod replay_preparation_tests {
             let mut input = coordinated.step_input;
             for name in ["gateA", "gateB"] {
                 let prepared = preparation
-                    .tools_for_answered_batch(&session, input.as_ref())
+                    .tools_for_answered_batch(
+                        InputTextPolicy::HumanResponses,
+                        &session,
+                        input.as_ref(),
+                    )
                     .await
                     .unwrap()
                     .unwrap();

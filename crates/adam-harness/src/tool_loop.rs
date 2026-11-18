@@ -95,7 +95,7 @@ use crate::input_request_resolution::ResolvedInputBatch;
 use crate::input_requests::{
     consume_deferred_step_input, get_approved_tools, get_pending_input_request_ids,
     has_pending_approval_batch, has_runnable_deferred_step_input, has_step_input,
-    resolve_pending_input,
+    resolve_pending_input_with_text_policy,
 };
 use crate::memory_state::{
     canonicalize_memory_records, clear_memory_session_state, should_canonicalize_memory,
@@ -806,8 +806,12 @@ impl<'a> StepExecution<'a> {
         // With a resolver, each policy and resolved approval batch owns its origin restore.
         // Without one, retain replay from the already prepared current context.
         let response_authorization_tools = if config.resolve_step_dynamic_tools.is_none()
-            && should_prepare_approval_replay_tools(now, &session, effective_step_input.as_ref())
-        {
+            && should_prepare_approval_replay_tools(
+                config.input_text_policy,
+                now,
+                &session,
+                effective_step_input.as_ref(),
+            ) {
             match &store {
                 Some(ctx) => build_response_authorization_tools(&config.tools, Some(&*ctx.lock()))?,
                 None => config.tools.clone(),
@@ -1066,7 +1070,11 @@ impl<'a> StepExecution<'a> {
         } else {
             match &policy_preparation {
                 Some(preparation) => preparation
-                    .tools_for_answered_batch(&session, coordinated.step_input.as_ref())
+                    .tools_for_answered_batch(
+                        config.input_text_policy,
+                        &session,
+                        coordinated.step_input.as_ref(),
+                    )
                     .await?
                     .unwrap_or(response_authorization_tools),
                 None => response_authorization_tools,
@@ -1076,7 +1084,8 @@ impl<'a> StepExecution<'a> {
         let active_turn_id_for_input = pending_coordination
             .map(|batch| batch.event.turn_id)
             .unwrap_or_else(|| active_turn_id(&emission_state));
-        let pending = resolve_pending_input(
+        let pending = resolve_pending_input_with_text_policy(
+            config.input_text_policy,
             config.mode != RunMode::Conversation,
             Some(&coordination_messages),
             Some(&resolve_key),
