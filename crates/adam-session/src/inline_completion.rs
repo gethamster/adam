@@ -27,6 +27,9 @@ const PAGE_SIZE: usize = 128;
 const MAX_RECORD_BYTES: usize = 16 * 1024;
 const PENDING_MESSAGE: &str =
     "An earlier inline operation has no confirmed completion. Model admission is blocked.";
+#[path = "inline_channel_completion.rs"]
+pub(crate) mod channel;
+
 const INVALID_MESSAGE: &str = "The private inline completion journal could not be verified.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +51,40 @@ enum Record {
     Begin { binding: Binding },
     #[serde(rename = "acknowledge")]
     Acknowledge { binding: Binding },
+    #[serde(rename = "channel.begin")]
+    ChannelBegin { binding: channel::ChannelBinding },
+    #[serde(rename = "channel.acknowledge")]
+    ChannelAcknowledge { binding: channel::ChannelBinding },
+}
+
+#[derive(PartialEq, Eq)]
+enum CompletionBinding {
+    Tool(Binding),
+    Channel(channel::ChannelBinding),
+}
+
+impl CompletionBinding {
+    fn lease_id(&self) -> &str {
+        match self {
+            Self::Tool(binding) => &binding.lease_id,
+            Self::Channel(binding) => &binding.lease_id,
+        }
+    }
+    fn valid_for_run(&self, run_id: &str) -> bool {
+        match self {
+            Self::Tool(binding) => {
+                binding.run_id == run_id
+                    && binding.session_id == binding.run_id
+                    && !binding.lease_id.is_empty()
+                    && !binding.node_id.is_empty()
+                    && !binding.source.source_id.is_empty()
+                    && !binding.source.logical_path.is_empty()
+                    && !binding.tool_name.is_empty()
+                    && !binding.tool_call_id.is_empty()
+            }
+            Self::Channel(binding) => binding.valid_for_run(run_id),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -62,7 +99,7 @@ impl CompletionLog {
         }
     }
 
-    async fn records(&self) -> HarnessResult<BTreeMap<String, (Binding, bool)>> {
+    async fn records(&self) -> HarnessResult<BTreeMap<String, (CompletionBinding, bool)>> {
         let tail = self.writable.tail_index().await.map_err(|_| invalid())?;
         let end = tail
             .checked_add(1)
@@ -94,41 +131,29 @@ impl CompletionLog {
 
     fn apply(
         &self,
-        records: &mut BTreeMap<String, (Binding, bool)>,
+        records: &mut BTreeMap<String, (CompletionBinding, bool)>,
         record: Record,
     ) -> HarnessResult<()> {
-        let binding = match &record {
-            Record::Begin { binding } | Record::Acknowledge { binding } => binding,
+        let (binding, acknowledge) = match record {
+            Record::Begin { binding } => (CompletionBinding::Tool(binding), false),
+            Record::Acknowledge { binding } => (CompletionBinding::Tool(binding), true),
+            Record::ChannelBegin { binding } => (CompletionBinding::Channel(binding), false),
+            Record::ChannelAcknowledge { binding } => (CompletionBinding::Channel(binding), true),
         };
-        if binding.run_id != self.writable.run_id()
-            || binding.session_id != binding.run_id
-            || binding.lease_id.is_empty()
-            || binding.node_id.is_empty()
-            || binding.source.source_id.is_empty()
-            || binding.source.logical_path.is_empty()
-            || binding.tool_name.is_empty()
-            || binding.tool_call_id.is_empty()
-        {
+        if !binding.valid_for_run(self.writable.run_id()) {
             return Err(invalid());
         }
-        match record {
-            Record::Begin { binding } => {
-                if records
-                    .insert(binding.lease_id.clone(), (binding, false))
-                    .is_some()
-                {
-                    return Err(invalid());
-                }
+        let lease_id = binding.lease_id().to_string();
+        if acknowledge {
+            let Some((original, acknowledged)) = records.get_mut(&lease_id) else {
+                return Err(invalid());
+            };
+            if original != &binding {
+                return Err(invalid());
             }
-            Record::Acknowledge { binding } => {
-                let Some((original, acknowledged)) = records.get_mut(&binding.lease_id) else {
-                    return Err(invalid());
-                };
-                if original != &binding {
-                    return Err(invalid());
-                }
-                *acknowledged = true;
-            }
+            *acknowledged = true;
+        } else if records.insert(lease_id, (binding, false)).is_some() {
+            return Err(invalid());
         }
         Ok(())
     }
@@ -292,8 +317,10 @@ impl ToolCompletionLease for CompletionLease {
 /// Installs the framework journal bound to the actual session workflow, before native hooks.
 #[doc(hidden)]
 pub fn install_inline_completion_journal(context: &SharedContext, workflow: &WorkflowCtx) {
+    let log = CompletionLog::for_workflow(workflow);
+    channel::install_log(context, log.clone());
     let journal: Arc<dyn InlineCompletionJournal> = Arc::new(SessionJournal {
-        log: CompletionLog::for_workflow(workflow),
+        log,
         context: Arc::downgrade(context),
     });
     context

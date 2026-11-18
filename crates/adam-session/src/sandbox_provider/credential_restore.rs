@@ -19,24 +19,8 @@ fn github_source_id_from(
     channels: &[adam_runtime::types::ResolvedChannelDefinition],
     adapter: &adam_channel::adapter::ChannelAdapter,
 ) -> Option<String> {
-    let mut matching = channels.iter().filter(|channel| {
-        channel.adapter.as_ref().is_some_and(|resolved| {
-            resolved.kind == adapter.kind && Arc::ptr_eq(&resolved.behavior, &adapter.behavior)
-        })
-    });
-    let first = matching.next()?;
-    let is_github = |channel: &adam_runtime::types::ResolvedChannelDefinition| {
-        channel
-            .definition
-            .as_ref()
-            .is_some_and(|definition| definition.adapter.kind == "github")
-    };
-    if !is_github(first)
-        || matching.any(|channel| channel.source_id != first.source_id || !is_github(channel))
-    {
-        return None;
-    }
-    Some(first.source_id.clone())
+    let origin = crate::channel_source::resolve_channel_origin(channels, adapter)?;
+    (origin.native_kind == "github").then_some(origin.source.source_id)
 }
 
 pub(super) fn guard_backend(backend: Arc<dyn SandboxBackend>) -> Arc<dyn SandboxBackend> {

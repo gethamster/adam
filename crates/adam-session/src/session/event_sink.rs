@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use adam_channel::adapter::{ChannelAdapter, call_adapter_event_handler};
+use adam_channel::adapter::ChannelAdapter;
 use adam_channel::adapter_context::{AdapterContext, build_adapter_context};
 use adam_context::SharedContext;
 use adam_definitions::BoxFuture;
@@ -129,14 +129,19 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
             let suppressed = !forwarded && deliverable.is_none();
             let mut boundary_error = None;
             let stamped = if let Some(deliverable) = deliverable {
-                let to_emit =
-                    match call_adapter_event_handler(&adapter, &deliverable, &adapter_ctx).await {
-                        Ok(event) => event,
-                        Err(failure) => {
-                            boundary_error = Some(failure.error);
-                            failure.event
-                        }
-                    };
+                let to_emit = match crate::inline_completion::channel::call_event_handler(
+                    &adapter,
+                    &deliverable,
+                    &adapter_ctx,
+                )
+                .await
+                {
+                    Ok(event) => event,
+                    Err(failure) => {
+                        boundary_error = Some(failure.error);
+                        failure.event
+                    }
+                };
                 let state = adapter_ctx.state_snapshot();
                 let delivery_ids = {
                     let mut guard = ctx.lock();

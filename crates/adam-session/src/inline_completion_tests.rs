@@ -230,7 +230,7 @@ async fn cold_admission_probe() {
     harness_admission(log(store, "cold-session"), blocked, compact).await;
 }
 
-fn probe(path: &std::path::Path, blocked: bool, compact: bool) {
+pub(super) fn probe(path: &std::path::Path, blocked: bool, compact: bool) {
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--ignored",

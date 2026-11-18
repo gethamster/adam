@@ -5,8 +5,31 @@
 //! type-erased [`ChannelExport`] the runtime downcasts.
 
 use std::any::Any;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+
+/// Native admission for effects owned by one actual channel event callback. The session seals
+/// its identity; callers cannot supply session, source, event, or lease identifiers.
+pub trait ChannelEventCompletion: Send + Sync {
+    /// Opaque native owner partition. Associated native state must retain this capability or
+    /// its lease; this string never reconstructs authority from files, JSON, or caller input.
+    fn owner_id(&self) -> &str;
+    /// Durably begins the operation before any resource effect. Unavailable or stale authority
+    /// must refuse the effect. A failed or uncertain append never authorizes execution.
+    fn begin(
+        &self,
+    ) -> crate::BoxFuture<'_, Result<Arc<dyn ChannelCompletionLease>, crate::BoxError>>;
+}
+
+/// Retained native authority to acknowledge positive cleanup for one channel operation.
+/// This lease is independent of tool execution and is never serialized into channel state.
+pub trait ChannelCompletionLease: Send + Sync {
+    /// Retaining this lease keeps the exact native owner generation alive for registry state.
+    fn owner_id(&self) -> &str;
+    fn id(&self) -> &str;
+    fn acknowledge(&self) -> crate::BoxFuture<'_, Result<(), crate::BoxError>>;
+}
 
 /// HTTP method a route handles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
