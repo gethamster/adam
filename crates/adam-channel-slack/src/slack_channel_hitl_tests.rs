@@ -385,7 +385,7 @@ async fn cancels_the_interactions_slack_thread_from_on_interaction() {
 }
 
 #[tokio::test]
-async fn keeps_interaction_auth_on_the_actor_workspace_and_credentials_on_the_installation() {
+async fn keys_interaction_auth_and_credentials_to_the_installation_with_actor_metadata_preserved() {
     let server = slack_server().await;
     let observed = Arc::new(Mutex::new(Vec::new()));
     let channel = slack_channel(SlackChannelConfig {
@@ -432,7 +432,7 @@ async fn keeps_interaction_auth_on_the_actor_workspace_and_credentials_on_the_in
         .map(|input| input.auth.as_ref().map(|auth| auth.principal_id.clone()))
         .collect();
     assert_eq!(principals.len(), 1);
-    assert_eq!(principals[0], Some("slack:T_ACTOR:U01".to_string()));
+    assert_eq!(principals[0], Some("slack:T_INSTALLATION:U01".to_string()));
     let state = fired.runtime.created_slack_states();
     assert_eq!(
         state[0].installation_team_id.as_deref(),
@@ -526,8 +526,8 @@ async fn resumes_hitl_button_answers_with_the_approving_slack_user_auth() {
     let send = &sends[0].1;
     let auth = send.auth.clone().flatten().expect("slack-derived auth");
     assert_eq!(auth.authenticator, "slack-webhook");
-    assert_eq!(auth.issuer.as_deref(), Some("slack:T_ACTOR"));
-    assert_eq!(auth.principal_id, "slack:T_ACTOR:U_APPROVER");
+    assert_eq!(auth.issuer.as_deref(), Some("slack:T_INSTALLATION"));
+    assert_eq!(auth.principal_id, "slack:T_INSTALLATION:U_APPROVER");
     assert_eq!(auth.principal_type, "user");
     assert_eq!(
         auth.attributes["user_id"],
@@ -555,7 +555,7 @@ async fn resumes_hitl_button_answers_with_the_approving_slack_user_auth() {
         .unwrap_or(JsonValue::Null);
     assert_eq!(
         responders,
-        json!({ "slack:T_ACTOR:U_APPROVER": "U_APPROVER" })
+        json!({ "slack:T_INSTALLATION:U_APPROVER": "U_APPROVER" })
     );
 }
 
@@ -584,7 +584,10 @@ async fn authorizes_hitl_button_answers_before_resuming_with_the_returned_auth()
                 let observed = observed.clone();
                 let custom_auth = custom_auth.clone();
                 Box::pin(async move {
-                    assert_eq!(ctx.default_auth.principal_id, "slack:T01:U_APPROVER");
+                    assert_eq!(
+                        ctx.default_auth.principal_id,
+                        "slack:T_INSTALLATION:U_APPROVER"
+                    );
                     observed.lock().push(submission);
                     Ok(Some(SlackInputResponseAdmission {
                         auth: Some(custom_auth),
@@ -595,9 +598,11 @@ async fn authorizes_hitl_button_answers_before_resuming_with_the_returned_auth()
         ..config(&server)
     });
 
+    let mut payload = hitl_button_payload("U_APPROVER");
+    payload["app_installed_team_id"] = json!("T_INSTALLATION");
     let fired = fire_post_with(
         &channel,
-        signed_interaction_request(&hitl_button_payload("U_APPROVER")),
+        signed_interaction_request(&payload),
         &["C01:1700000000.000001"],
     )
     .await;

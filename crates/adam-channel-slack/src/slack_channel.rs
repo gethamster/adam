@@ -2134,6 +2134,10 @@ async fn dispatch_slack_message(
     message: SlackMessage,
     input: DispatchInput,
 ) {
+    let message = SlackMessage {
+        installation_team_id: input.installation_team_id.clone(),
+        ..message
+    };
     let continuation_token =
         crate::api::slack_continuation_token(&message.channel_id, &message.thread_ts);
     let binding = crate::api::build_slack_binding(crate::api::SlackBindingInput {
@@ -2180,6 +2184,7 @@ async fn dispatch_slack_message(
             action_token: message.action_token.clone(),
             channel_id: message.channel_id.clone(),
             full_name: author.full_name.clone(),
+            installation_team_id: input.installation_team_id.clone(),
             is_bot: author.is_bot,
             team_id: message.team_id.clone(),
             thread_ts: message.thread_ts.clone(),

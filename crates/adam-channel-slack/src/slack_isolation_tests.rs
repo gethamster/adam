@@ -47,6 +47,10 @@ async fn overlapping_signed_installations_retain_their_own_credentials_after_awa
                 // credentials; native handles must keep the original immutable binding.
                 gate.wait().await;
                 assert_eq!(ctx.slack.team_id(), Some("T_A"));
+                assert_eq!(
+                    message.installation_team_id.as_deref(),
+                    Some(message.text.as_str())
+                );
                 let expected_token = format!("action-{}", message.text);
                 assert_eq!(
                     message.action_token.as_deref(),

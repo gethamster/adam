@@ -32,6 +32,7 @@ pub async fn authorize_input_response(
     let user = submission.user();
     let default_auth = build_slack_auth_context(SlackAuthContextInput {
         channel_id: channel_id.to_string(),
+        installation_team_id: installation_team_id.clone(),
         team_id: team_id.clone(),
         thread_ts: thread_ts.to_string(),
         user_id: user.id.clone(),

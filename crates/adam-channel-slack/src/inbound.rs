@@ -60,6 +60,8 @@ pub struct SlackMessage {
     pub channel_id: String,
     /// Slack team id, when the envelope carried one.
     pub team_id: Option<String>,
+    /// Workspace whose app installation received this message, when reported by Slack.
+    pub installation_team_id: Option<String>,
     /// Author of the message. `None` for system events.
     pub author: Option<SlackAuthor>,
     /// File / image attachments on the inbound message.
@@ -79,6 +81,7 @@ impl std::fmt::Debug for SlackMessage {
             .field("thread_ts", &self.thread_ts)
             .field("channel_id", &self.channel_id)
             .field("team_id", &self.team_id)
+            .field("installation_team_id", &self.installation_team_id)
             .field("author", &self.author)
             .field("attachments", &self.attachments)
             .field("action_token_present", &self.action_token.is_some())
@@ -215,7 +218,7 @@ pub fn parse_app_mention_event(envelope: &SlackEventEnvelope) -> Option<SlackMes
     if event.get("type").and_then(JsonValue::as_str) != Some("app_mention") {
         return None;
     }
-    build_slack_message(event, envelope.team_id())
+    build_slack_message(event, envelope)
 }
 
 /// Parses newly posted Slack messages, including other bots (`parseMessageEvent`).
@@ -235,7 +238,7 @@ pub fn parse_message_event(envelope: &SlackEventEnvelope) -> Option<SlackMessage
     }) {
         return None;
     }
-    build_slack_message(event, envelope.team_id())
+    build_slack_message(event, envelope)
 }
 
 /// Parses a Slack `message` event with `channel_type: "im"` into a [`SlackMessage`]
@@ -263,7 +266,7 @@ pub fn parse_direct_message_event(envelope: &SlackEventEnvelope) -> Option<Slack
     if !is_human_message(event) {
         return None;
     }
-    build_slack_message(event, envelope.team_id())
+    build_slack_message(event, envelope)
 }
 
 /// Returns `true` when the event carries no disqualifying system `subtype` and was not posted by
@@ -385,6 +388,8 @@ fn build_message_from_payload(
         return None;
     }
     let text = resolve_slack_inbound_mrkdwn(&payload.text, &payload.raw);
+    // This shared payload contains only the event; the verified route supplies its envelope
+    // installation metadata before passing the message to application/default handlers.
     Some(SlackMessage {
         markdown: resolve_slack_inbound_markdown(&payload.text, &payload.raw),
         text,
@@ -392,6 +397,7 @@ fn build_message_from_payload(
         thread_ts: payload.thread_ts.clone(),
         channel_id: payload.channel_id.clone(),
         team_id: payload.team_id.clone(),
+        installation_team_id: None,
         author: parse_payload_author(payload),
         attachments: parse_payload_attachments(&payload.files),
         action_token: read_action_token(&payload.raw),
@@ -399,7 +405,7 @@ fn build_message_from_payload(
     })
 }
 
-fn build_slack_message(event: &JsonObject, envelope_team_id: Option<&str>) -> Option<SlackMessage> {
+fn build_slack_message(event: &JsonObject, envelope: &SlackEventEnvelope) -> Option<SlackMessage> {
     let channel_id = event
         .get("channel")
         .and_then(JsonValue::as_str)
@@ -421,7 +427,7 @@ fn build_slack_message(event: &JsonObject, envelope_team_id: Option<&str>) -> Op
         .get("thread_ts")
         .and_then(JsonValue::as_str)
         .unwrap_or(ts);
-    let team_id = envelope_team_id.map(str::to_string);
+    let team_id = envelope.team_id().map(str::to_string);
 
     Some(SlackMessage {
         markdown: resolve_slack_inbound_markdown(top_level_text, event),
@@ -430,6 +436,7 @@ fn build_slack_message(event: &JsonObject, envelope_team_id: Option<&str>) -> Op
         thread_ts: thread_ts.to_string(),
         channel_id: channel_id.to_string(),
         team_id,
+        installation_team_id: slack_event_installation_team_id(envelope),
         author: parse_author(event),
         attachments: parse_attachments(event.get("files")),
         action_token: read_action_token(event),
@@ -645,6 +652,29 @@ mod tests {
 
         fn authorizations_envelope(authorizations: serde_json::Value) -> SlackEventEnvelope {
             envelope(json!({"type": "event_callback", "authorizations": authorizations}))
+        }
+
+        #[test]
+        fn full_envelope_message_parsers_retain_installation_separately_from_event_team() {
+            for (kind, channel_type) in [
+                ("app_mention", "channel"),
+                ("message", "channel"),
+                ("message", "im"),
+            ] {
+                let env = envelope(
+                    json!({"type":"event_callback","team_id":"T_EVENT","authorizations":[{"is_bot":true,"team_id":"T_INSTALL"}],"event":{"type":kind,"channel_type":channel_type,"channel":"C01","ts":"1.0","text":"hello","user":"U01"}}),
+                );
+                let message = if kind == "app_mention" {
+                    parse_app_mention_event(&env)
+                } else if channel_type == "im" {
+                    parse_direct_message_event(&env)
+                } else {
+                    parse_message_event(&env)
+                }
+                .unwrap();
+                assert_eq!(message.team_id.as_deref(), Some("T_EVENT"));
+                assert_eq!(message.installation_team_id.as_deref(), Some("T_INSTALL"));
+            }
         }
 
         #[test]

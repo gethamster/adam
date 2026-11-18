@@ -1892,6 +1892,7 @@ fn derives_workspace_scoped_session_auth_from_the_slack_message_author() {
     };
     let message = SlackMessage {
         action_token: None,
+        installation_team_id: None,
         text: "hello".to_string(),
         markdown: "hello".to_string(),
         ts: "1700000000.000002".to_string(),
@@ -2516,7 +2517,7 @@ async fn retains_the_first_custom_principal_recipient_across_a_later_signed_spea
     });
     let body = |user, id| {
         json!({"type":"event_callback","team_id":"T01","event_id":id,
-        "authorizations":[{"is_bot":true,"user_id":"U_INSTALLER"}],
+        "authorizations":[{"is_bot":true,"user_id":"U_INSTALLER","team_id":"T_INSTALLATION"}],
         "event":{"type":"app_mention","user":user,"channel":"C01","ts":"1700000000.000001","thread_ts":"1700000000.000001","text":"hello"}}).to_string()
     };
     let first = fire_post_with(
@@ -2616,4 +2617,157 @@ async fn recipient_patches_refuse_unbound_or_multiple_associations_without_erasi
             json!({"okta|alice":"U_ALICE"})
         );
     }
+}
+
+#[tokio::test]
+async fn signed_connect_grid_messages_buttons_and_modals_share_installation_identity() {
+    let server = ok_server().await;
+    let mut installations = BTreeMap::new();
+    for (installation, event_team, expected_team) in [
+        (Some("T_INSTALL"), Some("T_MESSAGE"), Some("T_INSTALL")),
+        (Some("T_OTHER"), Some("T_MESSAGE"), Some("T_OTHER")),
+        (None, Some("T_EVENT"), Some("T_EVENT")),
+        (Some(""), Some("T_EVENT"), Some("T_EVENT")),
+        (None, None, None),
+    ] {
+        for imperative in [false, true] {
+            let message_handler: crate::slack_channel::SlackMessageHandler =
+                Arc::new(move |ctx, message| {
+                    Box::pin(async move {
+                        assert_eq!(message.installation_team_id.as_deref(), installation);
+                        ctx.operations
+                            .send("imperative", Default::default())
+                            .await?;
+                        Ok(None)
+                    })
+                });
+            let channel = slack_channel(SlackChannelConfig {
+                on_app_mention: imperative.then(|| message_handler.clone()),
+                on_direct_message: imperative.then(|| message_handler.clone()),
+                credentials: SlackChannelCredentials {
+                    bot_token: Some(SlackBotToken::from("xoxb-test")),
+                    signing_secret: Some(crate::testing::SIGNING_SECRET.into()),
+                    webhook_verifier: None,
+                },
+                transport: test_transport(&server),
+                clock: crate::testing::fixed_clock(),
+                ..Default::default()
+            });
+            for kind in ["app_mention", "message"] {
+                let mut body = json!({"type":"event_callback","team_id":event_team,"event_id":format!("Ev{installation:?}{imperative}{kind}"),"event":{"type":kind,"channel_type":"im","channel":"C01","user":"U_SHARED","text":"hello","ts":"1700000000.000001"}});
+                if let Some(installation) = installation {
+                    body["authorizations"] =
+                        json!([{"is_bot":true,"team_id":installation,"user_id":"U_BOT"}]);
+                }
+                let fired = fire_post_with(
+                    &channel,
+                    crate::testing::signed_event_request(&body.to_string()),
+                    &[],
+                )
+                .await;
+                assert_eq!(fired.runtime.create_calls.lock().len(), 1);
+                let initial = fired.runtime.create_calls.lock()[0].clone();
+                let auth = initial.auth.as_ref().unwrap();
+                let issuer = expected_team.map_or("slack".into(), |team| format!("slack:{team}"));
+                let principal = format!("{issuer}:U_SHARED");
+                assert_eq!(auth.principal_id, principal);
+                assert_eq!(auth.issuer.as_deref(), Some(issuer.as_str()));
+                assert_eq!(
+                    auth.attributes.get("team_id"),
+                    event_team
+                        .map(|team| AuthAttributeValue::One(team.into()))
+                        .as_ref()
+                );
+                if kind == "app_mention" && !imperative {
+                    installations.insert(installation, principal.clone());
+                }
+                let (adapter, ctx) = compiled_adapter_context_with_state(
+                    &channel,
+                    json!(initial.adapter.state.as_ref().unwrap()),
+                );
+                let button_event_team = if installation.is_some_and(|team| !team.is_empty()) {
+                    Some("T_CLICK")
+                } else {
+                    event_team
+                };
+                let mut button = hitl_button_payload(
+                    &format!("{HITL_ACTION_PREFIX}tool-approval:approval_abc123:button:0"),
+                    "approve",
+                    "U_SHARED",
+                    json!([]),
+                );
+                button["team"] = JsonValue::Null;
+                button["user"]["team_id"] = json!(button_event_team);
+                button["app_installed_team_id"] = json!(installation);
+                let answered = fire_post_with(
+                    &channel,
+                    signed_interaction_request(&button),
+                    &["C01:1700000000.000001"],
+                )
+                .await;
+                let clicked = resume_sends(&answered).remove(0);
+                let click_auth = clicked.auth.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(click_auth.principal_id, principal);
+                assert_eq!(click_auth.issuer, auth.issuer);
+                assert_eq!(
+                    click_auth.attributes.get("team_id"),
+                    button_event_team
+                        .map(|team| AuthAttributeValue::One(team.into()))
+                        .as_ref()
+                );
+                adapter
+                    .behavior
+                    .deliver(&clicked.payload, &ctx)
+                    .await
+                    .unwrap();
+
+                let modal = json!({"type":"view_submission","team":null,"user":{"id":"U_SHARED","team_id":button_event_team},"view":{"app_installed_team_id":installation,"callback_id":crate::hitl::HITL_FREEFORM_MODAL_CALLBACK_ID,"private_metadata":json!({"continuationToken":"C01:1700000000.000001","channelId":"C01","threadTs":"1700000000.000001","messageTs":"1700000000.000010","requestId":"question_1"}).to_string(),"state":{"values":{crate::hitl::HITL_FREEFORM_MODAL_BLOCK_ID:{crate::hitl::HITL_FREEFORM_MODAL_ACTION_ID:{"value":"literal answer"}}}}}});
+                let submitted = fire_post_with(
+                    &channel,
+                    signed_interaction_request(&modal),
+                    &["C01:1700000000.000001"],
+                )
+                .await;
+                let modal_send = resume_sends(&submitted).remove(0);
+                let modal_auth = modal_send.auth.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(modal_auth.principal_id, principal);
+                assert_eq!(modal_auth.issuer, auth.issuer);
+                assert_eq!(
+                    modal_send.payload.input_responses.as_ref().unwrap()[0]
+                        .text
+                        .as_deref(),
+                    Some("literal answer")
+                );
+                adapter
+                    .behavior
+                    .deliver(&modal_send.payload, &ctx)
+                    .await
+                    .unwrap();
+                let recipients: BTreeMap<String, String> =
+                    serde_json::from_value(ctx.state_snapshot()["slackUsersByPrincipal"].clone())
+                        .unwrap();
+                assert_eq!(
+                    recipients,
+                    BTreeMap::from([(principal.clone(), "U_SHARED".into())])
+                );
+                let mut challenge = authorization_required_event();
+                challenge.principal_id = Some(principal);
+                let event =
+                    adam_protocol::message::StreamEventBody::AuthorizationRequired(challenge);
+                adam_context::scoped(ctx.ctx.clone(), adapter.behavior.on_event(&event, &ctx))
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+    assert_ne!(
+        installations[&Some("T_INSTALL")],
+        installations[&Some("T_OTHER")]
+    );
+    let private = requests_to(&server, "chat.postEphemeral").await;
+    assert_eq!(private.len(), 20);
+    assert!(private.iter().all(|post| post["user"] == "U_SHARED"));
+    let public = json!(requests_to(&server, "chat.postMessage").await).to_string();
+    assert!(!public.contains("https://connect.example.com/a/sca_1"));
+    assert!(!public.contains("AAA-BBB"));
 }

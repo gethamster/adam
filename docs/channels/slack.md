@@ -192,6 +192,14 @@ DM behavior. Apply the same policy in `on_input_response` so someone who cannot 
 cannot resume one through an adam-owned HITL control. Slack Connect can deliver events from
 external users, so authorize the explicit user and current conversation IDs your policy expects.
 
+Default Slack auth identifies users by the receiving app installation’s workspace plus Slack user
+ID. When installation metadata is absent, it falls back to the event workspace, then an unscoped
+Slack identity. Messages and interactive answers therefore keep the same principal and issuer
+across Slack Connect or Enterprise Grid event-team differences. Another installation yields a
+distinct principal. `team_id` auth attributes and message metadata still describe the event
+workspace; custom hooks keep control of their returned auth. Private recipient mappings continue
+to pair that admitted principal with the verified Slack author or responder.
+
 Keep authorization checks inside sensitive tools too. The inbound allowlist controls who can start
 a turn; tool-level checks control what that authenticated Slack principal may read or change.
 

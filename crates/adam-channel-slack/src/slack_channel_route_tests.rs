@@ -234,8 +234,8 @@ async fn signed_messages_propagate_only_their_own_action_token_into_default_auth
             let input = &created[0];
             let auth = input.auth.as_ref().unwrap();
             assert_eq!(auth.authenticator, "slack-webhook");
-            assert_eq!(auth.issuer.as_deref(), Some("slack:T_AUTHOR"));
-            assert_eq!(auth.principal_id, "slack:T_AUTHOR:U01");
+            assert_eq!(auth.issuer.as_deref(), Some("slack:T_INSTALLATION"));
+            assert_eq!(auth.principal_id, "slack:T_INSTALLATION:U01");
             assert_eq!(
                 auth.attributes.get("action_token"),
                 expected
@@ -250,11 +250,14 @@ async fn signed_messages_propagate_only_their_own_action_token_into_default_auth
             assert_eq!(state.team_id.as_deref(), Some("T_AUTHOR"));
             assert_eq!(
                 state.slack_users_by_principal,
-                std::collections::BTreeMap::from([("slack:T_AUTHOR:U01".into(), "U01".into())])
+                std::collections::BTreeMap::from([(
+                    "slack:T_INSTALLATION:U01".into(),
+                    "U01".into()
+                )])
             );
             assert_eq!(
                 input.input.state.as_ref().unwrap()["slackUsersByPrincipal"],
-                json!({"slack:T_AUTHOR:U01":"U01"})
+                json!({"slack:T_INSTALLATION:U01":"U01"})
             );
             if let Some(token) = expected {
                 let model_input = (

@@ -230,6 +230,7 @@ pub fn default_slack_auth(
         action_token: message.action_token.clone(),
         channel_id: ctx.slack.channel_id().to_string(),
         full_name: author.full_name.clone(),
+        installation_team_id: message.installation_team_id.clone(),
         is_bot: author.is_bot,
         team_id: message.team_id.clone(),
         thread_ts: ctx.slack.thread_ts(),

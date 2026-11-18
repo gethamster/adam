@@ -331,6 +331,7 @@ async fn handle_block_actions(
                 address: slack_continuation_token(&interaction.channel_id, &interaction.thread_ts),
                 default_auth: Some(build_slack_auth_context(SlackAuthContextInput {
                     channel_id: interaction.channel_id.clone(),
+                    installation_team_id: interaction.installation_team_id.clone(),
                     team_id: interaction.team_id.clone(),
                     thread_ts: interaction.thread_ts.clone(),
                     user_id: actor.id.clone(),

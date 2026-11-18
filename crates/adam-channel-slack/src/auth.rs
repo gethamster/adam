@@ -52,6 +52,8 @@ pub struct SlackAuthContextInput {
     pub full_name: Option<String>,
     /// Whether the author is a bot.
     pub is_bot: bool,
+    /// Workspace whose app installation received the event; takes precedence for identity.
+    pub installation_team_id: Option<String>,
     /// Slack team id, when the inbound event carried one.
     pub team_id: Option<String>,
     /// Thread root ts.
@@ -69,6 +71,7 @@ impl std::fmt::Debug for SlackAuthContextInput {
             .field("channel_id", &self.channel_id)
             .field("full_name", &self.full_name)
             .field("is_bot", &self.is_bot)
+            .field("installation_team_id", &self.installation_team_id)
             .field("team_id", &self.team_id)
             .field("thread_ts", &self.thread_ts)
             .field("user_id", &self.user_id)
@@ -97,7 +100,14 @@ pub fn slack_user_id_from_auth_context(auth: Option<&SessionAuthContext>) -> Opt
 /// interactivity callbacks.
 pub fn build_slack_auth_context(input: SlackAuthContextInput) -> SessionAuthContext {
     let team_id = input.team_id.as_deref().filter(|team| !team.is_empty());
-    let principal_id = match (team_id, input.is_bot) {
+    // Slack Connect/Grid messages and clicks can report different event teams.
+    // The receiving installation keeps the same actor identity across both.
+    let identity_team_id = input
+        .installation_team_id
+        .as_deref()
+        .filter(|team| !team.is_empty())
+        .or(team_id);
+    let principal_id = match (identity_team_id, input.is_bot) {
         (Some(team), true) => format!("slack:{team}:bot:{}", input.user_id),
         (Some(team), false) => format!("slack:{team}:{}", input.user_id),
         (None, true) => format!("slack:bot:{}", input.user_id),
@@ -128,7 +138,7 @@ pub fn build_slack_auth_context(input: SlackAuthContextInput) -> SessionAuthCont
     SessionAuthContext {
         attributes,
         authenticator: SLACK_WEBHOOK_AUTHENTICATOR.to_string(),
-        issuer: Some(match team_id {
+        issuer: Some(match identity_team_id {
             Some(team) => format!("slack:{team}"),
             None => "slack".to_string(),
         }),
@@ -142,6 +152,42 @@ pub fn build_slack_auth_context(input: SlackAuthContextInput) -> SessionAuthCont
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn installation_identity_precedes_event_team_without_rewriting_actor_attributes() {
+        for (installation, event, identity) in [
+            (Some("T_INSTALL"), Some("T_EVENT"), Some("T_INSTALL")),
+            (Some("T_OTHER"), Some("T_EVENT"), Some("T_OTHER")),
+            (None, Some("T_EVENT"), Some("T_EVENT")),
+            (Some(""), Some("T_EVENT"), Some("T_EVENT")),
+            (None, None, None),
+            (Some(""), Some(""), None),
+        ] {
+            for is_bot in [false, true] {
+                let auth = build_slack_auth_context(SlackAuthContextInput {
+                    installation_team_id: installation.map(str::to_string),
+                    team_id: event.map(str::to_string),
+                    user_id: "U_SHARED".into(),
+                    is_bot,
+                    ..Default::default()
+                });
+                let prefix = identity.map_or("slack".into(), |team| format!("slack:{team}"));
+                assert_eq!(auth.issuer.as_deref(), Some(prefix.as_str()));
+                assert_eq!(
+                    auth.principal_id,
+                    format!("{prefix}:{}U_SHARED", if is_bot { "bot:" } else { "" })
+                );
+                assert_eq!(
+                    auth.attributes.get("team_id"),
+                    event
+                        .filter(|team| !team.is_empty())
+                        .map(attribute)
+                        .as_ref()
+                );
+                assert_eq!(auth.principal_type, if is_bot { "service" } else { "user" });
+            }
+        }
+    }
 
     #[test]
     fn action_token_is_an_opaque_attribute_without_identity_authority_or_debug_disclosure() {
