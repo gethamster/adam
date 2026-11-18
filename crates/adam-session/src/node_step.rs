@@ -1188,9 +1188,11 @@ mod tests {
                 history_view: None,
                 instrumentation: None,
                 mode: RunMode::Conversation,
-                model_resolver: Arc::new(FixedModelResolver(Arc::new(MockModel::respond(|_| {
-                    panic!("delegated approval text must park before any model call")
-                })))),
+                model_resolver: Arc::new(FixedModelResolver(Arc::new(MockModel::respond(
+                    |_| -> adam_model::mock::MockModelResponse {
+                        panic!("delegated approval text must park before any model call")
+                    },
+                )))),
                 model_resolution_scope: RuntimeModelResolutionScope {
                     module_map: base.module_map.clone(),
                     node_id: None,
