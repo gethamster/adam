@@ -74,6 +74,14 @@ pub fn coalesce_turn_inputs(a: &StepInput, b: &StepInput) -> StepInput {
     let ephemeral_context =
         coalesce_context(a.client_context.as_deref(), b.client_context.as_deref());
     let output_schema = b.output_schema.clone().or_else(|| a.output_schema.clone());
+    let text_source = match (
+        normalize_user_content(a.message.as_ref()),
+        normalize_user_content(b.message.as_ref()),
+    ) {
+        (None, Some(_)) => Some(b),
+        (Some(_), None) => Some(a),
+        _ => None,
+    };
 
     StepInput {
         text_responses_disabled: a.text_responses_disabled || b.text_responses_disabled,
@@ -86,7 +94,12 @@ pub fn coalesce_turn_inputs(a: &StepInput, b: &StepInput) -> StepInput {
         },
         input_responses,
         message,
-        message_auth: if b.message.is_some() {
+        input_text: text_source.and_then(|source| source.input_text.clone()),
+        message_source_delivery_id: text_source
+            .and_then(|source| source.message_source_delivery_id.clone()),
+        message_auth: if let Some(source) = text_source {
+            source.message_auth.clone()
+        } else if b.message.is_some() {
             b.message_auth.clone()
         } else {
             a.message_auth.clone()
@@ -341,6 +354,40 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
             "Cannot coalesce an empty delivery batch.",
         ));
     };
+    for item in items {
+        item.validate_original_delivery_auth()
+            .map_err(HarnessError::message)?;
+    }
+    let original_delivery_auth =
+        (items.len() > 1 || first.original_delivery_auth.is_some()).then(|| {
+            let mut entries = Vec::new();
+            for item in items {
+                for index in 0..item.payloads.len() {
+                    let original = item
+                        .original_delivery_auth
+                        .as_ref()
+                        .map(|entries| entries[index].clone())
+                        .unwrap_or_else(|| adam_protocol::OriginalDeliveryAuth {
+                            payload_index: index as u64,
+                            auth: item.auth.clone(),
+                            source_delivery_id: item
+                                .delivery_metadata
+                                .iter()
+                                .flatten()
+                                .find(|entry| entry.payload_index == index as u64)
+                                .map(|entry| format!("channel:{}", entry.metadata.delivery_id))
+                                .or_else(|| {
+                                    item.delivery_id.as_ref().map(|id| format!("delivery:{id}"))
+                                }),
+                        });
+                    entries.push(adam_protocol::OriginalDeliveryAuth {
+                        payload_index: entries.len() as u64,
+                        ..original
+                    });
+                }
+            }
+            entries
+        });
     if items
         .iter()
         .any(|item| item.workflow_responder != first.workflow_responder)
@@ -394,6 +441,7 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
         }));
     }
     Ok(DeliverHookPayload {
+        original_delivery_auth,
         task_delivery_policy,
         auth,
         caller,
@@ -409,6 +457,46 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_raw_carrier_follows_one_normalized_message_and_drops_on_ambiguity() {
+        use super::*;
+        let a = StepInput {
+            message: Some("Alice: yes".into()),
+            input_text: Some("yes".into()),
+            message_auth: Some(None),
+            message_source_delivery_id: Some("actual".into()),
+            ..Default::default()
+        };
+        let blank = StepInput {
+            message: Some(" ".into()),
+            message_source_delivery_id: Some("other".into()),
+            ..Default::default()
+        };
+        let single = coalesce_turn_inputs(&a, &blank);
+        assert_eq!(single.input_text, a.input_text);
+        assert_eq!(single.message_auth, a.message_auth);
+        assert_eq!(
+            single.message_source_delivery_id,
+            a.message_source_delivery_id
+        );
+        let controls = StepInput {
+            input_responses: Some(vec![adam_protocol::InputResponse {
+                request_id: "other".into(),
+                option_id: Some("approve".into()),
+                text: None,
+            }]),
+            ..Default::default()
+        };
+        assert_eq!(coalesce_turn_inputs(&a, &controls).input_text, a.input_text);
+        let combined = coalesce_turn_inputs(&a, &a);
+        assert!(combined.input_text.is_none());
+        assert!(combined.message_source_delivery_id.is_none());
+        assert!(
+            !serde_json::to_string(&create_turn_input_messages(Some(&a)))
+                .unwrap()
+                .contains(adam_protocol::INPUT_TEXT_KEY)
+        );
+    }
     use super::*;
 
     #[test]

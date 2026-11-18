@@ -19,6 +19,8 @@ use crate::session::{Session, validate_input_responses};
 /// Options for sending a message from a channel-local continuation address.
 #[derive(Clone, Debug, Default)]
 pub struct ChannelSendOptions {
+    /// What the person typed when `message` adds speaker attribution or other model context.
+    pub answer_text: Option<String>,
     pub idempotency_key: Option<String>,
     pub auth: Option<SessionAuthContext>,
     pub callback: Option<SessionCallback>,
@@ -98,12 +100,13 @@ impl ChannelSource {
         message: impl Into<UserContent>,
         options: ChannelSendOptions,
     ) -> Result<Session, BoxError> {
-        let payload = SendPayload {
+        let mut payload = SendPayload {
             context: options.context.clone(),
             message: Some(message.into()),
             output_schema: options.output_schema.clone(),
             ..Default::default()
         };
+        adam_protocol::attach_input_text(&mut payload.extra, options.answer_text.as_deref());
         self.bound.deliver(payload, options.into()).await
     }
 

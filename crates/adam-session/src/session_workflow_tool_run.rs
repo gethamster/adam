@@ -327,6 +327,9 @@ pub async fn route_task_envelope(
     children: &dyn ChildSessionRuntime,
     delivery: DeliverHookPayload,
 ) -> SessionResult<DeliverHookPayload> {
+    delivery
+        .validate_original_delivery_auth()
+        .map_err(SessionError::message)?;
     if delivery
         .payloads
         .iter()
@@ -471,6 +474,7 @@ pub async fn route_task_envelope(
     // re-rendered from the views this delivery actually recorded, and dropped when none was, so
     // a duplicate or late outcome never reaches the model; delivery metadata follows its payload.
     let mut payloads: Vec<DeliverPayload> = Vec::new();
+    let mut original_indexes = Vec::new();
     let mut delivery_metadata: Vec<adam_protocol::ChannelDeliveryMetadataEntry> = Vec::new();
     for (source_payload_index, source) in delivery.payloads.iter().enumerate() {
         let mut payload = DeliverPayload {
@@ -499,6 +503,7 @@ pub async fn route_task_envelope(
             continue;
         }
         let payload_index = payloads.len() as u64;
+        original_indexes.push(source_payload_index);
         payloads.push(payload);
         for metadata in delivery.delivery_metadata.iter().flatten() {
             if metadata.payload_index == source_payload_index as u64 {
@@ -510,6 +515,7 @@ pub async fn route_task_envelope(
         }
     }
     Ok(DeliverHookPayload {
+        original_delivery_auth: delivery.select_original_delivery_auth(&original_indexes),
         delivery_metadata: (!delivery_metadata.is_empty()).then_some(delivery_metadata),
         payloads,
         ..delivery

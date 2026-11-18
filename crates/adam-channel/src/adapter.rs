@@ -267,6 +267,9 @@ pub fn default_deliver_result(payload: &DeliverPayload) -> Option<StepInput> {
             StepInput {
                 input_responses: payload.input_responses.clone(),
                 message: Some(message.clone()),
+                input_text: matches!(message, adam_protocol::UserContent::Text(_))
+                    .then(|| adam_protocol::read_input_text(&payload.extra))
+                    .flatten(),
                 context: payload.context.clone(),
                 output_schema: payload.output_schema.clone(),
                 ..Default::default()

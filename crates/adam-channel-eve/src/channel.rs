@@ -520,6 +520,7 @@ async fn create_session_route(
             .initiator_auth()
             .map(|initiator| Some(initiator.clone())),
         input: RunInputMessage {
+            input_text: None,
             message: body.message.clone(),
             context: merge_durable_context(
                 message_result.context.clone(),

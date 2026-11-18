@@ -234,6 +234,9 @@ pub async fn route_proxied_deliver(
     session_state: &DurableSessionState,
     delivery: DeliverHookPayload,
 ) -> SessionResult<RoutedDelivery> {
+    delivery
+        .validate_original_delivery_auth()
+        .map_err(SessionError::message)?;
     let durable = read_durable_session(session_state)?;
     // Validate the typed context slot before any child forwarding can have effects.
     let delivery_key = adam_context::keys::TURN_DELIVERY_IDS_KEY.name();
@@ -432,6 +435,8 @@ pub async fn route_proxied_deliver(
                 .await?;
         } else {
             let child_delivery = DeliverHookPayload {
+                original_delivery_auth: delivery
+                    .select_original_delivery_auth(&child.source_payload_indexes),
                 delivery_metadata: (!child.metadata.is_empty()).then(|| child.metadata.clone()),
                 payloads: child.payloads.clone(),
                 ..delivery.clone()
@@ -531,7 +536,10 @@ pub async fn route_proxied_deliver(
                 })
         })
         .collect();
+    let parent_original_auth = delivery
+        .select_original_delivery_auth(&parent_payloads.keys().copied().collect::<Vec<_>>());
     let remainder = (!parent_payloads.is_empty()).then(|| DeliverHookPayload {
+        original_delivery_auth: parent_original_auth,
         delivery_metadata: (!parent_metadata.is_empty()).then_some(parent_metadata),
         payloads: parent_payloads.into_values().collect(),
         ..delivery

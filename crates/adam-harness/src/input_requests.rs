@@ -1,7 +1,7 @@
 //! Pending-input resolution at the start of a harness step (`harness/input-requests.ts`).
 
 use adam_channel::resolve_text::resolve_text_to_responses;
-use adam_protocol::{InputRequest, InputResponse, ModelMessage, UserContent};
+use adam_protocol::{InputRequest, InputResponse, ModelMessage};
 
 use crate::current_messages::has_tail_approval_response;
 use crate::error::HarnessResult;
@@ -462,7 +462,7 @@ fn resolve_text_message_input(
     step_input: Option<&StepInput>,
 ) -> Option<ResolvedStepInput> {
     let step_input = step_input?;
-    let Some(UserContent::Text(message)) = &step_input.message else {
+    let Some(message) = step_input.answer_text() else {
         return Some(ResolvedStepInput {
             input: step_input.clone(),
             message_consumed: false,
@@ -507,6 +507,72 @@ fn resolve_text_message_input(
     })))
 }
 
+/// Converts a separately carried typed answer into the existing authenticated response path.
+/// This runs before approval coordination; raw text never grants approval authority itself.
+pub(crate) fn promote_authenticated_typed_answers(
+    policy: InputTextPolicy,
+    session: &HarnessSession,
+    input: Option<&StepInput>,
+) -> HarnessResult<Option<StepInput>> {
+    let Some(input) = input else { return Ok(None) };
+    let mut result = input.clone();
+    if !policy.allows_responses(Some(input)) || input.input_text.is_none() {
+        return Ok(Some(result));
+    }
+    let Some(auth) = &input.message_auth else {
+        return Ok(Some(result));
+    };
+    let Some(text) = input.answer_text() else {
+        return Ok(Some(result));
+    };
+    let batches = try_get_pending_input_batches(session.state.as_ref())?;
+    let batch = match route_pending_input(&batches)? {
+        PendingInputRoute::SessionLimit(batch) => batch,
+        _ if batches.len() == 1 => &batches[0],
+        _ => return Ok(Some(result)),
+    };
+    if input
+        .input_responses
+        .iter()
+        .flatten()
+        .any(|response| batch.request_ids().any(|id| id == response.request_id))
+        || input
+            .attributed_input_responses
+            .iter()
+            .flatten()
+            .any(|entry| {
+                batch
+                    .request_ids()
+                    .any(|id| id == entry.response.request_id)
+            })
+    {
+        return Ok(Some(result));
+    }
+    let responses = resolve_text_to_responses(text, &batch.requests);
+    if responses.is_empty() {
+        return Ok(Some(result));
+    }
+    result
+        .attributed_input_responses
+        .get_or_insert_with(Vec::new)
+        .extend(
+            responses
+                .into_iter()
+                .map(|response| adam_protocol::AttributedInputResponse {
+                    auth: auth.clone(),
+                    source_delivery_id: input.message_source_delivery_id.clone(),
+                    response,
+                }),
+        );
+    result.message = None;
+    result.message_auth = None;
+    result.input_text = None;
+    result.message_source_delivery_id = None;
+    result.context = None;
+    result.client_context = None;
+    Ok(Some(result))
+}
+
 #[cfg(test)]
 mod tests {
     //! Port of `harness/input-requests.test.ts`.
@@ -517,6 +583,86 @@ mod tests {
     //! since it drives `build_tool_set`/`resolve_tool_approval` in `tools.rs`.
 
     use super::*;
+    #[test]
+    fn typed_raw_answers_enter_existing_authenticated_response_path_and_respect_controls() {
+        let request: adam_protocol::InputRequest = serde_json::from_value(serde_json::json!({
+            "action":{"callId":"call","input":{},"kind":"tool-call","toolName":"publish"},
+            "allowFreeform":false,"kind":"tool-approval","display":"confirmation",
+            "options":[{"id":"approve","label":"Approve"},{"id":"cancel","label":"Cancel"}],
+            "prompt":"Approve?","requestId":"request"
+        }))
+        .unwrap();
+        let session = append_pending_input_batch(
+            &HarnessSession::default(),
+            None,
+            None,
+            vec![request],
+            Some(vec!["request".into()]),
+            Vec::new(),
+        );
+        let input = StepInput {
+            message: Some("DISPLAY: yes".into()),
+            input_text: Some("approve".into()),
+            message_auth: Some(None),
+            message_source_delivery_id: Some("accepted-source".into()),
+            ..Default::default()
+        };
+        let promoted = promote_authenticated_typed_answers(
+            InputTextPolicy::HumanResponses,
+            &session,
+            Some(&input),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(promoted.message.is_none());
+        assert_eq!(
+            promoted.attributed_input_responses.as_ref().unwrap()[0].auth,
+            None,
+            "explicit anonymous must not inherit ambient caller"
+        );
+        assert_eq!(
+            promoted.attributed_input_responses.as_ref().unwrap()[0]
+                .source_delivery_id
+                .as_deref(),
+            Some("accepted-source")
+        );
+        assert_eq!(
+            promoted.attributed_input_responses.as_ref().unwrap()[0]
+                .response
+                .option_id
+                .as_deref(),
+            Some("approve")
+        );
+        for restricted in [
+            StepInput {
+                text_responses_disabled: true,
+                ..input.clone()
+            },
+            StepInput {
+                message: Some(UserContent::Parts(Vec::new())),
+                ..input.clone()
+            },
+        ] {
+            assert_eq!(
+                promote_authenticated_typed_answers(
+                    InputTextPolicy::HumanResponses,
+                    &session,
+                    Some(&restricted)
+                )
+                .unwrap(),
+                Some(restricted)
+            );
+        }
+        assert_eq!(
+            promote_authenticated_typed_answers(
+                InputTextPolicy::DelegatedMessages,
+                &session,
+                Some(&input)
+            )
+            .unwrap(),
+            Some(input)
+        );
+    }
     use crate::hitl::approval_input_requests::get_approved_tools;
     use crate::hitl::pending_input_resolution::ResolutionOutcome;
     use crate::hitl::session_limit_input_requests::clear_pending_session_limit_prompt;

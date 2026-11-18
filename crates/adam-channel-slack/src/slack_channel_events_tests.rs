@@ -2389,6 +2389,7 @@ async fn authored_approval_controls_disable_text_answers_without_discarding_mess
         let (adapter, ctx) = compiled_adapter_context(&channel);
         let payload = adam_protocol::DeliverPayload {
             message: Some(adam_protocol::UserContent::text("red")),
+            extra: serde_json::from_value(serde_json::json!({"__eveInputText":"red"})).unwrap(),
             ..Default::default()
         };
         let input = adapter
@@ -2398,6 +2399,7 @@ async fn authored_approval_controls_disable_text_answers_without_discarding_mess
             .unwrap()
             .unwrap();
         assert_eq!(input.message, payload.message, "{mode}");
+        assert_eq!(input.input_text.as_deref(), Some("red"), "{mode}");
         assert_eq!(input.text_responses_disabled, mode != "default", "{mode}");
         let restored: adam_protocol::StepInput =
             serde_json::from_value(serde_json::to_value(&input).unwrap()).unwrap();

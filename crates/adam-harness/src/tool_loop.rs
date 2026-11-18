@@ -793,13 +793,18 @@ impl<'a> StepExecution<'a> {
         session = resolved_coordination.session.clone();
         let coordination_messages = resolved_coordination.messages.clone();
 
+        let typed_step_input = crate::input_requests::promote_authenticated_typed_answers(
+            config.input_text_policy,
+            &session,
+            step_input.as_ref(),
+        )?;
         let pending_request_ids = get_pending_input_request_ids(session.state.as_ref());
         let stale_conversion = convert_stale_responses_to_user_message(
             &coordination_messages,
             &pending_request_ids,
             drop_stale_session_limit_continuation_responses(
                 &pending_request_ids,
-                step_input.as_ref(),
+                typed_step_input.as_ref(),
             )
             .as_ref(),
             &config.tools,

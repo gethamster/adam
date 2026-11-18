@@ -12,6 +12,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowEntryMessage {
+    #[serde(
+        rename = "__eveInputText",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub input_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<UserContent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

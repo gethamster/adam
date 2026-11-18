@@ -211,6 +211,7 @@ impl ChatSdkChannelBridge {
             .send(
                 input.into(),
                 ChannelSendOptions {
+                    answer_text: None,
                     idempotency_key: options.idempotency_key,
                     task_delivery_policy: options.task_delivery_policy,
                     auth: options.auth,

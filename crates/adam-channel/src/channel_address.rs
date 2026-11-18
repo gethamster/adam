@@ -228,6 +228,7 @@ impl ChannelAddress {
             adapter,
             options.auth.clone(),
             RunInputMessage {
+                input_text: adam_protocol::read_input_text(&payload.extra),
                 context: payload.context.clone(),
                 message: Some(message.unwrap_or_else(|| UserContent::text(""))),
                 output_schema: payload.output_schema.clone(),

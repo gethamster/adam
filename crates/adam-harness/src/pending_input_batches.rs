@@ -360,6 +360,8 @@ pub fn take_deferred_message(session: &HarnessSession) -> (HarnessSession, Optio
     let preserved = StepInput {
         message: Some(message),
         message_auth: deferred.message_auth.take(),
+        input_text: deferred.input_text.take(),
+        message_source_delivery_id: deferred.message_source_delivery_id.take(),
         framework_message_kind: deferred.framework_message_kind.take(),
         ..Default::default()
     };

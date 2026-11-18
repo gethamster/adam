@@ -298,6 +298,7 @@ impl SessionRuntime {
             activity_collector_run_id: collector_run_id.clone(),
             continuation_conflict_command: input.continuation_conflict_command.clone(),
             input: WorkflowEntryMessage {
+                input_text: input.input.input_text.clone(),
                 message: input.input.message.clone(),
                 context: input.input.context.clone(),
                 output_schema: input.input.output_schema.clone(),

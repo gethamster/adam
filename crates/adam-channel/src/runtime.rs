@@ -25,6 +25,8 @@ pub type EventStream = BoxStream<'static, Result<StreamEvent, BoxError>>;
 /// The `input` block of a [`RunInput`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunInputMessage {
+    /// Private raw typed answer, separate from the model-facing message.
+    pub input_text: Option<String>,
     /// Omitted only when creating a conversation session before its first turn.
     pub message: Option<UserContent>,
     pub context: Option<Vec<String>>,

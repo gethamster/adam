@@ -39,6 +39,8 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 
 type Observations = Arc<Mutex<Vec<Value>>>;
+#[path = "approval_caller_ingress/typed_channel_answers.rs"]
+mod typed_channel_answers;
 const TOKEN: &str = "http:approval-caller-ingress";
 
 fn alice() -> SessionAuthContext {
@@ -584,6 +586,7 @@ fn assert_approved(events: &[Value], pending: &Value) {
 
 #[tokio::test]
 async fn attributed_null_then_alice_approve_survives_sqlite_native_ingress() {
+    typed_channel_answers::install_adapter();
     let executions: Observations = Arc::new(Mutex::new(Vec::new()));
     let policies: Observations = Arc::new(Mutex::new(Vec::new()));
     let model_calls = Arc::new(AtomicUsize::new(0));
@@ -728,4 +731,5 @@ async fn attributed_null_then_alice_approve_survives_sqlite_native_ingress() {
         "reload does not replay either tool body"
     );
     fixture.close().await;
+    typed_channel_answers::qualify(executions, policies).await;
 }

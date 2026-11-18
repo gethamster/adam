@@ -142,6 +142,12 @@ pub fn finish_resolved_input(input: FinishResolvedInput) -> ResolvePendingInputR
         }
         if let Some(message) = resolved.and_then(|r| r.input.message.as_ref()) {
             deferred.message = Some(message.clone());
+            deferred.message_auth = resolved.and_then(|r| r.input.message_auth.clone());
+            deferred.input_text = resolved.and_then(|r| r.input.input_text.clone());
+            deferred.message_source_delivery_id =
+                resolved.and_then(|r| r.input.message_source_delivery_id.clone());
+            deferred.text_responses_disabled =
+                resolved.is_some_and(|r| r.input.text_responses_disabled);
             deferred.framework_message_kind = resolved.and_then(|r| r.input.framework_message_kind);
             has_deferred = true;
         }
@@ -195,6 +201,9 @@ pub fn compact_step_input(input: Option<&ResolvedStepInput>) -> ResolvedStepInpu
     }
     if input.input.message.is_some() {
         result.message = input.input.message.clone();
+        result.message_auth = input.input.message_auth.clone();
+        result.input_text = input.input.input_text.clone();
+        result.message_source_delivery_id = input.input.message_source_delivery_id.clone();
         result.text_responses_disabled = input.input.text_responses_disabled;
         result.framework_message_kind = input.input.framework_message_kind;
     }

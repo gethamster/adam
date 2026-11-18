@@ -37,6 +37,7 @@ pub mod delivery_metadata;
 pub mod forwarded_principal;
 pub mod http;
 pub mod http_adapter;
+pub mod input_text;
 pub mod instrumentation;
 pub mod invocation;
 pub mod ip_allow_list;

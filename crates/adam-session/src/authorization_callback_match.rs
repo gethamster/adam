@@ -100,7 +100,19 @@ pub fn take_authorization_callbacks(
             session: session.clone(),
         });
     };
+    payload
+        .validate_original_delivery_auth()
+        .map_err(crate::error::SessionError::message)?;
+    // Callback-shaped payloads are all consumed/dropped by the matcher; only ordinary payloads remain.
+    let remaining_indexes: Vec<_> = payload
+        .payloads
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| !part.extra.contains_key("authorizationCallback"))
+        .map(|(index, _)| index)
+        .collect();
     let (matches, remaining) = match_authorization_callbacks(&pending, &payload.payloads);
+    payload.original_delivery_auth = payload.select_original_delivery_auth(&remaining_indexes);
     payload.payloads = remaining;
     if matches.is_empty() {
         return Ok(TakenAuthorizationCallbacks {

@@ -14,6 +14,8 @@ use crate::user_content::UserContent;
 
 /// Property name carrying client-supplied context strings across the delivery boundary.
 pub const CLIENT_CONTEXT_KEY: &str = "__eveClientContext";
+/// Private raw typed text, kept separate from the channel's model-facing message.
+pub const INPUT_TEXT_KEY: &str = "__eveInputText";
 
 /// One input response bound to the principal that produced it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +53,15 @@ pub struct StepInput {
         deserialize_with = "crate::session::nullable::deserialize"
     )]
     pub message_auth: Option<Option<SessionAuthContext>>,
+    #[serde(
+        rename = "__eveInputText",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub input_text: Option<String>,
+    /// Actual delivery source for typed answers; stamped with `message_auth` by the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_source_delivery_id: Option<String>,
     /// Context strings from the channel delivery, each appended as a synthetic user-role message
     /// before the delivery message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,12 +91,29 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl StepInput {
+    /// Raw answer text applies only to a string message; multipart messages are never shortcuts.
+    pub fn answer_text(&self) -> Option<&str> {
+        let UserContent::Text(message) = self.message.as_ref()? else {
+            return None;
+        };
+        Some(self.input_text.as_deref().unwrap_or(message))
+    }
     /// Attaches client context when present (`attachClientContext`).
     pub fn with_client_context(mut self, context: Option<Vec<String>>) -> Self {
         if context.is_some() {
             self.client_context = context;
         }
         self
+    }
+}
+
+pub fn read_input_text(target: &JsonObject) -> Option<String> {
+    target.get(INPUT_TEXT_KEY)?.as_str().map(str::to_string)
+}
+
+pub fn attach_input_text(target: &mut JsonObject, text: Option<&str>) {
+    if let Some(text) = text {
+        target.insert(INPUT_TEXT_KEY.into(), text.into());
     }
 }
 

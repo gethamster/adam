@@ -242,6 +242,7 @@ fn create_initial_delivery(
         ..Default::default()
     };
     adam_protocol::attach_client_context(&mut payload.extra, input.input.client_context.as_deref());
+    adam_protocol::attach_input_text(&mut payload.extra, input.input.input_text.as_deref());
     let delivery_metadata = serialized_context
         .get("eve.channelDelivery")
         .and_then(|value| serde_json::from_value(value.clone()).ok())

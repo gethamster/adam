@@ -13,6 +13,9 @@ pub(crate) fn select_deliver_payloads(
     selected: &[(usize, DeliverPayload)],
 ) -> adam_protocol::DeliverHookPayload {
     adam_protocol::DeliverHookPayload {
+        original_delivery_auth: delivery.select_original_delivery_auth(
+            &selected.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+        ),
         payloads: selected
             .iter()
             .map(|(_, payload)| payload.clone())
@@ -67,12 +70,15 @@ pub fn coalesce_deliver_payloads(payloads: &[DeliverPayload]) -> DeliverPayload 
         let as_input = StepInput {
             input_responses: payload.input_responses.clone(),
             message: payload.message.clone(),
+            input_text: adam_protocol::read_input_text(&payload.extra),
             context: payload.context.clone(),
             output_schema: payload.output_schema.clone(),
             ..Default::default()
         };
         turn_input = coalesce_turn_inputs(&turn_input, &as_input);
     }
+    extra.remove(adam_protocol::INPUT_TEXT_KEY);
+    adam_protocol::attach_input_text(&mut extra, turn_input.input_text.as_deref());
     DeliverPayload {
         approval_response_source_id: None,
         input_responses: turn_input.input_responses,

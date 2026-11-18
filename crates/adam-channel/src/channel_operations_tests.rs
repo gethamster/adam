@@ -23,6 +23,29 @@ fn operations(runtime: Arc<RecordingRuntime>) -> ChannelReceiveContext {
 }
 
 #[tokio::test]
+async fn sends_raw_answer_data_separately_from_the_model_message() {
+    let runtime = Arc::new(RecordingRuntime::default());
+    (operations(runtime.clone()).from)("thread")
+        .unwrap()
+        .send(
+            "Alice: yes",
+            ChannelSendOptions {
+                answer_text: Some("yes".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let commands = runtime.commands.lock();
+    assert_eq!(commands[0].1["payload"]["message"], "Alice: yes");
+    assert_eq!(
+        commands[0].1["payload"][adam_protocol::INPUT_TEXT_KEY],
+        "yes"
+    );
+    assert_eq!(commands[0].1["auth"], serde_json::Value::Null);
+}
+
+#[tokio::test]
 async fn sends_through_a_channel_local_address_without_serializing_operation_options() {
     let runtime = Arc::new(RecordingRuntime::default());
     let ops = operations(runtime.clone());

@@ -460,6 +460,9 @@ async fn run_session_step_with_completion_journal(
     };
     let mut resolved: Option<StepInput> = None;
     if let Some(delivery) = &delivery {
+        delivery
+            .validate_original_delivery_auth()
+            .map_err(SessionError::message)?;
         let mut results: Vec<StepInput> = Vec::new();
         for (payload_index, payload) in delivery.payloads.iter().enumerate() {
             // `payload.state` (`ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching
@@ -468,21 +471,35 @@ async fn run_session_step_with_completion_journal(
             // merges the patch onto the adapter (`ChannelAddress::deliver`). The hook must see the
             // live state untouched — Teams merges `pendingApprovalCards` with the existing entries
             // winning — so no generic merge runs here; an adapter without a hook drops the patch.
-            let delivered_auth = delivery
-                .auth
-                .clone()
-                .unwrap_or_else(|| ctx.lock().get(&AUTH_KEY).cloned().flatten());
-            let response_source = delivery
-                .delivery_metadata
-                .iter()
-                .flatten()
-                .find(|entry| entry.payload_index == payload_index as u64)
-                .map(|entry| format!("channel:{}", entry.metadata.delivery_id))
+            let original = delivery
+                .original_delivery_auth
+                .as_ref()
+                .map(|entries| &entries[payload_index]);
+            let delivered_auth = match original {
+                Some(original) => original
+                    .auth
+                    .clone()
+                    .unwrap_or_else(|| previous_auth.clone().flatten()),
+                None => delivery
+                    .auth
+                    .clone()
+                    .unwrap_or_else(|| ctx.lock().get(&AUTH_KEY).cloned().flatten()),
+            };
+            let response_source = original
+                .and_then(|entry| entry.source_delivery_id.clone())
                 .or_else(|| {
-                    payload
-                        .approval_response_source_id
-                        .as_ref()
-                        .map(|source| format!("queue:{source}"))
+                    delivery
+                        .delivery_metadata
+                        .iter()
+                        .flatten()
+                        .find(|entry| entry.payload_index == payload_index as u64)
+                        .map(|entry| format!("channel:{}", entry.metadata.delivery_id))
+                        .or_else(|| {
+                            payload
+                                .approval_response_source_id
+                                .as_ref()
+                                .map(|source| format!("queue:{source}"))
+                        })
                 });
             if foreign_active_delivery {
                 ctx.lock().set(&AUTH_KEY, delivered_auth.clone());
@@ -513,11 +530,18 @@ async fn run_session_step_with_completion_journal(
                             })
                             .collect()
                     });
-                result.message_auth = result.message.as_ref().map(|_| delivered_auth.clone());
+                adam_channel::input_text::bind_delivered_input_text(
+                    payload,
+                    &mut result,
+                    delivered_auth.clone(),
+                    response_source.clone(),
+                );
                 if foreign_active_delivery {
                     // A responder's button answer cannot steer through adapter-added text.
                     result.message = None;
                     result.message_auth = None;
+                    result.input_text = None;
+                    result.message_source_delivery_id = None;
                     result.context = None;
                     result.client_context = None;
                     result.output_schema = None;

@@ -186,6 +186,7 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
         continuation_conflict_command: None,
         initiator_auth: Some(initiator_auth),
         input: RunInputMessage {
+            input_text: None,
             message: Some(UserContent::Text(message)),
             context: None,
             output_schema: requested_output_schema.or_else(|| source.output_schema().cloned()),

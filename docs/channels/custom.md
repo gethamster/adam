@@ -97,6 +97,16 @@ accepted candidate without waiting for address ownership. If simultaneous sends 
 forwards the losing candidate's message to the winner; resolve the address after startup when you
 need a fixed handle to the canonical owner.
 
+When a string message adds a speaker prefix or other model context, set
+`ChannelSendOptions.answer_text` to what the person actually typed. Pending prompts match that
+raw text while ordinary model input retains the displayed message. The runtime binds the answer
+to the accepted delivery's caller; raw text grants no approval authority. Custom response
+authorizers and channels that require authenticated controls still apply.
+
+The raw shortcut applies only to string messages. A real delivery replacement preserves it
+when `input_text` is unset and can explicitly replace it with another string. Combining two
+messages drops the raw shortcut so one message's answer cannot stand for the combined input.
+
 ```rust
 let source = (args.from)("thread-123")?;
 

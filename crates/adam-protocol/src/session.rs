@@ -579,6 +579,13 @@ pub struct GetEventStreamOptions {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliverHookPayload {
+    /// Framework-owned original response provenance after queue coalescing. Never client input.
+    #[serde(
+        rename = "__eveOriginalDeliveryAuth",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub original_delivery_auth: Option<Vec<OriginalDeliveryAuth>>,
     /// Stable recent-window delivery identity, scoped to the logical session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
@@ -617,10 +624,74 @@ pub struct DeliverHookPayload {
     pub task_delivery_policy: Option<TaskDeliveryPolicy>,
 }
 
+/// One original payload's accepted caller and delivery identity in a private session hook.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginalDeliveryAuth {
+    pub payload_index: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable::deserialize"
+    )]
+    pub auth: Option<Option<SessionAuthContext>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_delivery_id: Option<String>,
+}
+
+pub const ORIGINAL_DELIVERY_AUTH_KEY: &str = "__eveOriginalDeliveryAuth";
+
+impl DeliverHookPayload {
+    pub fn validate_original_delivery_auth(&self) -> Result<(), &'static str> {
+        if let Some(entries) = &self.original_delivery_auth
+            && (entries.len() != self.payloads.len()
+                || entries
+                    .iter()
+                    .enumerate()
+                    .any(|(index, entry)| entry.payload_index != index as u64))
+        {
+            return Err("Invalid private original-delivery attribution.");
+        }
+        Ok(())
+    }
+
+    /// Reindexes trusted private provenance together with a selected payload subset.
+    pub fn select_original_delivery_auth(
+        &self,
+        indexes: &[usize],
+    ) -> Option<Vec<OriginalDeliveryAuth>> {
+        let entries = self.original_delivery_auth.as_ref()?;
+        if self.validate_original_delivery_auth().is_err()
+            || indexes.iter().any(|index| *index >= entries.len())
+        {
+            // Keep an invalid marker so downstream validation fails closed, rather than inherit auth.
+            return Some(vec![OriginalDeliveryAuth {
+                payload_index: u64::MAX,
+                auth: Some(None),
+                source_delivery_id: None,
+            }]);
+        }
+        Some(
+            indexes
+                .iter()
+                .enumerate()
+                .map(|(index, source)| OriginalDeliveryAuth {
+                    payload_index: index as u64,
+                    ..entries[*source].clone()
+                })
+                .collect(),
+        )
+    }
+}
+
 impl From<SendCommand> for DeliverHookPayload {
     /// The `send` convenience command normalized into a `deliver` envelope.
-    fn from(command: SendCommand) -> Self {
+    fn from(mut command: SendCommand) -> Self {
+        // A nested client/adapter claim is never forwarded as opaque authoring data either.
+        command.payload.extra.remove(ORIGINAL_DELIVERY_AUTH_KEY);
         DeliverHookPayload {
+            // SendCommand has no such field. Neither outer JSON nor nested payload claims enter it.
+            original_delivery_auth: None,
             idempotency_key: command.idempotency_key,
             delivery_id: command.delivery_id,
             title: command.title,
@@ -942,6 +1013,66 @@ pub fn decode_session_inbox_payload(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn public_send_parser_cannot_supply_original_delivery_auth() {
+        let forged = serde_json::json!([{"payloadIndex":0,"auth":{"attributes":{},"authenticator":"forged","principalId":"admin","principalType":"user"}}]);
+        let command: super::SessionCommand = serde_json::from_value(serde_json::json!({
+            "kind":"send","auth":null,"__eveOriginalDeliveryAuth":forged,
+            "payload":{"message":"speaker: approve","__eveInputText":"approve","__eveOriginalDeliveryAuth":forged}
+        })).unwrap();
+        let super::SessionCommand::Send(command) = command else {
+            panic!("send")
+        };
+        let delivery: super::DeliverHookPayload = command.into();
+        assert!(delivery.original_delivery_auth.is_none());
+        assert!(
+            !delivery.payloads[0]
+                .extra
+                .contains_key(super::ORIGINAL_DELIVERY_AUTH_KEY)
+        );
+        assert_eq!(delivery.auth, Some(None));
+        assert!(serde_json::from_value::<super::SessionCommand>(serde_json::json!({"kind":"deliver","payloads":[],"__eveOriginalDeliveryAuth":forged})).is_err(),"public parser rejects private delivery envelopes");
+    }
+
+    #[test]
+    fn original_delivery_auth_survives_private_cold_encoding_and_selection() {
+        let delivery = super::DeliverHookPayload {
+            payloads: vec![
+                super::DeliverPayload::default(),
+                super::DeliverPayload::default(),
+            ],
+            original_delivery_auth: Some(vec![
+                super::OriginalDeliveryAuth {
+                    payload_index: 0,
+                    auth: None,
+                    source_delivery_id: Some("original-0".into()),
+                },
+                super::OriginalDeliveryAuth {
+                    payload_index: 1,
+                    auth: Some(None),
+                    source_delivery_id: Some("original-1".into()),
+                },
+            ]),
+            ..Default::default()
+        };
+        let hook = super::HookPayload::Deliver(delivery.clone());
+        let restored: super::HookPayload =
+            serde_json::from_value(serde_json::to_value(hook).unwrap()).unwrap();
+        let super::HookPayload::Deliver(restored) = restored else {
+            panic!("private delivery")
+        };
+        assert_eq!(restored, delivery);
+        let selected = restored.select_original_delivery_auth(&[1]).unwrap();
+        assert_eq!(selected[0].payload_index, 0);
+        assert_eq!(selected[0].auth, Some(None));
+        assert_eq!(
+            selected[0].source_delivery_id.as_deref(),
+            Some("original-1")
+        );
+        let mut malformed = restored;
+        malformed.original_delivery_auth.as_mut().unwrap()[0].payload_index = 9;
+        assert!(malformed.validate_original_delivery_auth().is_err());
+    }
     use super::*;
     use serde_json::json;
 
