@@ -2186,7 +2186,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/edge-cases.integration.test.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "2ae6d9576f6c36352b71fc5c3713e1251f165766",
+        "verification": "All six native session_workflow_tool_run cases pass on combined canonical ColdReplay/model-cancellation source, including real cancellation, SQLite checkpoint reopen, healthy next message, live background ownership and durable authorization cleanup. Owning session library/target strict Clippy passed.",
+        "evidence": "docs/upstream/integration/eve-late-workflow-questions-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "early-finish-workflow-admission",
@@ -2842,7 +2851,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/context.ts#L194"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "da5321a2c0213b65d6202d1073fa49d86011dea9",
+        "verification": "10 native harness model-selection cases passed, including a 16-combination direct/wrapped cancellation matrix across task/conversation, static/dynamic resolver, and emitted/non-emitted steps. Instrumentation, failure events and actual captured failure logs stay empty while abort remains live. Harness library/tests strict Clippy passed.",
+        "evidence": "docs/upstream/integration/eve-model-resolver-cancellation-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "out-of-turn-terminal-session-context",
@@ -6186,7 +6204,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/capability-error.ts#L4",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/workflow-runtime.ts#L338",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/subagents/adapter.ts#L74"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "737a825e06140ccd3fe4a6082f6dc7a8e7ac7039",
+        "verification": "77 distinct focused cases passed. One overlapping privacy case was then extended and rerun across six native ingress branches, adding distinct parent/child and observer capabilities. Owning channel/session/subagents libraries and exact session fixture strict Clippy passed.",
+        "evidence": "docs/upstream/integration/eve-continuation-redaction-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "durable-trace-reentry-capture",
@@ -21821,15 +21848,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "baa31eaef1300f5d2ce561c9ae016fb93c72e70a",
-    "implemented_gap_entries": 35,
-    "open_gap_entries": 613,
-    "evidence": "docs/upstream/integration/eve-terminal-cancellation-20261118.json",
+    "source_commit": "737a825e06140ccd3fe4a6082f6dc7a8e7ac7039",
+    "implemented_gap_entries": 38,
+    "open_gap_entries": 610,
+    "evidence": "docs/upstream/integration/eve-continuation-redaction-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21979,6 +22006,30 @@
           "turn-specific-tui-cancellation"
         ],
         "evidence": "docs/upstream/integration/eve-terminal-cancellation-20261118.json"
+      },
+      {
+        "source_commit": "da5321a2c0213b65d6202d1073fa49d86011dea9",
+        "gap_entries": 1,
+        "gap_keys": [
+          "model-resolution-cancellation"
+        ],
+        "evidence": "docs/upstream/integration/eve-model-resolver-cancellation-20261118.json"
+      },
+      {
+        "source_commit": "2ae6d9576f6c36352b71fc5c3713e1251f165766",
+        "gap_entries": 1,
+        "gap_keys": [
+          "discard-late-workflow-questions"
+        ],
+        "evidence": "docs/upstream/integration/eve-late-workflow-questions-20261118.json"
+      },
+      {
+        "source_commit": "737a825e06140ccd3fe4a6082f6dc7a8e7ac7039",
+        "gap_entries": 1,
+        "gap_keys": [
+          "continuation-capability-log-redaction"
+        ],
+        "evidence": "docs/upstream/integration/eve-continuation-redaction-20261118.json"
       }
     ],
     "partial_batches": [
@@ -22027,6 +22078,12 @@
       {
         "source_commit": "f214cf68",
         "evidence": "docs/upstream/integration/eve-checkout-attestation-20261118.json",
+        "status": "verified_prerequisite",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "ef7288464c632daeec5fb33a291e90d73dc619e4",
+        "evidence": "docs/upstream/integration/eve-checkout-prelookup-20261118.json",
         "status": "verified_prerequisite",
         "closed_gap_entries": 0
       }

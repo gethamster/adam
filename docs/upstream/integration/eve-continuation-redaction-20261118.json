@@ -1,0 +1,148 @@
+{
+  "source_commit": "737a825e06140ccd3fe4a6082f6dc7a8e7ac7039",
+  "gap_keys": [
+    "continuation-capability-log-redaction"
+  ],
+  "behavior": [
+    "Known continuation capabilities and URI-component uppercase/lowercase forms are scrubbed longest-first from diagnostic message/detail and native cause dumps; escaped JSON/Rust Debug values are also removed. Empty capabilities are ignored. Final fields are capped at16KiB and explicit source walk at16links.",
+    "Subagent forwarding omits parent_continuation_token; terminal hook notification omits caller_token. Call/session/agent/event context and diagnostic IDs remain.",
+    "The canonical outer channel event-handler logger uses known child continuation and narrowly known private subagent parent token only for redaction. With missing required bound token it emits a safe summary instead of raw untrusted detail. This metadata read grants no authority.",
+    "SessionRuntime create, activity collector start, logical/session dispatch and lookup log sanitized diagnostic copies. Task-owned delivery and analogous terminal/reply-hook warnings use the same helper.",
+    "Original returned errors/source control, dispatch result classification, actual continuation tokens, request payloads/URLs, auth and wire behavior remain unchanged."
+  ],
+  "checks": [
+    {
+      "command": "cargo test -p adam-channel --lib capability_error::tests",
+      "passed": 4,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-channel --lib adapter::tests",
+      "passed": 17,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-subagents --lib adapter::tests",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-subagents --lib warns_and_returns_when_the_caller_hook_no_longer_exists",
+      "passed": 1,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-subagents --lib handle_dispatch::tests",
+      "passed": 6,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-subagents --lib callback_step::tests::logs",
+      "passed": 3,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-session --test workflow_runtime_eve_ports",
+      "passed": 35,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-session --test workflow_runtime_eve_ports capability_diagnostics::",
+      "passed": 1,
+      "failed": 0,
+      "count_note": "Included in35; final focusedrerun after nonsemantic err_expect test-style correction."
+    },
+    {
+      "command": "cargo clippy -p adam-channel -p adam-session -p adam-subagents --lib -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo clippy -p adam-session --test workflow_runtime_eve_ports -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "rustfmt --check on8changed Rustfiles; git diff --check",
+      "exit_code": 0
+    }
+  ],
+  "followup": {
+    "recorded_at_utc": "2026-11-18T15:00:01.542366+00:00",
+    "gap_key": "continuation-capability-log-redaction",
+    "commit": "86d89d0172052b21201f3d3a8f18ad8907343f2d",
+    "parent_commit": "9a9df4cd8b929c923578632ffe3706e91f3e183f",
+    "accepted_base": "4bfbdd3c",
+    "status": "prepublication parent/observer omission fixed and focused verification passed; root owns integration/publication",
+    "prepublication_finding": "Original create_session diagnostic supplied only child continuation. A subagent run_created contains its parent capability in private adapter state; observer input carries another capability URL. An original store error containing those values could be re-logged by the creation wrapper.",
+    "changes": [
+      "Collect child continuation and parentContinuationToken only when adapter.kind equals subagent before moving RunInput; these values are used solely for diagnostic redaction.",
+      "Collect the existing typed input observer sink URL and the decoded native activity-route capability. Reuse the existing callback percent decoder through a narrow activity URL projection; validation, authorization and actual URLs are unchanged.",
+      "Carry the private diagnostic list through start_session and append the effective observer from constructed context before serializing, including a generated collector observer when present.",
+      "Apply the same known input capabilities to the best-effort activity-start warning. Return the original errors and preserve native control/source classifications.",
+      "Extend the existing real Engine/ObservedStore privacy fixture with distinct parent/child and observer creation cases. Assert faulted run_created payload still contains the original parent and observer URL and the returned typed error retains the original values."
+    ],
+    "proof": [
+      {
+        "command": "cargo test -p adam-session --test workflow_runtime_eve_ports capability_diagnostics::",
+        "passed": 1,
+        "failed": 0,
+        "actual_native_branches": 6,
+        "branches": [
+          "create",
+          "subagent-create",
+          "observer-create",
+          "activity-create",
+          "lookup",
+          "dispatch"
+        ]
+      },
+      {
+        "command": "cargo clippy -p adam-channel -p adam-session --lib -- -D warnings",
+        "exit_code": 0
+      },
+      {
+        "command": "cargo clippy -p adam-session --test workflow_runtime_eve_ports -- -D warnings",
+        "exit_code": 0
+      },
+      {
+        "command": "rustfmt --check on four changed files; git diff --check",
+        "exit_code": 0
+      }
+    ],
+    "privacy_assertions": "Logs contain none of the known raw/URI-encoded parent, child, logical/physical inbox token, observer token, observer URL, or encoded observer URL values. Error ID, operation/command and nonsecret outage context remain.",
+    "reused_evidence": {
+      "receipt": "continuation-capability-redaction-worker.json",
+      "basis": "Original 77 distinct tests and owning Clippy passed at 9a9 on accepted base 4bfbdd3c. No rerun of that tranche; current targeted test replaces its prior four-branch privacy case with six branches. Unchanged helper, adapter, callback privacy and control behavior evidence retained."
+    },
+    "limits": [
+      "This is known-capability diagnostic redaction, not universal discovery of arbitrary secrets/encodings.",
+      "The fixture forces input-observer error text. Effective/generated observer collection is implemented from the actual context, but no separate generated-token echo fault was added.",
+      "No source acceptance, publication, external write or deployment performed by this worker."
+    ],
+    "resources": {
+      "worktree": "/Users/andrew/code/oss-adam-p1-capability-log-redaction",
+      "clean": true,
+      "cargo": "All own sessions closed; lane released directly to typed-answer before commit",
+      "shared_target_KiB_before": 16407192,
+      "shared_target_KiB_after": 16409072,
+      "shared_target_bound_GiB": 16,
+      "RUSTC_WRAPPER": "",
+      "own_targets_or_runtime_processes_created": false,
+      "retention": "Unique source commits await root integration; retire worktree after integration."
+    }
+  },
+  "limitations": [
+    "Known supplied capabilities are redacted; this is not universal detection of arbitrary secrets in unrelated logs or arbitrary encodings.",
+    "No Git/provider source, ColdReplay/HITL binding, typed-answer carrier/delivery, System, consumer installation or authorization policy changes.",
+    "No external write or Hamster deployment."
+  ],
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "77 distinct focused cases passed. One overlapping privacy case was then extended and rerun across six native ingress branches, adding distinct parent/child and observer capabilities. Owning channel/session/subagents libraries and exact session fixture strict Clippy passed."
+}

@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "source_commit": "ef7288464c632daeec5fb33a291e90d73dc619e4",
+  "gap_keys": [
+    "eve-5172-148"
+  ],
+  "closed_gap_entries": 0,
+  "status": "verified_prerequisite",
+  "behavior": [
+    "Actual default route handler returns native ChannelBoundaryError before SandboxAccess.get; fixture requires exactly0 lookup/restore calls and0 sandbox commands.",
+    "Configured progress reaction still occurs before critical denial.",
+    "Shared static safe error constructor backs standalone checkout helper and default handler."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --offline -p adam-channel-github --lib turn_started_",
+      "passed": 2,
+      "failed": 0,
+      "log": "git-checkout-prelookup-handler.log"
+    },
+    {
+      "command": "cargo clippy --offline -p adam-channel-github --all-targets -- -D warnings",
+      "result": "pass",
+      "log": "git-checkout-prelookup-clippy.log"
+    },
+    {
+      "command": "cargo fmt --all -- --check; git diff --check",
+      "result": "pass"
+    }
+  ],
+  "limitations": [
+    "#5172 remains open: normal credentialed checkout is still unavailable.",
+    "Previously unavailable/missing sandbox lookups could soft-fail before the critical checkout helper; that bypass now also fails before lookup.",
+    "Draft guarded-create/exact-access capability files are untracked, unwired and explicitly excluded from this commit.",
+    "No deployments, real credentials, GitHub writes or container mutations performed by this verification."
+  ],
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  }
+}

@@ -15185,9 +15185,10 @@
       "source_merge_commit": "0553a67af88d0f1fb12ebdd00fb8c6b85daca274",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Source removes continuation fields and redacts known raw/URL-encoded capabilities in error cause diagnostics across creation, command dispatch, lookup, child forwarding and terminal notification. Native child forwarding logs parent_continuation_token verbatim and raw errors; its regression test expects the secret field. Callback URL redaction elsewhere does not protect this path. Confirmed remaining behavior: Remove capability fields and scrub known tokens plus encoded forms from error/cause formatting at runtime transport boundaries.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-continuation-redaction-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-continuation-redaction-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/adapter.rs:125",
           "crates/adam-subagents/src/adapter.rs:133",
@@ -15197,7 +15198,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/workflow-runtime.ts#L338",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/subagents/adapter.ts#L74"
         ],
-        "adam_commit": null,
+        "adam_commit": "737a825e06140ccd3fe4a6082f6dc7a8e7ac7039",
         "release": null
       }
     },
@@ -17300,16 +17301,17 @@
       "source_merge_commit": "4735feafb0078d16331303cc7300890bcab7f945",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Off-default repro branch imports canonical main; its sole surviving own effect is the model-selection cancellation guard also landed canonically in #4274. Native direct model selection still checks only the token, then records MODEL_SELECTION_FAILED for recognized cancellation. Confirmed remaining behavior: Direct or wrapped turn cancellation raised by the model resolver must propagate before failure logging or step/session failure even when the abort token has not fired.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-model-resolver-cancellation-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-model-resolver-cancellation-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:1817",
           "crates/adam-harness/src/tool_loop.rs:1863",
           "https://github.com/vercel/eve/commit/4735feafb0078d16331303cc7300890bcab7f945.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/context.ts#L194"
         ],
-        "adam_commit": null,
+        "adam_commit": "da5321a2c0213b65d6202d1073fa49d86011dea9",
         "release": null
       }
     },
@@ -17401,15 +17403,16 @@
       "source_merge_commit": "32cef207c11ecf9a4ed09d24e766f0d56af256a0",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native fail_model_selection checks only whether the signal is already canceled, then emits MODEL_SELECTION_FAILED for a resolver-raised cancellation error. Current Eve also tests isTurnCancellation(error) before failure handling, preserving cancellation raised before signal delivery. Confirmed remaining behavior: Propagate resolver-raised turn cancellation before the cancellation signal fires.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-model-resolver-cancellation-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-model-resolver-cancellation-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:1817",
           "crates/adam-harness/src/tool_loop.rs:1537",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/context.ts#L194"
         ],
-        "adam_commit": null,
+        "adam_commit": "da5321a2c0213b65d6202d1073fa49d86011dea9",
         "release": null
       }
     },
@@ -17787,9 +17790,10 @@
       "source_merge_commit": "606a904645e4f3740a95b316562bb27d6fea8b8b",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Although originally a failing regression, native handle_workflow_tool_run_request validates recorded run ownership only for Agent requests; Ask/Input/InputBatch are projected and proxied directly. A late question after cancellation can therefore create an orphan interaction. Current Eve rejects questions whose call/turn no longer owns the run. This closes review with a concrete admission gap. Confirmed remaining behavior: Although originally a failing regression, native handle_workflow_tool_run_request validates recorded run ownership only for Agent requests; Ask/Input/InputBatch are projected and proxied directly. A late question after cancellation can therefore create an orphan interaction. Current Eve rejects questions whose call/turn no longer owns the run. This closes review with a concrete admission gap.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-late-workflow-questions-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-late-workflow-questions-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/tools/workflow/owner_inbox.rs:1",
           "crates/adam-harness/src/stale_input_responses.rs:1",
@@ -17799,7 +17803,7 @@
           "crates/adam-session/src/tools/workflow/owner_inbox.rs:20",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/edge-cases.integration.test.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "2ae6d9576f6c36352b71fc5c3713e1251f165766",
         "release": null
       }
     },

@@ -1,0 +1,35 @@
+{
+  "source_commit": "da5321a2c0213b65d6202d1073fa49d86011dea9",
+  "gap_keys": [
+    "model-resolution-cancellation"
+  ],
+  "behavior": [
+    "Propagate direct or wrapped native turn cancellation before signal normalization, instrumentation error recording, terminal logs or failure events.",
+    "Preserve the original cancellation error/cause and let the existing session cancellation owner settle it. Ordinary model-selection failure behavior remains covered."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --offline --locked -p adam-harness --lib tool_loop::tests::ported::dynamic_model",
+      "passed": 10,
+      "new_matrix_combinations": 16,
+      "log": "model-resolver-cancellation.log"
+    },
+    {
+      "command": "cargo clippy --offline --locked -p adam-harness --lib --tests -- -D warnings",
+      "result": "passed"
+    }
+  ],
+  "gate_corrections": [
+    "Two pre-existing test-only Clippy style findings were corrected equivalently: struct initializer instead of field reassignment and std::slice::from_ref instead of cloning a one-element slice."
+  ],
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "10 native harness model-selection cases passed, including a 16-combination direct/wrapped cancellation matrix across task/conversation, static/dynamic resolver, and emitted/non-emitted steps. Instrumentation, failure events and actual captured failure logs stay empty while abort remains live. Harness library/tests strict Clippy passed."
+}

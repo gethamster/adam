@@ -1,0 +1,36 @@
+{
+  "source_commit": "2ae6d9576f6c36352b71fc5c3713e1251f165766",
+  "gap_keys": [
+    "discard-late-workflow-questions"
+  ],
+  "behavior": [
+    "Apply exact recorded run/call/tool/origin admission before projecting or proxying Ask/Input/InputBatch.",
+    "Discard late questions after cancellation or terminal parent-owned background outcome, preserving live background questions across newer root turns.",
+    "Keep existing authorization settlement cleanup able to acknowledge its durable hook after question ownership ends."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --offline --locked -p adam-session --test session_workflow_tool_run",
+      "passed": 6,
+      "log": "late-questions-canonical.log"
+    },
+    {
+      "command": "cargo clippy --offline --locked -p adam-session --lib --test session_workflow_tool_run -- -D warnings",
+      "result": "passed"
+    }
+  ],
+  "worker_receipt": "late-workflow-questions-worker.json",
+  "limitations": [
+    "Child transport uses a recording adapter with real durable route storage; the healthy next message runs the native harness with a mock model. No child HTTP/provider evaluation is claimed."
+  ],
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "All six native session_workflow_tool_run cases pass on combined canonical ColdReplay/model-cancellation source, including real cancellation, SQLite checkpoint reopen, healthy next message, live background ownership and durable authorization cleanup. Owning session library/target strict Clippy passed."
+}
