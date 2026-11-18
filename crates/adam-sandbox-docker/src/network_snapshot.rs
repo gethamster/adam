@@ -20,13 +20,22 @@ impl DockerEgress {
         &self,
         container: &str,
     ) -> Result<Option<SandboxNetworkPolicy>, BoxError> {
+        self.inspect_base_locked(container, true).await
+    }
+
+    pub(super) async fn inspect_base_locked(
+        &self,
+        container: &str,
+        require_running: bool,
+    ) -> Result<Option<SandboxNetworkPolicy>, BoxError> {
         let expected = { self.current_base.lock().get(container).cloned() };
         let Some(expected) = expected else {
             return Ok(None);
         };
         self.ensure_credential_source_owner(container).await?;
         let info = self.docker.inspect_container(container, None).await?;
-        if info.state.and_then(|state| state.running) != Some(true) {
+        let running = info.state.and_then(|state| state.running);
+        if running.is_none() || (require_running && running != Some(true)) {
             return Ok(None);
         }
         let networks = info

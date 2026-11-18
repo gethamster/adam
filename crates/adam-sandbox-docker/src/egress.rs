@@ -129,8 +129,11 @@ struct SessionEgress {
     owner: String,
 }
 
+#[path = "credential_restore.rs"]
+mod restore;
 #[path = "network_snapshot.rs"]
 mod snapshot;
+pub(crate) use restore::CredentialRestoreGuard;
 
 /// Per-backend registry of live egress proxies, keyed by container id.
 pub struct DockerEgress {
@@ -148,6 +151,9 @@ pub struct DockerEgress {
     /// Isolated children inherit live base policy from their same-owner source session.
     credential_children: parking_lot::Mutex<HashMap<String, HashSet<String>>>,
     credential_owner: tokio::sync::OnceCell<String>,
+    restore_requirements: parking_lot::Mutex<
+        HashMap<String, adam_definitions::sandbox::SandboxCredentialRestoreRequirement>,
+    >,
 }
 
 impl DockerEgress {
@@ -163,6 +169,7 @@ impl DockerEgress {
             current_base: parking_lot::Mutex::new(HashMap::new()),
             credential_children: parking_lot::Mutex::new(HashMap::new()),
             credential_owner: tokio::sync::OnceCell::new(),
+            restore_requirements: parking_lot::Mutex::new(HashMap::new()),
         }
     }
 
@@ -215,11 +222,12 @@ impl DockerEgress {
             .config
             .and_then(|config| config.labels)
             .unwrap_or_default();
-        if labels.contains_key(WORKSPACE_VOLUME_LABEL)
+        if (labels.contains_key(WORKSPACE_VOLUME_LABEL)
+            || labels.contains_key(CREDENTIAL_OWNER_LABEL))
             && labels.get(CREDENTIAL_OWNER_LABEL).map(String::as_str)
                 != Some(self.credential_owner().await?)
         {
-            return Err("This volume-backed sandbox belongs to another provider owner; reconnect, policy and lifecycle changes require its original owner.".into());
+            return Err("This sandbox belongs to another provider owner; reconnect, policy and lifecycle changes require its original owner.".into());
         }
         Ok(())
     }
@@ -242,7 +250,18 @@ impl DockerEgress {
         policy: &SandboxNetworkPolicy,
     ) -> Result<(), BoxError> {
         let _guard = self.op_lock.lock().await;
+        self.apply_initialized_locked(container_id, policy).await
+    }
+
+    pub(super) async fn apply_initialized_locked(
+        &self,
+        container_id: &str,
+        policy: &SandboxNetworkPolicy,
+    ) -> Result<(), BoxError> {
         self.ensure_credential_source_owner(container_id).await?;
+        if let Some(requirement) = self.restore_requirements.lock().get(container_id).copied() {
+            requirement.ensure_policy(policy)?;
+        }
         if self
             .credential_children
             .lock()
@@ -411,6 +430,10 @@ impl DockerEgress {
     /// deny network (fail closed). The remembered policy survives so a reopen can restore it.
     pub async fn suspend(&self, container_id: &str) -> Result<(), BoxError> {
         let _guard = self.op_lock.lock().await;
+        self.suspend_locked(container_id).await
+    }
+
+    pub(super) async fn suspend_locked(&self, container_id: &str) -> Result<(), BoxError> {
         self.ensure_credential_source_owner(container_id).await?;
         self.propagate_child_policy(container_id, &SandboxNetworkPolicy::DENY_ALL);
         let previous = self.current_base.lock().remove(container_id);

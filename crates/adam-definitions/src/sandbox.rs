@@ -545,6 +545,30 @@ pub trait SandboxBackendHandle: Send + Sync {
     fn shutdown(&self) -> BoxFuture<'_, Result<(), BoxError>>;
 }
 
+/// Safety required before a credential-sensitive caller may start or restore sandbox compute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SandboxCredentialRestoreRequirement {
+    /// Configured, captured, remembered and actual base policy contain no header transforms.
+    /// Ephemeral credential overlays are separate and never establish restore authority.
+    NoBaseHeaderTransforms,
+}
+
+impl SandboxCredentialRestoreRequirement {
+    /// Validates policy values only; this never proves current state, ownership or restore safety.
+    /// A header transform item is refused even when its header map is empty.
+    pub fn ensure_policy(self, policy: &SandboxNetworkPolicy) -> Result<(), BoxError> {
+        match self {
+            Self::NoBaseHeaderTransforms => {
+                let headers = matches!(policy, SandboxNetworkPolicy::Allow { allow } if allow.values().flatten().any(|rule| rule.transform.as_ref().is_some_and(|items| !items.is_empty())));
+                if headers {
+                    return Err("Credential-safe restoration requires a base policy without header transforms.".into());
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Pluggable sandbox backend with the two-phase prewarm/create lifecycle.
 pub trait SandboxBackend: Send + Sync {
     /// Stable identifier; participates in cache keys and persisted reconnect state.
@@ -553,6 +577,19 @@ pub trait SandboxBackend: Send + Sync {
         &self,
         input: SandboxBackendCreateInput,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>>;
+    /// Creates only when the provider proves the requirement before start or policy restore.
+    /// Unsupported providers fail before performing ordinary create or other lifecycle effects.
+    /// A successful requirement remains bound to that exact source through later ordinary
+    /// reattach; stopping, tags and captured input cannot weaken it before source deletion.
+    fn create_with_credential_restore_requirement(
+        &self,
+        _input: SandboxBackendCreateInput,
+        _requirement: SandboxCredentialRestoreRequirement,
+    ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
+        Box::pin(async {
+            Err("This sandbox backend cannot verify credential-safe restoration.".into())
+        })
+    }
     fn prewarm(
         &self,
         input: SandboxBackendPrewarmInput,

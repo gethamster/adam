@@ -1,5 +1,5 @@
 //! Wraps a backend-producing factory in a [`SandboxBackend`] proxy that invokes the factory
-//! exactly once, on first access to any of `name`, `create`, or `prewarm`. Subsequent accesses
+//! exactly once, on first access to `name`, either create method, or `prewarm`. Subsequent accesses
 //! return the same cached underlying backend (`execution/sandbox/lazy-backend.ts`).
 //!
 //! Used by [`crate::backend_registry::default_backend`] for availability-conditional selection,
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use adam_definitions::BoxFuture;
 use adam_definitions::sandbox::{
     SandboxBackend, SandboxBackendCreateInput, SandboxBackendHandle, SandboxBackendPrewarmInput,
-    SandboxBackendPrewarmResult,
+    SandboxBackendPrewarmResult, SandboxCredentialRestoreRequirement,
 };
 
 type Factory = Box<dyn FnOnce() -> Arc<dyn SandboxBackend> + Send>;
@@ -61,6 +61,15 @@ impl SandboxBackend for LazyBackend {
         self.resolve().create(input)
     }
 
+    fn create_with_credential_restore_requirement(
+        &self,
+        input: SandboxBackendCreateInput,
+        requirement: SandboxCredentialRestoreRequirement,
+    ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, adam_definitions::BoxError>> {
+        self.resolve()
+            .create_with_credential_restore_requirement(input, requirement)
+    }
+
     fn prewarm(
         &self,
         input: SandboxBackendPrewarmInput,
@@ -98,6 +107,90 @@ mod tests {
         {
             Box::pin(async { Ok(SandboxBackendPrewarmResult { reused: false }) })
         }
+    }
+
+    struct GuardedBackend;
+    impl SandboxBackend for GuardedBackend {
+        fn name(&self) -> &str {
+            "guarded"
+        }
+        fn create(
+            &self,
+            _input: SandboxBackendCreateInput,
+        ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, adam_definitions::BoxError>>
+        {
+            panic!("guarded lookup must never fall back to ordinary create")
+        }
+        fn create_with_credential_restore_requirement(
+            &self,
+            _input: SandboxBackendCreateInput,
+            requirement: SandboxCredentialRestoreRequirement,
+        ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, adam_definitions::BoxError>>
+        {
+            assert_eq!(
+                requirement,
+                SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms
+            );
+            Box::pin(async { Err("guard-forwarded".into()) })
+        }
+        fn prewarm(
+            &self,
+            _input: SandboxBackendPrewarmInput,
+        ) -> BoxFuture<'_, Result<SandboxBackendPrewarmResult, adam_definitions::BoxError>>
+        {
+            Box::pin(async { Err("unused".into()) })
+        }
+    }
+
+    fn guard_input() -> SandboxBackendCreateInput {
+        SandboxBackendCreateInput {
+            template_key: None,
+            session_key: "guard".into(),
+            existing_metadata: None,
+            tags: None,
+            runtime_context: SandboxBackendRuntimeContext {
+                app_root: "/app".into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn forwards_guard_requirement_without_ordinary_fallback() {
+        let backend = lazy_backend(|| Arc::new(GuardedBackend));
+        let result = backend
+            .create_with_credential_restore_requirement(
+                guard_input(),
+                SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms,
+            )
+            .await;
+        let Err(error) = result else {
+            panic!("fixture must report guard delegation")
+        };
+        assert_eq!(error.to_string(), "guard-forwarded");
+    }
+
+    #[tokio::test]
+    async fn unsupported_guard_fails_without_ordinary_create() {
+        // CountingBackend's ordinary path reports a distinct error; the inherited guard cannot call it.
+        let backend = lazy_backend(|| {
+            Arc::new(CountingBackend {
+                name: "unsupported",
+            })
+        });
+        let result = backend
+            .create_with_credential_restore_requirement(
+                guard_input(),
+                SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms,
+            )
+            .await;
+        let Err(error) = result else {
+            panic!("unsupported guard must fail")
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("cannot verify credential-safe restoration")
+        );
     }
 
     #[test]

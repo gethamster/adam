@@ -16,9 +16,9 @@ use std::sync::Arc;
 use adam_definitions::sandbox::{
     InternalSandboxSession, SandboxBackend, SandboxBackendCreateInput, SandboxBackendHandle,
     SandboxBackendPrewarmInput, SandboxBackendPrewarmResult, SandboxBackendSessionState,
-    SandboxBackendTags, SandboxBootstrapContext, SandboxDeleteOptions, SandboxNetworkPolicy,
-    SandboxProcess, SandboxRemovePathOptions, SandboxSession, SandboxSpawnOptions,
-    SandboxTemplateNotProvisionedError,
+    SandboxBackendTags, SandboxBootstrapContext, SandboxCredentialRestoreRequirement,
+    SandboxDeleteOptions, SandboxNetworkPolicy, SandboxProcess, SandboxRemovePathOptions,
+    SandboxSession, SandboxSpawnOptions, SandboxTemplateNotProvisionedError,
 };
 use adam_definitions::{BoxError, BoxFuture, BoxStream};
 use adam_sandbox::development::with_development_sandbox_tags;
@@ -36,7 +36,7 @@ use bollard::query_parameters::{
 use bytes::Bytes;
 use futures::StreamExt;
 
-use crate::egress::{DockerEgress, egress_exec_env, is_domain_policy};
+use crate::egress::{CredentialRestoreGuard, DockerEgress, egress_exec_env, is_domain_policy};
 use crate::exec::{
     ExecutionProfile, exec_collect, exec_collect_as, shell_quote, spawn_exec_profile,
 };
@@ -327,6 +327,7 @@ impl DockerBackend {
         initial_policy: &SandboxNetworkPolicy,
         role: ContainerRole,
         tags: Option<SandboxBackendTags>,
+        credential_guarded: bool,
     ) -> Result<(), BoxError> {
         ensure_policy_networks(&self.docker).await?;
         let mut labels = HashMap::from([
@@ -358,6 +359,12 @@ impl DockerBackend {
                 crate::credential_command::WORKSPACE_VOLUME_LABEL.to_string(),
                 volume.clone(),
             );
+            labels.insert(
+                crate::credential_command::CREDENTIAL_OWNER_LABEL.to_string(),
+                self.egress.credential_owner().await?.to_string(),
+            );
+        }
+        if credential_guarded {
             labels.insert(
                 crate::credential_command::CREDENTIAL_OWNER_LABEL.to_string(),
                 self.egress.credential_owner().await?.to_string(),
@@ -545,6 +552,261 @@ fn policy_from_metadata(
         .and_then(|value| serde_json::from_value(value.clone()).ok())
 }
 
+impl DockerBackend {
+    async fn create_inner(
+        &self,
+        input: SandboxBackendCreateInput,
+        requested_requirement: Option<SandboxCredentialRestoreRequirement>,
+    ) -> Result<Box<dyn SandboxBackendHandle>, BoxError> {
+        if let Some(requirement) = requested_requirement {
+            self.validate_restore_candidates(&input, requirement)?;
+        }
+        self.ensure_linux_daemon().await?;
+        let docker = self.docker.clone();
+        let container_name = Self::container_name(&input.session_key);
+        let admission = self.egress.lock_credential_restore().await;
+        let running = self.container_running(&container_name).await?;
+        let existing_id = if running.is_some() {
+            let id = self.container_id(&container_name).await?;
+            self.egress.ensure_credential_source_owner(&id).await?;
+            Some(id)
+        } else {
+            None
+        };
+        let requirement = requested_requirement.or_else(|| {
+            existing_id
+                .as_deref()
+                .and_then(|id| admission.remembered_requirement(id))
+        });
+        let restore_guard = if let Some(requirement) = requirement {
+            self.validate_restore_candidates(&input, requirement)?;
+            if let Some(id) = &existing_id {
+                self.validate_restore_identity(&input, id).await?;
+                admission.verify_existing(id, requirement).await?;
+                admission.retain_requirement(id, requirement);
+            }
+            Some(admission)
+        } else {
+            drop(admission);
+            None
+        };
+        let mut fresh_policy = None;
+        match running {
+            // A stopped session (`sandbox.stop()`, or a shutdown pause) reopens the same
+            // durable container: its workspace survives, only compute resumes.
+            Some(false) => {
+                docker
+                    .start_container(
+                        existing_id
+                            .as_deref()
+                            .ok_or("Stopped sandbox identity is missing.")?,
+                        None,
+                    )
+                    .await?
+            }
+            Some(true) => {}
+            None => match &input.template_key {
+                Some(template_key) => {
+                    let not_provisioned = || {
+                        Box::new(SandboxTemplateNotProvisionedError {
+                            backend_name: BACKEND_NAME.to_string(),
+                            template_key: template_key.clone(),
+                        }) as BoxError
+                    };
+                    let Some(base_id) = self.image_id(&self.options.image).await? else {
+                        return Err(not_provisioned());
+                    };
+                    let tag = self.template_tag(template_key, &base_id);
+                    let image = docker_template_image_reference_from_tag(&tag);
+                    if !self.image_exists(&image).await? {
+                        return Err(not_provisioned());
+                    }
+                    touch_docker_template_marker(
+                        &resolve_docker_template_marker_path(&input.runtime_context.app_root, &tag),
+                        &image,
+                    )?;
+                    // A template-backed container that fails to start means the template
+                    // is unusable: report it as not provisioned so the caller rebuilds it.
+                    if let Err(error) = self
+                        .start_container(
+                            &container_name,
+                            &image,
+                            &self.options.network_policy,
+                            ContainerRole::Session,
+                            input.tags.clone(),
+                            requirement.is_some(),
+                        )
+                        .await
+                    {
+                        tracing::warn!(%error, "template-backed sandbox container failed to start");
+                        return Err(not_provisioned());
+                    }
+                    fresh_policy = Some(self.options.network_policy.clone());
+                }
+                None => {
+                    let _ = self.ensure_base_image().await?;
+                    self.start_container(
+                        &container_name,
+                        &self.options.image,
+                        if requirement.is_some() {
+                            &self.options.network_policy
+                        } else {
+                            &SandboxNetworkPolicy::ALLOW_ALL
+                        },
+                        ContainerRole::Session,
+                        input.tags.clone(),
+                        requirement.is_some(),
+                    )
+                    .await?;
+                    self.run_base_setup(&container_name).await?;
+                    fresh_policy = Some(self.options.network_policy.clone());
+                }
+            },
+        }
+
+        // Bind the handle to the container's immutable id, not its session-derived name: a
+        // handle kept past `delete()` must never reach a later container that reuses the name.
+        let container_id = match existing_id {
+            Some(id) => id,
+            None => self.container_id(&container_name).await?,
+        };
+        self.egress
+            .ensure_credential_source_owner(&container_id)
+            .await?;
+        if let (Some(guard), Some(requirement)) = (&restore_guard, requirement) {
+            guard.retain_requirement(&container_id, requirement);
+        }
+
+        if let Some(expected) = input
+            .existing_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("workspaceVolume"))
+            .and_then(|value| value.as_str())
+        {
+            let actual =
+                crate::credential_command::workspace_volume(&docker, &container_id).await?;
+            if actual.as_deref() != Some(expected) {
+                return Err("Captured sandbox workspace volume identity has changed.".into());
+            }
+        }
+
+        match fresh_policy {
+            // Template-less containers start on allow-all for base setup; the configured
+            // policy applies after it.
+            Some(policy) => {
+                // Even permissive fresh state is explicitly initialized and verified by this owner.
+                self.apply_restore_policy(&container_id, &policy, restore_guard.as_ref())
+                    .await?;
+            }
+            None => {
+                // Reopen: restore an allow-listed session's egress; otherwise leave the
+                // container's coarse network as it was.
+                let policy = policy_from_metadata(input.existing_metadata.as_ref())
+                    .or_else(|| self.egress.remembered_policy(&container_id));
+                match policy {
+                    Some(policy)
+                        if is_domain_policy(&policy) && !self.egress.is_active(&container_id) =>
+                    {
+                        self.apply_restore_policy(&container_id, &policy, restore_guard.as_ref())
+                            .await?;
+                    }
+                    Some(_) => {}
+                    None if restore_guard.is_some() => {
+                        // Preflight proved the current base; a headerless no-op must not disturb
+                        // separately scoped gh overlays or child command routes.
+                    }
+                    None => self.suspend_restore_source(&container_id, None).await?,
+                }
+            }
+        }
+
+        let session = self.internal_session(container_id.clone(), input.session_key.clone());
+        Ok(Box::new(DockerSandboxHandle {
+            docker,
+            egress: self.egress.clone(),
+            session,
+            container_id,
+            session_key: input.session_key,
+            workspace_volume: self.options.workspace_volume,
+        }) as Box<dyn SandboxBackendHandle>)
+    }
+
+    fn validate_restore_candidates(
+        &self,
+        input: &SandboxBackendCreateInput,
+        requirement: SandboxCredentialRestoreRequirement,
+    ) -> Result<(), BoxError> {
+        requirement.ensure_policy(&self.options.network_policy)?;
+        if let Some(value) = input
+            .existing_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get(NETWORK_POLICY_METADATA_KEY))
+        {
+            let policy: SandboxNetworkPolicy =
+                serde_json::from_value(value.clone()).map_err(|_| -> BoxError {
+                    "Captured network policy cannot be verified for credential-safe restoration."
+                        .into()
+                })?;
+            requirement.ensure_policy(&policy)?;
+        }
+        Ok(())
+    }
+
+    async fn validate_restore_identity(
+        &self,
+        input: &SandboxBackendCreateInput,
+        container: &str,
+    ) -> Result<(), BoxError> {
+        if let Some(value) = input
+            .existing_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("containerId"))
+            && value.as_str() != Some(container)
+        {
+            return Err(
+                "Captured sandbox identity does not match the owned restore source.".into(),
+            );
+        }
+        if let Some(value) = input
+            .existing_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("workspaceVolume"))
+        {
+            let actual =
+                crate::credential_command::workspace_volume(&self.docker, container).await?;
+            if value.as_str().is_none() || actual.as_deref() != value.as_str() {
+                return Err(
+                    "Captured workspace identity cannot be verified before restoration.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_restore_policy(
+        &self,
+        container: &str,
+        policy: &SandboxNetworkPolicy,
+        guard: Option<&CredentialRestoreGuard<'_>>,
+    ) -> Result<(), BoxError> {
+        match guard {
+            Some(guard) => guard.apply(container, policy).await,
+            None => self.egress.apply(container, policy).await,
+        }
+    }
+
+    async fn suspend_restore_source(
+        &self,
+        container: &str,
+        guard: Option<&CredentialRestoreGuard<'_>>,
+    ) -> Result<(), BoxError> {
+        match guard {
+            Some(guard) => guard.suspend(container).await,
+            None => self.egress.suspend(container).await,
+        }
+    }
+}
+
 impl SandboxBackend for DockerBackend {
     fn name(&self) -> &str {
         BACKEND_NAME
@@ -554,148 +816,15 @@ impl SandboxBackend for DockerBackend {
         &self,
         input: SandboxBackendCreateInput,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
-        Box::pin(async move {
-            self.ensure_linux_daemon().await?;
-            let docker = self.docker.clone();
-            let container_name = Self::container_name(&input.session_key);
+        Box::pin(self.create_inner(input, None))
+    }
 
-            let running = self.container_running(&container_name).await?;
-            let existing_id = if running.is_some() {
-                let id = self.container_id(&container_name).await?;
-                self.egress.ensure_credential_source_owner(&id).await?;
-                Some(id)
-            } else {
-                None
-            };
-            let mut fresh_policy = None;
-            match running {
-                // A stopped session (`sandbox.stop()`, or a shutdown pause) reopens the same
-                // durable container: its workspace survives, only compute resumes.
-                Some(false) => {
-                    docker
-                        .start_container(
-                            existing_id
-                                .as_deref()
-                                .ok_or("Stopped sandbox identity is missing.")?,
-                            None,
-                        )
-                        .await?
-                }
-                Some(true) => {}
-                None => match &input.template_key {
-                    Some(template_key) => {
-                        let not_provisioned = || {
-                            Box::new(SandboxTemplateNotProvisionedError {
-                                backend_name: BACKEND_NAME.to_string(),
-                                template_key: template_key.clone(),
-                            }) as BoxError
-                        };
-                        let Some(base_id) = self.image_id(&self.options.image).await? else {
-                            return Err(not_provisioned());
-                        };
-                        let tag = self.template_tag(template_key, &base_id);
-                        let image = docker_template_image_reference_from_tag(&tag);
-                        if !self.image_exists(&image).await? {
-                            return Err(not_provisioned());
-                        }
-                        touch_docker_template_marker(
-                            &resolve_docker_template_marker_path(
-                                &input.runtime_context.app_root,
-                                &tag,
-                            ),
-                            &image,
-                        )?;
-                        // A template-backed container that fails to start means the template
-                        // is unusable: report it as not provisioned so the caller rebuilds it.
-                        if let Err(error) = self
-                            .start_container(
-                                &container_name,
-                                &image,
-                                &self.options.network_policy,
-                                ContainerRole::Session,
-                                input.tags.clone(),
-                            )
-                            .await
-                        {
-                            tracing::warn!(%error, "template-backed sandbox container failed to start");
-                            return Err(not_provisioned());
-                        }
-                        fresh_policy = Some(self.options.network_policy.clone());
-                    }
-                    None => {
-                        let _ = self.ensure_base_image().await?;
-                        self.start_container(
-                            &container_name,
-                            &self.options.image,
-                            &SandboxNetworkPolicy::ALLOW_ALL,
-                            ContainerRole::Session,
-                            input.tags.clone(),
-                        )
-                        .await?;
-                        self.run_base_setup(&container_name).await?;
-                        fresh_policy = Some(self.options.network_policy.clone());
-                    }
-                },
-            }
-
-            // Bind the handle to the container's immutable id, not its session-derived name: a
-            // handle kept past `delete()` must never reach a later container that reuses the name.
-            let container_id = match existing_id {
-                Some(id) => id,
-                None => self.container_id(&container_name).await?,
-            };
-            self.egress
-                .ensure_credential_source_owner(&container_id)
-                .await?;
-
-            if let Some(expected) = input
-                .existing_metadata
-                .as_ref()
-                .and_then(|metadata| metadata.get("workspaceVolume"))
-                .and_then(|value| value.as_str())
-            {
-                let actual =
-                    crate::credential_command::workspace_volume(&docker, &container_id).await?;
-                if actual.as_deref() != Some(expected) {
-                    return Err("Captured sandbox workspace volume identity has changed.".into());
-                }
-            }
-
-            match fresh_policy {
-                // Template-less containers start on allow-all for base setup; the configured
-                // policy applies after it.
-                Some(policy) => {
-                    // Even permissive fresh state is explicitly initialized and verified by this owner.
-                    self.egress.apply(&container_id, &policy).await?;
-                }
-                None => {
-                    // Reopen: restore an allow-listed session's egress; otherwise leave the
-                    // container's coarse network as it was.
-                    let policy = policy_from_metadata(input.existing_metadata.as_ref())
-                        .or_else(|| self.egress.remembered_policy(&container_id));
-                    match policy {
-                        Some(policy)
-                            if is_domain_policy(&policy)
-                                && !self.egress.is_active(&container_id) =>
-                        {
-                            self.egress.apply(&container_id, &policy).await?;
-                        }
-                        Some(_) => {}
-                        None => self.egress.suspend(&container_id).await?,
-                    }
-                }
-            }
-
-            let session = self.internal_session(container_id.clone(), input.session_key.clone());
-            Ok(Box::new(DockerSandboxHandle {
-                docker,
-                egress: self.egress.clone(),
-                session,
-                container_id,
-                session_key: input.session_key,
-                workspace_volume: self.options.workspace_volume,
-            }) as Box<dyn SandboxBackendHandle>)
-        })
+    fn create_with_credential_restore_requirement(
+        &self,
+        input: SandboxBackendCreateInput,
+        requirement: SandboxCredentialRestoreRequirement,
+    ) -> BoxFuture<'_, Result<Box<dyn SandboxBackendHandle>, BoxError>> {
+        Box::pin(self.create_inner(input, Some(requirement)))
     }
 
     fn prewarm(
@@ -739,6 +868,7 @@ impl SandboxBackend for DockerBackend {
                 &SandboxNetworkPolicy::ALLOW_ALL,
                 ContainerRole::TemplateBuild,
                 None,
+                false,
             )
             .await?;
             let build_id = self.container_id(&container_name).await?;
@@ -896,6 +1026,9 @@ impl SandboxBackendHandle for DockerSandboxHandle {
                     }),
                 )
                 .await?;
+            self.egress
+                .forget_deleted_restore_requirement(&self.container_id)
+                .await;
             if let Some(volume) = volume {
                 crate::credential_command::remove_workspace_volume(&self.docker, &volume).await?;
                 crate::credential_command::remove_control_volume(&self.docker, &self.container_id)
@@ -2158,6 +2291,397 @@ mod tests {
         assert_eq!(argv(true, false)[1], "-f");
     }
 
+    fn guarded_requirement() -> SandboxCredentialRestoreRequirement {
+        SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms
+    }
+
+    fn base_header_fixture() -> SandboxNetworkPolicy {
+        serde_json::from_value(serde_json::json!({"allow":{"github.com":[{
+            "transform":[{"headers":{"Authorization":"synthetic-stopped-legacy"}}]
+        }],"example.com":[{"transform":[{"headers":{"x-application":"preserve-authored-bytes"}}]}]}})).unwrap()
+    }
+
+    #[test]
+    fn credential_restore_value_validation_never_guesses_header_ownership() {
+        for value in [
+            serde_json::json!("allow-all"),
+            serde_json::json!("deny-all"),
+            serde_json::json!({"allow":{"example.com":[{}]}}),
+            serde_json::json!({"allow":{"example.com":[{"transform":[]}]}}),
+        ] {
+            let policy: SandboxNetworkPolicy = serde_json::from_value(value).unwrap();
+            assert!(guarded_requirement().ensure_policy(&policy).is_ok());
+        }
+        for value in [
+            serde_json::json!({"allow":{"example.com":[{"transform":[{"headers":{}}]}]}}),
+            serde_json::json!({"allow":{"unrelated.example":[{"transform":[{"headers":{"x-app":"author-value"}}]}]}}),
+        ] {
+            let policy: SandboxNetworkPolicy = serde_json::from_value(value).unwrap();
+            let before = serde_json::to_value(&policy).unwrap();
+            assert!(guarded_requirement().ensure_policy(&policy).is_err());
+            assert_eq!(serde_json::to_value(&policy).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn guarded_fresh_configuration_and_capture_refuse_before_daemon_probe() {
+        let docker =
+            Docker::connect_with_http("http://127.0.0.1:1", 1, bollard::API_DEFAULT_VERSION)
+                .unwrap();
+        let header = base_header_fixture();
+        let configured = DockerBackend::from_client(
+            docker.clone(),
+            DockerSandboxCreateOptions {
+                network_policy: Some(header.clone()),
+                ..Default::default()
+            },
+        );
+        let Err(error) = configured
+            .create_with_credential_restore_requirement(
+                create_input("no-config-effects", None),
+                guarded_requirement(),
+            )
+            .await
+        else {
+            panic!("header configuration must be refused")
+        };
+        assert!(error.to_string().contains("without header transforms"));
+        let clean = DockerBackend::from_client(docker, Default::default());
+        let mut input = create_input("no-capture-effects", None);
+        input.existing_metadata = Some(
+            [(
+                NETWORK_POLICY_METADATA_KEY.to_string(),
+                serde_json::to_value(header).unwrap(),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let Err(error) = clean
+            .create_with_credential_restore_requirement(input, guarded_requirement())
+            .await
+        else {
+            panic!("header capture must be refused")
+        };
+        assert!(error.to_string().contains("without header transforms"));
+        let mut invalid = create_input("no-invalid-effects", None);
+        invalid.existing_metadata = Some(
+            [(
+                NETWORK_POLICY_METADATA_KEY.to_string(),
+                serde_json::json!({"allow":{"github.com":[{"unknown":"synthetic-value"}]}}),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let Err(error) = clean
+            .create_with_credential_restore_requirement(invalid, guarded_requirement())
+            .await
+        else {
+            panic!("unknown capture must be refused")
+        };
+        assert_eq!(
+            error.to_string(),
+            "Captured network policy cannot be verified for credential-safe restoration."
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ADAM_ISOLATION_TEST_IMAGE and task-owned Docker"]
+    async fn guarded_restore_keeps_legacy_stopped_and_preserves_every_policy_byte() {
+        let image = std::env::var("ADAM_ISOLATION_TEST_IMAGE").unwrap();
+        let backend = DockerBackend::with_options(DockerSandboxCreateOptions {
+            image: Some(image),
+            workspace_volume: true,
+            pull_policy: Some(DockerSandboxPullPolicy::Never),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = format!("test-restore-legacy-{}", uuid_like());
+        let handle = backend.create(create_input(&key, None)).await.unwrap();
+        let header = base_header_fixture();
+        handle
+            .session()
+            .set_network_policy(header.clone())
+            .await
+            .unwrap();
+        let capture = handle.capture_state().await.unwrap();
+        let id = capture.metadata["containerId"].as_str().unwrap();
+        handle.stop().await.unwrap();
+        let before = backend
+            .docker
+            .inspect_container(id, None)
+            .await
+            .unwrap()
+            .state
+            .unwrap();
+        for captured in [Some(capture.metadata.clone()), None] {
+            let mut input = create_input(&key, None);
+            input.existing_metadata = captured;
+            assert!(
+                backend
+                    .create_with_credential_restore_requirement(input, guarded_requirement())
+                    .await
+                    .is_err()
+            );
+            let after = backend
+                .docker
+                .inspect_container(id, None)
+                .await
+                .unwrap()
+                .state
+                .unwrap();
+            assert_eq!(after.running, Some(false));
+            assert_eq!(after.started_at, before.started_at);
+            assert_eq!(backend.egress.remembered_policy(id), Some(header.clone()));
+        }
+        // Ordinary callers retain their previous authored behavior on sources never guarded.
+        let mut input = create_input(&key, None);
+        input.existing_metadata = Some(capture.metadata.clone());
+        let ordinary = backend.create(input).await.unwrap();
+        assert_eq!(
+            ordinary
+                .session()
+                .current_base_network_policy()
+                .await
+                .unwrap(),
+            Some(header)
+        );
+        ordinary
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ADAM_ISOLATION_TEST_IMAGE and task-owned Docker"]
+    async fn guarded_source_stays_sticky_across_ordinary_reattach_without_touching_gh() {
+        use adam_definitions::sandbox::SandboxCredentialOverlay;
+        let image = std::env::var("ADAM_ISOLATION_TEST_IMAGE").unwrap();
+        let backend = DockerBackend::with_options(DockerSandboxCreateOptions {
+            image: Some(image),
+            workspace_volume: true,
+            pull_policy: Some(DockerSandboxPullPolicy::Never),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = format!("test-restore-sticky-{}", uuid_like());
+        let handle = backend
+            .create_with_credential_restore_requirement(
+                create_input(&key, None),
+                guarded_requirement(),
+            )
+            .await
+            .unwrap();
+        let capture = handle.capture_state().await.unwrap();
+        let id = capture.metadata["containerId"].as_str().unwrap();
+        let worker = handle
+            .session()
+            .open_credential_command_session()
+            .await
+            .unwrap()
+            .unwrap();
+        let child = worker.session();
+        let SandboxNetworkPolicy::Allow {allow}=serde_json::from_value(serde_json::json!({"allow":{"api.github.com":[{
+            "match":{"headers":[{"key":{"exact":"authorization"},"value":{"exact":"synthetic-guard-gh"}}]},"transform":[{"headers":{"authorization":"synthetic-guard-gh-secret"}}]
+        }]}})).unwrap() else {unreachable!()};
+        child
+            .install_credential_overlay(SandboxCredentialOverlay {
+                owner: "adam.github.gh".into(),
+                lease_id: "separate-lease".into(),
+                rules: allow,
+            })
+            .await
+            .unwrap();
+        assert!(backend.egress.locally_has_credential_overlays(child.id()));
+        let relay = crate::egress::resource_names(child.id()).1;
+        let relay_id = backend
+            .docker
+            .inspect_container(&relay, None)
+            .await
+            .unwrap()
+            .id;
+        // No explicit requirement and no capture: an inherited/subagent caller cannot downgrade.
+        let ordinary = backend.create(create_input(&key, None)).await.unwrap();
+        assert_eq!(
+            ordinary.capture_state().await.unwrap().metadata["containerId"],
+            capture.metadata["containerId"]
+        );
+        assert!(backend.egress.locally_has_credential_overlays(child.id()));
+        assert_eq!(
+            child.current_base_network_policy().await.unwrap(),
+            Some(SandboxNetworkPolicy::ALLOW_ALL)
+        );
+        assert_eq!(
+            backend
+                .docker
+                .inspect_container(&relay, None)
+                .await
+                .unwrap()
+                .id,
+            relay_id
+        );
+        assert!(
+            ordinary
+                .session()
+                .set_network_policy(base_header_fixture())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            ordinary
+                .session()
+                .current_base_network_policy()
+                .await
+                .unwrap(),
+            Some(SandboxNetworkPolicy::ALLOW_ALL)
+        );
+        worker.close().await.unwrap();
+        ordinary.stop().await.unwrap();
+        let before = backend
+            .docker
+            .inspect_container(id, None)
+            .await
+            .unwrap()
+            .state
+            .unwrap();
+        let mut forged = create_input(&key, None);
+        forged.existing_metadata = Some(
+            [(
+                NETWORK_POLICY_METADATA_KEY.to_string(),
+                serde_json::to_value(base_header_fixture()).unwrap(),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        assert!(backend.create(forged).await.is_err());
+        let after = backend
+            .docker
+            .inspect_container(id, None)
+            .await
+            .unwrap()
+            .state
+            .unwrap();
+        assert_eq!(after.running, Some(false));
+        assert_eq!(after.started_at, before.started_at);
+        let restored = backend.create(create_input(&key, None)).await.unwrap();
+        assert_eq!(
+            restored
+                .session()
+                .current_base_network_policy()
+                .await
+                .unwrap(),
+            Some(SandboxNetworkPolicy::ALLOW_ALL)
+        );
+        restored
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+        // Exact source deletion clears the sticky requirement; a fresh ordinary CID stays ordinary.
+        let fresh = backend.create(create_input(&key, None)).await.unwrap();
+        assert_ne!(
+            fresh.capture_state().await.unwrap().metadata["containerId"],
+            capture.metadata["containerId"]
+        );
+        fresh
+            .session()
+            .set_network_policy(base_header_fixture())
+            .await
+            .unwrap();
+        fresh.delete(SandboxDeleteOptions::default()).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ADAM_ISOLATION_TEST_IMAGE and task-owned Docker"]
+    async fn guarded_restore_rejects_unknown_foreign_and_route_mismatch_before_start() {
+        let image = std::env::var("ADAM_ISOLATION_TEST_IMAGE").unwrap();
+        let options = DockerSandboxCreateOptions {
+            image: Some(image),
+            pull_policy: Some(DockerSandboxPullPolicy::Never),
+            ..Default::default()
+        };
+        let backend = DockerBackend::with_options(options.clone()).unwrap();
+        let unknown_key = format!("test-restore-unowned-{}", uuid_like());
+        let unknown = backend
+            .create(create_input(&unknown_key, None))
+            .await
+            .unwrap();
+        let unknown_id = unknown.capture_state().await.unwrap().metadata["containerId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        unknown.stop().await.unwrap();
+        assert!(
+            backend
+                .create_with_credential_restore_requirement(
+                    create_input(&unknown_key, None),
+                    guarded_requirement()
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            backend.container_running(&unknown_id).await.unwrap(),
+            Some(false)
+        );
+        unknown
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+        // Fresh non-volume sources get the same provider-owned generation fence.
+        let key = format!("test-restore-owned-{}", uuid_like());
+        let owned = backend
+            .create_with_credential_restore_requirement(
+                create_input(&key, None),
+                guarded_requirement(),
+            )
+            .await
+            .unwrap();
+        let id = owned.capture_state().await.unwrap().metadata["containerId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        owned.stop().await.unwrap();
+        let foreign = DockerBackend::with_options(options).unwrap();
+        assert!(
+            foreign
+                .create_with_credential_restore_requirement(
+                    create_input(&key, None),
+                    guarded_requirement()
+                )
+                .await
+                .is_err()
+        );
+        assert!(foreign.create(create_input(&key, None)).await.is_err());
+        assert_eq!(backend.container_running(&id).await.unwrap(), Some(false));
+        crate::network::apply_network_policy(&backend.docker, &id, &SandboxNetworkPolicy::DENY_ALL)
+            .await
+            .unwrap();
+        assert!(
+            backend.create(create_input(&key, None)).await.is_err(),
+            "sticky guard must refuse an unproven stopped route"
+        );
+        assert_eq!(backend.container_running(&id).await.unwrap(), Some(false));
+        crate::network::apply_network_policy(
+            &backend.docker,
+            &id,
+            &SandboxNetworkPolicy::ALLOW_ALL,
+        )
+        .await
+        .unwrap();
+        let restored = backend.create(create_input(&key, None)).await.unwrap();
+        assert_eq!(
+            restored
+                .session()
+                .current_base_network_policy()
+                .await
+                .unwrap(),
+            Some(SandboxNetworkPolicy::ALLOW_ALL)
+        );
+        restored
+            .delete(SandboxDeleteOptions::default())
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "requires ADAM_ISOLATION_TEST_IMAGE and a task-owned Docker daemon"]
     async fn current_base_snapshot_proves_clean_legacy_and_overlay_boundaries() {
@@ -3039,6 +3563,7 @@ mod tests {
                 &SandboxNetworkPolicy::ALLOW_ALL,
                 ContainerRole::TemplateBuild,
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -3161,6 +3686,7 @@ mod tests {
                 &SandboxNetworkPolicy::ALLOW_ALL,
                 ContainerRole::Session,
                 None,
+                false,
             )
             .await
             .unwrap();
