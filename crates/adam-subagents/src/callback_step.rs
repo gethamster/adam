@@ -135,9 +135,7 @@ pub async fn send_session_callback_request(
 ) -> HttpResult<HttpResponse> {
     // eve's `redirect: "error"`: a validated callback host must not 3xx-bounce the framework to
     // an internal or metadata address after the URL check already passed.
-    let request = HttpRequest::post(url)
-        .refusing_redirects()
-        .with_json_body(body)?;
+    let request = HttpRequest::post(url).for_callback().with_json_body(body)?;
     let fields = || callback_log_fields(url, body);
     let timeout_ms = SESSION_CALLBACK_TIMEOUT.as_millis() as u64;
     // eve wraps every callback POST in `AbortSignal.timeout(timeoutMs)`: a request that has not
@@ -189,7 +187,7 @@ pub async fn send_session_callback_request(
                     subagent_name = fields.subagent_name.as_deref(),
                     update_epoch = fields.update_epoch.as_deref(),
                     update_index = fields.update_index,
-                    failure = "transport",
+                    failure = if error.is_unsafe_destination() { "blocked-destination" } else { "transport" },
                     timeout_ms,
                     error = "Callback request failed before receiving a response.",
                     "callback delivery failed"

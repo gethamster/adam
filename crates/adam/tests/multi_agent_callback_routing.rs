@@ -368,8 +368,33 @@ impl Deployment {
     }
 }
 
+// Loopback callbacks belong to a dev server. Give only the child test process that flag.
+fn local_dev_child(test: &str) -> bool {
+    if std::env::var("ADAM_CALLBACK_TEST_CHILD").as_deref() == Ok(test) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("ADAM_CALLBACK_TEST_CHILD", test)
+        .env("ADAM_DEV", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[tokio::test]
 async fn delivers_the_remote_subagent_settled_turn_for_support_through_its_public_mount() {
+    if local_dev_child(
+        "delivers_the_remote_subagent_settled_turn_for_support_through_its_public_mount",
+    ) {
+        return;
+    }
     let deployment = Deployment::start().await;
     deployment
         .delivers_the_remote_subagent_settled_turn("support", "/eve/support")
@@ -378,6 +403,11 @@ async fn delivers_the_remote_subagent_settled_turn_for_support_through_its_publi
 
 #[tokio::test]
 async fn delivers_the_remote_subagent_settled_turn_for_billing_through_its_public_mount() {
+    if local_dev_child(
+        "delivers_the_remote_subagent_settled_turn_for_billing_through_its_public_mount",
+    ) {
+        return;
+    }
     let deployment = Deployment::start().await;
     deployment
         .delivers_the_remote_subagent_settled_turn("billing", "/eve/billing")
@@ -386,6 +416,9 @@ async fn delivers_the_remote_subagent_settled_turn_for_billing_through_its_publi
 
 #[tokio::test]
 async fn resolves_the_connection_hook_url_for_support_through_its_public_mount() {
+    if local_dev_child("resolves_the_connection_hook_url_for_support_through_its_public_mount") {
+        return;
+    }
     let deployment = Deployment::start().await;
     deployment
         .resolves_the_connection_hook_url("support", "/eve/support")
@@ -394,6 +427,9 @@ async fn resolves_the_connection_hook_url_for_support_through_its_public_mount()
 
 #[tokio::test]
 async fn resolves_the_connection_hook_url_for_billing_through_its_public_mount() {
+    if local_dev_child("resolves_the_connection_hook_url_for_billing_through_its_public_mount") {
+        return;
+    }
     let deployment = Deployment::start().await;
     deployment
         .resolves_the_connection_hook_url("billing", "/eve/billing")
@@ -402,6 +438,9 @@ async fn resolves_the_connection_hook_url_for_billing_through_its_public_mount()
 
 #[tokio::test]
 async fn keeps_each_parents_callbacks_on_its_own_service() {
+    if local_dev_child("keeps_each_parents_callbacks_on_its_own_service") {
+        return;
+    }
     let deployment = Deployment::start().await;
     for (name, prefix) in DEPLOYMENT_AGENTS {
         deployment
@@ -577,17 +616,31 @@ async fn logs_delivery_failures_when_the_public_route_prefix_is_absent(kind: Del
 
 #[tokio::test]
 async fn logs_session_completed_delivery_failures_when_the_public_route_prefix_is_absent() {
+    if local_dev_child(
+        "logs_session_completed_delivery_failures_when_the_public_route_prefix_is_absent",
+    ) {
+        return;
+    }
     logs_delivery_failures_when_the_public_route_prefix_is_absent(DeliveryKind::SessionCompleted)
         .await;
 }
 
 #[tokio::test]
 async fn logs_turn_completed_delivery_failures_when_the_public_route_prefix_is_absent() {
+    if local_dev_child(
+        "logs_turn_completed_delivery_failures_when_the_public_route_prefix_is_absent",
+    ) {
+        return;
+    }
     logs_delivery_failures_when_the_public_route_prefix_is_absent(DeliveryKind::TurnCompleted)
         .await;
 }
 
 #[tokio::test]
 async fn logs_turn_failed_delivery_failures_when_the_public_route_prefix_is_absent() {
+    if local_dev_child("logs_turn_failed_delivery_failures_when_the_public_route_prefix_is_absent")
+    {
+        return;
+    }
     logs_delivery_failures_when_the_public_route_prefix_is_absent(DeliveryKind::TurnFailed).await;
 }

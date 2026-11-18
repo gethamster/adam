@@ -83,6 +83,9 @@ pub fn parse_session_callback(value: &JsonValue) -> SessionCallbackParseResult {
         match url::Url::parse(url_text) {
             Err(_) => issues.push("callback.url: Callback url must be absolute.".into()),
             Ok(parsed) => {
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    issues.push("callback.url: Callback url must use http or https.".into());
+                }
                 if read_callback_url_token(&parsed).as_deref() != Some(token.as_str()) {
                     issues
                         .push("callback.url: Callback url token must match callback token.".into());
@@ -173,6 +176,10 @@ mod tests {
             (
                 serde_json::json!({ "callId": "c", "subagentName": "s", "token": "t", "url": "nope" }),
                 "Invalid callback metadata: callback.url: Callback url must be absolute.",
+            ),
+            (
+                serde_json::json!({ "callId": "c", "subagentName": "s", "token": "t", "url": "ftp://x.example/eve/v1/callback/t" }),
+                "Invalid callback metadata: callback.url: Callback url must use http or https.",
             ),
             (
                 serde_json::json!({ "callId": "c", "subagentName": "s", "token": "t", "url": "https://x.example/eve/v1/callback/other" }),

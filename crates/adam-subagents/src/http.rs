@@ -12,12 +12,29 @@ pub type HttpResult<T> = Result<T, HttpError>;
 
 /// A transport-level failure (DNS, connect, TLS, body read). Never an HTTP status.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct HttpError(pub String);
+pub enum HttpError {
+    #[error("{0}")]
+    Transport(String),
+    /// A callback destination forbidden by the network policy; retrying cannot authorize it.
+    #[error("Callback delivery refused: {0}")]
+    UnsafeDestination(String),
+}
 
 impl HttpError {
     pub fn new(message: impl std::fmt::Display) -> Self {
-        HttpError(message.to_string())
+        HttpError::Transport(message.to_string())
+    }
+    pub(crate) fn unsafe_destination(message: impl Into<String>) -> Self {
+        Self::UnsafeDestination(message.into())
+    }
+    pub(crate) fn blocked_destination() -> Self {
+        Self::unsafe_destination(
+            "URL must not target localhost, private, link-local, or reserved IP addresses.",
+        )
+    }
+    /// A destination-policy refusal is permanent and must not be retried.
+    pub fn is_unsafe_destination(&self) -> bool {
+        matches!(self, Self::UnsafeDestination(_))
     }
 }
 
@@ -51,6 +68,8 @@ pub struct HttpRequest {
     /// Already-serialized JSON body, or `None` for a bodyless request.
     pub body: Option<String>,
     pub redirect: RedirectPolicy,
+    /// Restricts callback capabilities to validated destinations and bounded replies.
+    pub callback: bool,
 }
 
 impl HttpRequest {
@@ -61,7 +80,14 @@ impl HttpRequest {
             headers: BTreeMap::new(),
             body: None,
             redirect: RedirectPolicy::Follow,
+            callback: false,
         }
+    }
+    /// Applies the runtime callback transport policy, including refusing redirects.
+    pub fn for_callback(mut self) -> Self {
+        self.callback = true;
+        self.redirect = RedirectPolicy::Error;
+        self
     }
     /// Refuses redirects (`redirect: "error"`).
     pub fn refusing_redirects(mut self) -> Self {
@@ -129,6 +155,21 @@ impl ReqwestRemoteHttp {
 
 impl RemoteHttp for ReqwestRemoteHttp {
     fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, HttpResult<HttpResponse>> {
+        if request.callback {
+            return Box::pin(async move {
+                if adam_workflow::body_guard::in_workflow_body_poll() {
+                    return Err(HttpError::new(
+                        "Callback HTTP requests must run inside a durable step.",
+                    ));
+                }
+                crate::callback_http::send(
+                    request,
+                    crate::callback_http::allow_development_loopback(),
+                    std::sync::Arc::new(adam_tools::web_fetch::SystemHostLookup),
+                )
+                .await
+            });
+        }
         let client = match request.redirect {
             RedirectPolicy::Follow => self.client.clone(),
             RedirectPolicy::Error => self.no_redirect_client.clone(),
@@ -203,6 +244,14 @@ pub mod testing {
 
     impl RemoteHttp for FakeRemoteHttp {
         fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, HttpResult<HttpResponse>> {
+            if request.callback {
+                if let Err(error) = crate::callback_http::validate_url(
+                    &request.url,
+                    crate::callback_http::allow_development_loopback(),
+                ) {
+                    return Box::pin(async move { Err(error) });
+                }
+            }
             self.requests
                 .lock()
                 .expect("not poisoned")
@@ -212,6 +261,10 @@ pub mod testing {
                 if request.redirect == RedirectPolicy::Error && is_redirect_status(response.status)
                 {
                     Err(HttpError::new(UNEXPECTED_REDIRECT_ERROR))
+                } else if request.callback
+                    && response.body.len() > crate::callback_http::MAX_CALLBACK_RESPONSE_BYTES
+                {
+                    Err(crate::callback_http::response_too_large())
                 } else {
                     Ok(response)
                 }
