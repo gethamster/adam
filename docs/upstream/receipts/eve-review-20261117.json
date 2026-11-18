@@ -22932,16 +22932,17 @@
       "source_merge_commit": "586465764490603f5e7b36347a45e366281d6abd",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Current native MCP validation collects all iter_errors, formats every path and message, and joins them without a limit; call_tool copies the result into invalid_input. Current Eve stops published schema validation early and limits feedback formatting to ten issues and 4096 characters. Confirmed remaining behavior: Fail-fast schema validation and bounded ten-issue/4096-character invalid-input feedback.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-mcp-bounded-validation-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mcp-bounded-validation-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-mcp/src/streamable_http_server.rs:185",
           "crates/adam-channel-mcp/src/streamable_http_server.rs:526",
           "https://github.com/vercel/eve/commit/586465764490603f5e7b36347a45e366281d6abd",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/mcp/streamable-http-server.ts#L166"
         ],
-        "adam_commit": null,
+        "adam_commit": "bc0ae5aaa40701a765c9d17136295b8d2b8c7ffd",
         "release": null
       }
     },

@@ -3966,7 +3966,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/mcp/streamable-http-server.ts#L166"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "bc0ae5aaa40701a765c9d17136295b8d2b8c7ffd",
+        "verification": "All83 owning native MCP tests pass, including six new focused fixtures for first failing array item across four schema dialects, successful dispatch, native/custom/oversized-name/Unicode feedback bounds, invalid-schema refusal and unchanged operation errors. Default Validator::validate returns one first issue (within the ten-issue maximum) instead of eagerly collecting all failures. Complete invalid-input text and structured feedback are capped at4096 UTF-16 units with the frozen truncation suffix, without splitting supplementary characters. Rejected inputs invoke no handler. Strict owning library+tests Clippy and three changed-file formatting/diff checks pass. Initial redundant test import was removed; unchanged83-test proof is reused after that import-only correction.",
+        "evidence": "docs/upstream/integration/eve-mcp-bounded-validation-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "http-internal-attachment-marker-boundary",
@@ -22143,15 +22152,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "056ddae582d7c5aaf33eb5c3b327d624290d8fc7",
-    "implemented_gap_entries": 68,
-    "open_gap_entries": 580,
-    "evidence": "docs/upstream/integration/eve-dynamic-native-replay-20261118.json",
+    "source_commit": "bc0ae5aaa40701a765c9d17136295b8d2b8c7ffd",
+    "implemented_gap_entries": 69,
+    "open_gap_entries": 579,
+    "evidence": "docs/upstream/integration/eve-mcp-bounded-validation-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 2,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22556,6 +22565,14 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-dynamic-native-replay-20261118.json"
+      },
+      {
+        "source_commit": "bc0ae5aaa40701a765c9d17136295b8d2b8c7ffd",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-6347-239"
+        ],
+        "evidence": "docs/upstream/integration/eve-mcp-bounded-validation-20261118.json"
       }
     ],
     "partial_batches": [
