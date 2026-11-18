@@ -194,6 +194,12 @@ impl WorldStore for ObservedStore {
     fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
         self.inner.get_run(run_id)
     }
+    fn get_run_metadata<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<adam_workflow::WorkflowRunMetadata>> {
+        self.inner.get_run_metadata(run_id)
+    }
     fn list_runs<'a>(
         &'a self,
         params: ListRunsParams,

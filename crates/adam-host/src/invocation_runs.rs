@@ -49,6 +49,22 @@ fn run_status(status: RunStatus) -> InvocationRunStatus {
 
 #[async_trait]
 impl InvocationRuns for EngineInvocationRuns {
+    async fn metadata(&self, run_id: &str) -> Result<InvocationRun, InvocationRunError> {
+        let run = self
+            .engine
+            .store()
+            .get_run_metadata(run_id)
+            .await
+            .map_err(lookup_error)?;
+        Ok(InvocationRun {
+            run_id: run.run_id,
+            status: run_status(run.status),
+            attributes: run.attributes,
+            created_at: run.created_at,
+            expired_at: run.expired_at,
+        })
+    }
+
     async fn get(&self, run_id: &str) -> Result<InvocationRun, InvocationRunError> {
         let run = self
             .engine

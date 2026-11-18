@@ -109,6 +109,16 @@ pub trait InvocationRuns: Send + Sync {
     /// `world.runs.get(runId)`.
     async fn get(&self, run_id: &str) -> Result<InvocationRun, InvocationRunError>;
 
+    /// Payload-free ownership metadata, including an expired run's retained tombstone when
+    /// supported by the store. Ordinary invocation reads continue to use [`Self::get`].
+    async fn metadata(&self, run_id: &str) -> Result<InvocationRun, InvocationRunError> {
+        let mut run = self.get(run_id).await?;
+        run.attributes.retain(|key, _| {
+            key == INVOCATION_OWNER_ATTRIBUTE || key == super::metadata::SESSION_OWNER_ATTRIBUTE
+        });
+        Ok(run)
+    }
+
     /// `getRun(runId).getReadable({ startIndex })` plus its `getTailIndex()`. A negative
     /// `start_index` is relative to the tail (`-3` = the last three chunks).
     async fn readable(

@@ -156,7 +156,15 @@ fn install_bundle_snapshot() {
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: Some(false),
         description: None,
-        experimental: None,
+        // These lifecycle controls inspect completed history independently of tracing.
+        experimental: Some(
+            adam_compiler::manifest::CompiledAgentExperimentalDefinition {
+                workflow: Some(adam_compiler::manifest::CompiledAgentWorkflowDefinition {
+                    retention: Some(adam_definitions::agent::WorkflowRetention::Default),
+                    ..Default::default()
+                }),
+            },
+        ),
         name: "test-agent".into(),
         output_schema: None,
         reasoning: None,

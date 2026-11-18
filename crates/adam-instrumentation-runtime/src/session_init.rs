@@ -28,7 +28,10 @@ use crate::runtime::InstrumentationRuntime;
 use crate::runtime_global::get_instrumentation_runtime;
 
 /// `initializeSessionInstrumentation`.
-pub fn initialize_session_instrumentation(agent_name: &str, ctx: &mut ContextContainer) {
+pub fn initialize_session_instrumentation(
+    agent_name: &str,
+    ctx: &mut ContextContainer,
+) -> InstrumentationDecision {
     let runtime = get_instrumentation_runtime();
     let parent_trace_context = ctx.get(&PARENT_TRACE_CONTEXT_KEY).cloned();
     let forwarded_trace_policy = parent_trace_context
@@ -57,6 +60,23 @@ pub fn initialize_session_instrumentation(agent_name: &str, ctx: &mut ContextCon
         parent_trace_context.as_ref(),
         runtime.as_deref(),
     );
+    let decision = trace_seed
+        .as_ref()
+        .and_then(|seed| seed.decision)
+        .unwrap_or_else(|| {
+            resolve_trace_policy(
+                runtime
+                    .as_ref()
+                    .and_then(|runtime| runtime.otel_settings())
+                    .and_then(|settings| settings.trace_policy)
+                    .as_ref(),
+                &adam_instrumentation::trace_policy::TraceCaptureContext::new(
+                    agent_name,
+                    &conversation,
+                ),
+                |error| tracing::warn!(%error,"session trace policy failed"),
+            )
+        });
     if let Some(trace_seed) = trace_seed {
         ctx.set(&SESSION_TRACE_SEED_KEY, trace_seed.clone());
         if let Some(policy) = forwarded_trace_policy {
@@ -97,6 +117,7 @@ pub fn initialize_session_instrumentation(agent_name: &str, ctx: &mut ContextCon
             .as_ref()
             .is_some_and(|runtime| runtime.prepare_session_trace.is_some()),
     );
+    decision
 }
 
 fn allocate_session_trace_seed(

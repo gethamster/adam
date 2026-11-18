@@ -343,6 +343,27 @@ impl WorldStore for MemoryStore {
         })
     }
 
+    fn get_run_metadata<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<WorkflowRunMetadata>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let run = &state
+                .runs
+                .get(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.into()))?
+                .run;
+            Ok(WorkflowRunMetadata {
+                run_id: run.run_id.clone(),
+                status: run.status,
+                attributes: WorkflowRunMetadata::ownership_attributes(run.attributes.clone()),
+                created_at: run.created_at,
+                expired_at: run.expired_at,
+            })
+        })
+    }
+
     fn list_runs<'a>(
         &'a self,
         params: ListRunsParams,

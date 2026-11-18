@@ -126,12 +126,25 @@ async fn require_session_owner(
     session_id: &str,
     caller: &SessionAuthContext,
 ) -> Result<(), ChannelResponse> {
+    require_session_owner_with_expired_metadata(input, args, session_id, caller, false).await
+}
+
+async fn require_session_owner_with_expired_metadata(
+    input: &EveChannelInput,
+    args: &RouteHandlerArgs,
+    session_id: &str,
+    caller: &SessionAuthContext,
+    include_expired: bool,
+) -> Result<(), ChannelResponse> {
     if !input.enforce_session_ownership {
         return Ok(());
     }
     let denied = || no_store(json_error(StatusCode::FORBIDDEN, "Session access denied."));
     if caller.principal_type == "anonymous" || caller.principal_id.is_empty() {
         return Err(denied());
+    }
+    if include_expired {
+        crate::studio_identity::validate_identity(caller).map_err(|_| denied())?;
     }
     let unavailable = || {
         no_store(json_error(
@@ -142,8 +155,19 @@ async fn require_session_owner(
     let Some(runs) = args.extensions.get::<RouteInvocationRuns>() else {
         return Err(unavailable());
     };
-    let run = match runs.0.get(session_id).await {
+    let lookup = if include_expired {
+        runs.0.metadata(session_id).await
+    } else {
+        runs.0.get(session_id).await
+    };
+    let run = match lookup {
         Ok(run) => run,
+        Err(adam_channel::invocation::InvocationRunError::NotFound(_)) if include_expired => {
+            return Err(no_store(json_error(
+                StatusCode::NOT_FOUND,
+                "Session not found.",
+            )));
+        }
         Err(adam_channel::invocation::InvocationRunError::Other(error)) => {
             tracing::error!(error = %error, "session ownership lookup failed");
             return Err(unavailable());
@@ -796,7 +820,10 @@ async fn stream_route(
 ) -> Result<ChannelResponse, BoxError> {
     let auth_result = try_response!(authenticate(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
-    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
+    try_response!(
+        require_session_owner_with_expired_metadata(&input, &args, &session_id, &auth_result, true)
+            .await
+    );
     let session = (args.attach_session)(&session_id);
     Ok(create_session_stream_response(&request, &session).await)
 }

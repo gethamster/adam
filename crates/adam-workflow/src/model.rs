@@ -109,6 +109,42 @@ impl<'de> Deserialize<'de> for RunRetention {
     }
 }
 
+/// Payload-free ownership and expiry metadata, including an expired run's tombstone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowRunMetadata {
+    pub run_id: String,
+    pub status: RunStatus,
+    /// Ownership bindings only; titles and other content-bearing attributes are excluded.
+    pub attributes: BTreeMap<String, String>,
+    pub created_at: DateTime<Utc>,
+    pub expired_at: Option<DateTime<Utc>>,
+}
+
+impl WorkflowRunMetadata {
+    pub(crate) fn ownership_attributes(
+        attributes: BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        attributes
+            .into_iter()
+            .filter(|(key, _)| {
+                matches!(key.as_str(), "$eve.session_owner" | "$eve.invocation_owner")
+            })
+            .collect()
+    }
+}
+
+impl From<WorkflowRun> for WorkflowRunMetadata {
+    fn from(run: WorkflowRun) -> Self {
+        Self {
+            run_id: run.run_id,
+            status: run.status,
+            attributes: Self::ownership_attributes(run.attributes),
+            created_at: run.created_at,
+            expired_at: run.expired_at,
+        }
+    }
+}
+
 /// A workflow run entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

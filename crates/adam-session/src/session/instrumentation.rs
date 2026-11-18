@@ -10,9 +10,13 @@
 
 use std::sync::Arc;
 
-use adam_context::SharedContext;
+use adam_context::{ContextReaderExt, SharedContext};
 use adam_definitions::BoxFuture;
 use adam_harness::types::{HandleEventFn, HarnessInstrumentation};
+use adam_protocol::instrumentation::{
+    InstrumentationContentContext, InstrumentationDecision, intersect_instrumentation_decisions,
+    should_capture_instrumentation_content, trace_content_ceiling_to_decision,
+};
 use adam_protocol::{JsonObject, JsonValue, TaskView};
 use parking_lot::RwLock;
 
@@ -94,14 +98,97 @@ pub struct BoundTerminalSessionEvent {
     pub flush: Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>,
 }
 
+/// Resolves the native audience-aware default when no instrumentation policy is installed.
+/// Only typed parent context contributes inheritance; serialized seed data grants no capture.
+pub fn initialize_untraced_session(
+    ctx: &mut adam_context::ContextContainer,
+) -> InstrumentationDecision {
+    ctx.set(&adam_context::keys::OTEL_TRACE_ENABLED_KEY, false);
+    let conversation = ctx.get(&adam_context::keys::CONVERSATION_CONTEXT_KEY);
+    let content = should_capture_instrumentation_content(InstrumentationContentContext {
+        audience: conversation
+            .map(|c| c.audience)
+            .unwrap_or(adam_protocol::ChannelAudience::Unknown),
+        environment: conversation
+            .map(|c| c.environment)
+            .unwrap_or(adam_protocol::ConversationEnvironment::Production),
+    });
+    let local = InstrumentationDecision::Record {
+        record_inputs: content,
+        record_outputs: content,
+    };
+    let Some(parent) = ctx.get(&adam_context::keys::PARENT_TRACE_CONTEXT_KEY) else {
+        return local;
+    };
+    if parent.trace_flags & 1 == 0 {
+        return InstrumentationDecision::Drop;
+    }
+    let ceiling = parent
+        .forwarded_trace_policy
+        .map(|policy| trace_content_ceiling_to_decision(policy.ceiling));
+    let inherited = match (parent.decision, ceiling) {
+        (Some(inherited), Some(ceiling)) => intersect_instrumentation_decisions(inherited, ceiling),
+        (Some(inherited), None) => inherited,
+        (None, Some(ceiling)) => ceiling,
+        (None, None) => local,
+    };
+    if ceiling.is_some() {
+        intersect_instrumentation_decisions(inherited, local)
+    } else {
+        inherited
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    #[test]
+    fn unbound_seed_cannot_grant_retention_and_typed_parent_ceiling_is_respected() {
+        for environment in ["production", "development"] {
+            for audience in ["public", "private", "unknown"] {
+                let mut ctx = adam_context::ContextContainer::new();
+                ctx.set(&adam_context::keys::CONVERSATION_CONTEXT_KEY,serde_json::from_value(serde_json::json!({
+                    "audience":audience,"environment":environment,"channel":{"kind":"channel:http"},"mode":"conversation","principalType":"anonymous"
+                })).unwrap());
+                ctx.set(&adam_context::keys::SESSION_TRACE_SEED_KEY,serde_json::from_value(serde_json::json!({
+                    "decision":{"action":"record","recordInputs":true,"recordOutputs":true},"traceFlags":1,"traceId":"a".repeat(32),"spanId":"b".repeat(16)
+                })).unwrap());
+                let content = audience == "public" || environment == "development";
+                assert_eq!(
+                    initialize_untraced_session(&mut ctx),
+                    InstrumentationDecision::Record {
+                        record_inputs: content,
+                        record_outputs: content
+                    }
+                );
+                ctx.set(&adam_context::keys::PARENT_TRACE_CONTEXT_KEY,serde_json::from_value(serde_json::json!({
+                    "decision":{"action":"record","recordInputs":false,"recordOutputs":true},"traceFlags":1,"traceId":"a".repeat(32),"spanId":"b".repeat(16)
+                })).unwrap());
+                assert_eq!(
+                    initialize_untraced_session(&mut ctx),
+                    InstrumentationDecision::Record {
+                        record_inputs: false,
+                        record_outputs: true
+                    }
+                );
+            }
+        }
+    }
+}
+
 /// Binds the process instrumentation runtime to one durable turn step.
 pub trait SessionInstrumentationInstaller: Send + Sync {
     /// Allocates a new session's trace seed as its run context is built, before the context is
     /// serialized into the session workflow (`initializeSessionInstrumentation`). The default
-    /// records that the session is not traced.
-    fn initialize_session(&self, agent_name: &str, ctx: &mut adam_context::ContextContainer) {
+    /// records that the session is not traced. Returns the trusted initialized capture decision
+    /// used to select terminal run retention before any context is serialized.
+    fn initialize_session(
+        &self,
+        agent_name: &str,
+        ctx: &mut adam_context::ContextContainer,
+    ) -> InstrumentationDecision {
         let _ = agent_name;
-        ctx.set(&adam_context::keys::OTEL_TRACE_ENABLED_KEY, false);
+        initialize_untraced_session(ctx)
     }
 
     fn bind<'a>(

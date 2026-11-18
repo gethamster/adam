@@ -720,6 +720,28 @@ impl WorldStore for SqliteStore {
         })
     }
 
+    fn get_run_metadata<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<WorkflowRunMetadata>> {
+        Box::pin(async move {
+            // Deliberately select no input/output/error/context/cancellation payload columns.
+            let row = sqlx::query("SELECT run_id, status, attributes, created_at, expired_at FROM runs WHERE run_id = ?")
+                .bind(run_id).fetch_optional(&self.pool).await.map_err(storage)?
+                .ok_or_else(|| WorldError::RunNotFound(run_id.into()))?;
+            let status: String = row.try_get("status").map_err(storage)?;
+            let attributes: String = row.try_get("attributes").map_err(storage)?;
+            Ok(WorkflowRunMetadata {
+                run_id: row.try_get("run_id").map_err(storage)?,
+                status: RunStatus::parse(&status)
+                    .ok_or_else(|| WorldError::Storage("Invalid run status metadata.".into()))?,
+                attributes: WorkflowRunMetadata::ownership_attributes(parse(&attributes)?),
+                created_at: parse_ts(&row.try_get::<String, _>("created_at").map_err(storage)?)?,
+                expired_at: parse_opt_ts(row.try_get("expired_at").map_err(storage)?)?,
+            })
+        })
+    }
+
     fn list_runs<'a>(
         &'a self,
         params: ListRunsParams,

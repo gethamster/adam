@@ -11,6 +11,9 @@
 #[path = "../../adam-session/tests/support/bundle.rs"]
 mod bundle;
 
+#[path = "create_session_trace_seed_eve_ports/retention_policy.rs"]
+mod retention_policy;
+
 use std::sync::{Arc, Mutex};
 
 use adam_channel::adapter::ChannelAdapter;

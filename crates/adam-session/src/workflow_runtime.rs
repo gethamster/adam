@@ -3,6 +3,12 @@
 //! [`SessionRuntime`] is the one object routes and the subagent tool wrapper talk to. Creating a
 //! session starts the entry workflow; every command is a hook resume into the session's inbox;
 //! the event stream is the run's own append-only stream.
+//!
+//! New runs derive terminal payload retention from the initialized capture decision: both content
+//! directions use the backend default, otherwise payloads expire when the session ends. Authored
+//! `experimental.workflow.retention` overrides this choice (`"default"` preserves completed
+//! history independently of tracing). Existing runs keep their stored retention; active history
+//! remains available under either policy.
 
 use std::sync::Arc;
 
@@ -199,6 +205,19 @@ impl SessionRuntime {
         }
     }
 
+    async fn assert_history_readable(&self, session_id: &str) -> Result<(), BoxError> {
+        let metadata = self.engine.store().get_run_metadata(session_id).await?;
+        if metadata
+            .expired_at
+            .is_some_and(|at| at <= self.engine.now())
+        {
+            return Err(Box::new(adam_workflow::WorldError::RunExpired(
+                session_id.into(),
+            )));
+        }
+        Ok(())
+    }
+
     async fn start_session(
         &self,
         input: RunInput,
@@ -243,12 +262,33 @@ impl SessionRuntime {
             crate::effective_agent_config::resolve_effective_agent_runtime(&bundle, &ctx)
                 .map(|effective| effective.turn_agent.id)
                 .unwrap_or_else(|_| bundle.turn_agent().id);
-        match crate::session::instrumentation::session_instrumentation_installer() {
-            Some(installer) => installer.initialize_session(&agent_name, &mut ctx),
-            None => {
-                ctx.set(&adam_context::keys::OTEL_TRACE_ENABLED_KEY, false);
-            }
-        }
+        let trace_decision =
+            match crate::session::instrumentation::session_instrumentation_installer() {
+                Some(installer) => installer.initialize_session(&agent_name, &mut ctx),
+                None => crate::session::instrumentation::initialize_untraced_session(&mut ctx),
+            };
+        let retention = bundle
+            .resolved_agent()
+            .config
+            .as_ref()
+            .and_then(|config| config.experimental.as_ref())
+            .and_then(|experimental| experimental.workflow.as_ref())
+            .and_then(|workflow| workflow.retention)
+            .map(|retention| match retention {
+                adam_definitions::agent::WorkflowRetention::Zero => {
+                    adam_workflow::RunRetention::Zero
+                }
+                adam_definitions::agent::WorkflowRetention::Default => {
+                    adam_workflow::RunRetention::Default
+                }
+            })
+            .or(match trace_decision {
+                adam_protocol::instrumentation::InstrumentationDecision::Record {
+                    record_inputs: true,
+                    record_outputs: true,
+                } => None,
+                _ => Some(adam_workflow::RunRetention::Zero),
+            });
         let collector_run_id = self
             .start_activity_collector(&input, &mut ctx, session_timeout_ms)
             .await?;
@@ -319,6 +359,7 @@ impl SessionRuntime {
                 StartOptions {
                     attributes,
                     allow_reserved_attributes: true,
+                    retention,
                     run_id: Some(run_id),
                     ..Default::default()
                 },
@@ -722,6 +763,7 @@ impl Runtime for SessionRuntime {
         session_id: &str,
         options: GetEventStreamOptions,
     ) -> Result<EventStream, BoxError> {
+        self.assert_history_readable(session_id).await?;
         Ok(parse_ndjson_event_stream(self.engine.readable(
             session_id,
             RunReadableOptions {
@@ -732,10 +774,12 @@ impl Runtime for SessionRuntime {
     }
 
     async fn get_event_snapshot(&self, session_id: &str) -> Result<EventStream, BoxError> {
+        self.assert_history_readable(session_id).await?;
         snapshot_ndjson_events(self.engine.store().clone(), session_id).await
     }
 
     async fn get_stream_tail_index(&self, session_id: &str) -> Result<i64, BoxError> {
+        self.assert_history_readable(session_id).await?;
         // The readable is never consumed; its tail index comes straight from the store, so the
         // reader itself is dropped before the await that async_trait boxes.
         let name = adam_workflow::stream_name(None);

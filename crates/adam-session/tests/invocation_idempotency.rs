@@ -115,42 +115,63 @@ async fn keys_are_scoped_to_principal_and_channel_and_unkeyed_calls_remain_disti
 #[tokio::test]
 async fn sqlite_reopen_recovers_a_lost_response_including_a_completed_run() {
     install_bundle().await;
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("world.sqlite");
-    let request = input("alice", "mcp", "build", Some("delivery-1"));
-    let id = {
-        let store = Arc::new(SqliteStore::open(&path).await.unwrap());
-        let engine = Engine::new(
-            store.clone(),
-            WorkflowRegistry::new(),
-            EngineConfig::for_deployment("first"),
-        );
-        engine.registry().register_fn(
-            adam_protocol::stable_workflow_names::workflow_entry_workflow_id(),
-            |_, _| Box::pin(async { Ok(json!({"output": "built"})) }),
-        );
-        let runtime = SessionRuntime::new(engine.clone(), SessionRuntimeConfig::default());
-        let id = runtime
-            .create_session(request.clone())
-            .await
-            .unwrap()
-            .session_id;
-        engine.drive(&id).await.unwrap();
-        store.pool().close().await;
-        id
-    };
-    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
-    let replay = runtime(store.clone())
-        .create_session(request)
-        .await
-        .unwrap();
-    assert_eq!(replay.session_id, id);
-    use adam_workflow::store::WorldStore;
-    assert_eq!(
-        store.get_run(&id).await.unwrap().status,
-        adam_workflow::RunStatus::Completed
+    // This case verifies retained completed-result replay, separately from expired tombstones.
+    // A scoped authored override leaves the other privacy-default fixture cases unchanged.
+    let mut artifacts = adam_runtime::runtime_session::read_bundled_compiled_artifacts().unwrap();
+    Arc::make_mut(&mut artifacts.manifest)
+        .node
+        .config
+        .experimental = Some(
+        adam_compiler::manifest::CompiledAgentExperimentalDefinition {
+            workflow: Some(adam_compiler::manifest::CompiledAgentWorkflowDefinition {
+                retention: Some(adam_definitions::agent::WorkflowRetention::Default),
+                ..Default::default()
+            }),
+        },
     );
-    store.pool().close().await;
+    adam_runtime::runtime_session::with_bundled_compiled_artifacts(
+        artifacts,
+        Some("retained-submission-replay"),
+        async {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("world.sqlite");
+            let request = input("alice", "mcp", "build", Some("delivery-1"));
+            let id = {
+                let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+                let engine = Engine::new(
+                    store.clone(),
+                    WorkflowRegistry::new(),
+                    EngineConfig::for_deployment("first"),
+                );
+                engine.registry().register_fn(
+                    adam_protocol::stable_workflow_names::workflow_entry_workflow_id(),
+                    |_, _| Box::pin(async { Ok(json!({"output": "built"})) }),
+                );
+                let runtime = SessionRuntime::new(engine.clone(), SessionRuntimeConfig::default());
+                let id = runtime
+                    .create_session(request.clone())
+                    .await
+                    .unwrap()
+                    .session_id;
+                engine.drive(&id).await.unwrap();
+                store.pool().close().await;
+                id
+            };
+            let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+            let replay = runtime(store.clone())
+                .create_session(request)
+                .await
+                .unwrap();
+            assert_eq!(replay.session_id, id);
+            use adam_workflow::store::WorldStore;
+            assert_eq!(
+                store.get_run(&id).await.unwrap().status,
+                adam_workflow::RunStatus::Completed
+            );
+            store.pool().close().await;
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

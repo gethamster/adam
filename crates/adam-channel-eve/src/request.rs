@@ -308,7 +308,7 @@ pub async fn create_session_stream_response(
     let tail_index = if include_tail_index {
         match session.get_stream_tail_index().await {
             Ok(tail) => Some(tail),
-            Err(_) => return json_error(StatusCode::NOT_FOUND, "Session not found."),
+            Err(error) => return session_history_error_response(error.as_ref()),
         }
     } else {
         None
@@ -318,7 +318,7 @@ pub async fn create_session_stream_response(
         .await
     {
         Ok(events) => events,
-        Err(_) => return json_error(StatusCode::NOT_FOUND, "Session not found."),
+        Err(error) => return session_history_error_response(error.as_ref()),
     };
     let leased = request.query(EVE_STREAM_CONTROL_VERSION_QUERY).as_deref()
         == Some(EVE_STREAM_CONTROL_VERSION);
@@ -341,6 +341,37 @@ pub async fn create_session_stream_response(
         response = response.with_header(EVE_STREAM_TAIL_INDEX_HEADER, &tail_index.to_string());
     }
     response
+}
+
+/// Only native errors carry expiry control; text and serialized error names are ordinary data.
+fn session_history_error_response(error: &(dyn std::error::Error + 'static)) -> ChannelResponse {
+    let mut cause = Some(error);
+    for _ in 0..16 {
+        let Some(error) = cause else { break };
+        if let Some(error) = error.downcast_ref::<adam_workflow::WorldError>() {
+            let response = match error {
+                adam_workflow::WorldError::RunExpired(_)
+                | adam_workflow::WorldError::StreamExpired { .. } => ChannelResponse::json(
+                    StatusCode::GONE,
+                    &serde_json::json!({"ok":false,"code":"session_expired","error":"Session history is no longer available."}),
+                ),
+                adam_workflow::WorldError::RunNotFound(_) => {
+                    json_error(StatusCode::NOT_FOUND, "Session not found.")
+                }
+                _ => json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Session stream unavailable.",
+                ),
+            };
+            return response.with_header("cache-control", "no-store");
+        }
+        cause = error.source();
+    }
+    json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Session stream unavailable.",
+    )
+    .with_header("cache-control", "no-store")
 }
 
 fn parse_output_schema_field(
@@ -761,6 +792,62 @@ mod tests {
     use adam_protocol::AuthAttributes;
     use http::Method;
     use serde_json::json;
+
+    #[test]
+    fn session_history_failures_use_native_types_and_never_error_text_as_control() {
+        use adam_workflow::WorldError;
+        #[derive(Debug, thiserror::Error)]
+        #[error("wrapped native history error")]
+        struct Wrapped {
+            #[source]
+            source: WorldError,
+        }
+        let cases: Vec<(BoxError, StatusCode)> = vec![
+            (
+                Box::new(WorldError::RunExpired("private-request".into())),
+                StatusCode::GONE,
+            ),
+            (
+                Box::new(WorldError::StreamExpired {
+                    run_id: "private-request".into(),
+                    name: "private-name".into(),
+                }),
+                StatusCode::GONE,
+            ),
+            (
+                Box::new(WorldError::RunNotFound("private-request".into())),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                Box::new(WorldError::Storage("private-request".into())),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                "RunExpired session_expired private-request".into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                Box::new(Wrapped {
+                    source: WorldError::RunExpired("private-request".into()),
+                }),
+                StatusCode::GONE,
+            ),
+        ];
+        for (error, expected) in cases {
+            let response = session_history_error_response(error.as_ref());
+            assert_eq!(response.status, expected);
+            assert_eq!(response.header("cache-control"), Some("no-store"));
+            let body = response.body_json::<JsonValue>().unwrap();
+            assert!(
+                !body.to_string().contains("private-request")
+                    && !body.to_string().contains("private-name")
+            );
+            assert_eq!(
+                body.get("code").and_then(JsonValue::as_str),
+                (expected == StatusCode::GONE).then_some("session_expired")
+            );
+        }
+    }
 
     fn auth() -> SessionAuthContext {
         SessionAuthContext {

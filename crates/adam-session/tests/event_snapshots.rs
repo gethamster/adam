@@ -19,6 +19,30 @@ async fn stores() -> Vec<(SharedStore, Option<tempfile::TempDir>)> {
         (Arc::new(sqlite), Some(directory)),
     ]
 }
+async fn seed_run(store: &SharedStore, id: &str) {
+    store
+        .create_event(
+            None,
+            adam_workflow::CreateEvent::new(
+                None,
+                adam_workflow::EventData::RunCreated {
+                    deployment_id: "build:snapshot-test".into(),
+                    workflow_name: "snapshot-owner".into(),
+                    input: json!(null),
+                    attributes: None,
+                    allow_reserved_attributes: false,
+                    execution_context: None,
+                },
+            ),
+            adam_workflow::CreateEventParams {
+                run_id: Some(id.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
 fn runtime(store: SharedStore) -> Arc<SessionRuntime> {
     SessionRuntime::new(
         Engine::new(
@@ -48,6 +72,7 @@ async fn read(snapshot: adam_channel::runtime::EventStream) -> Vec<adam_protocol
 #[tokio::test]
 async fn a_snapshot_includes_all_coalesced_events_and_excludes_later_chunks() {
     for (store, _directory) in stores().await {
+        seed_run(&store, "session").await;
         let stream_name = adam_workflow::stream_name(None);
         let mut chunks = Vec::new();
         // Multiple pages and multiple events per physical chunk prevent either index/count
@@ -91,6 +116,8 @@ async fn a_snapshot_includes_all_coalesced_events_and_excludes_later_chunks() {
 #[tokio::test]
 async fn a_snapshot_decodes_split_events_and_empty_open_streams_without_waiting() {
     for (store, _directory) in stores().await {
+        seed_run(&store, "empty").await;
+        seed_run(&store, "split").await;
         let name = adam_workflow::stream_name(None);
         let runtime = runtime(store.clone());
         let empty = runtime.get_event_snapshot("empty").await.unwrap();
@@ -128,6 +155,8 @@ async fn a_snapshot_decodes_split_events_and_empty_open_streams_without_waiting(
 )]
 async fn a_snapshot_rejects_an_incomplete_tail_without_reading_later_completion() {
     for (store, _directory) in stores().await {
+        seed_run(&store, "partial").await;
+        seed_run(&store, "legacy").await;
         let name = adam_workflow::stream_name(None);
         let runtime = runtime(store.clone());
         let event = line(8);

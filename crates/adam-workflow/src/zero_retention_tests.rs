@@ -282,6 +282,49 @@ async fn explicit_zero_terminal_append_atomically_deletes_payloads_but_default_r
 }
 
 #[tokio::test]
+async fn metadata_reads_ownership_and_expiry_without_resolving_payloads() {
+    for native in stores().await {
+        let engine = engine(native.shared(), WorkflowRegistry::new());
+        let run = start(&engine, RunRetention::Zero).await;
+        engine
+            .set_attributes(
+                run.run_id(),
+                vec![AttributeChange {
+                    key: "$eve.title".into(),
+                    value: Some(PRIVATE.into()),
+                }],
+                true,
+            )
+            .await
+            .unwrap();
+        if let NativeStore::Sqlite(store, _) = &native {
+            // An unreadable payload must not obstruct metadata-only admission/ownership.
+            sqlx::query("UPDATE runs SET input = 'invalid payload JSON', error = 'invalid error JSON', execution_context = 'invalid context JSON' WHERE run_id = ?")
+                .bind(run.run_id()).execute(store.pool()).await.unwrap();
+        }
+        let before = engine.store().get_run_metadata(run.run_id()).await.unwrap();
+        assert_eq!(before.attributes.len(), 1);
+        assert_eq!(before.attributes["$eve.session_owner"], "preserved-owner");
+        assert!(!format!("{before:?}").contains(PRIVATE));
+        assert!(before.expired_at.is_none());
+        if let NativeStore::Sqlite(store, _) = &native {
+            sqlx::query("UPDATE runs SET input = 'null', error = NULL, execution_context = NULL WHERE run_id = ?")
+                .bind(run.run_id()).execute(store.pool()).await.unwrap();
+        }
+        run.cancel(None).await.unwrap();
+        let after = engine.store().get_run_metadata(run.run_id()).await.unwrap();
+        assert_eq!(after.status, RunStatus::Cancelled);
+        assert_eq!(after.attributes, before.attributes);
+        assert_eq!(after.created_at, before.created_at);
+        assert!(after.expired_at.is_some());
+        assert!(matches!(
+            engine.store().get_run(run.run_id()).await,
+            Err(WorldError::RunExpired(_))
+        ));
+    }
+}
+
+#[tokio::test]
 async fn sqlite_terminal_append_rolls_back_if_explicit_zero_deletion_fails() {
     let native = stores().await.pop().unwrap();
     let NativeStore::Sqlite(store, _) = &native else {

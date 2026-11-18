@@ -45,6 +45,7 @@ rand = "0.9"
 test-seams = []
 
 [dev-dependencies]
+sqlx.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }

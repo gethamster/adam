@@ -51,7 +51,7 @@ impl InvocationRuns for Runs {
     }
 }
 
-async fn assert_blocked(h: &Harness, status: StatusCode) {
+async fn assert_blocked(h: &Harness, status: StatusCode, history_status: StatusCode) {
     assert_eq!(
         h.continue_session(json!({"message":"secret"})).await.status,
         status
@@ -65,7 +65,7 @@ async fn assert_blocked(h: &Harness, status: StatusCode) {
     for control in ["cancel", "compact", "clear", "reset"] {
         assert_eq!(h.control(control, None).await.status, status, "{control}");
     }
-    assert_eq!(h.stream("").await.status, status);
+    assert_eq!(h.stream("").await.status, history_status);
     let params = [
         ("parentSessionId", SESSION_ID),
         ("callId", "call"),
@@ -130,8 +130,13 @@ async fn ownership_fails_closed_before_any_session_operation() {
         let mut h = Harness::new(
             EveChannelInput::new(vec![returning(override_auth())]).enforce_session_ownership(true),
         );
+        let history_status = if runs.as_ref().is_some_and(|runs| runs.missing) {
+            StatusCode::NOT_FOUND
+        } else {
+            status
+        };
         h.ownership_runs = runs.map(|runs| Arc::new(runs) as Arc<dyn InvocationRuns>);
-        assert_blocked(&h, status).await;
+        assert_blocked(&h, status, history_status).await;
     }
 }
 
@@ -386,7 +391,7 @@ async fn studio_owner_rejects_foreign_or_malformed_scope_before_dispatch() {
             unavailable: false,
             missing: false,
         }));
-        assert_blocked(&h, StatusCode::FORBIDDEN).await;
+        assert_blocked(&h, StatusCode::FORBIDDEN, StatusCode::FORBIDDEN).await;
         if !matches!(
             mutation,
             "organization" | "other-actor" | "other-conversation"

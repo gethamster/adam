@@ -588,26 +588,44 @@ mod tests {
 
     #[tokio::test]
     async fn open_stream_body_does_not_retry_a_non_retryable_status() {
-        let transport = ScriptedTransport::new(vec![ScriptedResponse::text(401, "unauthorized")]);
-        let sleeper = FakeSleeper::new();
-        let result = open_stream_body(
-            OpenStreamInput {
-                host: "https://agent.example.com".into(),
-                route_path: "/eve/v1/session/s1/stream".into(),
-                start_index: 0,
-                request_tail_index: false,
-                keep_alive: false,
-                resolve_headers: no_headers(),
-                redirect: RedirectPolicy::Follow,
-                signal: None,
-                stream_reconnect_policy: None,
-            },
-            &transport,
-            &sleeper,
-        )
-        .await;
-        assert!(matches!(result, Err(OpenStreamError::Client(e)) if e.status == 401));
-        assert_eq!(sleeper.call_count(), 0);
+        for (status, body) in [
+            (401, "unauthorized"),
+            (
+                410,
+                r#"{"ok":false,"code":"session_expired","error":"Session history is no longer available."}"#,
+            ),
+        ] {
+            let transport = ScriptedTransport::new(vec![ScriptedResponse::text(status, body)]);
+            let sleeper = FakeSleeper::new();
+            let result = open_stream_body(
+                OpenStreamInput {
+                    host: "https://agent.example.com".into(),
+                    route_path: "/eve/v1/session/s1/stream".into(),
+                    start_index: 0,
+                    request_tail_index: false,
+                    keep_alive: false,
+                    resolve_headers: no_headers(),
+                    redirect: RedirectPolicy::Follow,
+                    signal: None,
+                    stream_reconnect_policy: None,
+                },
+                &transport,
+                &sleeper,
+            )
+            .await;
+            let error = match result {
+                Err(error) => error,
+                Ok(_) => panic!("expected nonretryable HTTP failure"),
+            };
+            assert!(matches!(&error, OpenStreamError::Client(e) if e.status == status));
+            if let OpenStreamError::Client(error) = error {
+                assert_eq!(
+                    error.code.as_deref(),
+                    (status == 410).then_some("session_expired")
+                );
+            }
+            assert_eq!(sleeper.call_count(), 0);
+        }
     }
 
     #[tokio::test]

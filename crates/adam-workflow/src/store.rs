@@ -94,6 +94,15 @@ pub trait WorldStore: Send + Sync + 'static {
 
     fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>>;
 
+    /// Reads ownership/expiry metadata without resolving payloads. Native stores include expired
+    /// tombstones; custom stores may override this compatible default to do the same.
+    fn get_run_metadata<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<WorkflowRunMetadata>> {
+        Box::pin(async move { self.get_run(run_id).await.map(WorkflowRunMetadata::from) })
+    }
+
     fn list_runs<'a>(
         &'a self,
         params: ListRunsParams,
