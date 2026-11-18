@@ -200,6 +200,97 @@ fn sent_messages(fired: &FiredPost) -> Vec<(String, UserContent)> {
         .collect()
 }
 
+#[tokio::test]
+async fn signed_messages_propagate_only_their_own_action_token_into_default_auth() {
+    let server = slack_server().await;
+    let channel = slack_channel(config(&server));
+    for kind in ["app_mention", "message"] {
+        for (field, expected) in [
+            (
+                json!({"action_token":" top-action-capability "}),
+                Some("top-action-capability"),
+            ),
+            (
+                json!({"assistant_thread":{"action_token":"nested-action-capability"}}),
+                Some("nested-action-capability"),
+            ),
+            (json!({}), None),
+            (json!({"action_token":" \t"}), None),
+        ] {
+            let mut event = json!({"type":kind,"channel_type":"im","channel":"C01","user":"U01","ts":"1700000000.000001","text":"hello"});
+            event
+                .as_object_mut()
+                .unwrap()
+                .extend(field.as_object().unwrap().clone());
+            let body = event_body(
+                event,
+                Some(json!([{"is_bot":true,"team_id":"T_INSTALLATION","user_id":"U_BOT"}])),
+                "T_AUTHOR",
+            );
+            let fired = fire_post(&channel, signed_event_request(&body)).await;
+            assert_eq!(fired.response.status, http::StatusCode::OK);
+            let created = fired.runtime.create_calls.lock();
+            assert_eq!(created.len(), 1);
+            let input = &created[0];
+            let auth = input.auth.as_ref().unwrap();
+            assert_eq!(auth.authenticator, "slack-webhook");
+            assert_eq!(auth.issuer.as_deref(), Some("slack:T_AUTHOR"));
+            assert_eq!(auth.principal_id, "slack:T_AUTHOR:U01");
+            assert_eq!(
+                auth.attributes.get("action_token"),
+                expected
+                    .map(|token| adam_protocol::AuthAttributeValue::One(token.into()))
+                    .as_ref()
+            );
+            let state = SlackChannelState::from_json_object(input.adapter.state.as_ref().unwrap());
+            assert_eq!(
+                state.installation_team_id.as_deref(),
+                Some("T_INSTALLATION")
+            );
+            assert_eq!(state.team_id.as_deref(), Some("T_AUTHOR"));
+            if let Some(token) = expected {
+                let model_input = (
+                    &input.input.message,
+                    &input.input.context,
+                    &input.input.client_context,
+                    &input.input.input_text,
+                    &input.input.state,
+                    &input.input.output_schema,
+                );
+                assert!(!serde_json::to_string(&model_input).unwrap().contains(token));
+                assert!(
+                    !serde_json::to_string(&input.adapter.state)
+                        .unwrap()
+                        .contains(token)
+                );
+            }
+        }
+    }
+    for request in server.received_requests().await.unwrap() {
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(!body.contains("action-capability"));
+    }
+}
+
+#[tokio::test]
+async fn rejects_a_tampered_action_token_before_default_auth_or_reply_effects() {
+    let server = slack_server().await;
+    let channel = slack_channel(config(&server));
+    let (body, _, _) = mention_body(Default::default());
+    let request = signed_event_request(&body);
+    let mut changed: JsonValue = serde_json::from_str(&body).unwrap();
+    changed["event"]["action_token"] = json!("forged-action-capability");
+    let fired = fire_post(
+        &channel,
+        request.with_body(serde_json::to_vec(&changed).unwrap()),
+    )
+    .await;
+    assert_eq!(fired.response.status, http::StatusCode::UNAUTHORIZED);
+    assert!(fired.runtime.create_calls.lock().is_empty());
+    assert!(fired.runtime.dispatch_calls.lock().is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 // ---------------------------------------------------------------------------------------------
 // describe("slackChannel()")
 // ---------------------------------------------------------------------------------------------
@@ -464,7 +555,9 @@ async fn sends_from_the_flat_message_context_with_slack_derived_auth() {
         ..Default::default()
     });
 
-    let fired = fire_post(&channel, signed_event_request(&body)).await;
+    let mut body: JsonValue = serde_json::from_str(&body).unwrap();
+    body["event"]["action_token"] = json!("imperative-action-capability");
+    let fired = fire_post(&channel, signed_event_request(&body.to_string())).await;
 
     let created = fired.runtime.create_calls.lock();
     assert_eq!(created.len(), 1);
@@ -478,6 +571,10 @@ async fn sends_from_the_flat_message_context_with_slack_derived_auth() {
         Some(UserContent::text("Imperative follow-up"))
     );
     let auth = input.auth.as_ref().expect("slack-derived auth");
+    assert_eq!(
+        auth.attributes["action_token"],
+        adam_protocol::AuthAttributeValue::One("imperative-action-capability".into())
+    );
     assert_eq!(auth.authenticator, "slack-webhook");
     assert_eq!(auth.principal_id, "slack:T01:U01");
     let state =

@@ -8,8 +8,10 @@ use adam_protocol::{AuthAttributeValue, AuthAttributes, SessionAuthContext};
 pub const SLACK_WEBHOOK_AUTHENTICATOR: &str = "slack-webhook";
 
 /// Inputs for [`build_slack_auth_context`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct SlackAuthContextInput {
+    /// Slack's per-message search capability; does not establish the actor's identity.
+    pub action_token: Option<String>,
     /// Slack channel id.
     pub channel_id: String,
     /// Author display name.
@@ -24,6 +26,21 @@ pub struct SlackAuthContextInput {
     pub user_id: String,
     /// Slack user handle.
     pub user_name: Option<String>,
+}
+
+impl std::fmt::Debug for SlackAuthContextInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlackAuthContextInput")
+            .field("action_token_present", &self.action_token.is_some())
+            .field("channel_id", &self.channel_id)
+            .field("full_name", &self.full_name)
+            .field("is_bot", &self.is_bot)
+            .field("team_id", &self.team_id)
+            .field("thread_ts", &self.thread_ts)
+            .field("user_id", &self.user_id)
+            .field("user_name", &self.user_name)
+            .finish()
+    }
 }
 
 fn attribute(value: impl Into<String>) -> AuthAttributeValue {
@@ -70,6 +87,9 @@ pub fn build_slack_auth_context(input: SlackAuthContextInput) -> SessionAuthCont
     if let Some(team) = team_id {
         attributes.insert("team_id".to_string(), attribute(team));
     }
+    if let Some(token) = input.action_token.filter(|token| !token.is_empty()) {
+        attributes.insert("action_token".to_string(), attribute(token));
+    }
 
     SessionAuthContext {
         attributes,
@@ -88,6 +108,26 @@ pub fn build_slack_auth_context(input: SlackAuthContextInput) -> SessionAuthCont
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn action_token_is_an_opaque_attribute_without_identity_authority_or_debug_disclosure() {
+        let mut input = SlackAuthContextInput {
+            channel_id: "C01".into(),
+            team_id: Some("T01".into()),
+            user_id: "U01".into(),
+            thread_ts: "1.0".into(),
+            action_token: Some("opaque-action-capability".into()),
+            ..Default::default()
+        };
+        assert!(!format!("{input:?}").contains("opaque-action-capability"));
+        let mut with_token = build_slack_auth_context(input.clone());
+        assert_eq!(
+            with_token.attributes.remove("action_token"),
+            Some(attribute("opaque-action-capability"))
+        );
+        input.action_token = None;
+        assert_eq!(with_token, build_slack_auth_context(input));
+    }
 
     #[test]
     fn builds_workspace_scoped_principals() {

@@ -226,6 +226,7 @@ pub fn default_slack_auth(
 ) -> Option<SessionAuthContext> {
     let author = message.author.as_ref()?;
     Some(build_slack_auth_context(SlackAuthContextInput {
+        action_token: message.action_token.clone(),
         channel_id: ctx.slack.channel_id().to_string(),
         full_name: author.full_name.clone(),
         is_bot: author.is_bot,

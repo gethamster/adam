@@ -316,6 +316,15 @@ as a Markdown snippet named `eve-response.md` with a short in-thread note, which
 Outbound text preserves bare `@` tokens as literal text. To mention a user, embed Slack's
 `<@USER_ID>` syntax directly or use `channel.thread.mention_user(user_id)`.
 
+Slack's per-message search capability is available as `message.action_token`. The adapter reads
+the first nonblank `action_token` from the event or its `assistant_thread` object. Default message
+auth, including `default_slack_auth`, copies it into the `action_token` auth attribute for tools
+that call Slack's Real-time Search API. A later message without a token does not reuse it.
+
+Treat this attribute as a credential. It does not establish caller identity or grant approval;
+Slack validates its lifetime and app binding alongside the bot token. Keep it out of model text,
+logs, and replies.
+
 ### Human-in-the-loop (HITL)
 
 HITL renders as Slack buttons and selects. Fixed-choice actions and freeform modal submissions

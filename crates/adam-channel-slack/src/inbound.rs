@@ -45,7 +45,7 @@ pub struct SlackAttachment {
 ///
 /// Returned for the triggering Slack event. Replaces the chat SDK `Message` type in the public
 /// callback surface (e.g. `onAppMention(ctx, message)`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SlackMessage {
     /// The message body (mrkdwn). Usually the top-level Slack `text`; when that is empty or a
     /// short fallback, derived from Block Kit blocks and legacy attachments on the raw event.
@@ -64,8 +64,27 @@ pub struct SlackMessage {
     pub author: Option<SlackAuthor>,
     /// File / image attachments on the inbound message.
     pub attachments: Vec<SlackAttachment>,
+    /// Per-message Slack search capability. Copied to default auth, never to model text.
+    pub action_token: Option<String>,
     /// Raw inbound event payload from Slack.
     pub raw: JsonObject,
+}
+
+impl std::fmt::Debug for SlackMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlackMessage")
+            .field("text", &self.text)
+            .field("markdown", &self.markdown)
+            .field("ts", &self.ts)
+            .field("thread_ts", &self.thread_ts)
+            .field("channel_id", &self.channel_id)
+            .field("team_id", &self.team_id)
+            .field("author", &self.author)
+            .field("attachments", &self.attachments)
+            .field("action_token_present", &self.action_token.is_some())
+            .field("raw", &"[redacted Slack event]")
+            .finish()
+    }
 }
 
 /// One authorization entry on a Slack Events API delivery envelope
@@ -375,6 +394,7 @@ fn build_message_from_payload(
         team_id: payload.team_id.clone(),
         author: parse_payload_author(payload),
         attachments: parse_payload_attachments(&payload.files),
+        action_token: read_action_token(&payload.raw),
         raw: payload.raw.clone(),
     })
 }
@@ -412,8 +432,23 @@ fn build_slack_message(event: &JsonObject, envelope_team_id: Option<&str>) -> Op
         team_id,
         author: parse_author(event),
         attachments: parse_attachments(event.get("files")),
+        action_token: read_action_token(event),
         raw: event.clone(),
     })
+}
+
+fn read_action_token(event: &JsonObject) -> Option<String> {
+    let nested = event
+        .get("assistant_thread")
+        .and_then(JsonValue::as_object)
+        .and_then(|thread| thread.get("action_token"));
+    [event.get("action_token"), nested]
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_str)
+        .map(str::trim)
+        .find(|token| !token.is_empty())
+        .map(str::to_string)
 }
 
 fn parse_author(event: &JsonObject) -> Option<SlackAuthor> {
@@ -672,6 +707,68 @@ mod tests {
     mod parse_app_mention_event_tests {
         use super::*;
         use pretty_assertions::assert_eq;
+
+        #[test]
+        fn extracts_only_the_first_nonblank_current_message_action_token() {
+            for (fields, expected) in [
+                (json!({"action_token":" top "}), Some("top")),
+                (
+                    json!({"assistant_thread":{"action_token":" nested "}}),
+                    Some("nested"),
+                ),
+                (
+                    json!({"action_token":"first","assistant_thread":{"action_token":"second"}}),
+                    Some("first"),
+                ),
+                (
+                    json!({"action_token":" \t","assistant_thread":{"action_token":"fallback"}}),
+                    Some("fallback"),
+                ),
+                (
+                    json!({"action_token":42,"assistant_thread":{"action_token":"typed"}}),
+                    Some("typed"),
+                ),
+                (json!({}), None),
+                (
+                    json!({"action_token":" \t\n","assistant_thread":{"action_token":false}}),
+                    None,
+                ),
+            ] {
+                for kind in ["app_mention", "message"] {
+                    let mut event = json!({"type":kind,"channel_type":"im","channel":"C01","ts":"1.0","user":"U01","text":"hello"});
+                    event
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(fields.as_object().unwrap().clone());
+                    let body = json!({"type":"event_callback","team_id":"T01","event":event});
+                    let legacy = if kind == "app_mention" {
+                        parse_app_mention_event(&envelope(body.clone()))
+                    } else {
+                        parse_direct_message_event(&envelope(body.clone()))
+                    }
+                    .unwrap();
+                    let payload = parse_slack_webhook_body(
+                        &body.to_string(),
+                        &SlackWebhookParseOptions::default(),
+                    )
+                    .unwrap();
+                    let shared = slack_message_from_webhook_payload(&payload).unwrap();
+                    assert_eq!(legacy.action_token.as_deref(), expected);
+                    assert_eq!(shared.action_token.as_deref(), expected);
+                }
+            }
+        }
+
+        #[test]
+        fn message_debug_redacts_action_token_and_its_raw_carrier() {
+            let token = "synthetic-private-action-token";
+            let message = parse_app_mention_event(&envelope(json!({
+                "type":"event_callback", "event":{"type":"app_mention","channel":"C01","ts":"1.0","user":"U01","text":"hello","action_token":token},
+            }))).unwrap();
+            let debug = format!("{message:?}");
+            assert!(!debug.contains(token));
+            assert!(debug.contains("action_token_present: true"));
+        }
 
         #[test]
         fn returns_a_slack_message_with_mrkdwn_re_rendered_as_gfm() {

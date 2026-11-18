@@ -1891,6 +1891,7 @@ fn derives_workspace_scoped_session_auth_from_the_slack_message_author() {
         slack: binding.slack,
     };
     let message = SlackMessage {
+        action_token: None,
         text: "hello".to_string(),
         markdown: "hello".to_string(),
         ts: "1700000000.000002".to_string(),

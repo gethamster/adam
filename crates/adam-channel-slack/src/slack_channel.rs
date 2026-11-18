@@ -2183,6 +2183,7 @@ async fn dispatch_slack_message(
 
     let default_auth = author.as_ref().map(|author| {
         crate::auth::build_slack_auth_context(crate::auth::SlackAuthContextInput {
+            action_token: message.action_token.clone(),
             channel_id: message.channel_id.clone(),
             full_name: author.full_name.clone(),
             is_bot: author.is_bot,

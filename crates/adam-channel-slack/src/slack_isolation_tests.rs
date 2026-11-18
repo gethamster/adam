@@ -47,6 +47,11 @@ async fn overlapping_signed_installations_retain_their_own_credentials_after_awa
                 // credentials; native handles must keep the original immutable binding.
                 gate.wait().await;
                 assert_eq!(ctx.slack.team_id(), Some("T_A"));
+                let expected_token = format!("action-{}", message.text);
+                assert_eq!(
+                    message.action_token.as_deref(),
+                    Some(expected_token.as_str())
+                );
                 ctx.slack
                     .request("users.info", json!({"user": message.text}))
                     .await?;
@@ -66,6 +71,7 @@ async fn overlapping_signed_installations_retain_their_own_credentials_after_awa
             "event": {
                 "type": "message", "team": "T_A", "channel": "C_SHARED",
                 "channel_type": "channel", "user": "U_ACTOR", "text": installation,
+                "action_token": format!("action-{installation}"),
                 "thread_ts": "1800000000.000100", "ts": "1800000000.000200"
             }
         })
@@ -85,6 +91,7 @@ async fn overlapping_signed_installations_retain_their_own_credentials_after_awa
             .collect();
         assert_eq!(matches.len(), 2, "{operation}");
         for request in matches {
+            assert!(!String::from_utf8_lossy(&request.body).contains("action-T_"));
             let payload: std::collections::HashMap<_, _> =
                 url::form_urlencoded::parse(&request.body)
                     .into_owned()
