@@ -8,7 +8,6 @@ pub struct GitHubShellInput {
     pub command: String,
     pub description: String,
     pub repository: Option<String>,
-    pub working_directory: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,12 +126,8 @@ pub fn validate_input(input: &GitHubShellInput) -> Result<(Vec<String>, GitHubTa
     if input.command.len() > 20_000
         || input.description.trim().is_empty()
         || input.description.len() > 500
-        || input
-            .working_directory
-            .as_ref()
-            .is_some_and(|value| value.is_empty() || value.len() > 1_000)
     {
-        return Err("Invalid GitHub command, description, or working directory.".into());
+        return Err("Invalid GitHub command or description.".into());
     }
     let argv = parse_command(&input.command)?;
     if !matches!(argv[0].as_str(), "gh" | "git" | "gh-signed-commit") || argv.len() < 2 {
@@ -183,6 +178,12 @@ mod tests {
                 "{command}"
             );
         }
+    }
+    #[test]
+    fn api_input_has_no_working_directory_control() {
+        assert!(serde_json::from_value::<GitHubShellInput>(serde_json::json!({
+            "command":"gh api user", "description":"Inspect caller", "workingDirectory":"/workspace"
+        })).is_err());
     }
     #[test]
     fn validates_targets() {

@@ -17,6 +17,8 @@ pub enum GitHubCredentialScope {
     App {
         owner: String,
         repository: Option<String>,
+        /// Requested permissions enforced by GitHub; an empty map retains installation defaults.
+        permissions: BTreeMap<String, String>,
     },
 }
 
@@ -126,17 +128,19 @@ impl Config {
     }
 
     pub(crate) fn validate(&self) -> Result<(), BoxError> {
+        if let Some(GitHubConfig::App(config)) = &self.github
+            && config.api.resolved_base_url().trim_end_matches('/') != "https://api.github.com"
+        {
+            return Err("Mounted gh commands require the https://api.github.com App API.".into());
+        }
         if let Some(GitHubConfig::User(config)) = &self.github {
             let url = url::Url::parse(&config.connection_url)
                 .map_err(|_| "GitHub connection URL is invalid.")?;
-            if url.scheme() != "https"
-                || url.host_str().is_none()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-            {
-                return Err("GitHub connection URL must be an HTTPS resource without embedded credentials, query, or fragment.".into());
+            if url.as_str().trim_end_matches('/') != "https://api.github.com" {
+                return Err(
+                    "This Git integration requires the https://api.github.com credential resource."
+                        .into(),
+                );
             }
         }
         Ok(())

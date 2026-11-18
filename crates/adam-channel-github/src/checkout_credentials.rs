@@ -15,8 +15,8 @@ use uuid::Uuid;
 use crate::BoxError;
 use crate::credential_lock::with_sandbox_lease_lock;
 
-/// One credential owner shared by checkout and the optional Git integration.
-pub const GITHUB_CREDENTIAL_OVERLAY_OWNER: &str = "adam.github.credentials";
+/// The channel checkout owns its leases independently of optional Git command leases.
+pub const GITHUB_CREDENTIAL_OVERLAY_OWNER: &str = "adam.github.checkout";
 const MAX_CHECKOUT_OUTPUT: usize = 16_384;
 
 pub(super) async fn require_checkout_sandbox(sandbox: &dyn SandboxSession) -> Result<(), BoxError> {

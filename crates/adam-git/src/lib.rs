@@ -4,9 +4,11 @@ pub use adam_definitions::*;
 mod api_input;
 pub mod attribution;
 pub mod config;
+mod credential_boundary;
 pub mod execution;
 #[path = "tool.rs"]
 mod native_tools;
+mod operation;
 mod preflight;
 pub use attribution::GitHubCoAuthor;
 pub mod input;

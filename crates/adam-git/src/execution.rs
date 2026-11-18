@@ -1,6 +1,9 @@
 //! Caller authorization precedes one ephemeral credential lease and one command.
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{
+    Arc, LazyLock, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use adam_channel_github::auth::{
@@ -10,13 +13,11 @@ use adam_channel_github::auth::{
 use adam_channel_github::credential_lock::with_sandbox_lease_lock;
 use adam_definitions::{
     BoxError,
-    connection::{
-        ConnectionAuthorizationContext, CredentialOwner, ToolAuthOptions, ToolAuthProvider,
-    },
+    connection::{CredentialOwner, ToolAuthOptions, ToolAuthProvider},
     context::CancelToken,
     sandbox::{
-        DomainRule, HeaderTransform, RuntimeSandboxSession, SandboxCredentialOverlay,
-        SandboxNetworkHeaderMatch, SandboxNetworkMatch, SandboxNetworkMatcher, SandboxRunOptions,
+        DomainRule, HeaderTransform, SandboxCredentialOverlay, SandboxNetworkHeaderMatch,
+        SandboxNetworkMatch, SandboxNetworkMatcher, SandboxRunOptions, SandboxSession,
     },
     tool::{ToolContext, ToolError, ToolOutcome},
 };
@@ -31,7 +32,7 @@ use crate::{
     preflight::{self, PreparedCommand},
 };
 
-use adam_channel_github::checkout::GITHUB_CREDENTIAL_OVERLAY_OWNER;
+const GITHUB_COMMAND_OVERLAY_OWNER: &str = "adam.github.commands";
 const MAX_OUTPUT_BYTES: usize = 100_000;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 static QUEUES: LazyLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
@@ -85,6 +86,7 @@ async fn credential(
                 scope: GitHubCredentialScope::App {
                     owner: credential.owner,
                     repository: credential.repository,
+                    permissions: credential.permissions,
                 },
                 provider: None,
                 options: None,
@@ -133,7 +135,16 @@ fn sanitize(text: &str, token: &str, basic: &str, placeholder: &str) -> (String,
                 .encode(format!("x-access-token:{placeholder}"))
         )
     };
-    for secret in [token, basic, placeholder, basic_placeholder.as_str()] {
+    for secret in [
+        token,
+        basic,
+        basic.strip_prefix("Basic ").unwrap_or(basic),
+        placeholder,
+        basic_placeholder.as_str(),
+        basic_placeholder
+            .strip_prefix("Basic ")
+            .unwrap_or(&basic_placeholder),
+    ] {
         if !secret.is_empty() {
             text = text.replace(secret, "[redacted]");
         }
@@ -158,6 +169,8 @@ fn truncate(text: String, budget: usize) -> (String, bool) {
     (format!("{PREFIX}{}", &text[start..]), true)
 }
 
+// Native cleanup/eviction deadlines are outside durable workflow replay.
+#[allow(clippy::disallowed_methods)]
 pub async fn execute(
     input: GitHubShellInput,
     config: Arc<Config>,
@@ -165,21 +178,49 @@ pub async fn execute(
 ) -> Result<ToolOutcome, ToolError> {
     let (argv, target) = validate_input(&input).map_err(ToolError::Other)?;
     crate::api_input::validate_api_command(&argv).map_err(ToolError::Other)?;
+    config.validate().map_err(ToolError::Other)?;
     let github = config
         .github
         .as_ref()
         .ok_or_else(|| ToolError::message("GitHub command access is not configured."))?;
+    let completion = ctx.completion_lease().ok_or_else(|| {
+        ToolError::message(
+            "GitHub execution requires the workflow's private durable completion lease.",
+        )
+    })?;
     let sandbox = ctx.get_sandbox().await.map_err(ToolError::Other)?;
-    let prepared = preflight::prepare(
+    let isolated = preflight::prepare(
         sandbox.as_ref(),
         &config,
-        input.working_directory.as_deref(),
         ctx.abort(),
+        completion,
+        &ctx.session().id,
+        ctx.tool_name(),
     )
     .await
     .map_err(ToolError::Other)?;
-    let credential = credential(github, &target, ctx.as_ref()).await?;
+    let prepared = isolated.command;
+    let operation = isolated.operation;
+    let guard = isolated.guard;
+    let sandbox = operation.handle.session();
+    if let Err(error) = operation.record_resource().await {
+        operation.clone().close().await.map_err(ToolError::Other)?;
+        return Err(ToolError::Other(error));
+    }
+    let selected = tokio::select! {
+        biased;
+        _=ctx.abort().cancelled()=>Err(ToolError::Cancelled),
+        result=credential(github,&target,ctx.as_ref())=>result,
+    };
+    let credential = match selected {
+        Ok(credential) => credential,
+        Err(error) => {
+            operation.clone().close().await.map_err(ToolError::Other)?;
+            return Err(error);
+        }
+    };
     if credential.token.is_empty() {
+        operation.clone().close().await.map_err(ToolError::Other)?;
         return Err(ToolError::message(
             "GitHub authorization returned an empty credential.",
         ));
@@ -189,62 +230,104 @@ pub async fn execute(
         base64::engine::general_purpose::STANDARD
             .encode(format!("x-access-token:{}", credential.token))
     );
-    let allowed = authorization(github)(GitHubAuthorizeRequest {
+    let authorization = authorization(github)(GitHubAuthorizeRequest {
         argv: argv.clone(),
         target: target.clone(),
         auth: ctx.session().auth.current.clone(),
         scope: credential.scope.clone(),
         token: credential.token.clone(),
-    })
-    .await
-    .map_err(|error| {
-        ToolError::message(sanitize(&error.to_string(), &credential.token, &basic, "").0)
-    })?;
-    if !allowed {
-        return Err(ToolError::message(
-            "The current caller is not authorized to run this GitHub command.",
-        ));
+    });
+    let allowed = tokio::select! {
+        biased;
+        _=ctx.abort().cancelled()=>{
+            operation.clone().close().await.map_err(ToolError::Other)?;
+            return Err(ToolError::Cancelled);
+        },
+        result=authorization=>result,
+    };
+    match allowed {
+        Ok(true) => {}
+        denied => {
+            operation.clone().close().await.map_err(ToolError::Other)?;
+            return Err(match denied {
+                Ok(false) => ToolError::message(
+                    "The current caller is not authorized to run this GitHub command.",
+                ),
+                Err(error) => ToolError::Other(redact_error(error, &credential.token, &basic, "")),
+                Ok(true) => unreachable!(),
+            });
+        }
     }
     let session_id = ctx.session().id.clone();
     let abort = ctx.abort().clone();
     let token = credential.token.clone();
-    let provider = credential.provider.clone();
-    let options = credential.options.clone();
+    let user_credential = credential.provider.is_some();
+    let rejection_scope = credential.provider.clone().and_then(|provider| {
+        let options = credential.options.as_ref()?;
+        Some(
+            adam_connections::scoped_authorization::ScopedAuthorization {
+                bound_responder: ctx.session().auth.current.clone(),
+                principal_binding: adam_connections::scoped_authorization::PrincipalBinding::Frozen,
+                instance_id: None,
+                scope: options.auth_key.clone()?,
+                authorization: provider,
+                connection: options.connection.clone()?,
+            },
+        )
+    });
+    if user_credential && rejection_scope.is_none() {
+        operation.clone().close().await.map_err(ToolError::Other)?;
+        return Err(ToolError::message(
+            "GitHub authorization lost its caller-bound credential scope.",
+        ));
+    }
     // A retained child owns async cleanup even when the harness drops its waiting tool future.
-    // No user callback runs inside it: identity, token selection and authorization are fixed above.
+    // Identity, token selection and command authorization are fixed above. Only exact-token
+    // rejection invalidation may call the provider after command completion.
     let context = adam_context::current_context();
+    let rejected_token = token.clone();
     let task = tokio::spawn(async move {
-        let run_sandbox = sandbox.clone();
+        let _guard = guard;
         let work = async {
-            run_authorized(run_sandbox, prepared, argv, credential, &session_id, &abort).await
+            let rejected = Arc::new(AtomicBool::new(false));
+            let result = run_authorized(
+                sandbox.clone(),
+                prepared.clone(),
+                argv,
+                credential,
+                &session_id,
+                &abort,
+                rejected.clone(),
+            )
+            .await;
+            let close = operation.clone().close().await;
+            if rejected.load(Ordering::SeqCst)
+                && let Some(scope) = rejection_scope
+            {
+                // The exact framework cache entry is removed before the provider callback is
+                // polled. Bound the optional provider eviction without losing critical cleanup.
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    adam_connections::scoped_authorization::invalidate_rejected_scoped_token(
+                        &scope,
+                        &rejected_token,
+                    ),
+                )
+                .await;
+            }
+            close?;
+            result
         };
         match context {
             Some(context) => adam_context::scoped(context, work).await,
             None => work.await,
         }
     });
-    let (result,rejected)=task.await.map_err(|_|ToolError::message("GitHub command execution ended unexpectedly; check remote effects before retrying."))?.map_err(|error|ToolError::message(sanitize(&error.to_string(),&token,&basic,"").0))?;
-    if rejected && let Some(provider) = provider {
-        let current = ctx
-            .session()
-            .auth
-            .current
-            .as_ref()
-            .ok_or_else(|| ToolError::message("GitHub credential was rejected."))?;
-        provider
-            .evict(adam_definitions::connection::TokenRequest {
-                connection: options
-                    .and_then(|options| options.connection)
-                    .unwrap_or_else(|| ConnectionAuthorizationContext {
-                        url: "https://api.github.com".into(),
-                    }),
-                principal: adam_definitions::connection::ConnectionPrincipal::User {
-                    id: current.principal_id.clone(),
-                    issuer: current.issuer.clone(),
-                    attributes: Some(current.attributes.clone()),
-                },
-            })
-            .await;
+    let (result, rejected) = task
+        .await
+        .map_err(|_| ToolError::Other(crate::credential_boundary::cleanup_error()))?
+        .map_err(|error| ToolError::Other(redact_error(error, &token, &basic, "")))?;
+    if rejected && user_credential {
         let sign_in = ctx.tool_name().strip_suffix("gh").map_or_else(
             || "Git sign_in tool".to_string(),
             |prefix| format!("{prefix}sign_in"),
@@ -346,12 +429,13 @@ pub(crate) fn git_environment(placeholder: &str, basic: &str) -> BTreeMap<String
 // Native command deadlines run outside durable workflow bodies.
 #[allow(clippy::disallowed_methods)]
 async fn run_authorized(
-    sandbox: Arc<dyn RuntimeSandboxSession>,
+    sandbox: Arc<dyn SandboxSession>,
     prepared: PreparedCommand,
     argv: Vec<String>,
     credential: Credential,
     session: &str,
     abort: &CancelToken,
+    rejected: Arc<AtomicBool>,
 ) -> Result<(GitHubShellOutput, bool), BoxError> {
     let _queue = tokio::select! {biased;_=abort.cancelled()=>return Err("GitHub command was cancelled before acquiring its credential lease.".into()),guard=tokio::time::timeout(Duration::from_secs(60),queue(session).lock_owned())=>guard.map_err(|_|"Another GitHub command is still using its credentials. Try again shortly.")?};
     let lease = Uuid::new_v4().to_string();
@@ -366,9 +450,40 @@ async fn run_authorized(
             .encode(format!("x-access-token:{}", credential.token))
     );
     let mut env = git_environment(&placeholder, &basic_placeholder);
-    env.insert("GH_CONFIG_DIR".into(), format!("/tmp/adam-git-gh-{lease}"));
+    env.extend(BTreeMap::from([
+        (
+            "GH_CONFIG_DIR".into(),
+            format!("{}/config/gh", prepared.cwd),
+        ),
+        ("HOME".into(), prepared.cwd.clone()),
+        ("XDG_CONFIG_HOME".into(), format!("{}/config", prepared.cwd)),
+        ("XDG_CACHE_HOME".into(), format!("{}/cache", prepared.cwd)),
+        ("XDG_DATA_HOME".into(), format!("{}/data", prepared.cwd)),
+        ("GH_HOST".into(), "github.com".into()),
+        ("GH_ENTERPRISE_TOKEN".into(), String::new()),
+        ("GITHUB_ENTERPRISE_TOKEN".into(), String::new()),
+        ("GITHUB_TOKEN".into(), placeholder.clone()),
+        ("GH_NO_UPDATE_NOTIFIER".into(), "1".into()),
+        ("GH_NO_EXTENSION_UPDATE_NOTIFIER".into(), "1".into()),
+        ("GH_PATH".into(), prepared.gh_binary.clone()),
+        ("GH_FORCE_TTY".into(), String::new()),
+        ("GH_EDITOR".into(), "/bin/false".into()),
+        ("GIT_EDITOR".into(), "/bin/false".into()),
+        ("VISUAL".into(), "/bin/false".into()),
+        ("EDITOR".into(), "/bin/false".into()),
+        ("GH_REPO".into(), String::new()),
+        ("GH_DEBUG".into(), String::new()),
+        ("GH_PAGER".into(), String::new()),
+        ("PAGER".into(), String::new()),
+        ("GIT_PAGER".into(), String::new()),
+        ("GH_BROWSER".into(), "/bin/false".into()),
+        ("BROWSER".into(), "/bin/false".into()),
+        ("GIT_DIR".into(), format!("{}/no-repository", prepared.cwd)),
+        ("GIT_WORK_TREE".into(), prepared.cwd.clone()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+    ]));
     let overlay = SandboxCredentialOverlay {
-        owner: GITHUB_CREDENTIAL_OVERLAY_OWNER.into(),
+        owner: GITHUB_COMMAND_OVERLAY_OWNER.into(),
         lease_id: lease.clone(),
         rules: rules(&credential.token, &placeholder, &basic_placeholder),
     };
@@ -376,27 +491,14 @@ async fn run_authorized(
         sandbox.install_credential_overlay(overlay).await?;
         let signal=CancelToken::any([abort.clone()]);
         let call=sandbox.run(SandboxRunOptions {cmd:prepared.gh_binary.clone(),args:argv[1..].to_vec(),cwd:Some(prepared.cwd.clone()),env:env.clone(),timeout_ms:Some(COMMAND_TIMEOUT.as_millis() as u64),abort:Some(signal.clone()),..Default::default()});
-        match tokio::time::timeout(COMMAND_TIMEOUT,call).await {Ok(result)=>result,Err(_)=>{signal.cancel();Err("GitHub command timed out and may already have applied effects. Check the remote state before retrying.".into())}}
-    },||async {sandbox.remove_credential_overlay(GITHUB_CREDENTIAL_OVERLAY_OWNER.into(),lease.clone()).await}).await;
-    let _ = sandbox
-        .remove_path(adam_definitions::sandbox::SandboxRemovePathOptions {
-            path: format!("/tmp/adam-git-gh-{lease}"),
-            force: true,
-            recursive: true,
-            ..Default::default()
-        })
-        .await;
-    let result = result
-        .map_err(|error| sanitize(&error.to_string(), &credential.token, &basic, &placeholder).0)?;
-    let rejected = result.exit_code != 0
-        && [
-            "HTTP 401",
-            "Bad credentials",
-            "Authentication failed for",
-            "failed: 401",
-        ]
-        .iter()
-        .any(|pattern| result.stderr.contains(pattern));
+        let result=match tokio::time::timeout(COMMAND_TIMEOUT,call).await {Ok(result)=>result,Err(_)=>{signal.cancel();Err("GitHub command timed out and may already have applied effects. Check the remote state before retrying.".into())}};
+        if result.as_ref().is_ok_and(credential_rejected) {
+            rejected.store(true, Ordering::SeqCst);
+        }
+        result
+    },||async {sandbox.remove_credential_overlay(GITHUB_COMMAND_OVERLAY_OWNER.into(),lease.clone()).await.map_err(|_|crate::credential_boundary::cleanup_error())}).await;
+    let result =
+        result.map_err(|error| redact_error(error, &credential.token, &basic, &placeholder))?;
     let (stdout, a) = sanitize(&result.stdout, &credential.token, &basic, &placeholder);
     let (stderr, b) = sanitize(&result.stderr, &credential.token, &basic, &placeholder);
     let (stdout, c) = truncate(stdout, MAX_OUTPUT_BYTES - stderr.len());
@@ -407,8 +509,29 @@ async fn run_authorized(
             stderr,
             truncated: a || b || c,
         },
-        rejected,
+        rejected.load(Ordering::SeqCst),
     ))
+}
+
+fn credential_rejected(result: &adam_definitions::sandbox::SandboxCommandResult) -> bool {
+    result.exit_code != 0
+        && [
+            "HTTP 401",
+            "Bad credentials",
+            "Authentication failed for",
+            "failed: 401",
+        ]
+        .iter()
+        .any(|pattern| result.stderr.contains(pattern))
+}
+
+fn redact_error(error: BoxError, token: &str, basic: &str, placeholder: &str) -> BoxError {
+    if crate::credential_boundary::is_cleanup_boundary(error.as_ref()) {
+        return crate::credential_boundary::cleanup_error();
+    }
+    sanitize(&error.to_string(), token, basic, placeholder)
+        .0
+        .into()
 }
 
 #[cfg(test)]
@@ -416,16 +539,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn redaction_preserves_only_the_native_cleanup_control_signal() {
+        let critical = redact_error(
+            crate::credential_boundary::cleanup_error(),
+            "token",
+            "Basic encoded",
+            "placeholder",
+        );
+        assert!(crate::credential_boundary::is_cleanup_boundary(
+            critical.as_ref()
+        ));
+        let ordinary = redact_error("BoundaryHookError: token".into(), "token", "", "");
+        assert!(!crate::credential_boundary::is_cleanup_boundary(
+            ordinary.as_ref()
+        ));
+        assert!(!ordinary.to_string().contains("token"));
+    }
+
+    #[test]
     fn output_redacts_all_credential_forms_before_bounding_utf8() {
+        let encoded_placeholder =
+            base64::engine::general_purpose::STANDARD.encode("x-access-token:placeholder");
         let text = format!(
-            "{} raw-token Basic-token placeholder",
+            "{} raw-token Basic encoded-token encoded-token placeholder Basic {encoded_placeholder} {encoded_placeholder}",
             "é".repeat(MAX_OUTPUT_BYTES)
         );
-        let (clean, truncated) = sanitize(&text, "raw-token", "Basic-token", "placeholder");
+        let (clean, truncated) = sanitize(&text, "raw-token", "Basic encoded-token", "placeholder");
         assert!(truncated);
         assert!(clean.len() <= MAX_OUTPUT_BYTES);
         assert!(!clean.contains("raw-token"));
-        assert!(!clean.contains("Basic-token"));
+        assert!(!clean.contains("encoded-token"));
+        assert!(!clean.contains(&encoded_placeholder));
         assert!(!clean.contains("placeholder"));
         assert_eq!(
             sanitize("unchanged", "", "", ""),

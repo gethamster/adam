@@ -69,11 +69,16 @@ fn validate_value(flag: &str, value: &str) -> Result<(), BoxError> {
             "connection",
             "proxy-authorization",
             "proxy-connection",
+            "authorization",
+            "cookie",
+            "cookie2",
         ]
         .iter()
         .any(|forbidden| name.trim().eq_ignore_ascii_case(forbidden))
         {
-            return Err("GitHub API routing and proxy headers cannot be overridden.".into());
+            return Err(
+                "GitHub API authorization, routing, and proxy headers cannot be overridden.".into(),
+            );
         }
     } else {
         let (_, value) = value
@@ -116,6 +121,8 @@ mod tests {
             "gh api user --field=query=@/tmp/file",
             "gh api user --template '{{readFile}}'",
             "gh api user -H 'Host: evil.test'",
+            "gh api user -H 'Authorization: token different-credential'",
+            "gh api user -H 'Cookie: session=different-credential'",
             "gh api user --method TRACE",
         ] {
             assert!(check(command).is_err(), "{command}");

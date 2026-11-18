@@ -210,6 +210,14 @@ async fn cleanup_keeps_an_independent_rule_and_a_known_successor_lease() {
             rules: BTreeMap::new(),
         },
     )])));
+    active.lock().insert(
+        "adam.github.commands".into(),
+        SandboxCredentialOverlay {
+            owner: "adam.github.commands".into(),
+            lease_id: "independent-gh-command".into(),
+            rules: BTreeMap::new(),
+        },
+    );
     let successor = active.clone();
     let mut sandbox = mock_sandbox(move |options| {
         if command_text(options).contains("git fetch") {
@@ -234,6 +242,10 @@ async fn cleanup_keeps_an_independent_rule_and_a_known_successor_lease() {
         "successor"
     );
     assert_eq!(active.lock()["other.consumer"].lease_id, "other");
+    assert_eq!(
+        active.lock()["adam.github.commands"].lease_id,
+        "independent-gh-command"
+    );
     assert_ne!(sandbox.removals.lock()[0].1, "successor");
     assert!(sandbox.network_policy_updates.lock().is_empty());
 }

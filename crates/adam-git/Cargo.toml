@@ -16,6 +16,8 @@ dist = "extension"
 adam-definitions.workspace = true
 adam-protocol.workspace = true
 adam-context.workspace = true
+adam-connections.workspace = true
+adam-harness.workspace = true
 adam-channel-github.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -32,6 +34,9 @@ url = "2"
 adam-build.workspace = true
 
 [dev-dependencies]
+adam-session.workspace = true
+adam-workflow.workspace = true
+adam-sandbox-docker.workspace = true
 bytes.workspace = true
 tempfile = "3"
 wiremock = "0.6"
@@ -39,4 +44,3 @@ tokio = { workspace = true, features = ["test-util"] }
 adam-test-runtime.workspace = true
 adam-compiler.workspace = true
 adam-runtime.workspace = true
-adam-harness.workspace = true

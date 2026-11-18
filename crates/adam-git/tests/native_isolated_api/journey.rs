@@ -1,0 +1,301 @@
+//! Exercises the actual replayed callbacks and the workflow-owned durable acknowledgement.
+use super::*;
+use adam_context::SharedContext;
+use adam_harness::{execute_tool::HarnessExecuteFn, inline_completion::InlineCompletionJournal};
+use adam_runtime::runtime_context_keys::CompiledBundle;
+use adam_workflow::WorkflowCtx;
+
+#[derive(Clone, Default)]
+pub struct Journey {
+    pub counts: Arc<Counts>,
+    pub tokens: Arc<AtomicUsize>,
+    pub evictions: Arc<AtomicUsize>,
+    pub allowed: Arc<AtomicBool>,
+    pub hold: Arc<AtomicBool>,
+    pub entered: Arc<tokio::sync::Notify>,
+    pub requests: Arc<parking_lot::Mutex<Vec<(adam_git::GitHubAuthorizeRequest, usize, usize)>>>,
+}
+impl Journey {
+    pub fn config(&self) -> Config {
+        let tokens = self.tokens.clone();
+        let evictions = self.evictions.clone();
+        let provider = Arc::new(StaticAuthorization {
+            credential_owner: CredentialOwner::User,
+            display_name: Some("Synthetic native fixture".into()),
+            connector: None,
+            get_token: Arc::new(move |_| {
+                tokens.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(TokenResult {
+                        token: TOKEN.into(),
+                        expires_at: None,
+                        provider_subject: None,
+                    })
+                })
+            }),
+            evict: Some(Arc::new(move |_| {
+                evictions.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {})
+            })),
+        });
+        let state = self.clone();
+        Config::new(GitHubConfig::User(GitHubUserConfig::new(
+            provider,
+            Arc::new(move |request| {
+                let state = state.clone();
+                state.requests.lock().push((
+                    request,
+                    state.counts.installs.load(Ordering::SeqCst),
+                    state.counts.commands.load(Ordering::SeqCst),
+                ));
+                Box::pin(async move {
+                    if state.hold.load(Ordering::SeqCst) {
+                        state.entered.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(state.allowed.load(Ordering::SeqCst))
+                })
+            }),
+        )))
+    }
+
+    pub async fn workflow(
+        &self,
+        workflow: &WorkflowCtx,
+        bundle: CompiledBundle,
+        access: Arc<dyn SandboxAccess>,
+        network: bool,
+    ) -> Result<serde_json::Value, adam_workflow::StepError> {
+        let mut container = ContextContainer::new();
+        let session_id = workflow.run_id();
+        let auth = auth();
+        container.set(&SESSION_ID_KEY, session_id.clone());
+        container.set(&AUTH_KEY, auth.current.clone());
+        container.set_virtual_context(
+            &SESSION_KEY,
+            Session {
+                session_id,
+                auth,
+                turn: SessionTurn {
+                    id: "native-turn".into(),
+                    sequence: 0,
+                },
+                parent: None,
+            },
+        );
+        container.set(&BUNDLE_KEY, bundle.clone());
+        container.set_virtual_context(&SANDBOX_KEY, access);
+        container.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, None);
+        adam_connections::install_tool_authorization_factory(&mut container);
+        let context = share(container);
+        adam_session::inline_completion::install_inline_completion_journal(&context, workflow);
+        let state = self.clone();
+        let result =
+            std::panic::AssertUnwindSafe(adam_context::scoped(context.clone(), async move {
+                state.run(context, bundle, network).await;
+                Ok(json!({"qualified":true,"network":network}))
+            }))
+            .catch_unwind()
+            .await;
+        result.unwrap_or_else(|_| Ok(json!({"fixturePanicked":true})))
+    }
+
+    async fn run(&self, context: SharedContext, bundle: CompiledBundle, network: bool) {
+        dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
+            ctx: &context,
+            resolvers: &bundle.resolved_agent().dynamic_tool_resolvers,
+            event: &StreamEventBody::SessionStarted(SessionStartedData::default()),
+            messages: &[],
+            channel_kind: None,
+        })
+        .await
+        .unwrap();
+        let tools = build_dynamic_tools(&*context.lock()).unwrap();
+        let definition = tools
+            .iter()
+            .find(|tool| tool.name == "gh")
+            .expect("compiled native gh");
+        let gh = definition.execute.clone().unwrap();
+        let sign_in = tools
+            .iter()
+            .find(|tool| tool.name == "sign_in")
+            .unwrap()
+            .execute
+            .clone()
+            .unwrap();
+        let journal = current_journal().unwrap();
+        let denied = call(&journal, &gh, "denied")
+            .await
+            .err()
+            .expect("denied caller");
+        assert!(denied.to_string().contains("not authorized"), "{denied}");
+        self.no_command();
+        journal.check_admission().await.unwrap();
+        self.cancel_waiter(&journal, &gh, &context).await;
+        self.no_command();
+        self.counts.fail_close.store(true, Ordering::SeqCst);
+        let failure = call(&journal, &gh, "failed-close")
+            .await
+            .err()
+            .expect("native cleanup failure");
+        assert!(
+            failure
+                .to_string()
+                .contains("cleanup could not be confirmed"),
+            "{failure}"
+        );
+        assert!(
+            journal
+                .check_admission()
+                .await
+                .expect_err("pending cleanup")
+                .is_boundary_hook()
+        );
+        dispatch_stream_event_hooks(DispatchStreamEventHooksInput {
+            ctx: &context,
+            registry: bundle.hook_registry(),
+            event: &StreamEvent {
+                body: StreamEventBody::TurnStarted(TurnStartedData {
+                    sequence: 1,
+                    turn_id: "recovery".into(),
+                    trace: None,
+                }),
+                meta: None,
+            },
+        })
+        .await
+        .unwrap();
+        journal.check_admission().await.unwrap();
+        self.no_command();
+        assert_eq!(self.counts.closes.load(Ordering::SeqCst), 4);
+        if network {
+            self.api(&journal, &gh, &sign_in).await;
+        }
+        let requests = self.requests.lock();
+        assert_eq!(requests.len(), if network { 4 } else { 3 });
+        for (request, installs, commands) in requests.iter() {
+            assert_eq!(request.auth.as_ref().unwrap().principal_id, "native-caller");
+            assert_eq!(request.target.repository.as_deref(), Some("owner/repo"));
+            assert_eq!(request.scope, GitHubCredentialScope::User);
+            assert_eq!(request.token, TOKEN);
+            assert_eq!(request.argv, ["gh", "api", "user"]);
+            assert_eq!(
+                (*installs, *commands),
+                (0, 0),
+                "every authorizer runs before any credential lease/command"
+            );
+        }
+        let public =
+            serde_json::to_string(&adam_context::serialize_context(&context.lock()).unwrap())
+                .unwrap();
+        assert!(!public.contains(TOKEN));
+    }
+    fn no_command(&self) {
+        assert_eq!(self.counts.installs.load(Ordering::SeqCst), 0);
+        assert_eq!(self.counts.commands.load(Ordering::SeqCst), 0);
+    }
+
+    // These bounds qualify live native cancellation; this helper runs inside a durable step.
+    #[allow(clippy::disallowed_methods)]
+    async fn cancel_waiter(
+        &self,
+        journal: &Arc<dyn InlineCompletionJournal>,
+        gh: &HarnessExecuteFn,
+        context: &SharedContext,
+    ) {
+        self.hold.store(true, Ordering::SeqCst);
+        let entered = self.entered.notified();
+        let lease = journal
+            .begin(InlineCompletionCall {
+                tool_name: "gh".into(),
+                tool_call_id: "cancelled-waiter".into(),
+            })
+            .await
+            .unwrap();
+        let abort = CancelToken::new();
+        let execute = gh(
+            input(),
+            options("cancelled-waiter", Some(lease), abort.clone()),
+        );
+        let waiter = tokio::spawn(adam_context::scoped(context.clone(), execute));
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered)
+            .await
+            .unwrap();
+        abort.cancel();
+        waiter.abort();
+        let _ = waiter.await;
+        self.hold.store(false, Ordering::SeqCst);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while journal.check_admission().await.is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("retained exact close must acknowledge after waiter drops");
+        assert_eq!(self.counts.closes.load(Ordering::SeqCst), 2);
+    }
+    async fn api(
+        &self,
+        journal: &Arc<dyn InlineCompletionJournal>,
+        gh: &HarnessExecuteFn,
+        sign_in: &HarnessExecuteFn,
+    ) {
+        self.allowed.store(true, Ordering::SeqCst);
+        let rejected = match call(journal, gh, "401").await {
+            Err(error) => error,
+            Ok(ToolOutcome::Value(value)) => panic!("synthetic credential command result: {value}"),
+            Ok(_) => panic!("unexpected stream"),
+        };
+        assert!(!matches!(rejected, ToolError::Authorization(_)));
+        assert!(
+            rejected
+                .to_string()
+                .contains("some effects may already have happened"),
+            "{rejected}"
+        );
+        assert!(!rejected.to_string().contains(TOKEN));
+        assert_eq!(self.counts.installs.load(Ordering::SeqCst), 1);
+        assert_eq!(self.counts.commands.load(Ordering::SeqCst), 1);
+        journal.check_admission().await.unwrap();
+        assert!(
+            matches!(sign_in(json!({}),options("auth-only",None,CancelToken::new())).await,Ok(ToolOutcome::Value(value)) if value==json!({"signedIn":true}))
+        );
+        assert_eq!(self.tokens.load(Ordering::SeqCst), 2);
+        assert_eq!(self.evictions.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            self.counts.gets.load(Ordering::SeqCst),
+            4,
+            "sign-in never reacquires sandbox or repeats command"
+        );
+        assert_eq!(self.counts.closes.load(Ordering::SeqCst), 5);
+    }
+}
+fn input() -> serde_json::Value {
+    json!({"command":"gh api user","description":"Inspect the synthetic GitHub credential","repository":"owner/repo"})
+}
+fn options(
+    id: &str,
+    completion_lease: Option<Arc<dyn adam_definitions::tool::ToolCompletionLease>>,
+    abort: CancelToken,
+) -> ToolExecuteOptions {
+    ToolExecuteOptions {
+        tool_call_id: id.into(),
+        abort,
+        completion_lease,
+        messages: vec![],
+    }
+}
+async fn call(
+    journal: &Arc<dyn InlineCompletionJournal>,
+    gh: &HarnessExecuteFn,
+    id: &str,
+) -> Result<ToolOutcome, ToolError> {
+    let lease = journal
+        .begin(InlineCompletionCall {
+            tool_name: "gh".into(),
+            tool_call_id: id.into(),
+        })
+        .await
+        .unwrap();
+    gh(input(), options(id, Some(lease), CancelToken::new())).await
+}

@@ -1,31 +1,38 @@
-//! Verify the host-attested command identity and immutable executable paths before credentials.
+//! Open provider-owned execution isolation and verify immutable tooling before credentials.
+use crate::config::Config;
 use adam_definitions::{
     BoxError,
     context::CancelToken,
-    sandbox::{SandboxRunOptions, SandboxSession},
+    sandbox::{SandboxCredentialCommandSession, SandboxRunOptions, SandboxSession},
+    tool::ToolCompletionLease,
 };
 use serde::Deserialize;
-
-use crate::config::Config;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PreparedCommand {
     pub cwd: String,
     pub gh_binary: String,
     pub control_path: String,
 }
 
+pub(crate) struct PreparedSession {
+    pub command: PreparedCommand,
+    pub operation: Arc<crate::operation::Operation>,
+    pub guard: crate::operation::OperationGuard,
+}
+
 const VERIFY: &str = r#"import json,os,stat,sys
-root,cwd,gh=sys.argv[1:]
+root,control,private,gh=sys.argv[1:]
 root=os.path.realpath(root)
-cwd=os.path.realpath(cwd)
-def inside(path): return path==root or path.startswith(root+os.sep)
-if not inside(cwd) or not os.path.isdir(cwd): raise SystemExit(71)
+control=os.path.realpath(control)
+def inside(path,base): return path==base or path.startswith(base+os.sep)
+if inside(control,root) or not os.path.isdir(control): raise SystemExit(71)
 def binary(path):
     if not os.path.isabs(path): raise SystemExit(72)
     path=os.path.realpath(path)
-    if inside(path): raise SystemExit(72)
+    if inside(path,root) or inside(path,control): raise SystemExit(72)
     info=os.stat(path)
     if not stat.S_ISREG(info.st_mode) or not os.access(path,os.X_OK): raise SystemExit(72)
     current=path
@@ -36,29 +43,77 @@ def binary(path):
         if parent==current: break
         current=parent
     return path
-print(json.dumps({'cwd':cwd,'ghBinary':binary(gh)}))
+gh=binary(gh)
+for tool in ['/bin/sh','/bin/bash','/bin/rm','/bin/cat','/usr/bin/python3','/usr/bin/mkdir','/usr/bin/rmdir','/usr/bin/date','/usr/bin/stat','/usr/bin/sleep']:
+    binary(tool)
+if os.path.dirname(private)!=control: raise SystemExit(73)
+os.mkdir(private,0o700)
+print(json.dumps({'cwd':private,'ghBinary':gh,'controlPath':control}))
 "#;
 
+// Native provider setup and cleanup run outside durable workflow bodies.
+#[allow(clippy::disallowed_methods)]
 pub(crate) async fn prepare(
-    sandbox: &dyn SandboxSession,
+    parent: &dyn SandboxSession,
     config: &Config,
-    working_directory: Option<&str>,
     abort: &CancelToken,
+    completion: Arc<dyn ToolCompletionLease>,
+    session_id: &str,
+    tool: &str,
+) -> Result<PreparedSession, BoxError> {
+    let handle:Arc<dyn SandboxCredentialCommandSession> = Arc::from(parent.open_credential_command_session().await
+        .map_err(|_| "Could not establish the isolated GitHub credential environment.")?
+        .ok_or("This sandbox does not support provider-owned isolated GitHub credential execution.")?);
+    let (operation, guard) = crate::operation::Operation::register(
+        handle.clone(),
+        completion,
+        session_id,
+        tool,
+        abort.clone(),
+    )?;
+    let result = verify(handle.as_ref(), config, abort, &operation).await;
+    match result {
+        Ok(command) => Ok(PreparedSession {
+            command,
+            operation,
+            guard,
+        }),
+        Err(error) => {
+            operation.close().await?;
+            Err(error)
+        }
+    }
+}
+
+async fn verify(
+    handle: &dyn SandboxCredentialCommandSession,
+    config: &Config,
+    abort: &CancelToken,
+    operation: &crate::operation::Operation,
 ) -> Result<PreparedCommand, BoxError> {
-    require_isolated_execution()?;
+    let sandbox = handle.session();
     if !sandbox.supports_conditional_header_transforms()
         || !sandbox.supports_ephemeral_credential_overlays()
     {
         return Err(
-            "Authenticated Git requires a sandbox with verified conditional credential overlays."
-                .into(),
+            "Isolated GitHub commands require verified conditional credential overlays.".into(),
         );
     }
     if !sandbox.command_uid().await?.is_some_and(|uid| uid > 0) {
-        return Err("Authenticated Git requires host-verified non-root sandbox execution.".into());
+        return Err("Isolated GitHub commands require host-verified non-root execution.".into());
     }
-    let root = sandbox.resolve_path("");
-    let cwd = sandbox.resolve_path(working_directory.unwrap_or(""));
+    let control = handle.control_path().trim_end_matches('/');
+    if handle.parent_scope_id().is_empty()
+        || !control.starts_with('/')
+        || control.chars().any(char::is_control)
+        || control.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return Err(
+            "Isolated GitHub execution returned invalid provider-owned control storage.".into(),
+        );
+    }
+    let private = format!("{control}/command-{}", uuid::Uuid::new_v4());
+    operation.set_directory(private.clone());
     let gh = config
         .gh_binary
         .as_deref()
@@ -70,33 +125,23 @@ pub(crate) async fn prepare(
                 "-I".into(),
                 "-c".into(),
                 VERIFY.into(),
-                root,
-                cwd,
+                sandbox.resolve_path(""),
+                control.into(),
+                private.clone(),
                 gh.into(),
             ],
             abort: Some(abort.clone()),
             ..Default::default()
         })
-        .await?;
+        .await
+        .map_err(|_| "GitHub tooling verification could not run.")?;
     if result.exit_code != 0 || result.stdout.len() > 16_384 {
-        return Err("Authenticated Git requires an existing workspace directory and root-owned, non-writable tooling outside that workspace.".into());
+        return Err("GitHub execution requires private control storage and root-owned, non-writable gh tooling outside the model workspace.".into());
     }
-    serde_json::from_str(&result.stdout)
-        .map_err(|_| "Git tooling verification returned invalid metadata.".into())
-}
-
-fn require_isolated_execution() -> Result<(), BoxError> {
-    // An ordinary command shares its process namespace with untrusted model commands.
-    // A conditional proxy placeholder is a credential capability while its lease is live:
-    // another process must not be able to read it through /proc or inherited execution state.
-    // Keep authentication disabled until a provider-owned isolated execution API attests this.
-    Err("Authenticated Git commands require provider-owned credential execution isolation; this sandbox path is not yet supported.".into())
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn ordinary_sandbox_execution_never_claims_credential_isolation() {
-        assert!(super::require_isolated_execution().is_err());
+    let prepared: PreparedCommand = serde_json::from_str(&result.stdout)
+        .map_err(|_| "GitHub tooling verification returned invalid metadata.")?;
+    if prepared.cwd != private || prepared.control_path != control {
+        return Err("GitHub tooling verification returned inconsistent private paths.".into());
     }
+    Ok(prepared)
 }

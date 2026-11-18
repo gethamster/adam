@@ -7,6 +7,7 @@ use adam_definitions::{
     tool::{DynamicToolResult, ToolContext, ToolDefinition, ToolError, ToolLabel, ToolOutcome},
 };
 use adam_protocol::{JsonObject, JsonValue};
+use futures::FutureExt;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -42,7 +43,7 @@ fn gh_tool(config: Arc<Config>) -> ToolDefinition {
     let mut tool = ToolDefinition::new(
         "Run one caller-authorized gh api command against GitHub from an isolated credential session. Put a literal API endpoint immediately after gh api, then method, header, field, pagination, slurp, silent, or include options. Declare the repository and concrete GitHub-side result. Use simple argument quoting. App credentials are scoped to the declared owner/repository; user credentials retain their own permissions. After a failed command check remote effects before retrying.",
         object(
-            json!({"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":20000},"description":{"type":"string","minLength":1,"maxLength":500},"repository":{"type":"string"},"workingDirectory":{"type":"string","minLength":1,"maxLength":1000}},"required":["command","description"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":20000},"description":{"type":"string","minLength":1,"maxLength":500},"repository":{"type":"string"}},"required":["command","description"],"additionalProperties":false}),
         ),
         Arc::new(move |input, ctx| {
             let config = config.clone();
@@ -50,10 +51,24 @@ fn gh_tool(config: Arc<Config>) -> ToolDefinition {
                 let input: GitHubShellInput = serde_json::from_value(input).map_err(|_| {
                     ToolError::InvalidInput("Invalid GitHub command arguments.".into())
                 })?;
-                crate::execution::execute(input, config, ctx).await
+                match std::panic::AssertUnwindSafe(crate::execution::execute(input, config, ctx))
+                    .catch_unwind()
+                    .await
+                {
+                    Ok(result) => result,
+                    // A dropped operation guard retains exact cleanup ownership. Never turn
+                    // an unexpected waiter/authorizer failure into an ordinary auto-ACK.
+                    Err(_) => Err(ToolError::Other(crate::credential_boundary::cleanup_error())),
+                }
             })
         }),
     );
+    tool.behavior = Some(adam_definitions::tool::CompiledToolBehavior {
+        handling: Some(adam_definitions::tool::CompiledToolHandling::Inline {
+            completion_on_abort_ms: 60_000,
+        }),
+        ..Default::default()
+    });
     tool.output_schema = Some(object(
         json!({"type":"object","properties":{"exitCode":{"type":"integer"},"stderr":{"type":"string"},"stdout":{"type":"string"},"truncated":{"type":"boolean"}},"required":["exitCode","stderr","stdout","truncated"]}),
     ));
@@ -66,7 +81,7 @@ fn gh_tool(config: Arc<Config>) -> ToolDefinition {
                 .map_err(|_| "Invalid GitHub command arguments.".to_string())
                 .and_then(|input| {
                     crate::input::validate_input(&input)
-                        .map(|_| ())
+                        .and_then(|(argv, _)| crate::api_input::validate_api_command(&argv))
                         .map_err(|error| error.to_string())
                 });
             Ok(match valid {
