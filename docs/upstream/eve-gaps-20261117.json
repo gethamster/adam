@@ -107,7 +107,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/approval/agent.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/shared/agent-definition.ts#L377"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d151f44def51349fcd6ac7713c98900d7669cf34",
+        "verification": "passed 1175 unique affected tests, actual native park/serialized continuation, disk source rebinding, SDK macro authoring, and affected-crate Clippy",
+        "evidence": "docs/upstream/integration/eve-agent-policy-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "approval-keyed-consent-memory",
@@ -243,7 +252,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session-callback-request.ts#L16",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session-callback-request.ts#L96",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/public-destination.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "cc9225d5a62debfd5cde2485d556f10bb62c201e",
+        "verification": "passed real MCP and OpenAPI argument/side-effect checks, DNS and response-bound regressions, actual durable callback refusal, existing routing tests, and integrated affected-crate Clippy",
+        "evidence": "docs/upstream/integration/eve-connection-callback-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "cancelled-approval-applied-state",
@@ -605,7 +623,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L147"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "cc9225d5a62debfd5cde2485d556f10bb62c201e",
+        "verification": "passed real MCP and OpenAPI argument/side-effect checks, DNS and response-bound regressions, actual durable callback refusal, existing routing tests, and integrated affected-crate Clippy",
+        "evidence": "docs/upstream/integration/eve-connection-callback-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4786-116",
@@ -21642,15 +21669,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "e521fcb73b94bb03a7d0b68e0ea997275a701a8b",
-    "implemented_gap_entries": 16,
-    "open_gap_entries": 632,
-    "evidence": "docs/upstream/integration/eve-approval-memory-20261117.json",
+    "source_commit": "cc9225d5a62debfd5cde2485d556f10bb62c201e",
+    "implemented_gap_entries": 19,
+    "open_gap_entries": 629,
+    "evidence": "docs/upstream/integration/eve-connection-callback-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
-    "requested_scope_complete": true,
-    "hamster_deployment": "not_requested_by_user",
-    "in_progress_gap_entries": 0,
+    "requested_scope_complete": false,
+    "hamster_deployment": "excluded_by_user",
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21669,6 +21696,23 @@
           "fixed-turn-principal-for-human-answers"
         ],
         "evidence": "docs/upstream/integration/eve-approval-memory-20261117.json"
+      },
+      {
+        "source_commit": "d151f44def51349fcd6ac7713c98900d7669cf34",
+        "gap_entries": 1,
+        "gap_keys": [
+          "agent-wide-approval-policy"
+        ],
+        "evidence": "docs/upstream/integration/eve-agent-policy-20261118.json"
+      },
+      {
+        "source_commit": "cc9225d5a62debfd5cde2485d556f10bb62c201e",
+        "gap_entries": 2,
+        "gap_keys": [
+          "eve-4653-94",
+          "callback-dns-destination-and-response-bounds"
+        ],
+        "evidence": "docs/upstream/integration/eve-connection-callback-20261118.json"
       }
     ]
   }

@@ -8443,9 +8443,10 @@
       "source_merge_commit": "edd3ef1de13c4182bf9c2f4bb80e8adae1a8827e",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source removes application-provided argument keys from model input before catalog validation. Native MCP schema advertisement omits those keys, but harness validation still sees the unfiltered model input before the connection client substitutes configured values, so additionalProperties:false can reject an otherwise valid call. Confirmed remaining behavior: Discard model values for application-provided connection argument keys before validating the model-visible schema.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-connection-callback-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-connection-callback-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-connections/src/mcp_client.rs:284",
           "crates/adam-harness/src/model_call.rs:861",
@@ -8453,7 +8454,7 @@
           "https://github.com/vercel/eve/commit/edd3ef1de13c4182bf9c2f4bb80e8adae1a8827e.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L147"
         ],
-        "adam_commit": null,
+        "adam_commit": "cc9225d5a62debfd5cde2485d556f10bb62c201e",
         "release": null
       }
     },
@@ -8552,16 +8553,17 @@
       "source_merge_commit": "8f50d9dab921475a022a7b26fcb497eca68115c3",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source implements and tests dropping provided-argument keys before validation, including a model-supplied env overridden by the application. Native connection execution substitutes provided values only after harness schema validation; it lacks the required pre-validation filter. Confirmed remaining behavior: Same provided-argument pre-validation normalization gap as #4653.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-connection-callback-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-connection-callback-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/model_call.rs:861",
           "crates/adam-connections/src/provided_arguments.rs:34",
           "https://github.com/vercel/eve/commit/8f50d9dab921475a022a7b26fcb497eca68115c3.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L147"
         ],
-        "adam_commit": null,
+        "adam_commit": "cc9225d5a62debfd5cde2485d556f10bb62c201e",
         "release": null
       }
     },
@@ -14292,9 +14294,10 @@
       "source_merge_commit": "e7453f1e3408cb89b9f41f5a612e5bcf9d9d90cb",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native callback parser validates http scheme/raw blocked hosts and callback transport rejects redirects, but ReqwestRemoteHttp uses normal DNS resolution without checking all results/pinning approved socket addresses, then buffers response.text without a cap. Current Eve shares a public-destination transport with web-fetch, validates every DNS answer at connect, allows loopback only for actual local dev processes, bounds replies64KiB and treats blocked destinations as nonretrying without leaking URL. Native raw-host guards do not cover those residuals. Confirmed remaining behavior: Native callback parser validates http scheme/raw blocked hosts and callback transport rejects redirects, but ReqwestRemoteHttp uses normal DNS resolution without checking all results/pinning approved socket addresses, then buffers response.text without a cap. Current Eve shares a public-destination transport with web-fetch, validates every DNS answer at connect, allows loopback only for actual local dev processes, bounds replies64KiB and treats blocked destinations as nonretrying without leaking URL. Native raw-host guards do not cover those residuals.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-connection-callback-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-connection-callback-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/session_callback.rs:82",
           "crates/adam-subagents/src/callback_step.rs:130",
@@ -14305,7 +14308,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session-callback-request.ts#L96",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/public-destination.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "cc9225d5a62debfd5cde2485d556f10bb62c201e",
         "release": null
       }
     },
@@ -17929,15 +17932,16 @@
       "source_merge_commit": "946a0b42ef645cd17345c679a04149b06226079c",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Source/current policy ranks denied > user-approval > approved > not-applicable and composes root agent policy with entry policy while preserving response policy, excluding framework/interaction-only actions. Local subagents inherit root policy and direct invoke paths apply it. Native AgentDefinition has no approval field, so entry gates cannot express this root policy. Confirmed remaining behavior: No root authored approval policy combines with individual tool/connection policies and inherits into local subagents/direct invocations.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-agent-policy-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-agent-policy-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/agent.rs:370",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/approval/agent.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/shared/agent-definition.ts#L377"
         ],
-        "adam_commit": null,
+        "adam_commit": "d151f44def51349fcd6ac7713c98900d7669cf34",
         "release": null
       }
     },

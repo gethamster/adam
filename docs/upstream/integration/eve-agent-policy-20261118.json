@@ -1,0 +1,156 @@
+{
+  "behavior": [
+    "AgentDefinition.approval and agent! approval author a root request policy; compiler retains live source callbacks via hasApproval marker without serializing closures.",
+    "Root and each local node own request policy compose using denied > user approval > approved > not applicable; root evaluated first, last equal rank wins, denial short circuits.",
+    "Static tools, local/remote delegation entries, dynamic tools, replayed callbacks and current-policy approval rechecks retain agent policy. Entry response authorizers remain unchanged.",
+    "Fixed connection root policy sees the qualified actual inner tool name/input. Typed ApprovalTarget survives durable metadata replay and pair namespaces prevent ambiguous connection/tool collisions.",
+    "Root-only human approval retains the exact connection instance, including cold callback rebind. Replacements, evicted pins and policy removal remain fenced.",
+    "Only explicit framework actions, task control and human request-input interactions are exempt.",
+    "Provider-managed actions with attached approval are omitted because remote execution precedes local argument inspection. Authored local executors retain normal approval and unguarded provider behavior is unchanged."
+  ],
+  "inheritance": "Frozen Eve effective-agent-config.ts58-65 inherits the root policy and combines it with the current node own policy; it does not inherit intermediate node own policy into grandchildren. Direct child and nested grandchild root inheritance verified.",
+  "supported_direct_path": "create_node_harness_tools now returns governed native entries to direct execution consumers; focused node regression proves the root policy is retained. Normal actual native tool execution park/serialize/resume and policy revocation verified.",
+  "protocol_scope": "No invoke-tool endpoint exists in Adam supported protocol21-25. The separate protocol27 direct invoke-tool endpoint was not added or claimed implemented.",
+  "upstream": [
+    "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/approval/agent.ts",
+    "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/effective-agent-config.ts#L58",
+    "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/subagents/dynamic-agent-config.ts#L63"
+  ],
+  "checks": [
+    {
+      "check": "adam-definitions --lib approval_evaluation",
+      "passed": 5
+    },
+    {
+      "check": "adam-harness --lib",
+      "passed": 980,
+      "then_provider_regression_after_fix": 1,
+      "unique_passed_cases": 981
+    },
+    {
+      "check": "adam-macros --lib",
+      "passed": 47
+    },
+    {
+      "check": "adam-tools --lib",
+      "passed": 98
+    },
+    {
+      "check": "adam-compiler --test compile_from_memory",
+      "passed": 20
+    },
+    {
+      "check": "adam-runtime --test fixed_connection_framework",
+      "passed": 2,
+      "note": "One named test now runs five cold approval cases, including two root-only cases; not counted as five separate tests."
+    },
+    {
+      "check": "adam-runtime --test runtime_loaders_scenario",
+      "passed_unchanged_initial": 8,
+      "new_case_passed_retest": 1,
+      "unique_passed_cases": 9
+    },
+    {
+      "check": "adam-session --lib node_step",
+      "passed": 13
+    },
+    {
+      "check": "clippy --lib -D warnings",
+      "packages": [
+        "adam-definitions",
+        "adam-compiler",
+        "adam-context",
+        "adam-harness",
+        "adam-runtime",
+        "adam-session",
+        "adam-tools",
+        "adam-macros"
+      ],
+      "passed": true
+    },
+    {
+      "check": "cargo fmt --all --check / git diff --check",
+      "passed": true
+    }
+  ],
+  "unique_passed_test_cases": 1175,
+  "source_commit": "d151f44def51349fcd6ac7713c98900d7669cf34",
+  "gap_keys": [
+    "agent-wide-approval-policy"
+  ],
+  "source_commit_created_at": "2026-11-18T09:45:05Z",
+  "source_push_observed_at": "2026-11-18T09:46:01Z",
+  "cli_component_publication": {
+    "source_commit": "d151f44def51349fcd6ac7713c98900d7669cf34",
+    "source_tree": "462825b4b1b35f53de6ca8929dc558ed97e05d5a",
+    "build_id": "8db6794bd4832f77da1bb58f5ac67da7a2219e9d698ae68829f97f5bba15749c",
+    "build_state": "succeeded",
+    "queued_at": 1794995152,
+    "started_at": 1794995164,
+    "finished_at": 1794995350,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifact": {
+      "bytes": 22377901,
+      "sha256": "da1d989d338d45aec9400dad151f6138ac8fedcd2301e8ca40b542ab6966978d",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/d151f44def51349fcd6ac7713c98900d7669cf34/da1d989d338d45aec9400dad151f6138ac8fedcd2301e8ca40b542ab6966978d/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "packaging_smoke_completed_at": "2026-11-18T09:49:49.217550+00:00",
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "a475bca75393e61449f9241f767f44e90c4dfda2b1bf6b50ef69f748c83497b1",
+      "signature_verified": true,
+      "preview_generation": 5685,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "d151f44def51349fcd6ac7713c98900d7669cf34",
+        "version": "d151f44def51349fcd6ac7713c98900d7669cf34"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "74e5308c8861564f998ae8288a774f4e13c99318cd00dad8077509c3739c6a92",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/d151f44def51349fcd6ac7713c98900d7669cf34/da1d989d338d45aec9400dad151f6138ac8fedcd2301e8ca40b542ab6966978d.json"
+      }
+    },
+    "publication_receipt": {
+      "digests": [
+        "81aed40e90242ee7efca5dcb6881cef7b32696c5242e29228644c90043d7613d"
+      ],
+      "generation": 5685,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "limitation": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "batch": "agent-wide-approval-policy",
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22377901,
+        "sha256": "da1d989d338d45aec9400dad151f6138ac8fedcd2301e8ca40b542ab6966978d",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/d151f44def51349fcd6ac7713c98900d7669cf34/da1d989d338d45aec9400dad151f6138ac8fedcd2301e8ca40b542ab6966978d/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "d151f44def51349fcd6ac7713c98900d7669cf34",
+      "target": "local-linux-x86_64"
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "commit_created_at": 1794995105,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T09:45:05+00:00",
+      "queued_at": "2026-11-18T09:45:52+00:00",
+      "started_at": "2026-11-18T09:46:04+00:00",
+      "finished_at": "2026-11-18T09:49:10+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 284.218
+  },
+  "runtime_sdk_consumer": {
+    "status": "not_requested",
+    "deployed": false
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "passed 1175 unique affected tests, actual native park/serialized continuation, disk source rebinding, SDK macro authoring, and affected-crate Clippy"
+}
