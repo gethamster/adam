@@ -563,6 +563,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 session_state,
                 HookPayload::SubagentInputRequest(payload.clone()),
                 answer_hook,
+                None,
             )
             .await
         })
@@ -579,6 +580,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 serialized_context,
                 session_state,
                 HookPayload::SubagentAuthorizationEvent(payload.clone()),
+                None,
                 None,
             )
             .await
@@ -637,6 +639,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 session_state,
                 HookPayload::SubagentAuthorizationEvent(delivery.hook_payload.clone()),
                 None,
+                Some(&delivery.task_id),
             )
             .await
         })
@@ -967,6 +970,7 @@ impl SubagentChildRuntime {
         session_state: &DurableSessionState,
         payload: HookPayload,
         answer_hook: Option<&AnswerHookRoute>,
+        task_id: Option<&str>,
     ) -> SessionResult<SessionStateTransition> {
         let container = deserialize_context(serialized_context.clone())
             .await
@@ -981,7 +985,7 @@ impl SubagentChildRuntime {
             writable,
             &payload,
             answer_hook,
-            None,
+            task_id,
             true,
         )
         .await

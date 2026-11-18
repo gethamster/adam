@@ -7,10 +7,14 @@ use adam_context::keys::{CONTINUATION_TOKEN_KEY, MODE_KEY};
 use adam_context::{ContextContainer, ContextReaderExt, SharedContext, serialize_context};
 use adam_harness::emission::emit_turn_epilogue;
 use adam_harness::emission_state::set_harness_emission_state;
-use adam_harness::proxy_input_requests::{AnswerHookRoute, upsert_proxy_input_request_state};
+use adam_harness::proxy_input_requests::{
+    AnswerHookRoute, create_task_input_request_id, get_proxy_input_requests,
+    retire_proxy_input_requests, upsert_proxy_input_request_state,
+};
 use adam_harness::types::HarnessSession;
 use adam_protocol::{
-    HookPayload, JsonObject, RunMode, StreamEventBody, SubagentAuthorizationEvent,
+    HookPayload, InputRequestKind, JsonObject, RunMode, StreamEventBody,
+    SubagentAuthorizationEvent, SubagentAuthorizationEventHookPayload,
     SubagentInputRequestHookPayload,
 };
 use adam_runtime::runtime_context_keys::BUNDLE_KEY;
@@ -74,9 +78,11 @@ pub async fn proxy_subagent_event(
 
     match payload {
         HookPayload::SubagentAuthorizationEvent(event) => {
-            (sink.handle_event)(StreamEventBody::from(event.event.clone()), None)
+            let proxied = proxied_authorization_event(&event.event, task_id);
+            (sink.handle_event)(StreamEventBody::from(proxied), None)
                 .await
                 .map_err(|error| error.to_string())?;
+            next_state = retire_settled_approval(&durable, event, task_id);
             if mode == RunMode::Conversation
                 && matches!(
                     event.event,
@@ -143,6 +149,62 @@ pub async fn proxy_subagent_event(
             ),
         ),
     })
+}
+
+/// Uses the same parent-visible request namespace as the task's input.requested batch.
+fn proxied_authorization_event(
+    event: &SubagentAuthorizationEvent,
+    task_id: Option<&str>,
+) -> SubagentAuthorizationEvent {
+    let mut event = event.clone();
+    if let Some(task_id) = task_id {
+        match &mut event {
+            SubagentAuthorizationEvent::ApprovalCandidate(data) => {
+                data.request_id = create_task_input_request_id(task_id, &data.request_id);
+            }
+            SubagentAuthorizationEvent::ApprovalSettled(data) => {
+                data.request_id = create_task_input_request_id(task_id, &data.request_id);
+            }
+            _ => {}
+        }
+    }
+    event
+}
+
+/// The child, rather than the forwarding transport, owns the terminal approval decision.
+fn retire_settled_approval(
+    durable: &adam_session::durable_session_store::DurableSession,
+    event: &SubagentAuthorizationEventHookPayload,
+    task_id: Option<&str>,
+) -> Option<JsonObject> {
+    let SubagentAuthorizationEvent::ApprovalSettled(data) = &event.event else {
+        return durable.state.clone();
+    };
+    let request_id = task_id.map_or_else(
+        || data.request_id.clone(),
+        |task_id| create_task_input_request_id(task_id, &data.request_id),
+    );
+    let entries = get_proxy_input_requests(durable.state.as_ref());
+    let Some(route) = entries.get(&request_id) else {
+        return durable.state.clone();
+    };
+    if route.kind != InputRequestKind::ToolApproval
+        || route.task_id.as_deref() != task_id
+        || route
+            .child_session_inbox
+            .as_ref()
+            .is_some_and(|inbox| inbox.session_id != event.child_session_id)
+    {
+        return durable.state.clone();
+    }
+    retire_proxy_input_requests(
+        &HarnessSession {
+            state: durable.state.clone(),
+            ..Default::default()
+        },
+        &[request_id],
+    )
+    .state
 }
 
 /// Builds the synthetic proxy payload one task input-request delivery re-emits

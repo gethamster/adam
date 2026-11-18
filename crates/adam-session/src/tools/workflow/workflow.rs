@@ -552,7 +552,24 @@ impl BackgroundOwner {
                 },
             )
             .await?;
-        Ok((delivered == JsonValue::Bool(true)).then_some(TaskCommand::Answered { request_ids }))
+        // A child may reject this responder after accepting the delivery. Keep its approval
+        // outstanding until approval.settled, while ordinary questions and the workflow's own
+        // one-shot answer hooks finish as soon as they are delivered.
+        let completed_ids = input_requests
+            .iter()
+            .filter(|request| {
+                answer_hook_run_id.is_some()
+                    || request.get("kind").and_then(JsonValue::as_str) != Some("tool-approval")
+            })
+            .filter_map(adam_protocol::read_task_input_request_id)
+            .filter(|id| request_ids.iter().any(|request_id| request_id == id))
+            .map(str::to_string)
+            .collect();
+        Ok(
+            (delivered == JsonValue::Bool(true)).then_some(TaskCommand::Answered {
+                request_ids: completed_ids,
+            }),
+        )
     }
 
     /// One message the body sent its owner (`handleMessage`).
@@ -602,6 +619,20 @@ impl BackgroundOwner {
                 .await
             }
             WorkflowToolRequest::Authorization { event } => {
+                if let adam_protocol::SubagentAuthorizationEvent::ApprovalSettled(settled) =
+                    &event.event
+                    && matches!(&self.view.state,
+                    adam_protocol::TaskViewState::InputRequired { input_requests }
+                        if input_requests.iter().any(|request| {
+                            request.get("kind").and_then(JsonValue::as_str) == Some("tool-approval")
+                                && adam_protocol::read_task_input_request_id(request)
+                                    == Some(settled.request_id.as_str())
+                        }))
+                {
+                    self.apply_transition(TaskTransitionCommand::Command(TaskCommand::Answered {
+                        request_ids: vec![settled.request_id.clone()],
+                    }));
+                }
                 let event_value = serde_json::to_value(&event.event).unwrap_or(JsonValue::Null);
                 let event_type = event_value
                     .get("type")

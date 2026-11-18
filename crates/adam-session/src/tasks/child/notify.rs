@@ -487,9 +487,21 @@ pub async fn deliver_task_input_responses_step(
         .filter(|response| answered.contains(response.request_id.as_str()))
         .cloned()
         .collect();
-    let mut sorted_ids: Vec<&str> = request_ids.iter().map(String::as_str).collect();
-    sorted_ids.sort_unstable();
-    let task_delivery_id = format!("{}:{}", answer.task_id, sorted_ids.join(","));
+    // Retrying the same answer is idempotent; another person's answer to the same pending
+    // approval is a distinct delivery. The runtime supplied authentication and actual response
+    // content determine the identity, rather than request IDs alone.
+    use sha2::Digest;
+    let identity = serde_json::to_vec(&serde_json::json!({
+        "auth": answer.auth,
+        "childContinuationToken": answer.child_continuation_token,
+        "childSessionInbox": answer.child_session_inbox,
+        "responses": responses,
+    }))?;
+    let task_delivery_id = format!(
+        "{}:answer:{}",
+        answer.task_id,
+        hex::encode(sha2::Sha256::digest(identity)),
+    );
 
     if let Some(url) = &answer.child_response_url {
         let Some(remote) = remote else {

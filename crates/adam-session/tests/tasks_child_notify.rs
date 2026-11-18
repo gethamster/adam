@@ -436,7 +436,9 @@ mod deliver_task_input_responses_step_tests {
                 .expect("delivery succeeds");
         assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
         let received = drive_and_read(&engine, &run_id).await;
-        assert_eq!(received["taskDeliveryId"], json!("task-1:req-1"));
+        let delivery_id = received["taskDeliveryId"].as_str().expect("delivery ID");
+        assert!(delivery_id.starts_with("task-1:answer:"));
+        assert_eq!(delivery_id.len(), "task-1:answer:".len() + 64);
         assert_eq!(
             received["payload"]["inputResponses"],
             json!([{ "optionId": "approve", "requestId": "req-1" }])

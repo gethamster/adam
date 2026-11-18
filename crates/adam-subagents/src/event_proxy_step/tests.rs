@@ -456,6 +456,118 @@ async fn preserves_approval_candidate_and_settlement_events() {
     );
 }
 
+#[tokio::test]
+async fn child_settlement_retires_only_its_approval_and_closes_the_parent_visible_id() {
+    use adam_harness::proxy_input_requests::{PROXY_INPUT_REQUESTS_KEY, get_proxy_input_requests};
+    for task_id in [None, Some("task-1")] {
+        for outcome in [
+            ApprovalSettledOutcome::Approved,
+            ApprovalSettledOutcome::Cancelled,
+        ] {
+            let request_id = task_id.map_or_else(
+                || "approval-1".to_string(),
+                |task_id| format!("{task_id}:approval-1"),
+            );
+            let mut routes = serde_json::Map::new();
+            routes.insert(
+                request_id.clone(),
+                json!({
+                    "childContinuationToken": "child-token",
+                    "childSessionInbox": { "sessionId": "child-session" },
+                    "childRequestId": "approval-1",
+                    "kind": "tool-approval", "taskId": task_id,
+                }),
+            );
+            routes.insert(
+                "unrelated".into(),
+                json!({
+                    "childContinuationToken": "other-child", "kind": "tool-approval",
+                }),
+            );
+            let before = create_durable_session_state(&HarnessSession {
+                continuation_token: "http:proxy-test".into(),
+                session_id: "parent-session".into(),
+                state: Some(
+                    json!({ PROXY_INPUT_REQUESTS_KEY: routes })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                ..Default::default()
+            });
+            let store = Arc::new(MemoryStore::new());
+            let candidate = authorization_hook_payload(
+                SubagentAuthorizationEvent::ApprovalCandidate(ApprovalCandidateData {
+                    candidate_id: "candidate-refused".into(),
+                    outcome: ApprovalCandidateOutcome::Rejected,
+                    request_id: "approval-1".into(),
+                    responder_principal_id: "refused-user".into(),
+                    reason: Some("This person cannot approve.".into()),
+                    sequence: 0,
+                    step_index: 1,
+                    turn_id: "child-turn".into(),
+                }),
+            );
+            let refused = proxy_subagent_event(
+                context_for(Arc::new(Aliasing), false).await,
+                &before,
+                RunWritable::new(store.clone(), "parent-session".into(), None),
+                &candidate,
+                None,
+                task_id,
+                true,
+            )
+            .await
+            .expect("candidate re-emitted");
+            let refused = refused.session_state.expect("durable state");
+            assert!(get_proxy_input_requests(refused.session_state()).contains_key(&request_id));
+            let settled = authorization_hook_payload(SubagentAuthorizationEvent::ApprovalSettled(
+                ApprovalSettledData {
+                    outcome,
+                    request_id: "approval-1".into(),
+                    responder_principal_id: "permitted-user".into(),
+                    sequence: 0,
+                    step_index: 2,
+                    turn_id: "child-turn".into(),
+                },
+            ));
+            let closed = proxy_subagent_event(
+                context_for(Arc::new(Aliasing), false).await,
+                &refused,
+                RunWritable::new(store.clone(), "parent-session".into(), None),
+                &settled,
+                None,
+                task_id,
+                true,
+            )
+            .await
+            .expect("settlement re-emitted")
+            .session_state
+            .expect("durable state");
+            let remaining = get_proxy_input_requests(closed.session_state());
+            assert!(!remaining.contains_key(&request_id));
+            assert!(remaining.contains_key("unrelated"));
+            // Task controls were published under the namespaced input.requested id; the
+            // definitive event must use that same id to close the channel's controls.
+            for stream in store.list_streams("parent-session").await.expect("streams") {
+                let chunks = store
+                    .stream_chunks("parent-session", &stream, 0, 10_000)
+                    .await
+                    .expect("chunks");
+                for chunk in chunks.chunks {
+                    for line in String::from_utf8_lossy(&chunk)
+                        .lines()
+                        .filter(|line| !line.trim().is_empty())
+                    {
+                        let event: JsonValue = serde_json::from_str(line).expect("event");
+                        assert_eq!(event["data"]["requestId"], request_id);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// eve: "preserves required/completed events as standalone parent turns".
 #[tokio::test]
 async fn preserves_required_completed_events_as_standalone_parent_turns() {
@@ -873,5 +985,45 @@ async fn hydrated_proxy_hooks_preserve_receiving_session_and_epilogue_context() 
                 assert_eq!(written_events(&store).await, 3);
             }
         }
+    }
+}
+
+#[test]
+fn approval_settlement_cannot_retire_another_child_or_non_approval_route() {
+    use adam_harness::proxy_input_requests::PROXY_INPUT_REQUESTS_KEY;
+    let payload = authorization_hook_payload(SubagentAuthorizationEvent::ApprovalSettled(
+        ApprovalSettledData {
+            outcome: ApprovalSettledOutcome::Approved,
+            request_id: "approval-1".into(),
+            responder_principal_id: "user-1".into(),
+            sequence: 0,
+            step_index: 1,
+            turn_id: "child-turn".into(),
+        },
+    ));
+    let HookPayload::SubagentAuthorizationEvent(event) = payload else {
+        unreachable!()
+    };
+    for (kind, child_id) in [
+        ("question", "child-session"),
+        ("tool-approval", "another-child"),
+    ] {
+        let session = HarnessSession {
+            state: Some(
+                json!({ PROXY_INPUT_REQUESTS_KEY: { "approval-1": {
+                "kind": kind, "childContinuationToken": "child-token",
+                "childSessionInbox": { "sessionId": child_id },
+            } } })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+            ..Default::default()
+        };
+        let durable = read_durable_session(&create_durable_session_state(&session)).unwrap();
+        assert_eq!(
+            retire_settled_approval(&durable, &event, None),
+            durable.state
+        );
     }
 }

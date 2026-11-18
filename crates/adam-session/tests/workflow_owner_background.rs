@@ -149,10 +149,16 @@ impl Harness {
                     Ok::<Value, WorkflowError>(Value::Null)
                 })
             });
-        let mut hooks = vec![json!({
-            "token": parent_token(),
-            "metadata": { SESSION_INBOX_SESSION_ID_METADATA_KEY: SESSION_ID },
-        })];
+        let mut hooks = vec![
+            json!({
+                "token": parent_token(),
+                "metadata": { SESSION_INBOX_SESSION_ID_METADATA_KEY: SESSION_ID },
+            }),
+            json!({
+                "token": session_inbox_hook_token("child-token"),
+                "metadata": { SESSION_INBOX_SESSION_ID_METADATA_KEY: "child-session" },
+            }),
+        ];
         for token in [
             "ack-a",
             "ack-b",
@@ -449,6 +455,78 @@ async fn keeps_ordinary_input_answerable_when_authorization_completes_with_the_s
         answers[0].payload.as_ref().unwrap()["optionId"],
         json!("approve")
     );
+}
+
+#[tokio::test]
+async fn child_approval_remains_deliverable_after_refusal_and_closes_on_settlement() {
+    const ID: &str = "workflow//owner//child-approval-refusal";
+    let h = Harness::start(ID, gated_body(ID), "tool").await;
+    h.command(ready()).await;
+    h.owner_message(json!({
+        "kind": "request", "from": from(OWNER_RUN), "replyTo": "child-token",
+        "requestCoordinates": { "turnId": "child-turn", "stepIndex": 1, "sequence": 0 },
+        "request": {
+            "kind": "tool-approval", "requestId": "approval-1", "prompt": "Approve?",
+            "action": { "kind": "tool-call", "callId": "deploy", "toolName": "deploy", "input": {} },
+        },
+    })).await;
+    let answer = |person: &str| {
+        json!({
+            "kind": "input-response", "childContinuationToken": "child-token", "taskId": "task-1",
+            "auth": { "attributes": {}, "authenticator": "test", "principalId": person, "principalType": "user" },
+            "inputResponses": [{ "requestId": "approval-1", "optionId": "approve" }],
+        })
+    };
+    h.resume(TASK_TOKEN, answer("refused-user")).await;
+    let mut rejected = authorization_request_from("child", false, "child-session");
+    rejected["request"]["event"]["event"] = json!({
+        "type": "approval.candidate", "data": {
+            "candidateId": "candidate-1", "outcome": "rejected", "requestId": "approval-1",
+            "responderPrincipalId": "refused-user", "reason": "Not permitted", "sequence": 0,
+            "stepIndex": 1, "turnId": "child-turn",
+        },
+    });
+    h.owner_message(rejected).await;
+    h.resume(TASK_TOKEN, answer("permitted-user")).await;
+    let child_token = session_inbox_hook_token("child-token");
+    let forwarded = h.world.store.resumes_of(&child_token);
+    assert_eq!(
+        forwarded.len(),
+        2,
+        "refusal leaves the approval outstanding"
+    );
+    let payloads: Vec<_> = forwarded
+        .iter()
+        .map(|entry| entry.payload.as_ref().unwrap())
+        .collect();
+    assert_eq!(payloads[0]["auth"]["principalId"], "refused-user");
+    assert_eq!(payloads[1]["auth"]["principalId"], "permitted-user");
+    assert_ne!(
+        payloads[0]["taskDeliveryId"], payloads[1]["taskDeliveryId"],
+        "another person's answer must not dedupe against the rejected answer"
+    );
+    for payload in &payloads {
+        assert_eq!(
+            payload["payload"]["inputResponses"][0]["requestId"],
+            "approval-1"
+        );
+    }
+    let mut settled = authorization_request_from("child", true, "child-session");
+    settled["request"]["event"]["event"] = json!({
+        "type": "approval.settled", "data": {
+            "outcome": "approved", "requestId": "approval-1", "responderPrincipalId": "permitted-user",
+            "sequence": 0, "stepIndex": 2, "turnId": "child-turn",
+        },
+    });
+    h.owner_message(settled).await;
+    h.resume(TASK_TOKEN, answer("late-user")).await;
+    assert_eq!(
+        h.world.store.resumes_of(&child_token).len(),
+        2,
+        "the child settlement ends the task's approval route"
+    );
+    h.release(ID).await;
+    assert!(h.owner_terminal().await);
 }
 
 #[tokio::test]

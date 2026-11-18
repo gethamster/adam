@@ -195,18 +195,28 @@ pub fn route_deliver_payload(
         .into_values()
         .map(|bucket| {
             let response_ids: Vec<String> = bucket.parent_request_ids.clone();
-            let mut retire_request_ids: Vec<String> = response_ids.clone();
+            // Forwarding an approval answer is not a child decision: authorization may
+            // refuse this responder and leave the same request open for another person.
+            let mut retire_request_ids: Vec<String> = response_ids
+                .iter()
+                .filter(|request_id| {
+                    entries
+                        .get(*request_id)
+                        .is_some_and(|route| route.kind != InputRequestKind::ToolApproval)
+                })
+                .cloned()
+                .collect();
             for request_id in &bucket.dismissed_request_ids {
                 if !retire_request_ids.contains(request_id) {
                     retire_request_ids.push(request_id.clone());
                 }
             }
 
-            // A fully-answered approval batch retires its sibling requests too, so a late
-            // free-form answer cannot route through a stale sibling entry after the batch
-            // already resolved.
+            // Only a completed non-approval batch can retire its remaining questions.
+            // Approval routes are retired by the child's approval.settled event.
             for route in &bucket.routes {
-                if let Some(batch) = &route.batch
+                if route.kind != InputRequestKind::ToolApproval
+                    && let Some(batch) = &route.batch
                     && batch_resolves(
                         batch,
                         &bucket.child_continuation_token,
@@ -215,7 +225,11 @@ pub fn route_deliver_payload(
                     )
                 {
                     for request_id in &batch.request_ids {
-                        if !retire_request_ids.contains(request_id) {
+                        if entries
+                            .get(request_id)
+                            .is_some_and(|route| route.kind != InputRequestKind::ToolApproval)
+                            && !retire_request_ids.contains(request_id)
+                        {
                             retire_request_ids.push(request_id.clone());
                         }
                     }
@@ -555,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn retires_the_siblings_of_a_fully_answered_approval_batch() {
+    fn keeps_approval_routes_until_child_settlement_even_when_the_batch_was_answered() {
         let batch = json!({
             "approvalRequestIds": ["approval-1", "approval-2"],
             "requestIds": ["approval-1", "approval-2"],
@@ -578,12 +592,7 @@ mod tests {
             None,
             false,
         );
-        let mut retired = routed.for_children[0].retire_request_ids.clone();
-        retired.sort();
-        assert_eq!(
-            retired,
-            vec!["approval-1".to_string(), "approval-2".to_string()]
-        );
+        assert!(routed.for_children[0].retire_request_ids.is_empty());
     }
 
     #[test]
@@ -610,10 +619,7 @@ mod tests {
             None,
             false,
         );
-        assert_eq!(
-            routed.for_children[0].retire_request_ids,
-            vec!["approval-1".to_string()]
-        );
+        assert!(routed.for_children[0].retire_request_ids.is_empty());
     }
 
     #[test]
@@ -819,7 +825,7 @@ mod tests {
                     answer("req-a", Some("approve"), None),
                     answer("req-b", None, Some("west")),
                 ],
-                retire_request_ids: vec!["task-1:req-a".into(), "task-1:req-b".into()],
+                retire_request_ids: vec!["task-1:req-b".into()],
                 task_id: Some("task-1".into()),
             }]
         );
@@ -857,7 +863,7 @@ mod tests {
                 child_response_url: None,
                 dismissed_request_ids: Vec::new(),
                 payload: vec![answer("req-shared", Some("approve"), None)],
-                retire_request_ids: vec!["task-1:req-shared".into()],
+                retire_request_ids: vec![],
                 task_id: Some("task-1".into()),
             }]
         );

@@ -11,9 +11,10 @@
 //! - any other child receives the full envelope (auth, caller, request and task-delivery ids,
 //!   turn policy) with its payloads and their delivery metadata reindexed.
 //!
-//! Only successfully forwarded routes are retired; a forwarding failure propagates so the step
-//! retries with the routes still in place. The parent's remainder keeps the envelope and its
-//! delivery metadata, reindexed onto the surviving payloads.
+//! Successfully forwarded question and limit routes retire; approval routes remain until the
+//! child's definitive settlement. A forwarding failure retries with the routes still in place.
+//! The parent's remainder keeps the envelope and its delivery metadata, reindexed onto the
+//! surviving payloads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -284,8 +285,8 @@ pub async fn route_proxied_deliver(
                 )
                 .await?;
         }
-        // Successfully forwarded request ids are retired so later deliveries cannot route
-        // through stale entries.
+        // Forwarded questions and limits retire here. Approval answers keep their route until
+        // the child emits approval.settled, since it may refuse the responder.
         forwarded_payload_indexes.extend(child.source_payload_indexes.iter().copied());
         session = retire_proxy_input_requests(&session, &child.retire_request_ids);
         retired = true;
@@ -828,7 +829,62 @@ mod tests {
             }]
         );
         let next = routed_state(&routed, &state);
-        assert!(get_proxy_input_requests(next.session_state()).is_empty());
+        assert!(get_proxy_input_requests(next.session_state()).contains_key("task-1:request-1"));
+    }
+
+    #[tokio::test]
+    async fn keeps_approval_answerable_by_a_second_person_until_child_settlement() {
+        for task_owned in [false, true] {
+            let mut state = if task_owned {
+                task_route_state("child-token", None, true)
+            } else {
+                create_durable_session_state(&with_routes(
+                    session(None),
+                    "child-token",
+                    vec![(
+                        "request-1",
+                        json!({
+                            "childContinuationToken": "child-token", "kind": "tool-approval"
+                        }),
+                    )],
+                ))
+            };
+            let request_id = if task_owned {
+                "task-1:request-1"
+            } else {
+                "request-1"
+            };
+            let recorder = Recorder::default();
+            // The first forwarded answer may be refused by child authorization. Transport
+            // success alone must leave the route available to the next authenticated person.
+            for person in ["refused-user", "permitted-user"] {
+                let routed = route_proxied_deliver(
+                    &recorder,
+                    &JsonObject::new(),
+                    &state,
+                    deliver(json!({
+                        "auth": { "attributes": {}, "authenticator": "test",
+                            "principalId": person, "principalType": "user" },
+                        "payloads": [{ "inputResponses": [{
+                            "requestId": request_id, "optionId": "approve"
+                        }] }],
+                    })),
+                )
+                .await
+                .expect("answer forwarded");
+                assert_eq!(remainder(&routed), None);
+                state = routed_state(&routed, &state);
+                assert!(get_proxy_input_requests(state.session_state()).contains_key(request_id));
+                let calls = recorder.calls();
+                assert_eq!(calls.len(), 1);
+                let forwarded_auth = match &calls[0] {
+                    Call::TaskAnswer { answer, .. } => &answer["auth"],
+                    Call::ChildInbox { delivery, .. } => &delivery["auth"],
+                    other => panic!("unexpected forwarding: {other:?}"),
+                };
+                assert_eq!(forwarded_auth["principalId"], person);
+            }
+        }
     }
 
     /// eve: "preserves the task-owned workflow-tool answer route for its controller".
@@ -1065,7 +1121,11 @@ mod tests {
         assert_eq!(routed.transition().serialized_context, Some(expected));
         assert_eq!(context, before);
         assert_eq!(remainder(&routed), None);
-        assert!(get_proxy_input_requests(routed_state(&routed, &state).session_state()).is_empty());
+        assert_eq!(
+            get_proxy_input_requests(routed_state(&routed, &state).session_state()).len(),
+            1,
+            "forwarding an approval answer does not settle its request"
+        );
         assert_eq!(recorder.calls().len(), 1);
     }
 
@@ -1209,7 +1269,11 @@ mod tests {
                 source_metadata(1, "parent-only")
             ])
         );
-        assert!(get_proxy_input_requests(routed_state(&routed, &state).session_state()).is_empty());
+        assert_eq!(
+            get_proxy_input_requests(routed_state(&routed, &state).session_state()).len(),
+            2,
+            "both approval routes wait for child settlement"
+        );
     }
 
     #[tokio::test]

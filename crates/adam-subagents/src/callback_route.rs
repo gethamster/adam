@@ -167,13 +167,6 @@ fn project_task_event(
 
     let event: SubagentAuthorizationEvent =
         serde_json::from_value(event.clone()).map_err(|_| invalid.clone())?;
-    if !matches!(
-        event,
-        SubagentAuthorizationEvent::AuthorizationRequired(_)
-            | SubagentAuthorizationEvent::AuthorizationCompleted(_)
-    ) {
-        return Err(invalid);
-    }
     Ok(HookPayload::SubagentAuthorizationEvent(
         SubagentAuthorizationEventHookPayload {
             call_id,

@@ -321,6 +321,12 @@ pub fn task_callback_event(event: &adam_protocol::StreamEventBody) -> Option<Tas
         StreamEventBody::InputRequested(data) => Some(TaskCallbackEvent::InputRequested(
             serde_json::to_value(data).ok()?,
         )),
+        StreamEventBody::ApprovalCandidate(data) => Some(TaskCallbackEvent::Authorization(
+            SubagentAuthorizationEvent::ApprovalCandidate(data.clone()),
+        )),
+        StreamEventBody::ApprovalSettled(data) => Some(TaskCallbackEvent::Authorization(
+            SubagentAuthorizationEvent::ApprovalSettled(data.clone()),
+        )),
         StreamEventBody::AuthorizationRequired(data) => Some(TaskCallbackEvent::Authorization(
             SubagentAuthorizationEvent::AuthorizationRequired(data.clone()),
         )),
@@ -922,6 +928,47 @@ mod tests {
             task_id: task_id.map(str::to_string),
             token: "cb-token".into(),
             url: "https://parent.example/eve/v1/callback/cb-token".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_approval_decisions_reach_the_parent_callback() {
+        for (event_type, outcome) in [
+            ("approval.candidate", "rejected"),
+            ("approval.settled", "approved"),
+        ] {
+            let mut data = serde_json::json!({
+                "outcome": outcome, "requestId": "approval-1", "responderPrincipalId": "user-1",
+                "sequence": 0, "stepIndex": 1, "turnId": "child-turn",
+            });
+            if event_type == "approval.candidate" {
+                data["candidateId"] = json!("candidate-1");
+            }
+            let event: adam_protocol::StreamEventBody = serde_json::from_value(json!({
+                "type": event_type, "data": data,
+            }))
+            .expect("approval event");
+            let callback_event = task_callback_event(&event).expect("forwarded event");
+            let http = FakeRemoteHttp::constant(202, "{}");
+            fire_task_event_callback(
+                &http,
+                &task_callback(Some("task_1")),
+                "child-token",
+                "child-1",
+                &callback_event,
+            )
+            .await
+            .expect("callback posted");
+            let body = http.last_body().expect("body");
+            let effect = crate::callback_route::project_session_callback("invocation-reply", &body)
+                .expect("parent accepts approval event");
+            let crate::callback_route::SessionCallbackEffect::ResumeHook(
+                adam_protocol::HookPayload::SubagentAuthorizationEvent(payload),
+            ) = effect
+            else {
+                panic!("approval event payload")
+            };
+            assert_eq!(adam_protocol::StreamEventBody::from(payload.event), event);
         }
     }
 
