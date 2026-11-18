@@ -6,6 +6,9 @@
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "session_workflow_tool_run/late_questions.rs"]
+mod late_questions;
+
 use std::sync::{Arc, Mutex};
 
 use adam_definitions::BoxFuture;
@@ -54,9 +57,51 @@ struct RecordingChildren {
     agent_requests: Mutex<usize>,
     cancels: Mutex<usize>,
     releases: Mutex<usize>,
+    input_requests: Mutex<usize>,
+    authorization_events: Mutex<usize>,
 }
 
 impl ChildSessionRuntime for RecordingChildren {
+    fn proxy_subagent_authorization_event<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _payload: &'a adam_protocol::SubagentAuthorizationEventHookPayload,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        *self.authorization_events.lock().unwrap() += 1;
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
+    fn proxy_subagent_input_request<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        payload: &'a adam_protocol::SubagentInputRequestHookPayload,
+        _answer_hook: Option<&'a adam_harness::proxy_input_requests::AnswerHookRoute>,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        *self.input_requests.lock().unwrap() += 1;
+        Box::pin(async move {
+            let mut session =
+                adam_session::durable_session_store::read_durable_session(session_state)?;
+            let entries =
+                adam_harness::proxy_input_requests::to_proxy_input_request_entries(payload, None);
+            session.state = adam_harness::proxy_input_requests::upsert_proxy_input_request_state(
+                &entries,
+                &payload.child_continuation_token,
+                session.state.as_ref(),
+            );
+            Ok(SessionStateTransition {
+                serialized_context: None,
+                session_state: Some(
+                    adam_session::durable_session_store::replace_durable_session_snapshot(
+                        session_state,
+                        &session,
+                    ),
+                ),
+            })
+        })
+    }
+
     fn apply_workflow_agent_request<'a>(
         &'a self,
         _serialized_context: &'a JsonObject,

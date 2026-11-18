@@ -19,7 +19,7 @@ use adam_protocol::{
 };
 use adam_tasks::notification::format_task_notification;
 use adam_tasks::workflow_tool_runs::{
-    find_background_workflow_tool_run, find_blocking_workflow_tool_run,
+    WorkflowToolRun, find_background_workflow_tool_run, find_blocking_workflow_tool_run,
     is_inbox_tool_result_from_recorded_workflow_tool_run, read_workflow_task_view,
     record_workflow_task_view,
 };
@@ -27,7 +27,9 @@ use adam_tasks::workflow_tool_runs::{
 use adam_workflow::WorkflowCtx;
 
 use crate::child_session_runtime::ChildSessionRuntime;
-use crate::durable_session_store::{DurableSession, replace_durable_session_snapshot};
+use crate::durable_session_store::{
+    DurableSession, DurableSessionState, replace_durable_session_snapshot,
+};
 use crate::error::{SessionError, SessionResult};
 use crate::session::state_cursor::SessionStateCursor;
 use crate::tools::workflow::owner_inbox::{
@@ -536,21 +538,7 @@ async fn handle_workflow_tool_run_request(
             // store the invocation is recorded in. Admission mirrors eve's own check: the run
             // must still be the recorded run for its call id — a background run's own task
             // registry for a background call, the blocking registry otherwise.
-            let admitted = match &message.from.task_id {
-                Some(task_id) => find_background_workflow_tool_run(
-                    cursor.session_state().session_state(),
-                    task_id,
-                )
-                .map_err(task_error)?
-                .is_some_and(|recorded| recorded.address.run_id == message.from.run_id),
-                None => find_blocking_workflow_tool_run(
-                    cursor.session_state().session_state(),
-                    &message.from.call_id,
-                    Some(&message.from.turn_id),
-                )
-                .map_err(|error| crate::error::SessionError::message(error.to_string()))?
-                .is_some_and(|recorded| recorded.address.run_id == message.from.run_id),
-            };
+            let admitted = recorded_request_run(cursor.session_state(), message)?.is_some();
             let transition = children
                 .apply_workflow_agent_request(
                     cursor.serialized_context(),
@@ -586,6 +574,16 @@ async fn handle_workflow_tool_run_request(
         WorkflowToolRequest::Ask { .. }
         | WorkflowToolRequest::Input(_)
         | WorkflowToolRequest::InputBatch { .. } => {
+            let Some(recorded) = recorded_request_run(cursor.session_state(), message)? else {
+                return Ok(());
+            };
+            if let WorkflowToolRun::Background(run) = recorded
+                && read_workflow_task_view(&run.task)
+                    .map_err(task_error)?
+                    .is_some()
+            {
+                return Ok(());
+            }
             let payload = workflow_tool_run_request_to_input_request_payload(message)?;
             // A bare `ctx.ask()` hook (no request coordinates) is answered by resuming its own
             // reply hook directly rather than routing through a descendant session's inbox
@@ -620,4 +618,30 @@ async fn handle_workflow_tool_run_request(
             Ok(())
         }
     }
+}
+
+/// A session-owned task can outlive its originating turn; its recorded run remains the owner.
+/// A turn-owned run removed by cancellation must never introduce another interaction.
+fn recorded_request_run(
+    state: &DurableSessionState,
+    message: &WorkflowToolRunRequestMessage,
+) -> SessionResult<Option<WorkflowToolRun>> {
+    let recorded = match &message.from.task_id {
+        Some(task_id) => find_background_workflow_tool_run(state.session_state(), task_id)
+            .map_err(task_error)?
+            .map(WorkflowToolRun::Background),
+        None => find_blocking_workflow_tool_run(
+            state.session_state(),
+            &message.from.call_id,
+            Some(&message.from.turn_id),
+        )
+        .map_err(task_error)?
+        .map(WorkflowToolRun::Blocking),
+    };
+    Ok(recorded.filter(|run| {
+        run.address().run_id == message.from.run_id
+            && run.call_id() == message.from.call_id
+            && run.tool_name() == message.from.tool_name
+            && run.origin().turn_id == message.from.turn_id
+    }))
 }
